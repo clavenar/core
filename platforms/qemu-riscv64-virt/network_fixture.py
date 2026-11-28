@@ -524,10 +524,18 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     if timeout_ms is not None:
         command += f" --timeout-ms {timeout_ms}"
     created = guest_command(guest, command)
+    if b"goal created" not in created:
+        raise RuntimeError("Could not create the HTTPS goal")
+    log.extend(created)
+    if guest_only:
+        granted_file = guest_command(guest, "goal grant-file /guest-only.txt")
+        if b"file granted" not in granted_file:
+            raise RuntimeError("Could not grant the protected file to the HTTPS goal")
+        log.extend(granted_file)
     launched = guest_command(guest, f"agent run hello --{operation}")
-    if b"goal created" not in created or b"child=0x" not in launched:
+    if b"child=0x" not in launched:
         raise RuntimeError("Could not launch the HTTPS goal")
-    log.extend(created + launched)
+    log.extend(launched)
     return allowance
 
 

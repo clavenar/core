@@ -1,5 +1,5 @@
 use super::{
-    BOOT_FILES, DirectoryId, MAX_GOAL_RENAMES, NAME_LIMIT, Name, Node, RamFs,
+    BOOT_FILES, DirectoryId, GUEST_ONLY_FILE_NAME, MAX_GOAL_RENAMES, NAME_LIMIT, Name, Node, RamFs,
     WRITABLE_FILE_CAPACITY, WritableFile,
 };
 
@@ -54,7 +54,8 @@ fn decode_pair_entry(bytes: &[u8]) -> Option<(WritableFile, &[u8])> {
 }
 
 fn decode_file(name: &[u8], contents: &[u8]) -> Option<WritableFile> {
-    if contents.len() > WRITABLE_FILE_CAPACITY || BOOT_FILES.iter().any(|file| file.name == name) {
+    let reserved = name != GUEST_ONLY_FILE_NAME && BOOT_FILES.iter().any(|file| file.name == name);
+    if contents.len() > WRITABLE_FILE_CAPACITY || reserved {
         return None;
     }
     let mut file = WritableFile::new(DirectoryId::Root, name)?;

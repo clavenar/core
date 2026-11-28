@@ -129,31 +129,37 @@ impl Scheduler {
         requested: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<usize> {
+        let trusted_shell = self.current == super::SHELL_TASK_INDEX;
         let task = &mut self.tasks[self.current];
         let mut denial = None;
         // RamFS resolves the handle and file slice, then advances the cursor only on delivery.
-        let result = task.fs.read(fs, fd, requested, |parent, bytes| {
-            if let Some(launch) = &task.launch
-                && let Some(goal) = &mut self.goal
-                && let Some(member) = goal.live_member_mut(launch.handle)
-            {
-                let is_helper = matches!(member.role, MemberRole::Helper { .. });
-                if let Some(scope) = &mut goal.reads.scope
-                    && !scope.permits(fs, parent, launch.handle, requested)
+        let result = task
+            .fs
+            .read(fs, fd, requested, |parent, requires_guest_only, bytes| {
+                if let Some(launch) = &task.launch
+                    && let Some(goal) = &mut self.goal
+                    && let Some(member) = goal.live_member_mut(launch.handle)
                 {
-                    denial = Some(ReadDenialEvent {
-                        goal: goal.handle,
-                        child: launch.handle,
-                        requested,
-                    });
-                    return false;
+                    let is_helper = matches!(member.role, MemberRole::Helper { .. });
+                    if requires_guest_only && !goal.guest_only {
+                        return false;
+                    }
+                    if let Some(scope) = &mut goal.reads.scope
+                        && !scope.permits(fs, parent, launch.handle, requested)
+                    {
+                        denial = Some(ReadDenialEvent {
+                            goal: goal.handle,
+                            child: launch.handle,
+                            requested,
+                        });
+                        return false;
+                    }
+                    goal.reads
+                        .deliver(launch.handle, is_helper, requested, bytes, copy)
+                } else {
+                    (!requires_guest_only || trusted_shell) && copy(bytes)
                 }
-                goal.reads
-                    .deliver(launch.handle, is_helper, requested, bytes, copy)
-            } else {
-                copy(bytes)
-            }
-        });
+            });
         if let Some(event) = denial {
             self.record_read_denial(event);
         }

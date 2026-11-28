@@ -57,8 +57,9 @@ creates or replaces a file with one line of text, `cat todo.txt` reads it, and
 `rm todo.txt` removes it. Use `cd ..` to go up one directory and `rmdir notes`
 to remove the empty directory. Use `exit` to stop the shell.
 
-RamFS starts with read-only `/hello.txt` and `/about.txt` and holds up to four
-directories besides the root and four writable files of 256 bytes each.
+RamFS starts with read-only `/hello.txt`, `/about.txt` and the protected
+`/guest-only.txt` fixture. It holds up to four directories besides the root
+and four writable files of 256 bytes each.
 Ordinary writes, unlinks and directory changes live for one boot. A durable
 rename journal can restore one or two writable files. In the shell, absolute
 paths start at `/` and relative paths start at its current directory.
@@ -94,6 +95,19 @@ without a trailing newline or NUL.
 `open_at` starts from a directory handle in the calling task's handle table
 and opens an existing file or directory for reading. It rejects absolute
 paths and any `..` step above the starting directory.
+
+RamFS stores the fixture's guest-only requirement on its boot file entry.
+Direct file grants require a guest-only goal, including grants intended for
+delegation to a helper. Call 6 admits reads by the trusted boot shell and
+live members of a guest-only goal. The same check applies when `open_at`
+supplies the handle. A policy denial returns -1 before copying bytes,
+charging the read budget or advancing the cursor.
+[Protected RamFS input](qemu-walkthroughs.md#read-a-protected-ramfs-input)
+
+An older durable journal can contain a writable file named
+`/guest-only.txt`. The recovered file has ordinary file policy and takes
+precedence while it occupies that name. The fixture appears when the
+basename becomes free.
 
 `chdir` leaves the current directory unchanged on error. `getcwd` writes the
 full absolute path, up to 260 bytes, without a trailing NUL. If the destination

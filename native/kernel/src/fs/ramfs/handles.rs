@@ -208,7 +208,11 @@ impl TaskFs {
     }
 
     pub(crate) fn grant(&self, fs: &mut RamFs, fd: usize, kind: GrantKind) -> Option<Self> {
-        Self::from_grant(fs, self.grant_node(fd, kind)?, Access::ReadOnly)
+        let node = self.grant_node(fd, kind)?;
+        if node.requires_guest_only() {
+            return None;
+        }
+        Self::from_grant(fs, node, Access::ReadOnly)
     }
 
     pub(crate) fn retain_file(
@@ -218,8 +222,12 @@ impl TaskFs {
         fd: usize,
         mode: FileGrantMode,
         argument: Option<GrantArgument>,
+        guest_only: bool,
     ) -> Option<FileGrant> {
         let node = self.grant_node(fd, GrantKind::File)?;
+        if node.requires_guest_only() && !guest_only {
+            return None;
+        }
         if mode == FileGrantMode::StageRename {
             fs.linked_file(node)?;
         }
@@ -376,14 +384,14 @@ impl TaskFs {
         fs: &RamFs,
         fd: usize,
         length: usize,
-        deliver: impl FnOnce(Option<DirectoryId>, &[u8]) -> bool,
+        deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> bool,
     ) -> Option<usize> {
         let handle = self.handle_mut(fd)?;
         // Another handle can truncate the file below this cursor.
         let (contents, parent) = fs.readable_file(handle.node)?;
         let remaining = contents.get(handle.cursor..).unwrap_or(&[]);
         let bytes = &remaining[..remaining.len().min(length)];
-        if !deliver(parent, bytes) {
+        if !deliver(parent, handle.node.requires_guest_only(), bytes) {
             return None;
         }
         handle.cursor += bytes.len();

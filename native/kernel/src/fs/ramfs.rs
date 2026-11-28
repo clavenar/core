@@ -14,21 +14,30 @@ const NAME_LIMIT: usize = 64;
 const CWD_PATH_CAPACITY: usize = DIRECTORY_COUNT * (NAME_LIMIT + 1);
 pub(crate) const WRITABLE_FILE_CAPACITY: usize = 256;
 pub(crate) const HELLO_FILE_CONTENTS: &[u8] = b"Hello from RamFS\r\n";
+const GUEST_ONLY_FILE_NAME: &[u8] = b"guest-only.txt";
 
 struct BootFile {
     name: &'static [u8],
     contents: &'static [u8],
+    requires_guest_only: bool,
 }
 
-const BOOT_FILES: [BootFile; 2] = [
+const BOOT_FILES: [BootFile; 3] = [
     BootFile {
         name: b"hello.txt",
         contents: HELLO_FILE_CONTENTS,
+        requires_guest_only: false,
     },
     BootFile {
         name: b"about.txt",
         contents:
             b"Clavenar is a Rust operating system for bounded, capability-based autonomy.\r\n",
+        requires_guest_only: false,
+    },
+    BootFile {
+        name: GUEST_ONLY_FILE_NAME,
+        contents: b"Hello from guest-only RamFS\r\n",
+        requires_guest_only: true,
     },
 ];
 
@@ -58,6 +67,12 @@ enum Node {
     Directory(DirectoryId),
     BootFile(usize),
     WritableFile(usize),
+}
+
+impl Node {
+    fn requires_guest_only(self) -> bool {
+        matches!(self, Self::BootFile(index) if BOOT_FILES[index].requires_guest_only)
+    }
 }
 
 enum ResolvedPath<'a> {
@@ -345,7 +360,9 @@ impl RamFs {
 
     fn lookup(&self, parent: DirectoryId, name: &[u8]) -> Option<Node> {
         if parent == DirectoryId::Root
-            && let Some(index) = BOOT_FILES.iter().position(|file| file.name == name)
+            && let Some(index) = BOOT_FILES
+                .iter()
+                .position(|file| file.name == name && self.boot_file_visible(file))
         {
             return Some(Node::BootFile(index));
         }
@@ -363,6 +380,16 @@ impl RamFs {
                 })
             })
             .map(Node::WritableFile)
+    }
+
+    fn boot_file_visible(&self, file: &BootFile) -> bool {
+        // A durable journal from an earlier kernel may already own the fixture's name.
+        file.name != GUEST_ONLY_FILE_NAME
+            || !self.writable.iter().flatten().any(|saved| {
+                saved.linked
+                    && saved.parent == DirectoryId::Root
+                    && saved.name.as_bytes() == file.name
+            })
     }
 
     fn retain(&mut self, node: Node) {
@@ -421,9 +448,9 @@ impl RamFs {
     }
 
     fn next_entry(&self, parent: DirectoryId, cursor: usize) -> Option<(usize, &[u8])> {
-        let boot_names = BOOT_FILES
-            .iter()
-            .map(|file| (parent == DirectoryId::Root).then_some(file.name));
+        let boot_names = BOOT_FILES.iter().map(|file| {
+            (parent == DirectoryId::Root && self.boot_file_visible(file)).then_some(file.name)
+        });
         let file_names = self.writable.iter().map(|slot| {
             let file = slot
                 .as_ref()

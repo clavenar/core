@@ -412,9 +412,14 @@ impl Scheduler {
             }
             _ => return None,
         };
-        let grant = self.tasks[self.current]
-            .fs
-            .retain_file(fs, handle, fd, mode, argument)?;
+        let grant = self.tasks[self.current].fs.retain_file(
+            fs,
+            handle,
+            fd,
+            mode,
+            argument,
+            goal.guest_only,
+        )?;
         if goal.file_grants[0]
             .as_ref()
             .is_some_and(|first| first.same_file(&grant))

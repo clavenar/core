@@ -25,6 +25,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Goals and file grants](#goals-and-file-grants)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Use a guest-only goal](#use-a-guest-only-goal)
+  - [Read a protected RamFS input](#read-a-protected-ramfs-input)
 - [Requests, replies and file streams](#requests-replies-and-file-streams)
 - [Delegation and read limits](#delegation-and-read-limits)
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
@@ -364,8 +365,9 @@ The server logs one `tools/call text.search`. The guest prints the
 server's `Hello from MCP` and reports `available=0 reserved=0 spent=14`.
 The other boots check an unconfigured secondary peer, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting. A
-guest-only goal with the call grant reports `MCP call denied by guest-only
-egress policy`. The fixture checks that the goal sends zero frames.
+guest-only goal with the protected file and the call grant reports
+`MCP call denied by guest-only egress policy`. The fixture checks that
+the goal sends zero frames.
 Cancellation before the last POST prevents the call. A reply delivered
 after cancellation is discarded and a fresh goal in the same VM can call
 the tool.
@@ -2159,6 +2161,53 @@ host-backed plan at submit. [Host plan walkthrough](#run-a-host-backed-mock-plan
 
 The checkpoint walkthroughs verify the restored policy for a local
 search and the denial before a host search starts. [Local search checkpoint](#resume-a-local-search-checkpoint) · [Host search checkpoint](#recover-a-host-mcp-search-checkpoint)
+
+### Read a protected RamFS input
+
+Start a fresh QEMU boot with the default RV64 image.
+The trusted shell can inspect `/guest-only.txt`. The kernel requires a
+guest-only goal to grant this file to a workload. A standalone child
+holding the root directory can open its name and is denied when it reads.
+[Build and boot](../README.md#build-and-run-the-rv64-kernel)
+
+```text
+cat /guest-only.txt
+goal create --allow-mcp-call --read-bytes 29
+goal grant-file /guest-only.txt
+goal audit --reads
+goal close
+askat hello / guest-only.txt
+wait hello
+askfile --stream hello /guest-only.txt
+```
+
+Only `cat` prints `Hello from guest-only RamFS`. The ordinary goal
+prints `cannot grant file` and shows `read_bytes=0`. The directory-handle
+child replies `cannot read requested file` and exits with status 1.
+The direct streaming launch prints `cannot run scoped hello`.
+
+Search the same file with the local MCP tool.
+
+```text
+goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 29 --reply-bytes 1053
+goal grant-file --delegate-to grep --argument Hello /guest-only.txt
+agent run hello --mock find-greeting@4
+wait hello
+recv hello
+goal status
+goal audit --reads
+goal close
+```
+
+The helper completes the search and the audit reports `read_bytes=29`.
+The reply is `Hello from guest-only RamFS` and the goal reports
+`egress=guest-only`. In the native MCP networking fixture, a guest-only
+goal with a grant for the same protected file sends zero frames for the
+denied call. [Native MCP fixture](#call-the-mcp-search-tool-over-native-https)
+
+An older durable journal can restore a writable file at this path.
+That file keeps the name until it is moved or unlinked, when the fixture
+appears. [RamFS access rules](native-syscall-abi.md#ramfs)
 
 ### Run a host-backed mock plan
 
