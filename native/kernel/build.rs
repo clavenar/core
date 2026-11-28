@@ -59,6 +59,9 @@ fn main() {
             "shell" if cfg!(feature = "qemu-retained-handle-test") => {
                 root.join("tests/fixtures/retained_handle_shell.rs")
             }
+            "shell" if cfg!(feature = "qemu-guest-only-stream-test") => {
+                root.join("tests/fixtures/guest_only_stream_shell.rs")
+            }
             _ => program.join("main.rs"),
         };
         println!("cargo:rerun-if-changed={}", source.display());

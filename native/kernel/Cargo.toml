@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.1.30"
+version = "0.1.31"
 edition = "2024"
 
 [features]
@@ -8,6 +8,7 @@ http-probe = []
 tls-probe = []
 qemu-fault-test = []
 qemu-retained-handle-test = []
+qemu-guest-only-stream-test = []
 
 [dependencies]
 clv-abi = { path = "../../crates/clv-abi" }

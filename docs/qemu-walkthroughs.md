@@ -2169,6 +2169,13 @@ The shell displays `Hello from RamFS` through the protected reply, and
 the network restriction with an HTTPS grant. That run spends zero transmit
 bytes and stops before DNS. [Run the native MCP fixture](#call-the-mcp-search-tool-over-native-https)
 
+The QEMU stream test pauses `find-greeting@4` and submits raw and MCP stdio
+requests from a test shell. The delegation audit attributes both
+`guest-only-stream` denials to the shell. The reply balance matches the
+initial reservation after each denial. The resumed agent then starts its
+own MCP helper and returns the protected search result.
+[Run the stream test](../README.md#test-the-guest-only-shell-in-qemu)
+
 For the broker check, start a fresh broker and loopback MCP server using
 the host search walkthrough. At `clsh>`, grant the host tool and try it
 under the guest-only policy. [Start the host MCP broker](#search-a-host-mcp-fixture)

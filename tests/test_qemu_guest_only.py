@@ -104,9 +104,12 @@ class QemuShell:
         del pending[:end + len(marker)]
         return output
 
-    def command(self, command):
-        self.guest.stdin.write(command.encode("ascii") + b"\n")
+    def send(self, data):
+        self.guest.stdin.write(data)
         self.guest.stdin.flush()
+
+    def command(self, command):
+        self.send(command.encode("ascii") + b"\n")
         return self.read_prompt(repr(command))
 
     def close(self):
@@ -220,15 +223,27 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("askat hello / hello.txt", HELLO_TEXT)
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
 
-    def test_retained_protected_handle_after_path_reuse(self):
-        kernel = build_kernel(TARGET_DIR / "qemu-retained-handle-test", feature="qemu-retained-handle-test")
+    def expect_shell_fixture_pass(self, feature, success_line, *, wait_for_boot_hello=False):
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
         with closing(QemuShell(kernel=kernel)) as shell:
-            output = shell.read_until(b"all tasks exited\r\n", "retained handle test")
+            output = b""
+            if wait_for_boot_hello:
+                output = shell.read_until(b"task 1 user exit status=0x0000000000000000\r\n", "boot greeting")
+                shell.send(b"\n")
+            output += shell.read_until(b"all tasks exited\r\n", feature)
             self.assertIn(b"Clavenar kernel booted", output)
             self.assertIn(b"Sv39 paging enabled", output)
             lines = output.splitlines()
-            self.assertIn(b"retained handle test passed", lines, output)
+            self.assertIn(success_line, lines, output)
             self.assertIn(b"task 2 user exit status=0x0000000000000000", lines, output)
+
+    def test_retained_protected_handle_after_path_reuse(self):
+        self.expect_shell_fixture_pass("qemu-retained-handle-test", b"retained handle test passed")
+
+    def test_guest_only_shell_stream_denial(self):
+        self.expect_shell_fixture_pass(
+            "qemu-guest-only-stream-test", b"guest-only stream test passed", wait_for_boot_hello=True,
+        )
 
     def test_reply_and_wait_after_goal_close(self):
         with self.boot_shell():

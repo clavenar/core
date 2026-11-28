@@ -83,6 +83,9 @@ It confirms that the same directory grant can still read `/hello.txt`.
 The retained-handle test builds a shell fixture in
 `target/qemu-retained-handle-test`. It checks that a denied read preserves
 the destination buffer and cursor after the protected pathname is reused.
+The stream test builds a shell fixture in `target/qemu-guest-only-stream-test`.
+It checks the raw and MCP stdio denials and reply budget, then resumes the
+same agent to verify that it can use its own MCP stream.
 The rename test checks caller-attributed denials for guest-only goals and
 for protected files in ordinary durable goals. It verifies that a rejected
 overwrite preserves the protected text and compares a temporary writable
@@ -101,10 +104,10 @@ a completed checkpoint cannot resume again.
 A failed shell assertion reports the command and its console output.
 
 The cases live in `tests/test_qemu_guest_only.py`. To run only the
-retained-handle case, use its test name.
+stream case, use its test name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_retained_protected_handle_after_path_reuse
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_shell_stream_denial
 ```
 
 ### Native networking in QEMU
