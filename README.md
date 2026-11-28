@@ -62,12 +62,55 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py
 | Kernel build | What to observe |
 | --- | --- |
 | Default | The guest answers ARP and IPv4 pings, echoes UDP on port `49152`, and echoes a TCP stream on port `49153`. [Ethernet and IP walkthrough](docs/qemu-walkthroughs.md#exchange-an-ethernet-frame-over-virtio-net) |
-| `http-probe` | The guest sends `GET /probe` to the peer on port `8080` and checks the HTTP response. [HTTP walkthrough](docs/qemu-walkthroughs.md#fetch-an-http-response-over-native-tcp) |
+| `http-probe` | The guest sends `GET /probe` to the fixed diagnostic peer at `192.0.2.1:8080` and checks the HTTP response. [HTTP walkthrough](docs/qemu-walkthroughs.md#fetch-an-http-response-over-native-tcp) |
 | `tls-probe` | A goal can grant a verified HTTPS GET, MCP initialization, tool discovery, or a `text.search` call through `netd`. The fixtures use OpenSSL 3 and Python with TLS 1.3 support. [HTTPS GET](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp) · [MCP initialization](docs/qemu-walkthroughs.md#initialize-mcp-over-native-https) · [MCP tool discovery](docs/qemu-walkthroughs.md#discover-the-mcp-search-tool-over-native-https) · [MCP tool call](docs/qemu-walkthroughs.md#call-the-mcp-search-tool-over-native-https) |
 
 The HTTPS probe uses a separate 32-byte seed from VirtIO RNG for TLS. `netd`
 uses the RTC-backed Unix clock to check certificate validity dates.
 [Entropy walkthrough](docs/qemu-walkthroughs.md#seed-tcp-with-virtio-rng) · [Clock walkthrough](docs/qemu-walkthroughs.md#check-the-guest-unix-clock)
+
+### Configure a native network profile
+
+The builder can select static IPv4 settings and one approved HTTPS peer
+through `CLV_NET_PROFILE`. Save a TOML file like this as `network.toml` and
+put the peer's DER CA certificate alongside it.
+
+```toml
+guest_ipv4 = "10.23.0.2"
+prefix = 24
+gateway = "10.23.0.1"
+resolver = "192.0.2.53"
+
+[https]
+hostname = "mcp.lab.clavenar.test"
+ipv4 = "198.51.100.7"
+port = 9443
+ca_der = "fixture.der"
+```
+
+Supply an on-subnet gateway when the resolver or HTTPS peer is off-subnet.
+`netd` queries the resolver on UDP port 53. Its answer must include
+`https.ipv4`, and the server's P-256 leaf certificate must match
+`https.hostname` and chain directly to the configured CA. A relative
+`ca_der` path resolves from the profile's directory.
+
+From `core`, build a TLS image with the profile.
+
+```sh
+CLV_NET_PROFILE="$PWD/network.toml" \
+  cargo rustc --locked --manifest-path native/kernel/Cargo.toml \
+  --features tls-probe --target riscv64gc-unknown-none-elf \
+  --target-dir target/network-profile --release \
+  -- -C "link-arg=-T$PWD/native/linker/riscv64.ld" -C link-arg=--no-relax
+```
+
+Attach a modern VirtIO-net device on the configured link, a VirtIO RNG
+and a usable guest RTC when booting the TLS image.
+
+With `CLV_NET_PROFILE` unset, the image uses the default QEMU addresses
+and the TLS build takes its CA file from `CLV_TLS_CA_DER`. The routed
+walkthrough generates its own profile and certificate files.
+[Routed MCP walkthrough](docs/qemu-walkthroughs.md#call-mcp-through-an-ipv4-gateway)
 
 ## Run the QEMU host broker
 

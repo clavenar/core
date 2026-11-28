@@ -15,6 +15,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Initialize MCP over native HTTPS](#initialize-mcp-over-native-https)
   - [Discover the MCP search tool over native HTTPS](#discover-the-mcp-search-tool-over-native-https)
   - [Call the MCP search tool over native HTTPS](#call-the-mcp-search-tool-over-native-https)
+  - [Call MCP through an IPv4 gateway](#call-mcp-through-an-ipv4-gateway)
   - [Probe a VirtIO block device](#probe-a-virtio-block-device)
   - [Recover a VirtIO block marker after reboot](#recover-a-virtio-block-marker-after-reboot)
   - [Recover a previous journal record](#recover-a-previous-journal-record)
@@ -363,11 +364,34 @@ The other boots check the separate grant, the pinned tool schema, the
 POST prevents the call. A reply delivered after cancellation is discarded
 and a fresh goal in the same VM can call the tool.
 
-With kernel 0.1.1 and Rust 1.100.1, the `netd` executable segment is
-about 166.2 KiB with `tls-probe` and 173.9 KiB with both probe features.
+With the default network profile, kernel 0.1.2 and Rust 1.100.1, the
+`netd` executable segment is about 166.2 KiB with `tls-probe` and
+173.9 KiB with both probe features.
 After a successful call, the lowest nonzero stack bytes were about
 64.6 KiB and 68.5 KiB below the stack top, respectively. The image limit
 is 176 KiB and the stack reserves 96 KiB.
+
+### Call MCP through an IPv4 gateway
+
+Start the loopback MCP fixture in the first Linux terminal. Run the routed
+walkthrough from `core` in a second Linux terminal.
+[Start the MCP fixture](#search-a-host-mcp-fixture)
+
+```sh
+python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-routed
+```
+
+The fixture generates a temporary network profile and CA. The guest uses
+`10.23.0.2/24` with `10.23.0.1` as its gateway. The host fixture answers ARP
+for the gateway's MAC, then checks guest IP packets to the resolver at
+`192.0.2.53` and the HTTPS peer at `198.51.100.7:9443`. It checks that the
+guest uses `mcp.lab.clavenar.test` for TLS and the HTTP `Host` header.
+
+The successful MCP boot prints `Hello from MCP` and
+`available=0 reserved=0 spent=14`. The other boots exercise an HTTPS GET,
+a missing call grant, an unapproved DNS answer, and a certificate signed
+by a different CA. The walkthrough prints five `Host verified routed`
+lines and exits after closing the VMs. [Network profile](../README.md#configure-a-native-network-profile)
 
 ### Probe a VirtIO block device
 

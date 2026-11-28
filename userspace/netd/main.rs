@@ -5,6 +5,7 @@
 mod http_probe;
 #[cfg(any(feature = "http-probe", feature = "tls-probe"))]
 mod http_response;
+mod profile;
 #[cfg(feature = "tls-probe")]
 mod tls_probe;
 
@@ -20,13 +21,14 @@ use smoltcp::socket::{Socket, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{
     ETHERNET_HEADER_LEN, EthernetAddress, HardwareAddress, IPV4_HEADER_LEN, IpAddress, IpCidr,
-    IpEndpoint, Ipv4Address, Ipv4Cidr, UDP_HEADER_LEN,
+    IpEndpoint, Ipv4Address, UDP_HEADER_LEN,
 };
+
+use profile::{GATEWAY, GUEST_SUBNET};
 
 // Relink the service when the boot user linker script changes.
 const _: &str = include_str!("../user.ld");
 
-const GUEST_SUBNET: Ipv4Cidr = Ipv4Cidr::new(Ipv4Address::new(192, 0, 2, 2), 24);
 const GUEST_ADDRESS: IpAddress = IpAddress::Ipv4(GUEST_SUBNET.address());
 const UDP_ECHO_ENDPOINT: IpEndpoint = IpEndpoint::new(GUEST_ADDRESS, 49152);
 const TCP_ECHO_ENDPOINT: IpEndpoint = IpEndpoint::new(GUEST_ADDRESS, 49153);
@@ -59,6 +61,12 @@ extern "C" fn _start(
     config.random_seed = seed;
     let mut interface = Interface::new(config, &mut EthernetDevice(None, 0), Instant::ZERO);
     interface.update_ip_addrs(|addrs| addrs.push(IpCidr::Ipv4(GUEST_SUBNET)).unwrap());
+    if let Some(gateway) = GATEWAY {
+        interface
+            .routes_mut()
+            .add_default_ipv4_route(Ipv4Address::from(gateway))
+            .unwrap();
+    }
 
     let mut rx_packets = [udp::PacketMetadata::EMPTY];
     let mut rx_payload = [0; MAX_UDP_PAYLOAD_BYTES];
@@ -111,10 +119,7 @@ extern "C" fn _start(
     #[cfg(feature = "tls-probe")]
     let mut dns_queries = [None];
     #[cfg(feature = "tls-probe")]
-    let dns_handle = sockets.add(dns::Socket::new(
-        &[tls_probe::RESOLVER],
-        &mut dns_queries[..],
-    ));
+    let dns_handle = sockets.add(dns::Socket::new(&[profile::RESOLVER], &mut dns_queries[..]));
     #[cfg(feature = "tls-probe")]
     let tls_handle = sockets.add(tcp::Socket::new(
         tcp::SocketBuffer::new(&mut tls_rx[..]),

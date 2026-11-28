@@ -5,6 +5,7 @@ use clv::net::MESSAGE_MAX_BYTES;
 use core::fmt::{self, Write};
 
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES};
+use crate::profile::MCP_HEADERS;
 
 impl From<fmt::Error> for Failure {
     fn from(_: fmt::Error) -> Self {
@@ -94,11 +95,7 @@ impl HttpsConnection<'_, '_> {
     ) -> Result<&'a [u8], Failure> {
         let mut buffer = [0; FRAME_BYTES];
         let mut header = Frame::new(&mut buffer);
-        header.write_str(concat!(
-            "POST /mcp HTTP/1.1\r\nHost: probe.clavenar.test:8443\r\n",
-            "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n",
-            "Connection: close\r\n"
-        ))?;
+        header.write_str(MCP_HEADERS)?;
         if let Some(version) = protocol_version {
             write!(header, "MCP-Protocol-Version: {version}\r\n")?;
         }

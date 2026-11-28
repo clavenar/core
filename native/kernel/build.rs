@@ -2,6 +2,8 @@
 mod definition;
 #[path = "src/image_limits.rs"]
 mod image_limits;
+#[path = "build/network_profile.rs"]
+mod network_profile;
 
 use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::agent::{
@@ -21,6 +23,7 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let userspace = root.join("userspace");
+    let profile = network_profile::build(userspace.join("netd/qemu-profile.rs"), &output);
     for id in [
         FIND_GREETING_V1,
         FIND_GREETING_V2,
@@ -51,7 +54,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", program.display());
         build_program(&program.join("main.rs"), &linker_script, &output, name);
     }
-    build_netd(&userspace.join("netd"), &linker_script, &output);
+    build_netd(&userspace.join("netd"), &linker_script, &output, profile);
     let hashes: Vec<[u8; SHA256_BYTES]> = FILE_TOOLS
         .iter()
         .map(|tool| {
@@ -99,7 +102,12 @@ fn build_program(source: &Path, linker_script: &Path, output: &Path, name: &str)
     assert!(status.success(), "could not build the {name} program");
 }
 
-fn build_netd(source: &Path, linker_script: &Path, output: &Path) {
+fn build_netd(
+    source: &Path,
+    linker_script: &Path,
+    output: &Path,
+    profile: network_profile::BuildProfile,
+) {
     println!("cargo:rerun-if-changed={}", source.display());
     let target = env::var("TARGET").unwrap();
     // The nested Cargo build needs its own target directory and build lock.
@@ -109,22 +117,15 @@ fn build_netd(source: &Path, linker_script: &Path, output: &Path) {
         .args(["rustc", "--locked", "--release", "--manifest-path"])
         .arg(source.join("Cargo.toml"))
         .args(["--target", &target, "--target-dir"])
-        .arg(&target_dir);
+        .arg(&target_dir)
+        .env("CLV_NET_PROFILE_SOURCE", profile.source);
     if cfg!(feature = "http-probe") {
         cargo.args(["--features", "http-probe"]);
     }
-    if cfg!(feature = "tls-probe") {
-        println!("cargo:rerun-if-env-changed=CLV_TLS_CA_DER");
-        let ca = PathBuf::from(
-            env::var_os("CLV_TLS_CA_DER")
-                .expect("set CLV_TLS_CA_DER to the fixture CA certificate in DER format"),
-        );
-        println!("cargo:rerun-if-changed={}", ca.display());
-        let staged = output.join("tls-ca.der");
-        fs::copy(ca, &staged).expect("could not stage the TLS fixture CA certificate");
+    if let Some(ca) = profile.ca_der {
         cargo
             .args(["--features", "tls-probe"])
-            .env("CLV_TLS_CA_DER", staged);
+            .env("CLV_TLS_CA_DER", ca);
     }
     let status = cargo
         .arg("--")

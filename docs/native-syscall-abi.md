@@ -355,7 +355,9 @@ and the boot offset. Only `netd` can call it.
 On a `tls-probe` build, policy bits 8–11 independently grant one
 `GET /probe`, MCP initialization, MCP tool discovery, or MCP tool call,
 respectively. The MCP operations use `/mcp`. All operations fix the
-destination to `probe.clavenar.test:8443` at `192.0.2.3`.
+destination to the HTTPS peer selected at build time. The default QEMU
+profile uses `probe.clavenar.test:8443` at `192.0.2.3`.
+[Network profile](../README.md#configure-a-native-network-profile)
 Admission consumes the selected grant and binds the operation to the calling
 agent's live goal and boot-unique child launch. The GET uses the launch handle
 as its request ID. Each MCP operation receives a fresh request ID for the

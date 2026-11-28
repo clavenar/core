@@ -19,9 +19,10 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "clavenar-kernel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clv-abi",
+ "rustls-pki-types",
  "serde",
  "sha2",
  "toml",
@@ -115,6 +116,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rustls-pki-types"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
 
 [[package]]
 name = "serde"

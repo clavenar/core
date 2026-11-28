@@ -20,6 +20,7 @@ from subprocess import PIPE, STDOUT, Popen, run
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from typing import NamedTuple
 
 core_root = Path(__file__).resolve().parents[2]
 target_triple = "riscv64gc-unknown-none-elf"
@@ -36,6 +37,22 @@ dns_port = 53
 http_port = 8080
 tcp_fin, tcp_syn, tcp_rst, tcp_ack = 0x01, 0x02, 0x04, 0x10
 prompt = b"\x1b[32mclsh> \x1b[0m"
+
+
+class HttpsFixture(NamedTuple):
+    client_ip: bytes
+    resolver_ip: bytes
+    peer_ip: bytes
+    hostname: str
+    port: int
+    gateway_ip: bytes | None = None
+
+
+default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
+routed_https = HttpsFixture(
+    inet_aton("10.23.0.2"), inet_aton("192.0.2.53"), inet_aton("198.51.100.7"),
+    "mcp.lab.clavenar.test", 9443, inet_aton("10.23.0.1"),
+)
 
 
 def ethernet_frame(destination, source, ethertype, payload):
@@ -64,13 +81,13 @@ def check_arp(host):
         raise RuntimeError("ARP did not resolve 192.0.2.2 to the guest MAC")
 
 
-def send_ipv4(host, protocol, identifier, payload, *, peer_ip=host_ip):
+def send_ipv4(host, protocol, identifier, payload, *, peer_ip=host_ip, client_ip=guest_ip):
     header = pack("!BBHHHBBH4s4s",
-                  0x45, 0, 20 + len(payload), identifier, 0, 64, protocol, 0, peer_ip, guest_ip)
+                  0x45, 0, 20 + len(payload), identifier, 0, 64, protocol, 0, peer_ip, client_ip)
     host.send(ethernet_frame(guest_mac, host_mac, 0x0800, with_checksum(header, 10) + payload))
 
 
-def receive_ipv4(host, protocol, payload_length=None, *, peer_ip=host_ip):
+def receive_ipv4(host, protocol, payload_length=None, *, peer_ip=host_ip, client_ip=guest_ip):
     frame = host.recv(2048)
     if frame[:14] != host_mac + guest_mac + pack("!H", 0x0800):
         raise RuntimeError("Expected a guest Ethernet frame carrying IPv4")
@@ -78,7 +95,7 @@ def receive_ipv4(host, protocol, payload_length=None, *, peer_ip=host_ip):
     total_length = int.from_bytes(ip[2:4], "big")
     if (not 20 <= total_length <= len(ip) or
             (payload_length is not None and total_length != 20 + payload_length) or
-            ip[0] != 0x45 or ip[9] != protocol or ip[12:20] != guest_ip + peer_ip or
+            ip[0] != 0x45 or ip[9] != protocol or ip[12:20] != client_ip + peer_ip or
             checksum(ip[:20]) != 0):
         raise RuntimeError("Invalid guest IPv4 header")
     return ip[20:total_length]
@@ -99,12 +116,13 @@ def transport_checksum(protocol, source, destination, segment):
     return checksum(header + segment)
 
 
-def send_udp(host, source, destination, payload):
+def send_udp(host, source, destination, payload, *, peer_ip=host_ip, client_ip=guest_ip):
     length = 8 + len(payload)
     datagram = pack("!HHHH", source, destination, length, 0) + payload
     # UDP encodes a computed zero checksum as all ones.
-    value = transport_checksum(17, host_ip, guest_ip, datagram) or 0xffff
-    send_ipv4(host, 17, source, datagram[:6] + pack("!H", value) + payload)
+    value = transport_checksum(17, peer_ip, client_ip, datagram) or 0xffff
+    send_ipv4(host, 17, source, datagram[:6] + pack("!H", value) + payload,
+              peer_ip=peer_ip, client_ip=client_ip)
 
 
 def check_udp(host, port, payload):
@@ -119,17 +137,17 @@ def check_udp(host, port, payload):
 
 
 def send_tcp(host, port, sequence, acknowledgement, flags, payload=b"", window=4096,
-             *, guest_port=tcp_echo_port, peer_ip=host_ip):
+             *, guest_port=tcp_echo_port, peer_ip=host_ip, client_ip=guest_ip):
     segment = pack("!HHIIBBHHH", port, guest_port, sequence, acknowledgement,
                    5 << 4, flags, window, 0, 0) + payload
-    value = transport_checksum(6, peer_ip, guest_ip, segment)
+    value = transport_checksum(6, peer_ip, client_ip, segment)
     send_ipv4(host, 6, sequence & 0xffff, segment[:16] + pack("!H", value) + segment[18:],
-              peer_ip=peer_ip)
+              peer_ip=peer_ip, client_ip=client_ip)
 
 
-def read_tcp_segment(host, port, *, peer_ip=host_ip):
-    segment = receive_ipv4(host, 6, peer_ip=peer_ip)
-    if len(segment) < 20 or transport_checksum(6, guest_ip, peer_ip, segment) != 0:
+def read_tcp_segment(host, port, *, peer_ip=host_ip, client_ip=guest_ip):
+    segment = receive_ipv4(host, 6, peer_ip=peer_ip, client_ip=client_ip)
+    if len(segment) < 20 or transport_checksum(6, client_ip, peer_ip, segment) != 0:
         raise RuntimeError("Invalid TCP segment or checksum")
     source, destination, sequence, acknowledgement, offset, flags, _, _, _ = unpack(
         "!HHIIBBHHH", segment[:20])
@@ -140,8 +158,8 @@ def read_tcp_segment(host, port, *, peer_ip=host_ip):
     return source, (sequence, acknowledgement, control, segment[header_length:])
 
 
-def receive_tcp(host, port, *, guest_port=tcp_echo_port, peer_ip=host_ip):
-    source, segment = read_tcp_segment(host, port, peer_ip=peer_ip)
+def receive_tcp(host, port, *, guest_port=tcp_echo_port, peer_ip=host_ip, client_ip=guest_ip):
+    source, segment = read_tcp_segment(host, port, peer_ip=peer_ip, client_ip=client_ip)
     if source != guest_port:
         raise RuntimeError("Unexpected TCP source port")
     return segment
@@ -182,14 +200,14 @@ def check_tcp(host, guest):
     check_shell(guest)
 
 
-def answer_guest_arp(host, peer_ip=host_ip):
+def answer_guest_arp(host, peer_ip=host_ip, *, client_ip=guest_ip):
     format_fields = pack("!HHBB", 1, 0x0800, 6, 4)
     request = host.recv(2048)
     expected = b"\xff" * 6 + guest_mac + pack("!H", 0x0806)
-    expected += format_fields + pack("!H", 1) + guest_mac + guest_ip
+    expected += format_fields + pack("!H", 1) + guest_mac + client_ip
     if request[:32] != expected or request[38:42] != peer_ip:
         raise RuntimeError(f"Expected the guest to resolve {inet_ntoa(peer_ip)} by ARP")
-    reply = format_fields + pack("!H", 2) + host_mac + peer_ip + guest_mac + guest_ip
+    reply = format_fields + pack("!H", 2) + host_mac + peer_ip + guest_mac + client_ip
     host.send(ethernet_frame(guest_mac, host_mac, 0x0806, reply))
 
 
@@ -296,14 +314,19 @@ def check_shell(guest):
     return log
 
 
-def build_kernel(target, *, feature=None, ca=None):
+def build_kernel(target, *, feature=None, ca=None, profile=None):
     command = ["cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
                "--target", target_triple, "--target-dir", target, "--release"]
     if feature:
         command.extend(["--features", feature])
     command.extend(["--", "-C", f"link-arg=-T{core_root / 'native/linker/riscv64.ld'}",
                     "-C", "link-arg=--no-relax"])
-    env = os.environ | {"CLV_TLS_CA_DER": str(ca)} if ca else None
+    env = os.environ.copy()
+    env.pop("CLV_NET_PROFILE", None)
+    if profile is not None:
+        env["CLV_NET_PROFILE"] = str(profile)
+    if ca is not None:
+        env["CLV_TLS_CA_DER"] = str(ca)
     run(command, cwd=core_root, env=env, check=True)
     return core_root / target / target_triple / "release/clavenar-kernel"
 
@@ -446,24 +469,25 @@ def check_rtc(image):
         print(f"Host verified RTC base {base} UTC and clock progression", flush=True)
 
 
-def read_dns_query(host):
-    datagram = receive_ipv4(host, 17)
+def read_dns_query(host, profile=default_https):
+    datagram = receive_ipv4(host, 17, peer_ip=profile.resolver_ip, client_ip=profile.client_ip)
     if len(datagram) < 20:
         raise RuntimeError("Expected a UDP datagram with a DNS header")
     source, destination, length, value = unpack("!HHHH", datagram[:8])
     if (not source or destination != dns_port or length != len(datagram) or
-            not value or transport_checksum(17, guest_ip, host_ip, datagram) != 0):
+            not value or transport_checksum(17, profile.client_ip, profile.resolver_ip, datagram) != 0):
         raise RuntimeError("Invalid DNS query ports, length or checksum")
 
     transaction, flags, questions, answers, authority, additional = unpack("!6H", datagram[8:20])
     question = datagram[20:]
+    name = b"".join(bytes([len(label)]) + label.encode("ascii") for label in profile.hostname.split("."))
     if ((flags, questions, answers, authority, additional) != (0x0100, 1, 0, 0, 0) or
-            question != b"\x05probe\x08clavenar\x04test\x00" + pack("!HH", 1, 1)):
-        raise RuntimeError("Expected a single DNS A question for probe.clavenar.test")
+            question != name + b"\0" + pack("!HH", 1, 1)):
+        raise RuntimeError(f"Expected one DNS A question for {profile.hostname}")
     return source, transaction, question
 
 
-def send_dns_answer(host, query, address):
+def send_dns_answer(host, query, address, profile=default_https):
     port, transaction, question = query
     if address is None:
         header = pack("!6H", transaction, 0x8183, 1, 0, 0, 0)
@@ -472,7 +496,8 @@ def send_dns_answer(host, query, address):
         header = pack("!6H", transaction, 0x8180, 1, 1, 0, 0)
         # The answer name points back to the question at offset 12.
         record = b"\xc0\x0c" + pack("!HHIH", 1, 1, 60, 4) + address
-    send_udp(host, dns_port, port, header + question + record)
+    send_udp(host, dns_port, port, header + question + record,
+             peer_ip=profile.resolver_ip, client_ip=profile.client_ip)
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
@@ -507,55 +532,56 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1):
         raise RuntimeError("Unexpected goal result, reply budget or close")
 
 
-def check_dns_failure(host, guest, log, *, case):
-    expected, reply = {
-        "nxdomain": (b"netd DNS lookup failed", b"HTTPS probe DNS lookup failed"),
-        "unusable": (b"netd DNS address rejected", b"HTTPS probe destination denied"),
-        "outside-grant": (b"netd DNS address rejected", b"HTTPS probe destination denied"),
-        "silent": (b"netd DNS lookup timed out", b"HTTPS probe timed out"),
+def check_dns_failure(host, guest, log, *, case, operation="https-probe", profile=default_https):
+    expected, reason = {
+        "nxdomain": (b"netd DNS lookup failed", b" DNS lookup failed"),
+        "unusable": (b"netd DNS address rejected", b" destination denied"),
+        "outside-grant": (b"netd DNS address rejected", b" destination denied"),
+        "silent": (b"netd DNS lookup timed out", b" timed out"),
     }[case]
-    start_https_goal(guest, log)
-    answer_guest_arp(host)
-    query = read_dns_query(host)
+    allowance = start_https_goal(guest, log, operation=operation)
+    answer_guest_arp(host, profile.gateway_ip or profile.resolver_ip, client_ip=profile.client_ip)
+    query = read_dns_query(host, profile)
     if case != "silent":
-        address = {"nxdomain": None, "unusable": guest_ip,
+        address = {"nxdomain": None, "unusable": profile.client_ip,
                    "outside-grant": inet_aton("192.0.2.4")}[case]
-        send_dns_answer(host, query, address)
+        send_dns_answer(host, query, address, profile)
 
     deadline = monotonic() + 7
     while expected not in log:
         ready = select([host, guest.stdout], [], [], max(0, deadline - monotonic()))[0]
         if not ready or monotonic() >= deadline:
             raise RuntimeError(f"Timed out waiting for {expected!r}")
-        if host in ready and (case != "silent" or read_dns_query(host) != query):
+        if host in ready and (case != "silent" or read_dns_query(host, profile) != query):
             raise RuntimeError("Unexpected traffic during a failed DNS lookup")
         if guest.stdout in ready:
             log.extend(read_serial(guest))
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError("Expected the guest to stop sending traffic after DNS failure")
-    finish_https_goal(guest, reply)
+    label = b"HTTPS probe" if operation == "https-probe" else b"MCP call"
+    finish_https_goal(guest, label + reason, allowance=allowance)
 
 
-def tls_context(credentials):
+def tls_context(credentials, profile=default_https):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
     context.num_tickets = 0
     context.load_cert_chain(*credentials)
 
     def check_sni(_server, requested, _context):
-        if requested != "probe.clavenar.test":
+        if requested != profile.hostname:
             return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
 
     context.sni_callback = check_sni
     return context
 
 
-def resolve_tls_peer(host, *, cached=False):
+def resolve_tls_peer(host, *, profile=default_https, cached=False):
     if not cached:
-        answer_guest_arp(host)
-    send_dns_answer(host, read_dns_query(host), https_ip)
-    if not cached:
-        answer_guest_arp(host, https_ip)
+        answer_guest_arp(host, profile.gateway_ip or profile.resolver_ip, client_ip=profile.client_ip)
+    send_dns_answer(host, read_dns_query(host, profile), profile.peer_ip, profile)
+    if not cached and profile.gateway_ip is None and profile.peer_ip != profile.resolver_ip:
+        answer_guest_arp(host, profile.peer_ip, client_ip=profile.client_ip)
 
 
 def cancel_https_goal(guest, log):
@@ -566,17 +592,20 @@ def cancel_https_goal(guest, log):
 
 
 class TlsPeer:
-    def __init__(self, host, context):
+    def __init__(self, host, context, profile=default_https):
         self.host = host
         self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         self.server = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
-        self.port, (sequence, _, flags, data) = read_tcp_segment(host, 8443, peer_ip=https_ip)
+        self.port, (sequence, _, flags, data) = read_tcp_segment(
+            host, profile.port, peer_ip=profile.peer_ip, client_ip=profile.client_ip)
         if self.port < 57344 or flags != tcp_syn or data:
             raise RuntimeError("Expected a TLS SYN from a seeded source port")
         self.guest_next = (sequence + 1) & 0xffffffff
         self.server_next = 0x23456789
-        self.send = partial(send_tcp, host, 8443, guest_port=self.port, peer_ip=https_ip)
-        self.receive = partial(receive_tcp, host, 8443, guest_port=self.port, peer_ip=https_ip)
+        self.send = partial(send_tcp, host, profile.port, guest_port=self.port,
+                            peer_ip=profile.peer_ip, client_ip=profile.client_ip)
+        self.receive = partial(receive_tcp, host, profile.port, guest_port=self.port,
+                               peer_ip=profile.peer_ip, client_ip=profile.client_ip)
         self.send(self.server_next, self.guest_next, tcp_syn | tcp_ack)
         self.server_next += 1
         self.pending = b""
@@ -651,7 +680,7 @@ class TlsPeer:
                 raise RuntimeError("Unexpected traffic after the cancelled connection's late response")
 
 
-def check_tls_peer(host, guest, log, *, credentials, case, cached=False):
+def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False):
     expected = {
         "complete": b"netd HTTPS probe received Hello from native HTTPS",
         "malformed": b"netd HTTPS probe invalid response",
@@ -662,10 +691,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, cached=False):
         "cancelled": b"netd HTTPS probe cancelled",
     }[case]
     expected_request = (
-        b"GET /probe HTTP/1.1\r\n"
-        b"Host: probe.clavenar.test:8443\r\n"
-        b"Connection: close\r\n\r\n"
-    )
+        "GET /probe HTTP/1.1\r\n"
+        f"Host: {profile.hostname}:{profile.port}\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
     body = b"Hello from native HTTPS\n"
     chunks = (
         b"HTTP/1.1 200 OK\r\nContent-Len",
@@ -694,8 +723,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, cached=False):
         return True
 
     start_https_goal(guest, log)
-    resolve_tls_peer(host, cached=cached)
-    peer = TlsPeer(host, tls_context(credentials))
+    resolve_tls_peer(host, profile=profile, cached=cached)
+    peer = TlsPeer(host, tls_context(credentials, profile), profile)
     peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
     if expected not in log:
         log.extend(wait_for_serial(guest, expected))
@@ -712,7 +741,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, cached=False):
         finish_https_goal(guest, b"no message", spent=0, exit_status=None)
         # Deliver the old connection's result after its goal closes.
         peer.send_late_reply(b"".join(chunks))
-        check_tls_peer(host, guest, bytearray(), credentials=credentials, case="complete", cached=True)
+        check_tls_peer(host, guest, bytearray(), credentials=credentials,
+                       case="complete", profile=profile, cached=True)
         return
 
     reply = {
@@ -749,7 +779,7 @@ def check_https_authority(host, guest, log, *, grant):
         raise RuntimeError("An ungranted or expired goal sent network traffic")
 
 
-def relay_mcp(server, request, *, method, case, hold_reply=None):
+def relay_mcp(server, request, *, method, case, profile=default_https, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if len(head) > 1024 or len(body) > 1024:
         raise RuntimeError("The HTTP request exceeded the fixture bounds")
@@ -759,7 +789,7 @@ def relay_mcp(server, request, *, method, case, hold_reply=None):
     headers = parse_headers(BytesIO(headers + b"\r\n\r\n"))
     version = "2025-11-25"
     protocol_header = None if method == "initialize" else version
-    if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != "probe.clavenar.test:8443" or
+    if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
             headers.get("Accept") != "application/json, text/event-stream" or
             headers.get("MCP-Protocol-Version") != protocol_header or "MCP-Session-Id" in headers):
@@ -848,7 +878,8 @@ def relay_mcp(server, request, *, method, case, hold_reply=None):
     return True
 
 
-def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init", cached=False):
+def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
+                   profile=default_https, cached=False):
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
         allowance={"short-budget": 13, "max-result": 64}.get(case),
@@ -859,8 +890,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     if case == "missing-grant":
         reply, spent = label + b" grant required", 1
     else:
-        resolve_tls_peer(host, cached=cached)
-        context = tls_context(credentials)
+        resolve_tls_peer(host, profile=profile, cached=cached)
+        context = tls_context(credentials, profile)
         methods = ("initialize", "notifications/initialized", "tools/list", "tools/call")
         count = {"mcp-init": 2, "mcp-list": 3, "mcp-call": 4}[operation]
         last_method = {
@@ -878,7 +909,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
 
         ports = set()
         for method in methods[:count]:
-            peer = TlsPeer(host, context)
+            peer = TlsPeer(host, context, profile)
             if peer.port in ports:
                 raise RuntimeError("Expected a fresh TCP source port for each MCP request")
             ports.add(peer.port)
@@ -887,7 +918,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "nonempty-accepted": b"netd HTTPS probe invalid response",
                 "late-response": b"netd HTTPS probe cancelled",
             }.get(case) if last else None
-            respond = partial(relay_mcp, method=method, case=case,
+            respond = partial(relay_mcp, method=method, case=case, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
             peer.exchange(guest, log, respond, terminal=terminal,
                           cancel_on_fin=last and case == "cancelled")
@@ -917,20 +948,36 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
-                       operation=operation, cached=True)
+                       operation=operation, profile=profile, cached=True)
     elif select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected guest traffic after the MCP result")
 
 
-def check_tls(*, mcp_operation=None):
+def check_mcp_certificate_denial(host, guest, log, *, credentials, profile):
+    allowance = start_https_goal(guest, log, operation="mcp-call")
+    resolve_tls_peer(host, profile=profile)
+    peer = TlsPeer(host, tls_context(credentials, profile), profile)
+
+    def no_request(_server, request):
+        raise RuntimeError(f"Unexpected MCP request with an untrusted certificate: {request!r}")
+
+    peer.exchange(guest, log, no_request, terminal=b"netd TLS probe certificate rejected")
+    if peer.authenticated or peer.request:
+        raise RuntimeError("Expected rejection before any MCP POST")
+    finish_https_goal(guest, b"MCP call TLS failed", allowance=allowance)
+
+
+def check_tls(*, mcp_operation=None, profile=default_https):
     def openssl(*args):
         run(["openssl", *args], check=True)
 
-    target = core_root / "target/tls-probe"
+    routed = profile.gateway_ip is not None
+    target = core_root / ("target/mcp-routed" if routed else "target/tls-probe")
     with TemporaryDirectory(prefix="clavenar-tls-") as directory:
         files = Path(directory)
         keygen = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc")
-        for authority in (("fixture",) if mcp_operation else ("fixture", "other")):
+        authorities = ("fixture", "other") if routed or not mcp_operation else ("fixture",)
+        for authority in authorities:
             openssl("req", "-x509", *keygen, "-days", "4", "-subj", f"/CN={authority} CA",
                     "-addext", "basicConstraints=critical,CA:TRUE",
                     "-addext", "keyUsage=critical,keyCertSign,cRLSign",
@@ -940,7 +987,7 @@ def check_tls(*, mcp_operation=None):
 
         def leaf(label, name, authority, serial):
             key, csr, pem = (files / f"{label}.{suffix}" for suffix in ("key", "csr", "pem"))
-            openssl("req", "-new", *keygen, "-subj", "/CN=probe.clavenar.test", "-keyout", key, "-out", csr)
+            openssl("req", "-new", *keygen, "-subj", f"/CN={profile.hostname}", "-keyout", key, "-out", csr)
             extensions = files / "leaf.conf"
             extensions.write_text(f"subjectAltName=DNS:{name}\n"
                                   "basicConstraints=critical,CA:FALSE\n"
@@ -950,13 +997,23 @@ def check_tls(*, mcp_operation=None):
                     "-sha256", "-extfile", extensions, "-out", pem)
             return pem, key
 
-        valid = leaf("valid", "probe.clavenar.test", "fixture", 1)
+        valid = leaf("valid", profile.hostname, "fixture", 1)
+        profile_path = None
+        if routed:
+            profile_path = files / "network.toml"
+            profile_path.write_text(
+                f'guest_ipv4 = "{inet_ntoa(profile.client_ip)}"\nprefix = 24\n'
+                f'gateway = "{inet_ntoa(profile.gateway_ip)}"\nresolver = "{inet_ntoa(profile.resolver_ip)}"\n'
+                f'\n[https]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
+                f'port = {profile.port}\nca_der = "{ca.name}"\n'
+            )
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
         image = files / "clavenar-kernel"
         with (target / ".fixture.lock").open("a") as lock:
             flock(lock, LOCK_EX)
-            copyfile(build_kernel(target, feature="tls-probe", ca=ca), image)
+            copyfile(build_kernel(target, feature="tls-probe", profile=profile_path,
+                                  ca=ca if profile_path is None else None), image)
 
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
         system_rng = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
@@ -964,6 +1021,26 @@ def check_tls(*, mcp_operation=None):
 
         def rtc(time):
             return "-rtc", f"base={time:%Y-%m-%dT%H:%M:%S},clock=vm"
+
+        if routed:
+            args = system_rng + rtc(now)
+            boot(image, extra_args=args,
+                 verify=partial(check_tls_peer, credentials=valid, profile=profile, case="complete"))
+            print("Host verified routed HTTPS GET", flush=True)
+            for case in ("complete", "missing-grant"):
+                boot(image, extra_args=args,
+                     verify=partial(check_mcp_peer, credentials=valid, profile=profile,
+                                    operation="mcp-call", case=case))
+                print(f"Host verified routed MCP {case}", flush=True)
+            boot(image, extra_args=args,
+                 verify=partial(check_dns_failure, profile=profile, operation="mcp-call",
+                                case="outside-grant"))
+            print("Host verified routed MCP stops at DNS for an unapproved address", flush=True)
+            untrusted = leaf("untrusted", profile.hostname, "other", 1)
+            boot(image, extra_args=args,
+                 verify=partial(check_mcp_certificate_denial, credentials=untrusted, profile=profile))
+            print("Host verified routed MCP rejects the untrusted CA before any POST", flush=True)
+            return
 
         if mcp_operation:
             cases = {
@@ -1028,7 +1105,8 @@ def main():
         epilog="For the MCP modes, start mcp_fixture.py on 127.0.0.1:8765 first.",
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
-                        choices=("ethernet", "http", "rng", "rtc", "tls", "mcp", "mcp-list", "mcp-call"),
+                        choices=("ethernet", "http", "rng", "rtc", "tls", "mcp", "mcp-list", "mcp-call",
+                                 "mcp-routed"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
     if mode == "ethernet":
@@ -1037,6 +1115,8 @@ def main():
         print("Host verified Ethernet probes, ARP, ICMP, UDP and TCP echo after clsh>", flush=True)
         boot(image)
         print("Silent peer reached clsh>", flush=True)
+    elif mode == "mcp-routed":
+        check_tls(mcp_operation="mcp-call", profile=routed_https)
     elif mode in ("tls", "mcp", "mcp-list", "mcp-call"):
         operation = {"tls": None, "mcp": "mcp-init", "mcp-list": "mcp-list", "mcp-call": "mcp-call"}[mode]
         check_tls(mcp_operation=operation)

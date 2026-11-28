@@ -21,12 +21,10 @@ use webpki::EndEntityCert;
 
 use super::http_response::{ExpectedResponse, RESPONSE_BYTES, body_range};
 use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
+use crate::profile::{
+    DNS_RESOLVED, HTTPS_PORT, PROBE_REQUEST, RESOLVER, SERVER_NAME, TLS_AUTHENTICATED,
+};
 
-pub(super) const RESOLVER: IpAddress = IpAddress::Ipv4(Ipv4Address::new(192, 0, 2, 1));
-const HTTPS_PORT: u16 = 8443;
-const SERVER_NAME: &str = "probe.clavenar.test";
-const PROBE_REQUEST: &[u8] =
-    b"GET /probe HTTP/1.1\r\nHost: probe.clavenar.test:8443\r\nConnection: close\r\n\r\n";
 const TRUST_ANCHOR: &[u8] = include_bytes!(env!("CLV_TLS_CA_DER"));
 const CERTIFICATE_BYTES: usize = 1024;
 const READ_RECORD_BYTES: usize = 4096;
@@ -144,7 +142,7 @@ fn exchange(
     let peer = resolve_peer(network, dns_handle, allowed, deadline);
     network.resolving_dns = false;
     let peer = peer?;
-    clv::print(b"netd DNS resolved probe.clavenar.test\r\n");
+    clv::print(DNS_RESOLVED);
 
     let mut https = HttpsConnection {
         network,
@@ -240,7 +238,7 @@ impl HttpsConnection<'_, '_> {
         if provider.peer.state != Verification::Complete {
             return Err(TlsError::InvalidCertificate.into());
         }
-        clv::print(b"netd TLS probe authenticated probe.clavenar.test\r\n");
+        clv::print(TLS_AUTHENTICATED);
         tls.write_all(header)?;
         tls.write_all(body)?;
         tls.flush()?;

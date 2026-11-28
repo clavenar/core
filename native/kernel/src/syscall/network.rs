@@ -1,8 +1,8 @@
 use clv_abi::SYSCALL_ERROR;
 use clv_abi::net::{
-    COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HTTPS_PROBE_IPV4, HttpsRequest,
-    HttpsStatus, MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME,
-    SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
+    COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HttpsRequest, HttpsStatus,
+    MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME, SUBMIT_HTTPS_PROBE,
+    TAKE_HTTPS_PROBE,
 };
 
 use super::{REG_A0, REG_A1, REG_A2, REG_A3, REG_A4};
@@ -11,6 +11,8 @@ use crate::arch::riscv64::trap::TrapFrame;
 use crate::drivers::virtio::net::{self, BUFFER_BYTES, NetError, Nic};
 use crate::memory::usercopy::UserStack;
 use crate::scheduler::{Scheduler, WaitResult};
+
+const HTTPS_PEER_IPV4: [u8; 4] = *include_bytes!(concat!(env!("OUT_DIR"), "/https-peer-ipv4.bin"));
 
 pub(super) fn dispatch(
     scheduler: &mut Scheduler,
@@ -58,7 +60,7 @@ pub(super) fn dispatch(
             let Some((request, deadline, kind)) = scheduler.take_https() else {
                 return WaitResult::Ready(0);
             };
-            frame.registers[REG_A1] = u32::from_le_bytes(HTTPS_PROBE_IPV4) as usize;
+            frame.registers[REG_A1] = u32::from_le_bytes(HTTPS_PEER_IPV4) as usize;
             frame.registers[REG_A2] = deadline as usize;
             frame.registers[REG_A3] = kind as usize;
             return WaitResult::Ready(request);
