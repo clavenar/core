@@ -22,6 +22,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allowed_helper: Option<Program>,
     pub allowed_tools: [Option<ToolId>; 2],
     pub https_peer: Option<HttpsPeer>,
+    pub https_tx_bytes: Option<usize>,
     pub allow_https_probe: bool,
     pub allow_mcp_init: bool,
     pub allow_mcp_list: bool,
@@ -47,6 +48,9 @@ impl<'a> GoalOptions<'a> {
             let flag = GoalFlag::parse(word);
             arguments = match flag {
                 GoalFlag::ReplyBytes => parse_count(rest, &mut options.reply_bytes)?,
+                GoalFlag::HttpsTxBytes if matches!(command, GoalCommand::Create) => {
+                    parse_count(rest, &mut options.https_tx_bytes)?
+                }
                 GoalFlag::Children if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.children)?
                 }

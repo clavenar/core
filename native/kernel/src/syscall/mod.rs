@@ -9,6 +9,7 @@ use clv_abi::audit::{
     DelegationDenial, EncodedReadDenialSnapshot, PublicationAuditView, ReadAuditView,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
+use clv_abi::budget::HTTPS_TX_BUDGET;
 use clv_abi::goal::{
     DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GoalCreateRequest, GoalMonitorKind,
     RENAME_DIFF_HEADER_BYTES, RESTART_FINISH_MONITOR, ReviewToken, TAKE_READ_WATCH_SUPPRESSED,
@@ -240,6 +241,16 @@ pub(crate) fn dispatch(
         SYS_GOAL_DISCARD => scheduler
             .discard_goal_rename(a0, fs)
             .map_or(SYSCALL_ERROR, |result| result as usize),
+        SYS_GOAL_BUDGET if a1 == HTTPS_TX_BUDGET => {
+            scheduler
+                .goal_https_tx_budget(a0)
+                .map_or(SYSCALL_ERROR, |budget| {
+                    let (flags, remaining, sent) = budget.registers();
+                    frame.registers[REG_A1] = remaining;
+                    frame.registers[REG_A2] = sent;
+                    flags
+                })
+        }
         SYS_GOAL_BUDGET => scheduler.goal_budget(a0).map_or(SYSCALL_ERROR, |budget| {
             let (flags, available, reserved, spent) = budget.registers();
             frame.registers[REG_A1] = available;

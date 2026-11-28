@@ -65,10 +65,7 @@ pub(super) fn command(
         (Subcommand::Run, arguments) => children.run_in_goal(handle, arguments),
         (Subcommand::Observe, arguments) => children.observe_goal(handle, arguments),
         (Subcommand::Audit, option) => audit::show(handle, option),
-        (Subcommand::Budget, b"") => match handle.and_then(goal::budget) {
-            Some(budget) => print_budget(budget),
-            None => print(b"no current goal\r\n"),
-        },
+        (Subcommand::Budget, b"") => with_current(current, |goal| show_budget(goal.handle)),
         (Subcommand::Status, b"") => match handle.and_then(goal::status_with_deadline) {
             Some((status, deadline)) => {
                 print_status(status);
@@ -366,6 +363,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         allow_mcp_list: options.allow_mcp_list,
         allow_mcp_call: options.allow_mcp_call,
         https_peer: options.https_peer.unwrap_or_default(),
+        https_tx_limit: options.https_tx_bytes,
     };
     // Keep the policy descriptors open through goal creation.
     let read_directory = open_policy_handle(options.read_under)?;
@@ -443,6 +441,21 @@ fn print_budget(budget: ReplyBudget) {
     let mut line = ConsoleLine::new();
     write_budget(&mut line, budget);
     line.finish(&[]);
+}
+
+fn show_budget(handle: usize) {
+    let Some(replies) = goal::budget(handle) else {
+        return print(b"no current goal\r\n");
+    };
+    print_budget(replies);
+    if let Some(https) = goal::https_tx_budget(handle) {
+        print_line(&[
+            b"https_tx_sent=",
+            decimal(https.sent, &mut [0; DIGITS]),
+            b" https_tx_remaining=",
+            amount(https.remaining, &mut [0; DIGITS]),
+        ]);
+    }
 }
 
 fn write_budget(line: &mut ConsoleLine, budget: ReplyBudget) {

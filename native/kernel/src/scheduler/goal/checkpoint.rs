@@ -591,6 +591,7 @@ impl Scheduler {
             allow_mcp_list: false,
             allow_mcp_call: false,
             https_peer: Default::default(),
+            https_tx_limit: None,
         };
         let rename_policy = RenamePolicy::capture(
             &self.tasks[self.current].fs,

@@ -38,3 +38,32 @@ impl ReplyBudget {
         })
     }
 }
+
+/// Selects the HTTPS transmit balance in SYS_GOAL_BUDGET.
+pub const HTTPS_TX_BUDGET: usize = 1;
+
+/// Request-tagged Ethernet bytes accepted by VirtIO for this goal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HttpsTxBudget {
+    pub remaining: Option<usize>,
+    pub sent: usize,
+}
+
+impl HttpsTxBudget {
+    pub fn registers(self) -> (usize, usize, usize) {
+        (
+            usize::from(self.remaining.is_some()),
+            self.remaining.unwrap_or(0),
+            self.sent,
+        )
+    }
+
+    pub fn from_registers(flags: usize, remaining: usize, sent: usize) -> Option<Self> {
+        let remaining = match flags {
+            0 => None,
+            1 => Some(remaining),
+            _ => return None,
+        };
+        Some(Self { remaining, sent })
+    }
+}

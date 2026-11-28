@@ -454,6 +454,8 @@ pub struct CreatePolicy {
     pub allow_mcp_call: bool,
     /// Select the peer for all HTTPS grants in this goal.
     pub https_peer: HttpsPeer,
+    /// Bound the cumulative request-tagged HTTPS Ethernet frames sent by netd.
+    pub https_tx_limit: Option<usize>,
 }
 
 impl CreatePolicy {
@@ -465,6 +467,7 @@ impl CreatePolicy {
     const ALLOW_MCP_LIST: usize = 1 << 10;
     const ALLOW_MCP_CALL: usize = 1 << 11;
     const HTTPS_SECONDARY: usize = 1 << 12;
+    const LIMIT_HTTPS_TX: usize = 1 << 13;
 
     pub fn registers(&self) -> Option<[usize; 6]> {
         if let [first, Some(second)] = self.allowed_tools
@@ -501,10 +504,17 @@ impl CreatePolicy {
         if self.https_peer == HttpsPeer::Secondary {
             words[1] |= Self::HTTPS_SECONDARY;
         }
+        if self.https_tx_limit.is_some() {
+            words[1] |= Self::LIMIT_HTTPS_TX;
+        }
         Some(words)
     }
 
-    pub fn from_registers(mut words: [usize; 6], second_tool: Option<ToolId>) -> Option<Self> {
+    pub fn from_registers(
+        mut words: [usize; 6],
+        second_tool: Option<ToolId>,
+        tx_limit_word: Option<usize>,
+    ) -> Option<Self> {
         let require_rename_review = words[1] & Self::REQUIRE_RENAME_REVIEW != 0;
         let durable = words[1] & Self::DURABLE != 0;
         let allow_https_probe = words[1] & Self::ALLOW_HTTPS_PROBE != 0;
@@ -515,6 +525,11 @@ impl CreatePolicy {
             HttpsPeer::Secondary
         } else {
             HttpsPeer::Primary
+        };
+        let https_tx_limit = match (words[1] & Self::LIMIT_HTTPS_TX != 0, tx_limit_word) {
+            (true, Some(limit)) => Some(limit),
+            (false, None | Some(0)) => None,
+            _ => return None,
         };
         let rename_limit = if words[1] & Self::ALLOW_TWO_RENAMES != 0 {
             MAX_GOAL_RENAMES
@@ -528,7 +543,8 @@ impl CreatePolicy {
             | Self::ALLOW_MCP_INIT
             | Self::ALLOW_MCP_LIST
             | Self::ALLOW_MCP_CALL
-            | Self::HTTPS_SECONDARY);
+            | Self::HTTPS_SECONDARY
+            | Self::LIMIT_HTTPS_TX);
         let (options, read_limits, allowed_tool) =
             CreateOptions::from_registers_with_allowed_tool(words)?;
         if second_tool.is_some() && (allowed_tool.is_none() || allowed_tool == second_tool) {
@@ -546,14 +562,15 @@ impl CreatePolicy {
             allow_mcp_list,
             allow_mcp_call,
             https_peer,
+            https_tx_limit,
         })
     }
 }
 
 const GOAL_CREATE_V1_WORDS: usize = 11;
 
-/// Version 3 adds a second exact tool ID to the version 2 request.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 2];
+/// Version 4 adds an HTTPS transmit byte limit to the version 3 request.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 3];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -562,7 +579,7 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
-    const VERSION: u64 = 3;
+    const VERSION: u64 = 4;
 
     pub fn encode(&self) -> Option<EncodedGoalCreate> {
         let [first_file, second_file] = self.files.rename.preserve_files;
@@ -594,6 +611,7 @@ impl GoalCreateRequest {
                 self.timeout_ms.unwrap_or(0) as u64,
                 second_file,
                 self.policy.allowed_tools[1].map_or(0, |tool| tool.0),
+                self.policy.https_tx_limit.unwrap_or(0) as u64,
             ]
             .map(u64::to_le_bytes),
         )
@@ -610,25 +628,31 @@ impl GoalCreateRequest {
             timeout_ms,
         ] = prefix.map(u64::from_le_bytes);
         let handle = |word: u64| (word != NO_RAMFS_HANDLE as u64).then_some(word as usize);
-        let (second_file, second_tool) = match (version, extra) {
-            (1, []) => (None, None),
-            (2, [file]) => (handle(u64::from_le_bytes(*file)), None),
-            (Self::VERSION, [file, tool]) => {
-                let tool = u64::from_le_bytes(*tool);
-                (
-                    handle(u64::from_le_bytes(*file)),
-                    (tool != 0).then_some(ToolId(tool)),
-                )
-            }
+        let (second_file, second_tool, tx_limit) = match (version, extra) {
+            (1, []) => (None, None, None),
+            (2, [file]) => (Some(file), None, None),
+            (3, [file, tool]) => (Some(file), Some(tool), None),
+            (Self::VERSION, [file, tool, limit]) => (Some(file), Some(tool), Some(limit)),
             _ => return None,
         };
+        let second_tool = second_tool
+            .map(|word| u64::from_le_bytes(*word))
+            .filter(|&tool| tool != 0)
+            .map(ToolId);
         Some(Self {
-            policy: CreatePolicy::from_registers(policy.map(|word| word as usize), second_tool)?,
+            policy: CreatePolicy::from_registers(
+                policy.map(|word| word as usize),
+                second_tool,
+                tx_limit.map(|word| u64::from_le_bytes(*word) as usize),
+            )?,
             files: FileOptions {
                 read_directory: handle(read_directory),
                 rename: RenameOptions {
                     directory: handle(rename_directory),
-                    preserve_files: [handle(first_file), second_file],
+                    preserve_files: [
+                        handle(first_file),
+                        second_file.and_then(|word| handle(u64::from_le_bytes(*word))),
+                    ],
                 },
             },
             timeout_ms: (timeout_ms != 0).then_some(timeout_ms as usize),

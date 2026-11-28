@@ -685,6 +685,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(DnsFailed) => b" DNS lookup failed",
                 Some(AddressDenied) => b" destination denied",
                 Some(TlsFailed) => b" TLS failed",
+                Some(TransmitBudgetExhausted) => b" transmit budget exhausted",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);

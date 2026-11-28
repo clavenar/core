@@ -411,12 +411,18 @@ port and CA. Both fixture endpoints forward to the loopback MCP server.
 The primary returns `Hello from MCP` and the secondary returns
 `Hello from Lab`. Each successful search spends 14 reply bytes.
 
-The fixture runs successive primary, secondary and primary calls in one VM
-and exercises a secondary HTTPS GET. It uses this sequence for the
-secondary search.
+The fixture exercises calls to both peers and a secondary HTTPS GET in one
+VM. A primary MCP call succeeds with a 32,768-byte transmit allowance. The
+fixture compares the kernel's sent count with the Ethernet bytes it receives.
+With a warm gateway entry, a secondary goal with a 192-byte allowance sends
+its DNS query and TCP SYN, then reports `MCP call transmit budget exhausted`.
+The fixture checks that the next frame stays off the link. A fresh goal then
+calls the primary peer from the same VM.
+
+Use this sequence for a secondary search with a finite allowance.
 
 ```text
-goal create --https-peer secondary --allow-mcp-call --reply-bytes 14
+goal create --https-peer secondary --allow-mcp-call --reply-bytes 14 --https-tx-bytes 32768
 agent run hello --mcp-call
 wait hello
 recv hello
@@ -424,11 +430,15 @@ goal budget
 goal close
 ```
 
+`goal budget` prints the reply charge and a separate line with
+`https_tx_sent` and `https_tx_remaining`. An omitted `--https-tx-bytes`
+prints an unlimited balance and still counts sent bytes.
+
 Other boots check that the secondary requires the call grant, rejects an A
 record pointing to the primary, and rejects a leaf signed by the primary's
 CA even when the secondary hostname matches. With both probe features,
-the two-peer `netd` executable segment measures about 175.2 KiB in
-kernel 0.1.3. [Network profile](../README.md#configure-a-native-network-profile)
+the two-peer `netd` executable segment measures 179,456 bytes in
+kernel 0.1.4 against the 176 KiB limit. [Network profile](../README.md#configure-a-native-network-profile)
 
 ### Probe a VirtIO block device
 

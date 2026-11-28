@@ -6,7 +6,8 @@ use clv_abi::audit::{
     PublicationReviewer, ReadAuditView, ReadDenialSnapshot, ReadRecord, ReadRecordWithLimit,
     ReplyRecord,
 };
-pub use clv_abi::budget::ReplyBudget;
+use clv_abi::budget::HTTPS_TX_BUDGET;
+pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CloseResult, CommitOutcome, CommitResult, CreateOptions,
     CreatePolicy, DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalDeadline,
@@ -145,6 +146,7 @@ pub fn create_with_timeout(
             allow_mcp_list: false,
             allow_mcp_call: false,
             https_peer: Default::default(),
+            https_tx_limit: None,
         },
         files,
         timeout_ms,
@@ -301,6 +303,11 @@ pub fn discard(goal: usize) -> Option<DiscardResult> {
 pub fn budget(goal: usize) -> Option<ReplyBudget> {
     let (flags, available, reserved, spent) = ecall(SYS_GOAL_BUDGET, goal, 0, 0, 0, 0);
     ReplyBudget::from_registers(flags, available, reserved, spent)
+}
+
+pub fn https_tx_budget(goal: usize) -> Option<HttpsTxBudget> {
+    let (flags, remaining, sent, _) = ecall(SYS_GOAL_BUDGET, goal, HTTPS_TX_BUDGET, 0, 0, 0);
+    HttpsTxBudget::from_registers(flags, remaining, sent)
 }
 
 pub struct AuditSnapshot<Record = DelegationRecord> {

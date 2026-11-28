@@ -76,6 +76,7 @@ entries! {
         "  --allow-mcp-list" => "Authorize one native MCP tool discovery",
         "  --allow-mcp-call" => "Authorize one native MCP text.search call",
         "  --https-peer primary|secondary" => "Select the HTTPS peer for this goal (default primary)",
+        "  --https-tx-bytes N" => "Limit Ethernet bytes sent for all HTTPS grants on this goal",
     },
     GrantFile {
         "goal grant-file [mode] <path>" => "Grant a read-only file. Choose at most one mode",
@@ -105,7 +106,7 @@ entries! {
         "goal commit" => "Publish the rename before the review expires",
         "goal discard" => "Drop the staged rename",
         "goal status" => "Show goal state",
-        "goal budget" => "Show the reply-byte balance",
+        "goal budget" => "Show reply and HTTPS transmit balances",
     },
     Audit {
         "goal audit [--replies | --reads | --renames | --publication]" =>

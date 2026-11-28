@@ -65,11 +65,15 @@ pub(super) fn run(
     let length = result.as_ref().copied().unwrap_or(0);
     let (status, message) = report(result, probe.kind);
     network.https_request = 0;
-    if net::complete_https_probe(probe.request, status, &output[..length]) {
-        clv::print(message);
-    } else {
-        clv::print(b"netd HTTPS probe cancelled\r\n");
-    }
+    clv::print(
+        match net::complete_https_probe(probe.request, status, &output[..length]) {
+            Some(HttpsStatus::TransmitBudgetExhausted) => {
+                b"netd HTTPS transmit budget exhausted\r\n"
+            }
+            Some(_) => message,
+            None => b"netd HTTPS probe cancelled\r\n",
+        },
+    );
 }
 
 fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &'static [u8]) {

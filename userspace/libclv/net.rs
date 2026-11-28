@@ -100,8 +100,13 @@ pub fn take_https_probe() -> Option<HttpsProbe> {
     })
 }
 
-pub fn complete_https_probe(request: usize, status: HttpsStatus, result: &[u8]) -> bool {
-    let (completed, ..) = ecall(
+/// Completes the exchange and returns the final status recorded by the kernel.
+pub fn complete_https_probe(
+    request: usize,
+    status: HttpsStatus,
+    result: &[u8],
+) -> Option<HttpsStatus> {
+    let (completed, final_status, ..) = ecall(
         SYS_NET_FRAME,
         COMPLETE_HTTPS_PROBE,
         request,
@@ -109,5 +114,8 @@ pub fn complete_https_probe(request: usize, status: HttpsStatus, result: &[u8]) 
         result.as_ptr().expose_provenance(),
         result.len(),
     );
-    completed == 0
+    if completed != 0 {
+        return None;
+    }
+    HttpsStatus::from_raw(final_status)
 }

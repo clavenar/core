@@ -23,7 +23,7 @@ use clv_abi::audit::{
     PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
-use clv_abi::budget::ReplyBudget;
+use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CloseResult, CreateOptions, CreatePolicy, DiscardResult,
     FileOptions, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN, MAX_GOAL_RENAMES,
@@ -96,6 +96,7 @@ pub(super) struct Goal {
     deadline: GoalDeadline,
     allowed_tools: [Option<ToolId>; 2],
     https_peer: HttpsPeer,
+    https_tx: HttpsTxBudget,
     https_available: bool,
     mcp_init_available: bool,
     mcp_list_available: bool,
@@ -130,6 +131,10 @@ impl Goal {
             deadline,
             allowed_tools: policy.allowed_tools,
             https_peer: policy.https_peer,
+            https_tx: HttpsTxBudget {
+                remaining: policy.https_tx_limit,
+                sent: 0,
+            },
             https_available: policy.allow_https_probe,
             mcp_init_available: policy.allow_mcp_init,
             mcp_list_available: policy.allow_mcp_list,
@@ -372,6 +377,10 @@ impl Scheduler {
 
     pub(crate) fn goal_budget(&self, handle: usize) -> Option<ReplyBudget> {
         Some(self.shell_goal(handle)?.budget())
+    }
+
+    pub(crate) fn goal_https_tx_budget(&self, handle: usize) -> Option<HttpsTxBudget> {
+        Some(self.shell_goal(handle)?.https_tx)
     }
 
     pub(crate) fn grant_goal_file(

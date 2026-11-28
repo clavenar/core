@@ -507,7 +507,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
-                     allowance=None, peer=None):
+                     allowance=None, peer=None, tx_limit=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -517,6 +517,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         command += f" --allow-{granted_operation}"
     if peer is not None:
         command += f" --https-peer {peer}"
+    if tx_limit is not None:
+        command += f" --https-tx-bytes {tx_limit}"
     if timeout_ms is not None:
         command += f" --timeout-ms {timeout_ms}"
     created = guest_command(guest, command)
@@ -538,6 +540,7 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1):
             f"available={allowance - spent} reserved=0 spent={spent}".encode() not in budget or
             b"goal closed" not in closed):
         raise RuntimeError("Unexpected goal result, reply budget or close")
+    return budget
 
 
 def check_dns_failure(host, guest, log, *, case, operation="https-probe", profile=default_https,
@@ -893,10 +896,11 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
 
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
-                   profile=default_https, cached=False):
+                   profile=default_https, cached=False, tx_limit=None):
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
         allowance={"short-budget": 13, "max-result": 64}.get(case), peer=profile.selection,
+        tx_limit=tx_limit,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -958,13 +962,52 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             spent, exit_status = allowance, 0
         else:
             reply, spent = label + b" invalid response", 1
-    finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status)
+    budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status)
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
                        operation=operation, profile=profile, cached=True)
     elif select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected guest traffic after the MCP result")
+    return budget
+
+
+class CountingLink:
+    def __init__(self, host):
+        self.host = host
+        self.guest_bytes = 0
+
+    def recv(self, size):
+        frame = self.host.recv(size)
+        self.guest_bytes += len(frame)
+        return frame
+
+    def send(self, frame):
+        return self.host.send(frame)
+
+    def fileno(self):
+        return self.host.fileno()
+
+
+def require_transmit_balance(output, sent, tx_limit):
+    remaining = "unlimited" if tx_limit is None else tx_limit - sent
+    expected = f"https_tx_sent={sent} https_tx_remaining={remaining}".encode()
+    if expected not in output.splitlines():
+        raise RuntimeError(f"Goal transmit balance differs from link traffic: expected {expected!r}")
+
+
+def check_https_transmit_limit(host, guest, log, *, credentials, profile):
+    link = CountingLink(host)
+    # A cached gateway lets the DNS query and TCP SYN fit. The next frame exceeds the balance.
+    tx_limit = 192
+    allowance = start_https_goal(guest, log, operation="mcp-call", peer=profile.selection,
+                                 tx_limit=tx_limit)
+    resolve_tls_peer(link, profile=profile, cached=True)
+    TlsPeer(link, tls_context(credentials, profile), profile)
+    budget = finish_https_goal(guest, b"MCP call transmit budget exhausted", allowance=allowance)
+    if not 0 <= tx_limit - link.guest_bytes < 60 or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("Unexpected guest traffic after reaching the HTTPS transmit limit")
+    require_transmit_balance(budget, link.guest_bytes, tx_limit)
 
 
 def check_mcp_certificate_denial(host, guest, log, *, credentials, profile):
@@ -1061,18 +1104,30 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None):
             args = system_rng + rtc(now)
 
             def check_both(host, guest, log):
-                check_mcp_peer(host, guest, log, credentials=valid, profile=profile,
-                               operation="mcp-call", case="complete")
+                link = CountingLink(host)
+                tx_limit = 32768
+                budget = check_mcp_peer(link, guest, log, credentials=valid, profile=profile,
+                                        operation="mcp-call", case="complete", tx_limit=tx_limit)
+                require_transmit_balance(budget, link.guest_bytes, tx_limit)
+                print("Host verified the HTTPS transmit charge matches the link bytes", flush=True)
+                check_https_transmit_limit(host, guest, bytearray(), credentials=secondary_leaf,
+                                           profile=secondary)
+                print("Host verified the first over-budget frame stayed off the link", flush=True)
+
+                link = CountingLink(host)
+                budget = check_mcp_peer(link, guest, bytearray(), credentials=valid,
+                                        profile=profile._replace(selection="primary"),
+                                        operation="mcp-call", case="complete", cached=True)
+                require_transmit_balance(budget, link.guest_bytes, None)
                 check_mcp_peer(host, guest, bytearray(), credentials=secondary_leaf,
-                               profile=secondary, operation="mcp-call", case="complete", cached=True)
+                               profile=secondary, operation="mcp-call", case="complete", cached=True,
+                               tx_limit=tx_limit)
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="complete", cached=True)
-                check_mcp_peer(host, guest, bytearray(), credentials=valid,
-                               profile=profile._replace(selection="primary"),
-                               operation="mcp-call", case="complete", cached=True)
 
             boot(image, extra_args=args, verify=check_both)
-            print("Host verified primary, secondary and primary goals in one QEMU boot", flush=True)
+            print("Host verified both peers and a fresh goal after exhaustion in one QEMU boot",
+                  flush=True)
             boot(image, extra_args=args,
                  verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
                                 operation="mcp-call", case="missing-grant"))

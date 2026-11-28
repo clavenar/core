@@ -1,4 +1,5 @@
 use clv_abi::MESSAGE_MAX_BYTES;
+use clv_abi::budget::HttpsTxBudget;
 use clv_abi::goal::GoalDeadline;
 use clv_abi::net::{HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus};
 
@@ -17,6 +18,8 @@ pub(super) fn peer_address(peer: HttpsPeer) -> Option<[u8; 4]> {
 enum Phase {
     Queued,
     Running,
+    // Frame I/O is revoked while netd discards the exchange's sockets.
+    TransmitBudgetExhausted,
     Finished { status: HttpsStatus, length: usize },
 }
 
@@ -158,21 +161,43 @@ impl Scheduler {
         (exchange.id == request && exchange.phase == Phase::Running).then_some(exchange.deadline)
     }
 
+    pub(crate) fn https_transmit_budget(
+        &mut self,
+        request: usize,
+        length: usize,
+    ) -> Option<&mut HttpsTxBudget> {
+        let exchange = self
+            .https
+            .as_mut()
+            .filter(|exchange| exchange.id == request && exchange.phase == Phase::Running)?;
+        let goal = self
+            .goal
+            .as_mut()
+            .filter(|goal| goal.handle == exchange.goal)?;
+        let budget = &mut goal.https_tx;
+        if budget.remaining.is_some_and(|remaining| length > remaining) {
+            exchange.phase = Phase::TransmitBudgetExhausted;
+            return None;
+        }
+        Some(budget)
+    }
+
     pub(crate) fn complete_https(
         &mut self,
         request: usize,
         status: HttpsStatus,
         length: usize,
         copy: impl FnOnce(&mut [u8]) -> bool,
-    ) -> Option<()> {
+    ) -> Option<HttpsStatus> {
         let exchange = self
             .https
             .as_mut()
-            .filter(|exchange| exchange.id == request && exchange.phase == Phase::Running)?;
-        let status = if monotonic_nanos() >= exchange.deadline {
-            HttpsStatus::TimedOut
-        } else {
-            status
+            .filter(|exchange| exchange.id == request)?;
+        let status = match exchange.phase {
+            Phase::Running if monotonic_nanos() >= exchange.deadline => HttpsStatus::TimedOut,
+            Phase::Running => status,
+            Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
+            _ => return None,
         };
         let length = if exchange.kind == HttpsRequest::McpCall && status == HttpsStatus::Complete {
             let result = exchange.result.get_mut(..length)?;
@@ -184,7 +209,7 @@ impl Scheduler {
             0
         };
         exchange.phase = Phase::Finished { status, length };
-        Some(())
+        Some(status)
     }
 
     pub(in crate::scheduler) fn stop_https_task(&mut self, index: usize) {
@@ -194,11 +219,13 @@ impl Scheduler {
         if self.tasks[index].has_launch(exchange.launch) {
             self.https = None;
             self.wake_netd(true, true);
-        } else if index == NETD_TASK_INDEX && !matches!(exchange.phase, Phase::Finished { .. }) {
-            exchange.phase = Phase::Finished {
-                status: HttpsStatus::Unavailable,
-                length: 0,
+        } else if index == NETD_TASK_INDEX {
+            let status = match exchange.phase {
+                Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
+                Phase::Finished { .. } => return,
+                _ => HttpsStatus::Unavailable,
             };
+            exchange.phase = Phase::Finished { status, length: 0 };
         }
     }
 }

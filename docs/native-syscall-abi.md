@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.20,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.21,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -370,12 +370,13 @@ and the goal deadline.
 | 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
 | 4 poll | The submitting agent, request ID in `a1`. For a successful MCP call, stack destination in `a2` and capacity in `a3`. | 0 while pending, a final status consumed once in `a0` and the copied length in `a1` for a successful MCP call, or -1 for an invalid request or result buffer |
 | 5 take | `netd` | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
-| 6 complete | `netd`, request ID in `a1` and final status in `a2`. For a successful MCP call, stack source in `a3` and length in `a4`. | 0 after recording the result, or -1 for an invalid status, result buffer or stale request |
+| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful MCP call, stack source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
 
 Final status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
-out, 5 DNS failure, 6 destination denied, 7 TLS failure and 8 invalid
-response. The kernel rejects late completion after revocation and records
-timeout if an otherwise live request completes after its deadline.
+out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
+response and 9 transmit budget exhausted. The kernel rejects late completion
+after cancellation and records timeout if an otherwise live request completes
+after its deadline.
 It stages up to 64 result bytes from a successful MCP call. An invalid
 poll buffer leaves the result available for the submitting agent to retry.
 
@@ -392,6 +393,17 @@ traffic. A queued request wakes an ordinary receive with a zero-length
 result before the kernel polls the NIC. Cancelling or stopping the
 submitting launch releases the request and wakes `netd`
 to discard its DNS and TCP state.
+
+All HTTPS grants on the goal share its optional transmit limit. Each
+request-tagged frame accepted by the transmit queue charges its Ethernet
+length, including headers and padding. This covers DNS, ARP, TCP and TLS
+traffic sent with the request ID, including retransmitted frames. The
+kernel checks the full frame length before enqueueing. A busy transmit
+queue parks the caller without spending bytes.
+If the frame exceeds the remaining budget, scoped sends and receives then
+return -1 for that request. `netd` clears the exchange's DNS or TCP state
+and completes it. The kernel records status 9 and retains the bytes already
+sent. The owner can read both counters with `goal_budget`.
 
 `netd` checks the selected peer's address before connecting. It verifies TLS
 against that peer's hostname and CA and uses its hostname and port in the
@@ -414,7 +426,7 @@ agent's reply-byte allowance.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
+| 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle | State tag, member in `a1`, detail in `a2`, and goal deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired) |
 | 36 `goal_close` | `a0` goal handle | 0 on release, 1 while running |
@@ -424,7 +436,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle | Limit flags, with available bytes in `a1`, reserved bytes in `a2` and spent bytes in `a3` |
+| 43 `goal_budget` | `a0` goal handle, `a1` budget view (0 for reply, 1 for HTTPS transmit) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
@@ -542,12 +554,12 @@ of up to 64 bytes.
 ### Goal creation
 
 Call 33 copies a single request from the owner's stack. Version 1 uses the
-first eleven little-endian 64-bit words. Version 2 adds word 11, and version
-3 adds word 12.
+first eleven little-endian 64-bit words. Versions 2, 3 and 4 each append one
+word to the preceding version.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1, 2 or 3) |
+| 0 | Request version (1–4) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -558,8 +570,9 @@ first eleven little-endian 64-bit words. Version 2 adds word 11, and version
 | 8 | Optional rename-directory descriptor |
 | 9 | Optional first preserved-file descriptor |
 | 10 | Timeout in milliseconds, zero for an untimed goal |
-| 11 | Optional second preserved-file descriptor (versions 2 and 3) |
-| 12 | Optional second exact tool ID, or zero (version 3) |
+| 11 | Optional second preserved-file descriptor (versions 2–4) |
+| 12 | Optional second exact tool ID, or zero (versions 3 and 4) |
+| 13 | Total HTTPS transmit bytes when flag bit 13 is set, otherwise zero (version 4) |
 
 Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
@@ -576,6 +589,8 @@ agent in this goal. Bits 9–11 independently grant one native MCP
 initialization, discovery, or invocation, respectively. Bit 12 selects
 the secondary HTTPS peer for those grants. Goal creation fails when bit 12
 selects an unconfigured peer.
+Bit 13 enables a finite HTTPS transmit allowance in version 4. A clear bit
+gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 
 An omitted descriptor is `NO_RAMFS_HANDLE` (all ones). Zero is a valid
 descriptor. A read or rename directory must be open in the owner's handle
@@ -1361,13 +1376,18 @@ run to completion, including a newer launch in the same program slot.
 The kernel reserves each child's reply allowance when it binds the launch.
 Calls 34, 38 and 42 reserve all available bytes. Calls 44 and 45 can also
 delegate a finite allowance from an unlimited goal. With a finite goal,
-`available + reserved + spent` always equals the original limit. Call 43
-returns 0 for finite balances, 1 for unlimited available bytes with a finite
-reservation, and 3 while both are unlimited. An unlimited field has register
-value 0 and prints as `unlimited`. Finite counts span the full RV64 unsigned
-range. For an unlimited goal, a finite reservation total or spent total
+`available + reserved + spent` always equals the original limit. Call 43's
+reply view returns 0 for finite balances, 1 for unlimited available bytes with
+a finite reservation, and 3 while both are unlimited. An unlimited field has
+register value 0 and prints as `unlimited`. Finite counts span the full RV64
+unsigned range. For an unlimited goal, a finite reservation total or spent total
 larger than that maximum prints as the maximum. Each child's reservation is
 tracked separately, so the reserved total becomes exact as soon as it fits.
+
+The HTTPS transmit view of call 43 reports this goal's cumulative
+request-tagged bytes and its remaining balance. Sent bytes saturate at the
+RV64 unsigned maximum for an unlimited goal. The shell prints
+`https_tx_sent` and `https_tx_remaining` on a separate line.
 
 Each successful `message_send` or `reply_send` moves the byte count returned
 by the call from reserved to spent. A valid zero-byte reply costs zero. A

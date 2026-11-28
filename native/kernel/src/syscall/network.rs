@@ -1,4 +1,5 @@
 use clv_abi::SYSCALL_ERROR;
+use clv_abi::budget::HttpsTxBudget;
 use clv_abi::net::{
     COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HttpsRequest, HttpsStatus,
     MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME, SUBMIT_HTTPS_PROBE,
@@ -73,7 +74,10 @@ pub(super) fn dispatch(
                         stack.copy_from_user(address, result)
                     })
                 })
-                .map_or(WaitResult::Unavailable, |()| WaitResult::Ready(0));
+                .map_or(WaitResult::Unavailable, |status| {
+                    frame.registers[REG_A1] = status as usize;
+                    WaitResult::Ready(0)
+                });
         }
         _ => {}
     }
@@ -113,7 +117,17 @@ pub(super) fn dispatch(
         }
         FrameOperation::Transmit if expired => return WaitResult::Unavailable,
         FrameOperation::Receive => receive(nic, stack, address),
-        FrameOperation::Transmit => transmit(nic, stack, address, length),
+        FrameOperation::Transmit => {
+            let budget = if request == 0 {
+                None
+            } else {
+                let Some(budget) = scheduler.https_transmit_budget(request, length) else {
+                    return WaitResult::Unavailable;
+                };
+                Some(budget)
+            };
+            transmit(nic, stack, address, length, budget)
+        }
     };
     let result = match result {
         Ok(Some(length)) => WaitResult::Ready(length),
@@ -150,6 +164,7 @@ fn transmit(
     stack: UserStack,
     address: usize,
     length: usize,
+    budget: Option<&mut HttpsTxBudget>,
 ) -> Result<Option<usize>, NetError> {
     if !nic.transmit_ready()? {
         return Ok(None);
@@ -160,5 +175,9 @@ fn transmit(
         return Ok(Some(SYSCALL_ERROR));
     }
     nic.send_frame(frame)?;
+    if let Some(budget) = budget {
+        budget.remaining = budget.remaining.map(|remaining| remaining - length);
+        budget.sent = budget.sent.saturating_add(length);
+    }
     Ok(Some(length))
 }

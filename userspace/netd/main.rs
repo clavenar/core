@@ -349,7 +349,7 @@ fn send_frame(frame: &[u8], request: usize) {
         match net::transmit(frame, request) {
             Some(0) => core::hint::spin_loop(),
             Some(_) => return,
-            // The scoped request can be revoked while its sender is parked.
+            // Scoped frame I/O can end while its sender is parked.
             None if request == 0 => clv::exit(1),
             None => return,
         }
