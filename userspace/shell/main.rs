@@ -57,14 +57,19 @@ extern "C" fn _start() -> ! {
                 print(color::PROMPT);
             }
             8 | 127 if length > 0 && !overflow => {
+                // Check the line before erasing so the first hidden byte stays silent.
+                if !files::has_protected_write_text(&line[..length]) {
+                    print(b"\x08 \x08");
+                }
                 length -= 1;
-                print(b"\x08 \x08");
             }
             b' '..=b'~' if !overflow => {
                 if let Some(slot) = line.get_mut(length) {
                     *slot = byte;
                     length += 1;
-                    print(&[byte]);
+                    if !files::has_protected_write_text(&line[..length]) {
+                        print(&[byte]);
+                    }
                 } else {
                     overflow = true;
                 }

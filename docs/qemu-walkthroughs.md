@@ -2299,8 +2299,12 @@ appears. [RamFS access rules](native-syscall-abi.md#ramfs)
 
 ### Create a guest-only RamFS file
 
-Start a fresh default QEMU boot. Use sample text because `clsh` echoes
-typed input to the trusted serial console. Enter these commands at `clsh>`.
+Start a fresh default QEMU boot and enter these commands at `clsh>`. During
+a `write --guest-only`, the shell echoes the command and path. It accepts
+the file text silently, including pasted text and backspace edits. The
+256-byte line limit includes the command and path. The shell rejects an
+overlong line before opening the file and restores normal echo at the next
+prompt.
 [Build and boot](../README.md#build-and-run-the-rv64-kernel)
 
 ```text
@@ -2315,8 +2319,8 @@ askat hello / notes.txt
 wait hello
 ```
 
-The ordinary write prints `cannot open path`. `cat` shows the original
-contents. The protected rewrite succeeds, and the ordinary goal's grant
+The ordinary write prints `cannot open path`. `cat` displays the original
+text. The protected rewrite succeeds, and the ordinary goal's grant
 prints `cannot grant file`. The standalone child prints `cannot read
 requested file` and exits with status 1.
 

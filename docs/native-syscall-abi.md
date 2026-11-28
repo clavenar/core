@@ -96,7 +96,8 @@ handles, creating a file if absent and truncating it otherwise. Mode 1
 selects an ordinary file. Mode 2 selects a guest-only file and is restricted
 to the boot shell. A write mode that differs from an existing file's policy
 returns -1 before truncating it. `write --guest-only <path> <text>` uses
-mode 2. [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
+mode 2. The shell echoes the command and path and accepts the text silently.
+[Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
 File calls return -1 on error. Paths and data buffers must reside in the
 calling task's stack. Writes validate and copy the entire input before

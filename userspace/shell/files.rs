@@ -1,7 +1,7 @@
 use clv::{fs, print};
 use clv_abi::{OPEN_READ, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE};
 
-use super::{LINE_LIMIT, help::Entry, split_word};
+use super::{LINE_LIMIT, command::Command, help::Entry, split_word};
 
 /// Owns one RamFS descriptor in the shell's handle table until it leaves scope.
 pub(super) struct OpenHandle(usize);
@@ -102,14 +102,27 @@ fn show(path: &[u8], list_entries: bool) {
     }
 }
 
-pub(super) fn write_file(arguments: &[u8]) {
+pub(super) fn has_protected_write_text(line: &[u8]) -> bool {
+    let (command, arguments) = split_word(line.trim_ascii());
+    if !matches!(Command::parse(command), Command::Write) {
+        return false;
+    }
+    let (mode, _, text) = write_arguments(arguments);
+    mode == OPEN_WRITE_GUEST_ONLY && !text.is_empty()
+}
+
+fn write_arguments(arguments: &[u8]) -> (usize, &[u8], &[u8]) {
     let (path, text) = split_word(arguments);
-    let (mode, path, text) = if path == b"--guest-only" {
+    if path == b"--guest-only" {
         let (path, text) = split_word(text);
         (OPEN_WRITE_GUEST_ONLY, path, text)
     } else {
         (OPEN_WRITE_TRUNCATE, path, text)
-    };
+    }
+}
+
+pub(super) fn write_file(arguments: &[u8]) {
+    let (mode, path, text) = write_arguments(arguments);
     if text.is_empty() {
         return Entry::Write.usage();
     }
