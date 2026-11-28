@@ -25,7 +25,8 @@ Use `wait --show-protected hello` to collect an exit status or fault cause.
 
 A checkpoint can save the result of the local `find-greeting@2` search
 and resume the reply step after reboot. A completed reply stays readable
-on the checkpoint image.
+on the checkpoint image. The shell can cancel a recovered paused local
+checkpoint with `goal cancel --checkpoint`.
 The pinned host MCP search can recover its broker receipt using the same
 checkpoint image and SQLite journal across boots.
 [Resume a local search checkpoint](docs/qemu-walkthroughs.md#resume-a-local-search-checkpoint) · [Recover a host MCP search checkpoint](docs/qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint)
@@ -114,16 +115,16 @@ recovery test checks reply protection and byte charges after resume and
 verifies that completion prevents a second resume. The cancellation test
 checks the released reply reservation and verifies that resume and both
 checkpoint reply reads are unavailable after a writable reboot. It compares
-the journal byte for byte after those requests.
+the journal byte for byte after those requests. The recovered cancellation
+case checks rejection on a read-only boot and while a goal is open, then
+cancels on a writable boot and verifies the terminal record after reboot.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. Run the console write
-audits by test name.
+The cases live in `tests/test_qemu_guest_only.py`. Run the recovered
+checkpoint cancellation case by name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v \
-  GuestOnlyShellTest.test_nonzero_wait_after_goal_close \
-  GuestOnlyShellTest.test_guest_only_goal_child_console_write_denial
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_cancel_recovered_guest_only_checkpoint
 ```
 
 ### Native networking in QEMU

@@ -125,6 +125,7 @@ entries! {
     },
     GoalEnd {
         "goal cancel" => "Stop live children and discard a staged rename",
+        "goal cancel --checkpoint" => "Cancel a recovered local checkpoint",
         "goal close" => "Release a ready or finished goal",
     },
 

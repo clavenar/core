@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.30,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.31,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -489,7 +489,7 @@ agent's reply-byte allowance.
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
 | 36 `goal_close` | `a0` goal handle | 0 on release, 1 while running |
-| 37 `goal_cancel` | `a0` goal handle | `a0` is 0 for a new or repeated cancellation, 1 for already completed or failed, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. |
+| 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered local checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. Checkpoint cancellation errors return a reason in `a2`. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle | State tag, with the original child in `a1`, detail in `a2` and owning goal in `a3` |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
@@ -1167,6 +1167,13 @@ result. The continuation has reply authority and fresh audit histories.
 Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
 and 0x83 represent the corresponding guest-only records. A failed or
 unconfirmed write leaves the reply private in the running guest.
+
+The boot shell can cancel a recovered paused local checkpoint with call 37
+using `a0=0` and `a1=GOAL_CANCEL_CHECKPOINT` (1) while no goal is open.
+The kernel appends the cancellation record to a writable journal and returns
+0 after flush. On failure it returns -1 in `a0`. The reason in `a2` is 0
+for an unavailable checkpoint or caller, 1 for an open goal, 2 when journal
+writes are unavailable, or 3 when cancellation could not be confirmed.
 
 To read a completed checkpoint, the shell uses call 27 with mode 1 or 3
 in `a3` and `NO_CHILD_HANDLE` in `a2`. Mode 3 combines `RECV_CHECKPOINT`

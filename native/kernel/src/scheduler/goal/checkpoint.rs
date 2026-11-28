@@ -7,7 +7,8 @@ use clv_abi::agent::{
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::{CheckpointId, SearchReceipt};
 use clv_abi::goal::{
-    CreateOptions, CreatePolicy, GoalDeadline, GoalStatus, ReadLimits, RenameOptions,
+    CheckpointCancelError, CreateOptions, CreatePolicy, GoalDeadline, GoalStatus, ReadLimits,
+    RenameOptions,
 };
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{LaunchParent, Program, ReplyKind, TaskCompletion};
@@ -482,6 +483,26 @@ impl Scheduler {
             return None;
         }
         journal.save(CheckpointRecord::Cancelled)
+    }
+
+    pub(crate) fn cancel_recovered_checkpoint(&mut self) -> Result<(), CheckpointCancelError> {
+        use CheckpointCancelError::{GoalOpen, Unavailable, Unconfirmed, WritesUnavailable};
+
+        if !self.is_shell() {
+            return Err(Unavailable);
+        }
+        if self.goal.is_some() {
+            return Err(GoalOpen);
+        }
+        let journal = self
+            .checkpoint_disk
+            .as_mut()
+            .filter(|journal| journal.paused().is_some())
+            .ok_or(Unavailable)?;
+        if !journal.disk.is_writable() {
+            return Err(WritesUnavailable);
+        }
+        journal.save(CheckpointRecord::Cancelled).ok_or(Unconfirmed)
     }
 
     pub(crate) fn checkpoint_reply(&self) -> Option<(CheckpointReply<'_>, bool)> {

@@ -11,6 +11,9 @@ pub const MAX_CHILDREN: usize = 3;
 /// Select the guest-only policy in SYS_GOAL_STATUS.
 pub const GOAL_STATUS_GUEST_ONLY: usize = 1;
 
+/// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
+pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
+
 /// Maximum combined byte length of a canonical source path and a destination basename.
 pub const RENAME_DIFF_MAX_BYTES: usize = 512;
 pub const MAX_GOAL_RENAMES: usize = 2;
@@ -863,6 +866,27 @@ pub enum CloseResult {
 pub enum CancelResult {
     Cancelled = 0,
     AlreadyFinished = 1,
+}
+
+/// Call 37 returns this in a2 when cancellation of a recovered checkpoint fails.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum CheckpointCancelError {
+    Unavailable = 0,
+    GoalOpen = 1,
+    WritesUnavailable = 2,
+    Unconfirmed = 3,
+}
+
+impl CheckpointCancelError {
+    pub const fn from_raw(value: usize) -> Self {
+        match value {
+            1 => Self::GoalOpen,
+            2 => Self::WritesUnavailable,
+            3 => Self::Unconfirmed,
+            _ => Self::Unavailable,
+        }
+    }
 }
 
 /// Execution can already be finished while a private rename still awaits publication.

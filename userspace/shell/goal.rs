@@ -4,9 +4,9 @@ mod options;
 use super::color;
 use super::command::{GoalFlag, Subcommand};
 use clv::goal::{
-    self, CancelResult, CloseResult, CommitResult, DiscardResult, FileRecipient, GoalDeadline,
-    GoalObservation, GoalStatus, PublicationError, RenameReviewReceipt, ReplyBudget, ReviewToken,
-    TimedRenameReview,
+    self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DiscardResult,
+    FileRecipient, GoalDeadline, GoalObservation, GoalStatus, PublicationError,
+    RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
@@ -62,6 +62,7 @@ pub(super) fn command(
         (Subcommand::Discard, b"") => with_current(current, discard),
         (Subcommand::RevokeFile, b"") => with_current(current, revoke_file),
         (Subcommand::Cancel, b"") => with_current(current, cancel),
+        (Subcommand::Cancel, b"--checkpoint") => cancel_recovered_checkpoint(),
         (Subcommand::Run, arguments) => children.run_in_goal(handle, arguments),
         (Subcommand::Observe, arguments) => children.observe_goal(handle, arguments),
         (Subcommand::Audit, option) => audit::show(handle, option),
@@ -316,6 +317,20 @@ fn cancel(goal: &mut CurrentGoal) {
     if outcome.rename_discarded {
         print(b"staged rename discarded\r\n");
     }
+}
+
+fn cancel_recovered_checkpoint() {
+    print(match goal::cancel_recovered_checkpoint() {
+        Ok(()) => b"agent checkpoint cancelled\r\n",
+        Err(CheckpointCancelError::Unavailable) => b"no paused local checkpoint\r\n",
+        Err(CheckpointCancelError::GoalOpen) => {
+            b"close the current goal before cancelling a checkpoint\r\n"
+        }
+        Err(CheckpointCancelError::WritesUnavailable) => {
+            b"checkpoint journal writes unavailable\r\n"
+        }
+        Err(CheckpointCancelError::Unconfirmed) => b"checkpoint cancellation unconfirmed\r\n",
+    });
 }
 
 fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {

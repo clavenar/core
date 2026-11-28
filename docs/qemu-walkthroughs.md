@@ -2087,6 +2087,28 @@ It expects `agent checkpoint cancelled` and checks that resume and both
 checkpoint reply reads are unavailable. The test compares the journal
 before and after those requests.
 
+#### Cancel a recovered local checkpoint
+
+Start with a fresh checkpoint image and run the local search until it reports
+`agent checkpoint saved (paused)`. Reboot with `boot_checkpoint` and wait
+for `agent checkpoint recovered (paused)`. At `clsh>`, run this command
+before opening a goal.
+
+```text
+goal cancel --checkpoint
+```
+
+The shell reports `agent checkpoint cancelled` after flushing the journal.
+The next writable boot reports the same cancellation, and `agent resume`
+reports `no current agent`. Both checkpoint reply modes report
+`no completed checkpoint reply`.
+
+On a read-only boot started with `boot_checkpoint on`, cancellation reports
+`checkpoint journal writes unavailable`. The journal still recovers as
+paused on the next writable boot. The QEMU suite checks both attachment modes
+and rejection while another goal is open.
+[Run the checkpoint cancellation case](../README.md#test-the-guest-only-shell-in-qemu)
+
 ### Invoke a registered file tool over stdio
 
 `find-greeting@3` invokes the same `text.search@1` tool with two pipes.

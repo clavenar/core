@@ -9,14 +9,16 @@ use clv_abi::audit::{
 use clv_abi::budget::HTTPS_TX_BUDGET;
 pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
-    CancelOutcome, CancelResult, CloseResult, CommitOutcome, CommitResult, CreateOptions,
-    CreatePolicy, DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalDeadline,
-    GoalMonitorKind, GoalObservation, GoalStatus, PublicationError, ReadLimits, RenameBatchDiff,
-    RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
+    CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
+    CreateOptions, CreatePolicy, DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient,
+    GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError, ReadLimits,
+    RenameBatchDiff, RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview,
+    TimedReviewToken,
 };
 use clv_abi::goal::{
-    DISARM_READ_WATCH, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest, RESTART_FINISH_MONITOR,
-    TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE, decode_rename_batch,
+    DISARM_READ_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
+    RESTART_FINISH_MONITOR, TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
+    decode_rename_batch,
 };
 use clv_abi::tool::ToolId;
 use clv_abi::{
@@ -687,4 +689,14 @@ pub fn cancel(goal: usize) -> Option<CancelResult> {
 pub fn cancel_with_outcome(goal: usize) -> Option<CancelOutcome> {
     let (execution, rename_discarded, ..) = ecall(SYS_GOAL_CANCEL, goal, 0, 0, 0, 0);
     CancelOutcome::from_registers(execution, rename_discarded)
+}
+
+/// Cancels the paused local checkpoint recovered on this boot.
+pub fn cancel_recovered_checkpoint() -> Result<(), CheckpointCancelError> {
+    let (result, _, reason, _) = ecall(SYS_GOAL_CANCEL, 0, GOAL_CANCEL_CHECKPOINT, 0, 0, 0);
+    if result == CancelResult::Cancelled as usize {
+        Ok(())
+    } else {
+        Err(CheckpointCancelError::from_raw(reason))
+    }
 }

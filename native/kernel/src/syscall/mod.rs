@@ -13,9 +13,9 @@ use clv_abi::audit::{
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
 use clv_abi::budget::HTTPS_TX_BUDGET;
 use clv_abi::goal::{
-    DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
-    GoalMonitorKind, RENAME_DIFF_HEADER_BYTES, RESTART_FINISH_MONITOR, ReviewToken,
-    TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
+    CancelResult, DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GOAL_CANCEL_CHECKPOINT,
+    GOAL_STATUS_GUEST_ONLY, GoalCreateRequest, GoalMonitorKind, RENAME_DIFF_HEADER_BYTES,
+    RESTART_FINISH_MONITOR, ReviewToken, TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -364,6 +364,18 @@ pub(crate) fn dispatch(
         SYS_GOAL_CLOSE => scheduler
             .close_goal(a0, fs)
             .map_or(SYSCALL_ERROR, |result| result as usize),
+        SYS_GOAL_CANCEL if a0 == 0 && a1 == GOAL_CANCEL_CHECKPOINT => {
+            match scheduler.cancel_recovered_checkpoint() {
+                Ok(()) => {
+                    frame.registers[REG_A1] = 0;
+                    CancelResult::Cancelled as usize
+                }
+                Err(error) => {
+                    frame.registers[REG_A2] = error as usize;
+                    SYSCALL_ERROR
+                }
+            }
+        }
         SYS_GOAL_CANCEL => scheduler
             .cancel_goal(a0, fs)
             .map_or(SYSCALL_ERROR, |outcome| {
