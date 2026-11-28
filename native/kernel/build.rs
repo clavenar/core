@@ -52,13 +52,16 @@ fn main() {
     {
         let program = userspace.join(name);
         println!("cargo:rerun-if-changed={}", program.display());
-        let source = if name == "hello" && cfg!(feature = "qemu-fault-test") {
-            let fixture = root.join("tests/fixtures/fault_hello.rs");
-            println!("cargo:rerun-if-changed={}", fixture.display());
-            fixture
-        } else {
-            program.join("main.rs")
+        let source = match name {
+            "hello" if cfg!(feature = "qemu-fault-test") => {
+                root.join("tests/fixtures/fault_hello.rs")
+            }
+            "shell" if cfg!(feature = "qemu-retained-handle-test") => {
+                root.join("tests/fixtures/retained_handle_shell.rs")
+            }
+            _ => program.join("main.rs"),
         };
+        println!("cargo:rerun-if-changed={}", source.display());
         build_program(&source, &linker_script, &output, name);
     }
     build_netd(&userspace.join("netd"), &linker_script, &output, profile);

@@ -220,6 +220,16 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("askat hello / hello.txt", HELLO_TEXT)
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
 
+    def test_retained_protected_handle_after_path_reuse(self):
+        kernel = build_kernel(TARGET_DIR / "qemu-retained-handle-test", feature="qemu-retained-handle-test")
+        with closing(QemuShell(kernel=kernel)) as shell:
+            output = shell.read_until(b"all tasks exited\r\n", "retained handle test")
+            self.assertIn(b"Clavenar kernel booted", output)
+            self.assertIn(b"Sv39 paging enabled", output)
+            lines = output.splitlines()
+            self.assertIn(b"retained handle test passed", lines, output)
+            self.assertIn(b"task 2 user exit status=0x0000000000000000", lines, output)
+
     def test_reply_and_wait_after_goal_close(self):
         with self.boot_shell():
             self.write_protected_file()

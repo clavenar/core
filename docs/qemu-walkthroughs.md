@@ -2365,6 +2365,12 @@ The protected rewrite succeeds, and the ordinary goal's grant
 prints `cannot grant file`. The standalone child prints `cannot read
 requested file` and exits with status 1.
 
+The retained-handle regression keeps a protected file open across unlink
+and creation of an ordinary replacement at the same path. A read through
+the old handle requires opt-in. A denied read preserves the destination
+buffer and cursor, and a new handle reads the ordinary replacement.
+[Run the retained-handle case](../README.md#test-the-guest-only-shell-in-qemu)
+
 Search the rewritten file in a guest-only goal.
 
 ```text
