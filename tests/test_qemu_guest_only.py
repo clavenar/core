@@ -171,6 +171,37 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(f"cat --show-protected {PROTECTED_PATH}", PROTECTED_TEXT)
             self.expect_protected_cat_notice()
 
+    def test_guest_only_directory_reads(self):
+        protected_files = (
+            ("/guest-only.txt", b"Hello from guest-only RamFS"),
+            (PROTECTED_PATH, PROTECTED_TEXT),
+        )
+        with self.boot_shell():
+            self.write_protected_file()
+            for path, contents in protected_files:
+                self.expect_line(f"cat --show-protected {path}", contents)
+
+            created = self.shell.command("goal create --read-bytes 64")
+            self.assertIn(b"goal created 0x", created)
+            for path, contents in protected_files:
+                output = self.expect_line(f"goal grant-file {path}", b"cannot grant file")
+                self.assertNotIn(contents, output)
+            self.expect_line("goal audit --reads", b"read_bytes=0")
+            self.expect_line("goal grant-file /hello.txt", b"file granted")
+            self.expect_line("goal close", b"goal closed")
+
+            for path, contents in protected_files:
+                with self.subTest(path=path):
+                    name = Path(path).name
+                    output = self.expect_line(f"askat hello / {name}", b"cannot read requested file")
+                    output += self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                    output += self.expect_line(f"askfile --stream hello {path}", b"cannot run scoped hello")
+                    output += self.expect_line("wait hello", b"no pending launch")
+                    self.assertNotIn(contents, output, f"A denied read printed {path}")
+
+            self.expect_line("askat hello / hello.txt", HELLO_TEXT)
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+
     def test_reply_and_wait_after_goal_close(self):
         with self.boot_shell():
             self.write_protected_file()

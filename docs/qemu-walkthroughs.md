@@ -2299,6 +2299,10 @@ and shows `read_bytes=0`. The directory-handle child replies
 `cannot read requested file` and exits with status 1.
 The direct streaming launch prints `cannot run scoped hello`.
 
+The QEMU suite checks these denials for both the built-in file and a file
+created with `write --guest-only`. It reads `/hello.txt` through the same
+root directory grant as a control. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 Search the same file with the local MCP tool.
 
 ```text
