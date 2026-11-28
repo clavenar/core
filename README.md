@@ -13,12 +13,12 @@ block journal and restore them at boot.
 
 `goal create --egress guest-only` blocks native HTTPS, host-broker requests,
 direct serial writes from goal members and publication of RamFS renames.
-The boot shell can use `write --guest-only` to enter the text of a volatile
-protected file silently. Local MCP over stdio can search that file or the
-built-in `/guest-only.txt` with a file grant. In a guest-only goal, tool
-streams connect the agent and its helper. The trusted shell displays a
-guest-only reply with `recv --show-protected hello` and collects an exit
-status or fault cause with `wait --show-protected hello`.
+The boot shell enters the text of a volatile protected file silently with
+`write --guest-only` and displays it with `cat --show-protected`. Local MCP
+over stdio can search that file or the built-in `/guest-only.txt` with a file
+grant. In a guest-only goal, tool streams connect the agent and its helper.
+The shell displays a guest-only reply with `recv --show-protected hello`.
+Use `wait --show-protected hello` to collect an exit status or fault cause.
 [Guest-only walkthrough](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Serial output](docs/qemu-walkthroughs.md#restrict-direct-serial-output) · [Rename publication](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Create a guest-only file](docs/qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
 A checkpoint can save the result of the local `find-greeting@2` search

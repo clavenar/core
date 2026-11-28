@@ -11,7 +11,7 @@ use super::{
     files::OpenHandle,
     goal::{GoalCommand, GoalOptions},
     help::Entry,
-    hex, number, print_handle, print_line, split_literal, split_word,
+    hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
 };
 
 pub(super) struct Children {
@@ -463,7 +463,8 @@ impl Children {
     }
 
     pub(super) fn recv(&self, arguments: &[u8]) {
-        let (show_protected, name, rest) = split_show_protected(arguments);
+        let (show_protected, arguments) = split_show_protected(arguments);
+        let (name, rest) = split_word(arguments);
         match (name, rest) {
             (b"--checkpoint", b"hello") => super::goal::recv_checkpoint(show_protected),
             (name, b"") => match Program::named(name) {
@@ -497,7 +498,8 @@ impl Children {
     }
 
     pub(super) fn wait(&self, arguments: &[u8]) {
-        let (show_protected, name, rest) = split_show_protected(arguments);
+        let (show_protected, arguments) = split_show_protected(arguments);
+        let (name, rest) = split_word(arguments);
         let Some(program) = Program::named(name).filter(|_| rest.is_empty()) else {
             return Entry::Wait.usage();
         };
@@ -519,16 +521,6 @@ impl Children {
             ChildStatus::Cancelled => return print_line(&[name, b" cancelled"]),
         };
         print_line(&[name, status, &hex(value)]);
-    }
-}
-
-fn split_show_protected(arguments: &[u8]) -> (bool, &[u8], &[u8]) {
-    let (name, rest) = split_word(arguments);
-    if name == b"--show-protected" {
-        let (name, rest) = split_word(rest);
-        (true, name, rest)
-    } else {
-        (false, name, rest)
     }
 }
 

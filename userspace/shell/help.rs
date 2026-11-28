@@ -28,7 +28,10 @@ entries! {
     Cd { "cd <path>" => "Change directory" },
     Mkdir { "mkdir <path>" => "Create a directory" },
     Rmdir { "rmdir <path>" => "Remove an empty directory" },
-    Cat { "cat <path>" => "Print file contents" },
+    Cat {
+        "cat [--show-protected] <path>" => "Print file contents",
+        "  --show-protected" => "Explicitly display a guest-only file",
+    },
     Write {
         "write <path> <text>" => "Create or overwrite an ordinary file with one line",
         "write --guest-only <path> <text>" => "Write one line to a guest-only file with silent text entry",

@@ -2253,13 +2253,15 @@ walkthrough exercises publication and recovery with an ordinary goal.
 ### Read a protected RamFS input
 
 Start a fresh QEMU boot with the default RV64 image.
-The trusted shell can inspect `/guest-only.txt`. The kernel requires a
-guest-only goal to grant this file to a workload. A standalone child
-holding the root directory can open its name and is denied when it reads.
+The trusted shell uses `cat --show-protected` to inspect `/guest-only.txt`.
+The kernel requires a guest-only goal to grant this file to a workload.
+A standalone child holding the root directory can open its name and is
+denied when it reads.
 [Build and boot](../README.md#build-and-run-the-rv64-kernel)
 
 ```text
 cat /guest-only.txt
+cat --show-protected /guest-only.txt
 goal create --allow-mcp-call --read-bytes 29
 goal grant-file /guest-only.txt
 goal audit --reads
@@ -2269,9 +2271,10 @@ wait hello
 askfile --stream hello /guest-only.txt
 ```
 
-Only `cat` prints `Hello from guest-only RamFS`. The ordinary goal
-prints `cannot grant file` and shows `read_bytes=0`. The directory-handle
-child replies `cannot read requested file` and exits with status 1.
+Plain `cat` reports `protected file`. The explicit read prints
+`Hello from guest-only RamFS`. The ordinary goal prints `cannot grant file`
+and shows `read_bytes=0`. The directory-handle child replies
+`cannot read requested file` and exits with status 1.
 The direct streaming launch prints `cannot run scoped hello`.
 
 Search the same file with the local MCP tool.
@@ -2311,6 +2314,7 @@ prompt.
 write --guest-only /notes.txt Hello from my guest
 write /notes.txt ordinary replacement
 cat /notes.txt
+cat --show-protected /notes.txt
 write --guest-only /notes.txt Hello from my guest again
 goal create
 goal grant-file /notes.txt
@@ -2319,8 +2323,9 @@ askat hello / notes.txt
 wait hello
 ```
 
-The ordinary write prints `cannot open path`. `cat` displays the original
-text. The protected rewrite succeeds, and the ordinary goal's grant
+The ordinary write prints `cannot open path`. Plain `cat` reports
+`protected file`, and `cat --show-protected` displays the original text.
+The protected rewrite succeeds, and the ordinary goal's grant
 prints `cannot grant file`. The standalone child prints `cannot read
 requested file` and exits with status 1.
 

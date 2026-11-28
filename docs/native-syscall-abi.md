@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.27,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.28,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -80,7 +80,7 @@ handle closes or the task stops.
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
 | 5 `open` | `a0` path address, `a1` path length up to 64 bytes, `a2` mode | Handle |
-| 6 `read` | `a0` file handle, `a1` destination address, `a2` capacity | Bytes copied, or 0 at EOF |
+| 6 `read` | `a0` file handle, `a1` destination address, `a2` capacity, `a3` flags (0 for default, 1 for shell opt-in) | Bytes copied, 0 at EOF, or -2 when the shell must opt in |
 | 7 `readdir` | `a0` directory handle, `a1` destination address, `a2` capacity | One entry name's byte count, or 0 at end |
 | 8 `close` | `a0` handle | 0 |
 | 9 `write` | `a0` writable handle, `a1` source address, `a2` byte count | Bytes written |
@@ -99,8 +99,8 @@ returns -1 before truncating it. `write --guest-only <path> <text>` uses
 mode 2. The shell echoes the command and path and accepts the text silently.
 [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
-File calls return -1 on error. Paths and data buffers must reside in the
-calling task's stack. Writes validate and copy the entire input before
+File calls return -1 for general errors. Paths and data buffers must reside
+in the calling task's stack. Writes validate and copy the entire input before
 changing bytes or the cursor. Reads and directory listings advance their
 cursor only after a successful copy. Directory entries contain the name bytes
 without a trailing newline or NUL.
@@ -111,11 +111,16 @@ paths and any `..` step above the starting directory.
 
 The guest-only requirement belongs to the file. Rewrites and retained
 handles after unlink preserve its policy. Granting a protected file requires
-a guest-only goal, including grants for delegation to a helper. Call 6
-admits reads by the trusted boot shell and live members of a guest-only goal.
-The same check applies when `open_at` supplies the handle. A policy denial
-returns -1 before copying bytes, charging the read budget or advancing the
-cursor. [Protected RamFS input](qemu-walkthroughs.md#read-a-protected-ramfs-input)
+a guest-only goal, including grants for delegation to a helper. Live members
+of a guest-only goal use the default read and are subject to the goal's read
+scope and budget. An unauthorized workload read returns -1, including when
+`open_at` supplied the handle.
+
+On a protected file, a default boot-shell read returns -2. The boot shell
+uses `a3 = 1` to opt in, as `cat --show-protected <path>` does. Unknown
+flags or flag 1 from another task return -1. A policy denial occurs before
+copying bytes, charging a read budget or advancing the cursor.
+[Protected RamFS input](qemu-walkthroughs.md#read-a-protected-ramfs-input)
 
 An older durable journal can contain a writable file named
 `/guest-only.txt`. The recovered file has ordinary file policy and takes

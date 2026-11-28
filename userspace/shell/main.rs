@@ -117,6 +117,15 @@ fn split_word(line: &[u8]) -> (&[u8], &[u8]) {
     (word, rest.trim_ascii_start())
 }
 
+fn split_show_protected(arguments: &[u8]) -> (bool, &[u8]) {
+    let (name, rest) = split_word(arguments);
+    if name == b"--show-protected" {
+        (true, rest)
+    } else {
+        (false, arguments)
+    }
+}
+
 /// A single- or double-quoted literal may contain spaces or be empty.
 fn split_literal(input: &[u8]) -> Option<(&[u8], &[u8])> {
     let (&first, tail) = input.split_first()?;

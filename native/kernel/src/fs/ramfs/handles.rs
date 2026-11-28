@@ -1,6 +1,6 @@
 use clv_abi::audit::{DelegationDenial, RenameDenial};
 use clv_abi::goal::FileRecipient;
-use clv_abi::{GrantKind, MESSAGE_MAX_BYTES, Program};
+use clv_abi::{FileReadError, GrantKind, MESSAGE_MAX_BYTES, Program};
 
 use super::{
     CWD_PATH_CAPACITY, DirectoryId, Node, OpenMode, PathBase, RamFs, RenamePolicy, StagedRename,
@@ -385,18 +385,18 @@ impl TaskFs {
         fs: &RamFs,
         fd: usize,
         length: usize,
-        deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> bool,
-    ) -> Option<usize> {
-        let handle = self.handle_mut(fd)?;
+        deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> Result<(), FileReadError>,
+    ) -> Result<usize, FileReadError> {
+        let handle = self.handle_mut(fd).ok_or(FileReadError::Unavailable)?;
         // Another handle can truncate the file below this cursor.
-        let (contents, parent) = fs.readable_file(handle.node)?;
+        let (contents, parent) = fs
+            .readable_file(handle.node)
+            .ok_or(FileReadError::Unavailable)?;
         let remaining = contents.get(handle.cursor..).unwrap_or(&[]);
         let bytes = &remaining[..remaining.len().min(length)];
-        if !deliver(parent, fs.requires_guest_only(handle.node), bytes) {
-            return None;
-        }
+        deliver(parent, fs.requires_guest_only(handle.node), bytes)?;
         handle.cursor += bytes.len();
-        Some(bytes.len())
+        Ok(bytes.len())
     }
 
     pub(crate) fn write(&mut self, fs: &mut RamFs, fd: usize, bytes: &[u8]) -> Option<usize> {

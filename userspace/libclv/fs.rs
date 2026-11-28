@@ -1,9 +1,9 @@
 use clv_abi::{
-    PATH_MAX_BYTES, SYS_CHDIR, SYS_CLOSE, SYS_GETCWD, SYS_MKDIR, SYS_OPEN, SYS_OPEN_AT, SYS_READ,
-    SYS_READDIR, SYS_RMDIR, SYS_UNLINK, SYS_WRITE,
+    FileReadError, PATH_MAX_BYTES, READ_SHOW_PROTECTED, SYS_CHDIR, SYS_CLOSE, SYS_GETCWD,
+    SYS_MKDIR, SYS_OPEN, SYS_OPEN_AT, SYS_READ, SYS_READDIR, SYS_RMDIR, SYS_UNLINK, SYS_WRITE,
 };
 
-use super::{read_into, syscall, with_stack_bytes, write_from};
+use super::{ecall, read_into, syscall, with_stack_bytes, write_from};
 
 pub(super) fn submit_rename(name: &[u8], call: impl FnOnce(usize, usize) -> usize) -> bool {
     // The resource handler audits an overlong name before reading its address.
@@ -60,7 +60,33 @@ pub fn getcwd(buffer: &mut [u8]) -> Option<&[u8]> {
 }
 
 pub fn read(handle: usize, buffer: &mut [u8]) -> Option<&[u8]> {
-    read_into(SYS_READ, handle, buffer)
+    read_with_options(handle, buffer, false).ok()
+}
+
+/// Reads file bytes or reports that the shell needs to opt in to the read.
+pub fn read_with_options(
+    handle: usize,
+    buffer: &mut [u8],
+    show_protected: bool,
+) -> Result<&[u8], FileReadError> {
+    let flags = if show_protected {
+        READ_SHOW_PROTECTED
+    } else {
+        0
+    };
+    let count = ecall(
+        SYS_READ,
+        handle,
+        buffer.as_mut_ptr().expose_provenance(),
+        buffer.len(),
+        flags,
+        0,
+    )
+    .0;
+    if count == FileReadError::Protected as usize {
+        return Err(FileReadError::Protected);
+    }
+    buffer.get(..count).ok_or(FileReadError::Unavailable)
 }
 
 pub fn readdir(handle: usize, buffer: &mut [u8]) -> Option<&[u8]> {

@@ -1,3 +1,4 @@
+use clv_abi::FileReadError;
 use clv_abi::audit::{
     EncodedReadDecision, ReadAuditView, ReadDecision, ReadDenialEvent, ReadLimitScope, ReadRecord,
     ReadRecordWithLimit,
@@ -127,22 +128,23 @@ impl Scheduler {
         fs: &RamFs,
         fd: usize,
         requested: usize,
+        show_protected: bool,
         copy: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<usize> {
-        let trusted_shell = self.current == super::SHELL_TASK_INDEX;
+    ) -> Result<usize, FileReadError> {
+        let trusted_shell = self.is_shell();
         let task = &mut self.tasks[self.current];
         let mut denial = None;
         // RamFS resolves the handle and file slice, then advances the cursor only on delivery.
         let result = task
             .fs
             .read(fs, fd, requested, |parent, requires_guest_only, bytes| {
-                if let Some(launch) = &task.launch
+                let delivered = if let Some(launch) = &task.launch
                     && let Some(goal) = &mut self.goal
                     && let Some(member) = goal.live_member_mut(launch.handle)
                 {
                     let is_helper = matches!(member.role, MemberRole::Helper { .. });
                     if requires_guest_only && !goal.guest_only {
-                        return false;
+                        return Err(FileReadError::Unavailable);
                     }
                     if let Some(scope) = &mut goal.reads.scope
                         && !scope.permits(fs, parent, launch.handle, requested)
@@ -152,13 +154,20 @@ impl Scheduler {
                             child: launch.handle,
                             requested,
                         });
-                        return false;
+                        return Err(FileReadError::Unavailable);
                     }
                     goal.reads
                         .deliver(launch.handle, is_helper, requested, bytes, copy)
+                } else if requires_guest_only && !(trusted_shell && show_protected) {
+                    return Err(if trusted_shell {
+                        FileReadError::Protected
+                    } else {
+                        FileReadError::Unavailable
+                    });
                 } else {
-                    (!requires_guest_only || trusted_shell) && copy(bytes)
-                }
+                    copy(bytes)
+                };
+                delivered.then_some(()).ok_or(FileReadError::Unavailable)
             });
         if let Some(event) = denial {
             self.record_read_denial(event);
