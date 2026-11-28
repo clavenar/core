@@ -2044,6 +2044,9 @@ charges. For a guest-only checkpoint, each display uses
 `recv --show-protected --checkpoint hello`. `agent resume` reports
 `no current agent`. Prepare a fresh checkpoint image to run the search again.
 
+The QEMU suite automates the guest-only resume and read-only recovery checks.
+[Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 Sector 0 contains `CLVCHK01` followed by zeros. Slots 1 and 2 use the
 512-byte journal format. The generation 1 payload starts with byte 1 and
 the 34-byte definition pin. Five little-endian 64-bit words follow in

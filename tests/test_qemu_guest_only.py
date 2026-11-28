@@ -23,6 +23,7 @@ SHELL_TIMEOUT = 12
 
 PROTECTED_PATH = "/notes.txt"
 PROTECTED_TEXT = b"Hello from the guest-only check"
+HELLO_TEXT = b"Hello from RamFS"
 
 
 class QemuShell:
@@ -58,19 +59,22 @@ class QemuShell:
         )
 
     def read_prompt(self, action):
+        return self.read_until(PROMPT, action)
+
+    def read_until(self, marker, action):
         deadline = monotonic() + SHELL_TIMEOUT
-        while (end := self.pending.find(PROMPT)) < 0:
+        while (end := self.pending.find(marker)) < 0:
             remaining = deadline - monotonic()
             if remaining <= 0 or not select([self.guest.stdout], [], [], remaining)[0]:
-                raise AssertionError(f"Timed out waiting for clsh> after {action}: {bytes(self.pending)!r}")
+                raise AssertionError(f"Timed out waiting for {marker!r} after {action}: {bytes(self.pending)!r}")
             chunk = os.read(self.guest.stdout.fileno(), 4096)
             if not chunk:
                 raise AssertionError(f"QEMU closed its console after {action}: {bytes(self.pending)!r}")
             self.pending.extend(chunk)
 
-        # Preserve any asynchronous output that followed the prompt in this read.
+        # Preserve any output that followed the marker in this read.
         output = bytes(self.pending[:end])
-        del self.pending[:end + len(PROMPT)]
+        del self.pending[:end + len(marker)]
         return output
 
     def command(self, command):
@@ -193,7 +197,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_ordinary_reads_and_wait(self):
         with self.boot_shell():
-            self.expect_line("cat /hello.txt", b"Hello from RamFS")
+            self.expect_line("cat /hello.txt", HELLO_TEXT)
             self.expect_line("ask echo sample", b"sample")
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
 
@@ -261,6 +265,65 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /final.txt", b"keep")
                 self.expect_line("cat /draft.txt", b"cannot open path")
 
+    def save_guest_only_checkpoint(self):
+        created = self.shell.command(
+            "goal create --egress guest-only --children 2 --allow-tool text.search@1"
+            " --read-bytes 18 --reply-bytes 36"
+        )
+        self.assertIn(b"goal created 0x", created)
+        self.expect_line("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
+        launched = self.shell.command("agent run --checkpoint hello --mock find-greeting@2")
+        self.assertIn(b"agent=0x", launched)
+        # The pause can be reported either before or after the shell prompt.
+        saved = b"agent checkpoint saved (paused)\r\n"
+        if saved not in launched:
+            self.shell.read_until(saved, "checkpoint launch")
+        self.expect_line("goal audit --reads", b"read_bytes=18")
+        self.expect_line("goal budget", b"available=0 reserved=18 spent=18")
+
+    def expect_protected_checkpoint_reply(self):
+        notice = b"protected checkpoint reply. Use recv --show-protected --checkpoint hello."
+        denied = self.expect_line("recv --checkpoint hello", notice)
+        self.assertNotIn(HELLO_TEXT, denied, "Plain checkpoint read printed the protected reply")
+        shown = self.expect_line("recv --show-protected --checkpoint hello", HELLO_TEXT)
+        self.assertIn(b"read_bytes=18 reply_bytes=36", shown.splitlines())
+
+    def resume_guest_only_checkpoint(self):
+        self.expect_line("agent resume", b"agent checkpoint resumed")
+        self.expect_line("goal status", b"egress=guest-only")
+        self.expect_protected_wait()
+        denied = self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+        self.assertNotIn(HELLO_TEXT, denied, "Plain recv printed the recovered reply")
+        self.expect_line("recv --show-protected hello", HELLO_TEXT)
+        self.expect_line("recv --show-protected hello", b"no message")
+        self.expect_protected_checkpoint_reply()
+        self.expect_wait_once(0)
+
+        empty_history = rb"(?m)^goal=0x[0-9a-f]{16} entries=0 overwritten=0\r?$"
+        self.assertRegex(self.shell.command("goal audit"), empty_history)
+        reads = self.expect_line("goal audit --reads", b"read_bytes=18")
+        self.assertRegex(reads, empty_history)
+        self.expect_line("goal budget", b"available=0 reserved=0 spent=36")
+        self.expect_line("goal close", b"goal closed")
+        self.expect_line("agent resume", b"no current agent")
+
+    def test_guest_only_checkpoint_recovery(self):
+        with TemporaryDirectory(prefix="clavenar-checkpoint-") as directory:
+            journal = Path(directory) / "checkpoint.img"
+            journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                self.save_guest_only_checkpoint()
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.resume_guest_only_checkpoint()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"agent checkpoint completed", boot.splitlines())
+                self.expect_protected_checkpoint_reply()
+                self.expect_line("agent resume", b"no current agent")
+                self.expect_line("goal status", b"no current goal")
+
     def launch_host_plan(self, *, guest_only=False):
         policy = " --egress guest-only" if guest_only else ""
         created = self.shell.command(
@@ -290,7 +353,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
                     self.launch_host_plan()
                     self.expect_line("wait hello", b"hello exited 0x0000000000000000")
-                    self.expect_line("recv hello", b"Hello from RamFS")
+                    self.expect_line("recv hello", HELLO_TEXT)
                     self.expect_line("goal close", b"goal closed")
                     self.assertEqual(db.execute(select_requests).fetchall(), [("settled", 2, 1)])
 
