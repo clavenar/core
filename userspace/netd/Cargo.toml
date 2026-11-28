@@ -11,6 +11,7 @@ test = false
 
 [features]
 http-probe = ["dep:httparse", "dep:rand_chacha"]
+qemu-netd-restart-test = ["tls-probe"]
 tls-probe = [
     "dep:embedded-io",
     "dep:embedded-tls",

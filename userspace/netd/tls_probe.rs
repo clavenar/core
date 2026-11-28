@@ -287,6 +287,11 @@ impl HttpsConnection<'_, '_> {
         tls.flush()?;
         let range = read_response(&mut tls, expected, response)?;
         if expected == ExpectedResponse::Ok && &response[range.clone()] != HTTPS_PROBE_BODY {
+            #[cfg(feature = "qemu-netd-restart-test")]
+            if &response[range.clone()] == b"Clavenar netd restart test\n" {
+                // SAFETY: The QEMU fixture asks this test image to take a user breakpoint.
+                unsafe { core::arch::asm!("ebreak", options(nomem, nostack)) };
+            }
             return Err(Failure::UnexpectedBody);
         }
 

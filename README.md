@@ -175,6 +175,12 @@ uses the RTC-backed Unix clock to check certificate validity dates.
 The `tls` walkthrough tests guest-only denial for all four native HTTPS
 operations and verifies an ordinary GET on the same link. [Run the TLS fixture](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp)
 
+After a user-mode fault, the kernel can restart `netd` once per boot using
+a reset VirtIO-net device and fresh entropy. An interrupted HTTPS request
+reports failure and keeps its transmit charges. The QEMU fixture verifies
+recovery in a fresh authorized goal and an offline network after a second
+fault. [Restart walkthrough](docs/qemu-walkthroughs.md#restart-netd-after-a-fault)
+
 ### Configure a native network profile
 
 The builder selects static IPv4 settings and the primary HTTPS peer

@@ -42,12 +42,17 @@ extern "C" fn kernel_main() -> ! {
     let journal = probe_block();
     // SAFETY: QEMU virt supplies the MMIO windows, and paging is still disabled.
     let nic = unsafe { net::Nic::attach() };
-    let (net_seeds, unix_time_offset) = if nic.is_some() {
-        let seeds = probe_net_seeds().unwrap_or_default();
+    let (entropy, net_seeds, unix_time_offset) = if nic.is_some() {
+        // SAFETY: The boot hart discovers the device before paging.
+        let mut entropy = unsafe { rng::Rng::discover() };
+        let seeds = entropy
+            .as_mut()
+            .and_then(rng::Rng::net_seeds)
+            .unwrap_or_default();
         // SAFETY: QEMU virt provides the RTC, and paging is still disabled.
-        (seeds, unsafe { rtc::monotonic_offset() })
+        (entropy, seeds, unsafe { rtc::monotonic_offset() })
     } else {
-        (rng::BootSeeds::default(), NO_UNIX_TIME_OFFSET)
+        (None, rng::NetSeeds::default(), NO_UNIX_TIME_OFFSET)
     };
     // SAFETY: The transport windows are still accessible before paging.
     let bridge = unsafe { Console::discover() };
@@ -63,6 +68,7 @@ extern "C" fn kernel_main() -> ! {
             bridge.as_ref().map(Console::base),
             journal.as_ref().map(block::JournalDevice::base),
             nic.as_ref().map(net::Nic::base),
+            entropy.as_ref().map(rng::Rng::base),
         ]
         .into_iter()
         .flatten(),
@@ -88,25 +94,15 @@ extern "C" fn kernel_main() -> ! {
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));
     };
     // SAFETY: The boot hart installed the trap vector and built every task's address space.
-    unsafe { trap::start(tasks, nic, net_seeds, unix_time_offset, after_paging) }
-}
-
-fn probe_net_seeds() -> Option<rng::BootSeeds> {
-    // SAFETY: The boot hart probes once before it enables paging.
-    match unsafe { rng::probe(cfg!(any(feature = "http-probe", feature = "tls-probe"))) }? {
-        Ok(seeds) => {
-            uart::write(b"virtio rng ready\r\n");
-            Some(seeds)
-        }
-        Err(error) => {
-            uart::write(match error {
-                rng::ProbeError::Device => b"virtio rng unavailable\r\n",
-                rng::ProbeError::Queue => b"virtio rng queue error\r\n",
-                rng::ProbeError::Timeout => b"virtio rng timed out\r\n",
-                rng::ProbeError::ResetTimeout => b"virtio rng reset timed out\r\n",
-            });
-            None
-        }
+    unsafe {
+        trap::start(
+            tasks,
+            nic,
+            entropy,
+            net_seeds,
+            unix_time_offset,
+            after_paging,
+        )
     }
 }
 

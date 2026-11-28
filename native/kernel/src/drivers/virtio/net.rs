@@ -62,11 +62,19 @@ impl Nic {
     pub(crate) unsafe fn attach() -> Option<Self> {
         // SAFETY: The caller guarantees access to the transport windows.
         let device = unsafe { Device::discover(NETWORK_DEVICE) }?;
+        Self::initialize(device)
+    }
+
+    pub(crate) fn restart(self) -> Option<Self> {
+        Self::initialize(self.device)
+    }
+
+    fn initialize(device: Device) -> Option<Self> {
         if !device.reset(deadline()) {
             NetError::ResetTimeout.report();
             return None;
         }
-        // SAFETY: Reset returned ownership of the queues and their resident buffers.
+        // SAFETY: This instance owns the device and reset returned both queues.
         let mut nic = Self {
             device,
             receive: unsafe { Queue::new(&raw mut RECEIVE, RECEIVE_QUEUE) },

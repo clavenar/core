@@ -1,18 +1,20 @@
 //! Ethernet frame I/O for the dedicated network service.
 //!
-//! At boot, the service receives its MAC in the low 48 bits of a1 in
+//! At startup, the service receives its MAC in the low 48 bits of a1 in
 //! little-endian order and a 64-bit transport seed in a2. The kernel
 //! supplies zero as the prototype seed when it cannot read the entropy device.
 //! Register a3 holds the signed offset in nanoseconds from guest monotonic
 //! time to Unix time, or NO_UNIX_TIME_OFFSET.
 //! When bit 48 of a1 is set, a4 through a7 hold the cryptographic seed
 //! as four little-endian words in order.
+//! Bit 49 of a1 marks a service restart so boot-time probes run once.
 
 pub const ETHERNET_HEADER_BYTES: usize = 14;
 pub const MAX_FRAME_BYTES: usize = ETHERNET_HEADER_BYTES + 1500;
 pub const NO_RECEIVE_DEADLINE: u64 = 0;
 pub const NO_UNIX_TIME_OFFSET: i64 = i64::MIN;
 pub const CRYPTO_SEED_PRESENT: u64 = 1 << 48;
+pub const NETD_RESTARTED: u64 = 1 << 49;
 pub const CRYPTO_SEED_BYTES: usize = 32;
 /// Operation for reading current Unix seconds through SYS_NET_FRAME.
 pub const READ_UNIX_TIME: usize = 2;

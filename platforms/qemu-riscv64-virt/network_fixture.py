@@ -390,10 +390,10 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
             guest.wait(timeout=5)
 
 
-def boot_with_entropy(image, chunks, quota):
+def boot_with_entropy(image, chunks, quota, *, extra_args=(), verify=None):
     peer, source = socketpair(type=SOCK_STREAM)
     with peer, source, ThreadPoolExecutor(max_workers=1) as workers:
-        peer.settimeout(2)
+        peer.settimeout(7 if verify is not None else 2)
 
         def supply():
             for chunk in chunks:
@@ -414,7 +414,8 @@ def boot_with_entropy(image, chunks, quota):
             "-object", "rng-egd,id=rng0,chardev=rng-source",
             "-device", f"virtio-rng-device,rng=rng0,max-bytes={quota},period=40",
         )
-        result = boot(image, http_case="complete", extra_args=args, extra_fds=(fd,))
+        result = boot(image, http_case="complete" if verify is None else None,
+                      extra_args=args + extra_args, extra_fds=(fd,), verify=verify)
         pending.result()
         return result
 
@@ -711,7 +712,8 @@ class TlsPeer:
                 raise RuntimeError("Unexpected traffic after the cancelled connection's late response")
 
 
-def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False):
+def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
+                   tx_limit=None):
     expected = {
         "complete": b"netd HTTPS probe received Hello from native HTTPS",
         "malformed": b"netd HTTPS probe invalid response",
@@ -720,13 +722,16 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "wrong-body": b"netd HTTPS probe unexpected body",
         "rejected": b"netd TLS probe certificate rejected",
         "cancelled": b"netd HTTPS probe cancelled",
+        "netd-restarted": b"netd restarted\r\n",
+        "netd-offline": b"netd restart unavailable\r\n",
     }[case]
     expected_request = (
         "GET /probe HTTP/1.1\r\n"
         f"Host: {profile.hostname}:{profile.port}\r\n"
         "Connection: close\r\n\r\n"
     ).encode("ascii")
-    body = b"Hello from native HTTPS\n"
+    fault_netd = case in ("netd-restarted", "netd-offline")
+    body = b"Clavenar netd restart test\n" if fault_netd else b"Hello from native HTTPS\n"
     chunks = (
         b"HTTP/1.1 200 OK\r\nContent-Len",
         f"gth: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body[:5],
@@ -753,7 +758,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
                 server.unwrap()
         return True
 
-    start_https_goal(guest, log, peer=profile.selection)
+    start_https_goal(guest, log, peer=profile.selection, tx_limit=tx_limit)
     resolve_tls_peer(host, profile=profile, cached=cached)
     peer = TlsPeer(host, tls_context(credentials, profile), profile)
     peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
@@ -767,6 +772,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         raise RuntimeError(f"Unexpected decrypted request bytes {peer.request!r}")
     if case == "complete":
         peer.require_shutdown()
+    if fault_netd and b" fault scause=0x0000000000000003" not in log:
+        raise RuntimeError("The restart test did not fault in user mode")
 
     if case == "cancelled":
         finish_https_goal(guest, b"no message", spent=0, exit_status=None)
@@ -780,9 +787,11 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "complete": b"Hello from native HTTPS",
         "stalled": b"HTTPS probe timed out",
         "rejected": b"HTTPS probe TLS failed",
+        "netd-restarted": b"HTTPS probe unavailable",
+        "netd-offline": b"HTTPS probe unavailable",
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
-    finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1)
+    return finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1)
 
 
 def check_tls_prerequisite(host, guest, log, *, reason):
@@ -1040,6 +1049,27 @@ def require_transmit_balance(output, sent, tx_limit):
         raise RuntimeError(f"Goal transmit balance differs from link traffic: expected {expected!r}")
 
 
+def check_netd_restart(host, guest, log, *, credentials):
+    tx_limit = 32768
+    for case in ("netd-restarted", "netd-offline"):
+        link = CountingLink(host)
+        trace = bytearray()
+        budget = check_tls_peer(link, guest, trace, credentials=credentials, case=case,
+                                cached=case == "netd-offline", tx_limit=tx_limit)
+        log.extend(trace)
+        require_transmit_balance(budget, link.guest_bytes, tx_limit)
+        if not link.guest_bytes or select([host], [], [], 0.1)[0]:
+            raise RuntimeError("Unexpected traffic after the interrupted HTTPS request")
+        if case == "netd-restarted":
+            check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+
+    start_https_goal(guest, log, tx_limit=tx_limit)
+    budget = finish_https_goal(guest, b"HTTPS probe unavailable")
+    require_transmit_balance(budget, 0, tx_limit)
+    if select([host], [], [], 0.1)[0] or log.count(b"netd restarted\r\n") != 1:
+        raise RuntimeError("Expected networking to stay offline after the second fault")
+
+
 def check_https_transmit_limit(host, guest, log, *, credentials, profile):
     link = CountingLink(host)
     # A cached gateway lets the DNS query and TCP SYN fit. The next frame exceeds the balance.
@@ -1081,17 +1111,19 @@ def profile_endpoint(section, profile, ca):
     )
 
 
-def check_tls(*, mcp_operation=None, profile=default_https, secondary=None):
+def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, restart=False):
     def openssl(*args):
         run(["openssl", *args], check=True)
 
     routed = profile.gateway_ip is not None
     name = "mcp-routed" if routed else "tls-probe"
+    if restart:
+        name = "qemu-netd-restart-test"
     target = core_root / "target" / ("mcp-peers" if secondary is not None else name)
     with TemporaryDirectory(prefix="clavenar-tls-") as directory:
         files = Path(directory)
         keygen = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc")
-        authorities = ("fixture", "other") if routed or not mcp_operation else ("fixture",)
+        authorities = ("fixture", "other") if routed or not (mcp_operation or restart) else ("fixture",)
         for authority in authorities:
             openssl("req", "-x509", *keygen, "-days", "4", "-subj", f"/CN={authority} CA",
                     "-addext", "basicConstraints=critical,CA:TRUE",
@@ -1132,7 +1164,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None):
         image = files / "clavenar-kernel"
         with (target / ".fixture.lock").open("a") as lock:
             flock(lock, LOCK_EX)
-            copyfile(build_kernel(target, feature="tls-probe", profile=profile_path,
+            feature = "qemu-netd-restart-test" if restart else "tls-probe"
+            copyfile(build_kernel(target, feature=feature, profile=profile_path,
                                   ca=ca if profile_path is None else None), image)
 
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
@@ -1141,6 +1174,15 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None):
 
         def rtc(time):
             return "-rtc", f"base={time:%Y-%m-%dT%H:%M:%S},clock=vm"
+
+        if restart:
+            # The entropy backend expects an independent transport and TLS sample for each start.
+            chunks = (bytes(range(8)), bytes(range(32)), bytes(range(8, 16)), bytes(range(32, 64)))
+            boot_with_entropy(image, chunks, 40, extra_args=rtc(now),
+                              verify=partial(check_netd_restart, credentials=valid))
+            print("Host verified one netd restart, HTTPS accounting and a fresh authorized request", flush=True)
+            print("Host verified networking stays offline after a second netd fault", flush=True)
+            return
 
         if secondary is not None:
             secondary_leaf = leaf("secondary", secondary.hostname, "other", 1)
@@ -1281,7 +1323,7 @@ def main():
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
                         choices=("ethernet", "http", "rng", "rtc", "tls", "mcp", "mcp-list", "mcp-call",
-                                 "mcp-routed", "mcp-peers"),
+                                 "mcp-routed", "mcp-peers", "netd-restart"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
     if mode == "ethernet":
@@ -1290,6 +1332,8 @@ def main():
         print("Host verified Ethernet probes, ARP, ICMP, UDP and TCP echo after clsh>", flush=True)
         boot(image)
         print("Silent peer reached clsh>", flush=True)
+    elif mode == "netd-restart":
+        check_tls(restart=True)
     elif mode == "mcp-routed":
         check_tls(mcp_operation="mcp-call", profile=routed_https)
     elif mode == "mcp-peers":

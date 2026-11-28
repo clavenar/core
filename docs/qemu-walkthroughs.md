@@ -12,6 +12,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Seed TCP with VirtIO RNG](#seed-tcp-with-virtio-rng)
   - [Check the guest Unix clock](#check-the-guest-unix-clock)
   - [Fetch an HTTPS response over native TCP](#fetch-an-https-response-over-native-tcp)
+  - [Restart netd after a fault](#restart-netd-after-a-fault)
   - [Initialize MCP over native HTTPS](#initialize-mcp-over-native-https)
   - [Discover the MCP search tool over native HTTPS](#discover-the-mcp-search-tool-over-native-https)
   - [Call the MCP search tool over native HTTPS](#call-the-mcp-search-tool-over-native-https)
@@ -264,6 +265,29 @@ missing entropy and clock. It also tests a shorter goal deadline,
 cancels a stalled request and delivers its old response before running
 a fresh goal in the same VM. Each boot reads `/hello.txt` before the
 fixture stops QEMU.
+
+### Restart netd after a fault
+
+With the HTTPS fixture prerequisites, run this at the Linux prompt in `core`.
+
+```sh
+python3 platforms/qemu-riscv64-virt/network_fixture.py netd-restart
+```
+
+The fixture builds a test image in `target/qemu-netd-restart-test` and
+supplies separate transport and TLS samples for each start. It injects a
+user breakpoint after the authenticated peer receives the HTTPS GET.
+
+Expect `netd restarted` and `HTTPS probe unavailable` for the interrupted
+goal. The fixture matches that goal's transmit balance against the frames
+seen on the link and checks that the request is sent once. A fresh goal
+with an HTTPS grant receives `Hello from native HTTPS` after startup.
+A second fault reports `netd restart unavailable`. The next HTTPS goal
+has zero transmitted bytes, and `clsh` can still read `/hello.txt`.
+
+A restart requires a fresh transport seed from VirtIO RNG. The TLS build
+also reads a fresh cryptographic sample for HTTPS. A failed NIC reset or a
+missing transport seed leaves networking offline for the rest of the boot.
 
 ### Initialize MCP over native HTTPS
 

@@ -11,9 +11,7 @@ use self::pipe::LaunchPipes;
 use clv_abi::agent::{AgentLaunch, AgentLaunchError};
 use clv_abi::audit::DelegationDenial;
 use clv_abi::goal::GoalMonitorKind;
-use clv_abi::net::{
-    CRYPTO_SEED_BYTES, CRYPTO_SEED_PRESENT, FrameOperation, NO_UNIX_TIME_OFFSET, unix_nanos,
-};
+use clv_abi::net::{CRYPTO_SEED_PRESENT, FrameOperation, NETD_RESTARTED, unix_nanos};
 use clv_abi::{
     ChildEvent, CompletionKind, GrantKind, LaunchParent, Program, ReplyKind, RequestKind,
     TaskCompletion, WaitCompletion,
@@ -22,6 +20,7 @@ use clv_abi::{
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
 use crate::drivers::virtio::block::JournalDisk;
 use crate::drivers::virtio::console::Port;
+use crate::drivers::virtio::rng::NetSeeds;
 use crate::fs::ramfs::{RamFs, TaskFs};
 use crate::host_bridge::HostBridge;
 use crate::ipc::pipe::Pipe;
@@ -233,7 +232,11 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(crate) fn new(tasks: [(AddressSpace, usize); TASK_COUNT], sstatus: usize) -> Self {
+    pub(crate) fn new(
+        tasks: [(AddressSpace, usize); TASK_COUNT],
+        sstatus: usize,
+        netd_time_offset: i64,
+    ) -> Self {
         Self {
             tasks: core::array::from_fn(|index| {
                 let (space, entry) = tasks[index];
@@ -245,7 +248,7 @@ impl Scheduler {
             checkpoint_disk: None,
             host_bridge: None,
             https: None,
-            netd_time_offset: NO_UNIX_TIME_OFFSET,
+            netd_time_offset,
             monitor_report: None,
             read_denial_watch: None,
             next_handle: 1,
@@ -258,29 +261,39 @@ impl Scheduler {
         self.host_bridge = port.map(HostBridge::new);
     }
 
-    pub(crate) fn start_netd(
-        &mut self,
-        mac: [u8; 6],
-        seed: u64,
-        unix_time_offset: i64,
-        crypto_seed: Option<[u8; CRYPTO_SEED_BYTES]>,
-    ) {
-        self.netd_time_offset = unix_time_offset;
+    pub(crate) fn start_netd(&mut self, mac: [u8; 6], seeds: NetSeeds, restarted: bool) {
         let [a, b, c, d, e, f] = mac;
         let mut mac = u64::from_le_bytes([a, b, c, d, e, f, 0, 0]);
         let task = &mut self.tasks[NETD_TASK_INDEX];
-        if let Some(seed) = crypto_seed {
+        assert!(task.state == TaskState::Stopped);
+        let mut frame = TrapFrame::new_user(
+            task.entry,
+            task.address_space.stack.top(),
+            NETD_TASK_INDEX + 1,
+            self.initial_status,
+        );
+        if restarted {
+            // SAFETY: The fault stopped netd and its stack is mapped for the kernel.
+            unsafe { task.address_space.clear_user_stack() };
+            mac |= NETD_RESTARTED;
+        }
+        if let Some(seed) = seeds.crypto {
             mac |= CRYPTO_SEED_PRESENT;
-            // Slot 14 is a4. The four words extend the three existing startup arguments.
-            for (register, word) in task.frame.registers[14..18]
+            // The four words fill startup registers a4 through a7.
+            for (register, word) in frame.registers[14..18]
                 .iter_mut()
                 .zip(seed.as_chunks::<8>().0)
             {
                 *register = u64::from_le_bytes(*word) as usize;
             }
         }
-        task.frame
-            .set_startup_args(mac as usize, seed as usize, unix_time_offset as usize);
+        frame.set_startup_args(
+            mac as usize,
+            seeds.transport as usize,
+            self.netd_time_offset as usize,
+        );
+        task.frame = frame;
+        task.timer_fired = false;
         task.state = TaskState::Runnable;
     }
 

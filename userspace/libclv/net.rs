@@ -1,7 +1,7 @@
 pub use clv_abi::MESSAGE_MAX_BYTES;
 pub use clv_abi::net::{
     CRYPTO_SEED_BYTES, HTTPS_PROBE_BODY, HttpsPeer, HttpsRequest, HttpsStatus, MAX_FRAME_BYTES,
-    crypto_seed, unix_nanos,
+    NETD_RESTARTED, crypto_seed, unix_nanos,
 };
 
 use clv_abi::SYS_NET_FRAME;

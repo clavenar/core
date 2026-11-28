@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.33,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.34,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -384,7 +384,10 @@ Since 0.0.91, bit 48 of the startup `a1` marks a complete 32-byte
 cryptographic seed. When the bit is set, `a4`–`a7` hold its four
 little-endian words in order. The `http-probe` and `tls-probe` builds
 request this seed separately from the transport seed.
-The kernel retains the MMIO and DMA mappings in supervisor memory.
+Since 0.1.43, bit 49 of `a1` marks a restart. The boot-time HTTP probe
+uses this flag to run once. The restart reads fresh entropy and rebuilds
+the VirtIO-net queues after an acknowledged reset. The kernel retains
+the MMIO and DMA mappings in supervisor memory.
 
 | Operation in `a0` | Stack buffer in `a1` | Size in `a2` | Deadline in `a3` | Result in `a0` | Result in `a1` |
 | --- | --- | --- | --- | --- | --- |
@@ -436,8 +439,12 @@ out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted and 10 guest-only egress denied.
 The kernel rejects late completion after cancellation and records timeout
 if an otherwise live request completes after its deadline.
-It stages up to 64 result bytes from a successful MCP call. An invalid
+The kernel stages up to 64 result bytes from a successful MCP call. An invalid
 poll buffer leaves the result available for the submitting agent to retry.
+
+When `netd` faults, a queued or running exchange reports unavailable.
+Its grant was consumed at admission, and accepted frame bytes remain
+charged to its goal. The restarted service takes newly authorized requests.
 
 For operation 5, the low 32 bits of `a1` hold the permitted IPv4 address
 as four little-endian octets. The high 32 bits hold the peer selector,

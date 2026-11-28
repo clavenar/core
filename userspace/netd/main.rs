@@ -106,13 +106,13 @@ extern "C" fn _start(
     #[cfg(feature = "http-probe")]
     let mut response = [0; http_response::RESPONSE_BYTES];
     #[cfg(feature = "http-probe")]
-    let mut probe = {
+    let mut probe = (packed_mac as u64 & net::NETD_RESTARTED == 0).then(|| {
         let socket = tcp::Socket::new(
             tcp::SocketBuffer::new(&mut probe_rx[..]),
             tcp::SocketBuffer::new(&mut probe_tx[..]),
         );
         http_probe::Probe::new(sockets.add(socket), &mut response, probe_rng.as_mut())
-    };
+    });
 
     #[cfg(feature = "tls-probe")]
     let (mut tls_rx, mut tls_tx) = ([0; TCP_BUFFER_BYTES], [0; TCP_BUFFER_BYTES]);
@@ -142,7 +142,7 @@ extern "C" fn _start(
     clv::print(b"netd ready\r\n");
     // An expired deadline supplies the probe's initial clock on a silent link.
     #[cfg(feature = "http-probe")]
-    let mut deadline = Some(Instant::ZERO);
+    let mut deadline = probe.as_ref().map(|_| Instant::ZERO);
     #[cfg(not(feature = "http-probe"))]
     let deadline = None;
     loop {
@@ -160,7 +160,7 @@ extern "C" fn _start(
             clv::exit(1);
         }
         #[cfg(feature = "http-probe")]
-        {
+        if let Some(probe) = &mut probe {
             probe.poll(
                 network.timestamp(),
                 net::unix_nanos(network.now, _unix_time_offset),

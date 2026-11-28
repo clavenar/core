@@ -5,7 +5,7 @@ use super::{idle, timer};
 use crate::console::{write_hex, write_task};
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, Nic};
-use crate::drivers::virtio::rng::BootSeeds;
+use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::fs::ramfs::RamFs;
 use crate::memory::sv39::AddressSpace;
 use crate::memory::usercopy::SSTATUS_SUM;
@@ -58,12 +58,14 @@ struct KernelState {
     scheduler: Option<Scheduler>,
     ramfs: RamFs,
     nic: Option<Nic>,
+    netd_restart: Option<Rng>,
 }
 
 static mut KERNEL_STATE: KernelState = KernelState {
     scheduler: None,
     ramfs: RamFs::new(),
     nic: None,
+    netd_restart: None,
 };
 
 unsafe extern "C" {
@@ -80,12 +82,13 @@ fn supervisor_status() -> usize {
 /// # Safety
 ///
 /// Only the boot hart may start the scheduler, after installing the trap
-/// vector and preparing all user address spaces. The NIC's MMIO and DMA
-/// storage must remain mapped in supervisor mode.
+/// vector and preparing all user address spaces. The NIC and entropy device
+/// MMIO and DMA storage must remain mapped in supervisor mode.
 pub(crate) unsafe fn start(
     tasks: [(AddressSpace, usize); TASK_COUNT],
     nic: Option<Nic>,
-    net_seeds: BootSeeds,
+    entropy: Option<Rng>,
+    net_seeds: NetSeeds,
     unix_time_offset: i64,
     after_paging: impl FnOnce(&mut Scheduler, &mut RamFs),
 ) -> ! {
@@ -93,16 +96,13 @@ pub(crate) unsafe fn start(
     // SAFETY: No user task has run, and only this hart accesses the state.
     let state = unsafe { &mut *state };
     state.nic = nic;
-    let scheduler = state
-        .scheduler
-        .insert(Scheduler::new(tasks, supervisor_status()));
+    state.netd_restart = entropy;
+    let scheduler =
+        state
+            .scheduler
+            .insert(Scheduler::new(tasks, supervisor_status(), unix_time_offset));
     if let Some(nic) = &state.nic {
-        scheduler.start_netd(
-            nic.mac(),
-            net_seeds.transport,
-            unix_time_offset,
-            net_seeds.crypto,
-        );
+        scheduler.start_netd(nic.mac(), net_seeds, false);
     }
     let space = scheduler.address_space();
     uart::write(b"boot frame=");
@@ -160,10 +160,10 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
         } else {
             write_trap_registers(scause, frame.sepc, stval);
         }
-        if scheduler.is_netd() {
-            net::shutdown(&mut state.nic);
-        }
         scheduler.stop_current(fs, TaskCompletion::Faulted(scause));
+        if scheduler.is_netd() {
+            restart_netd(scheduler, &mut state.nic, state.netd_restart.take());
+        }
         resume_after_stop(scheduler, frame, SwitchReason::Fault);
         return;
     }
@@ -191,6 +191,24 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
             arm_timer(scheduler);
         }
     }
+}
+
+fn restart_netd(scheduler: &mut Scheduler, nic: &mut Option<Nic>, entropy: Option<Rng>) {
+    // The fault consumes the retained entropy device handle for this boot.
+    // Reinitialize the NIC before sampling so old DMA is quiesced first.
+    if let Some(mut entropy) = entropy
+        && let Some(interface) = nic.take().and_then(Nic::restart)
+    {
+        let mac = interface.mac();
+        *nic = Some(interface);
+        if let Some(seeds) = entropy.net_seeds() {
+            scheduler.start_netd(mac, seeds, true);
+            uart::write(b"netd restarted\r\n");
+            return;
+        }
+    }
+    net::shutdown(nic);
+    uart::write(b"netd restart unavailable\r\n");
 }
 
 fn resume_after_stop(scheduler: &mut Scheduler, frame: &mut TrapFrame, reason: SwitchReason) {

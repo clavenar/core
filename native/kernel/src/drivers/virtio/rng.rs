@@ -3,6 +3,7 @@ use clv_abi::net::CRYPTO_SEED_BYTES;
 use super::mmio::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
+use crate::drivers::uart;
 
 const ENTROPY_DEVICE: u32 = 4;
 const REQUEST_QUEUE: u32 = 0;
@@ -13,12 +14,12 @@ const PROBE_TIMEOUT_NS: u64 = 500_000_000;
 static mut ENTROPY: QueueMemory<CRYPTO_SEED_BYTES> = QueueMemory::empty();
 
 #[derive(Default)]
-pub(crate) struct BootSeeds {
+pub(crate) struct NetSeeds {
     pub(crate) transport: u64,
     pub(crate) crypto: Option<[u8; CRYPTO_SEED_BYTES]>,
 }
 
-pub(crate) enum ProbeError {
+enum ProbeError {
     Device,
     Queue,
     Timeout,
@@ -31,25 +32,58 @@ impl From<QueueError> for ProbeError {
     }
 }
 
-/// # Safety
-/// The boot hart must call this at most once before paging, with the QEMU
-/// virt MMIO windows accessible and the reserved DMA storage identity-mapped.
-pub(crate) unsafe fn probe(want_crypto: bool) -> Option<Result<BootSeeds, ProbeError>> {
-    // SAFETY: The caller supplies the virt transport mappings.
-    let device = unsafe { Device::discover(ENTROPY_DEVICE) }?;
-    let deadline = monotonic_nanos().saturating_add(PROBE_TIMEOUT_NS);
-    if !device.reset(deadline) {
-        return Some(Err(ProbeError::ResetTimeout));
+pub(crate) struct Rng {
+    device: Device,
+}
+
+impl Rng {
+    /// # Safety
+    /// Discover once on the QEMU virt boot hart with the transport windows
+    /// accessible. Keep the selected window and DMA storage identity-mapped.
+    pub(crate) unsafe fn discover() -> Option<Self> {
+        // SAFETY: The caller supplies the virt transport mappings.
+        let device = unsafe { Device::discover(ENTROPY_DEVICE) }?;
+        Some(Self { device })
     }
-    // SAFETY: The boot hart owns this idle queue after the device reset.
-    let mut queue = unsafe { Queue::new(&raw mut ENTROPY, REQUEST_QUEUE) };
-    let seeds = read_seeds(&device, &mut queue, want_crypto, deadline);
-    if !device.reset(deadline) {
-        return Some(Err(ProbeError::ResetTimeout));
+
+    pub(crate) fn base(&self) -> usize {
+        self.device.base()
     }
-    // SAFETY: The acknowledged reset returned exclusive ownership of the storage.
-    unsafe { (&raw mut ENTROPY).write_volatile(QueueMemory::empty()) };
-    Some(seeds)
+
+    pub(crate) fn net_seeds(&mut self) -> Option<NetSeeds> {
+        let want_crypto = cfg!(any(feature = "http-probe", feature = "tls-probe"));
+        match self.sample(want_crypto) {
+            Ok(seeds) => {
+                uart::write(b"virtio rng ready\r\n");
+                Some(seeds)
+            }
+            Err(error) => {
+                uart::write(match error {
+                    ProbeError::Device => b"virtio rng unavailable\r\n",
+                    ProbeError::Queue => b"virtio rng queue error\r\n",
+                    ProbeError::Timeout => b"virtio rng timed out\r\n",
+                    ProbeError::ResetTimeout => b"virtio rng reset timed out\r\n",
+                });
+                None
+            }
+        }
+    }
+
+    fn sample(&mut self, want_crypto: bool) -> Result<NetSeeds, ProbeError> {
+        let deadline = monotonic_nanos().saturating_add(PROBE_TIMEOUT_NS);
+        if !self.device.reset(deadline) {
+            return Err(ProbeError::ResetTimeout);
+        }
+        // SAFETY: The acknowledged reset returned ownership of the queue storage.
+        let mut queue = unsafe { Queue::new(&raw mut ENTROPY, REQUEST_QUEUE) };
+        let seeds = read_seeds(&self.device, &mut queue, want_crypto, deadline);
+        if !self.device.reset(deadline) {
+            return Err(ProbeError::ResetTimeout);
+        }
+        // SAFETY: The acknowledged reset returned exclusive ownership of the storage.
+        unsafe { (&raw mut ENTROPY).write_volatile(QueueMemory::empty()) };
+        seeds
+    }
 }
 
 fn read_seeds(
@@ -57,7 +91,7 @@ fn read_seeds(
     queue: &mut Queue<CRYPTO_SEED_BYTES>,
     want_crypto: bool,
     deadline: u64,
-) -> Result<BootSeeds, ProbeError> {
+) -> Result<NetSeeds, ProbeError> {
     if device.negotiate(0).is_none() || !queue.configure(device) || !device.start() {
         return Err(ProbeError::Device);
     }
@@ -71,7 +105,7 @@ fn read_seeds(
     } else {
         None
     };
-    Ok(BootSeeds { transport, crypto })
+    Ok(NetSeeds { transport, crypto })
 }
 
 fn read_sample<const N: usize>(

@@ -142,8 +142,13 @@ fn build_netd(
         cargo.args(["--features", "http-probe"]);
     }
     if let Some(ca) = profile.ca_der {
+        let feature = if cfg!(feature = "qemu-netd-restart-test") {
+            "qemu-netd-restart-test"
+        } else {
+            "tls-probe"
+        };
         cargo
-            .args(["--features", "tls-probe"])
+            .args(["--features", feature])
             .env("CLV_TLS_CA_DER", ca);
     }
     if let Some(ca) = profile.secondary_ca_der {
