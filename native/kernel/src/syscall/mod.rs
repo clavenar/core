@@ -98,7 +98,9 @@ pub(crate) fn dispatch(
             WaitResult::Ready(length) => length,
             WaitResult::Unavailable => SYSCALL_ERROR,
         },
-        SYS_READ_CONSOLE => uart::read_byte().map_or(SYSCALL_ERROR, usize::from),
+        SYS_READ_CONSOLE if scheduler.is_shell() => {
+            uart::read_byte().map_or(SYSCALL_ERROR, usize::from)
+        }
         SYS_OPEN => open_file(scheduler.task_fs(), fs, stack, a0, a1, a2).unwrap_or(SYSCALL_ERROR),
         SYS_OPEN_AT => with_user_path(stack, a1, a2, |path| {
             scheduler.task_fs().open_at(fs, a0, path)

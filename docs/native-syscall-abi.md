@@ -50,9 +50,10 @@ and fault logs for those members omit exit status and trap registers. The
 parent can collect the completion with `wait`, and the trusted shell can
 explicitly display a reply with `recv`. [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
 
-Call 4 polls the console. It returns one UART byte in `a0` when input is ready
-and -1 otherwise. At the `clsh>` prompt, type `help` to see the available
-commands.
+Call 4 lets the boot shell poll the console. It returns one UART byte in
+`a0` when input is ready and -1 when the queue is empty. For every other task,
+the call returns -1 before polling the UART. Workloads receive stdin through
+their launch pipes. [Pipes and completion events](#pipes-and-completion-events)
 
 ## RamFS
 

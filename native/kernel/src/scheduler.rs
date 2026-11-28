@@ -275,6 +275,10 @@ impl Scheduler {
         task.state = TaskState::Runnable;
     }
 
+    pub(crate) fn is_shell(&self) -> bool {
+        self.current == SHELL_TASK_INDEX
+    }
+
     pub(crate) fn is_netd(&self) -> bool {
         self.current == NETD_TASK_INDEX
     }

@@ -1512,9 +1512,10 @@ A failed launch preserves the previous handle and its results.
 
 ### Send data through stdin and stdout
 
-`ask --stdio echo` gives `echo` separate stdin and stdout pipes. The shell
-writes input and drains the echoed chunks before sending more. Once all
-input has been sent, it closes stdin and reads stdout through EOF.
+The boot shell reads operator input from the UART. `ask --stdio echo`
+gives `echo` separate stdin and stdout pipes. The shell writes input and
+drains the echoed chunks before sending more. Once all input has been
+sent, it closes stdin and reads stdout through EOF.
 
 ```text
 ask --stdio echo 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz
