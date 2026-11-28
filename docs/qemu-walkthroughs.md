@@ -2182,6 +2182,10 @@ goal. In the same VM, the ordinary goal in the host search walkthrough
 returns `Hello from MCP` and produces one settled journal row. The policy
 also blocks a host-backed plan at submit. [Host plan walkthrough](#run-a-host-backed-mock-plan)
 
+The QEMU host-tool test uses `--budget-calls 0` for its two runs. It verifies
+the protected failure reply and zero broker requests under the guest-only
+goal, then one broker budget denial under an ordinary goal. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 The checkpoint walkthroughs verify the restored policy for a local
 search and the denial before a host search starts. [Local search checkpoint](#resume-a-local-search-checkpoint) · [Host search checkpoint](#recover-a-host-mcp-search-checkpoint)
 

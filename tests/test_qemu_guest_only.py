@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
 KERNEL = ROOT / "target" / TARGET / "release" / "clavenar-kernel"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
+BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 SHELL_TIMEOUT = 12
 
@@ -376,7 +377,6 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(broker_args=broker_args) as boot:
                 self.assertIn(b"host bridge ready", boot.splitlines())
                 with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
-                    select_requests = "SELECT state, max_units, used_units FROM requests"
                     child = self.launch_host_plan(guest_only=True)
                     self.expect_protected_wait()
                     self.expect_line(
@@ -385,15 +385,15 @@ class GuestOnlyShellTest(unittest.TestCase):
                     )
                     self.expect_line("recv --show-protected hello", b"host plan denied by guest-only egress policy")
                     self.expect_line("goal close", b"goal closed")
-                    self.assertEqual(db.execute(select_requests).fetchall(), [])
+                    self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
 
                     self.launch_host_plan()
                     self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                     self.expect_line("recv hello", HELLO_TEXT)
                     self.expect_line("goal close", b"goal closed")
-                    self.assertEqual(db.execute(select_requests).fetchall(), [("settled", 2, 1)])
+                    self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 2, 1)])
 
-    def create_host_checkpoint_goal(self, *, guest_only=False):
+    def create_host_search_goal(self, *, guest_only=False):
         policy = " --egress guest-only" if guest_only else ""
         created = self.shell.command(
             "goal create --children 1 --allow-tool host.text.search@1"
@@ -401,43 +401,77 @@ class GuestOnlyShellTest(unittest.TestCase):
         )
         self.assertIn(b"goal created 0x", created)
 
-    def test_guest_only_host_checkpoint_denial(self):
-        with TemporaryDirectory(prefix="clavenar-host-checkpoint-") as directory, socket.socket() as endpoint:
-            journal = Path(directory) / "bridge.sqlite3"
-            checkpoint = Path(directory) / "checkpoint.img"
+    @contextmanager
+    def boot_host_search(self, journal, *, checkpoint=None):
+        with socket.socket() as endpoint:
             # Reserve a private port for the broker configuration. Its zero-call budget stops dispatch.
             endpoint.bind(("127.0.0.1", 0))
             port = str(endpoint.getsockname()[1])
-            broker_args = (
+            broker_args = [
                 "--mode", "mcp", "--mcp-port", port, "--budget-calls", "0",
-                "--journal", journal, "--checkpoint-disk", checkpoint,
-            )
+                "--journal", journal,
+            ]
+            if checkpoint is not None:
+                broker_args.extend(["--checkpoint-disk", checkpoint])
             with self.boot_shell(broker_args=broker_args) as boot:
-                self.assertIn(b"host bridge ready", boot.splitlines())
-                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
-                initial = checkpoint.read_bytes()
+                lines = boot.splitlines()
+                self.assertIn(b"host bridge ready", lines)
+                if checkpoint is not None:
+                    self.assertIn(b"agent checkpoint journal ready", lines)
                 with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
-                    select_requests = "SELECT state, max_units, used_units FROM requests"
-                    launch = "agent run --checkpoint hello --plan find-greeting@7"
-                    self.create_host_checkpoint_goal(guest_only=True)
-                    self.expect_line(launch, b"host checkpoint denied by guest-only egress policy")
-                    status = self.expect_line("goal status", b"Ready")
-                    self.assertIn(b"egress=guest-only", status.splitlines())
-                    self.expect_line("goal budget", b"available=20 reserved=0 spent=0")
-                    self.expect_line(
-                        "goal audit --egress",
-                        b"operation=host-checkpoint denied=guest-only caller=shell",
-                    )
-                    self.assertEqual(checkpoint.read_bytes(), initial, "Guest-only launch modified the checkpoint")
-                    self.assertEqual(db.execute(select_requests).fetchall(), [])
-                    self.expect_line("goal close", b"goal closed")
+                    yield db
 
-                    self.create_host_checkpoint_goal()
-                    self.expect_line(launch, b"agent host checkpoint saved (pending)")
-                    self.shell.read_until(b" receipt recorded\n", "ordinary host checkpoint", broker=True)
-                    self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
-                    self.assertNotEqual(checkpoint.read_bytes(), initial, "Ordinary launch did not write a checkpoint")
-                    self.assertEqual(db.execute(select_requests).fetchall(), [("denied", 1, 0)])
+    def test_guest_only_host_tool_denial(self):
+        with TemporaryDirectory(prefix="clavenar-host-tool-") as directory:
+            journal = Path(directory) / "bridge.sqlite3"
+            with self.boot_host_search(journal) as db:
+                self.create_host_search_goal(guest_only=True)
+                child = self.launch_agent("--plan find-greeting@7")
+                self.expect_protected_wait()
+                self.expect_line(
+                    "goal audit --egress",
+                    b"operation=host-tool denied=guest-only caller=agent caller_child=" + child,
+                )
+                denial = b"host tool denied by guest-only egress policy"
+                output = self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+                self.assertNotIn(denial, output, "Plain recv printed the protected host-tool reply")
+                self.expect_line("recv --show-protected hello", denial)
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
+                self.expect_line("goal close", b"goal closed")
+
+                self.create_host_search_goal()
+                self.launch_agent("--plan find-greeting@7")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+                self.expect_line("recv hello", b"host tool budget exhausted")
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("denied", 1, 0)])
+                self.expect_line("goal close", b"goal closed")
+
+    def test_guest_only_host_checkpoint_denial(self):
+        with TemporaryDirectory(prefix="clavenar-host-checkpoint-") as directory:
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            with self.boot_host_search(journal, checkpoint=checkpoint) as db:
+                initial = checkpoint.read_bytes()
+                launch = "agent run --checkpoint hello --plan find-greeting@7"
+                self.create_host_search_goal(guest_only=True)
+                self.expect_line(launch, b"host checkpoint denied by guest-only egress policy")
+                status = self.expect_line("goal status", b"Ready")
+                self.assertIn(b"egress=guest-only", status.splitlines())
+                self.expect_line("goal budget", b"available=20 reserved=0 spent=0")
+                self.expect_line(
+                    "goal audit --egress",
+                    b"operation=host-checkpoint denied=guest-only caller=shell",
+                )
+                self.assertEqual(checkpoint.read_bytes(), initial, "Guest-only launch modified the checkpoint")
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
+                self.expect_line("goal close", b"goal closed")
+
+                self.create_host_search_goal()
+                self.expect_line(launch, b"agent host checkpoint saved (pending)")
+                self.shell.read_until(b" receipt recorded\n", "ordinary host checkpoint", broker=True)
+                self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
+                self.assertNotEqual(checkpoint.read_bytes(), initial, "Ordinary launch did not write a checkpoint")
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("denied", 1, 0)])
 
 
 if __name__ == "__main__":

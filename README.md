@@ -78,18 +78,20 @@ VirtIO journal byte for byte after QEMU exits. An ordinary reviewed rename
 on the same image verifies recovery across reboot. The host-plan test
 runs two goals against the same mock broker. Its temporary SQLite journal
 shows zero requests after the guest-only denial and one settled request after
-the ordinary goal. The local checkpoint test checks reply protection and
-byte charges after resume and verifies that a completed checkpoint cannot
-resume again. The host checkpoint test checks for zero broker requests and
-compares the image byte for byte after denial. Its ordinary control writes
-a pending record and reaches the broker's zero-call budget check.
+the ordinary goal. The host-tool test checks that a denied MCP call produces
+a protected reply and zero broker requests. The host checkpoint test also
+checks for zero requests and compares the image byte for byte after denial.
+Both ordinary controls reach the broker's zero-call budget check, and the
+ordinary checkpoint launch writes a pending record. The local checkpoint
+test checks reply protection and byte charges after resume and verifies that
+a completed checkpoint cannot resume again.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. To run only the rename
+The cases live in `tests/test_qemu_guest_only.py`. To run only the host-tool
 case, use its test name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_rename_publication
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_host_tool_denial
 ```
 
 ### Native networking in QEMU
