@@ -76,7 +76,7 @@ struct PreservedFile {
 
 impl PreservedFile {
     fn capture(fs: &RamFs, node: Node) -> Option<Self> {
-        let (file_index, file) = fs.linked_file(node)?;
+        let (file_index, file) = fs.rename_source(node)?;
         Some(Self {
             file_index,
             contents: file.contents,
@@ -138,12 +138,15 @@ impl StagedRename {
             .rsplit(|&byte| byte == b'/')
             .next()
             .ok_or(PublicationError::Unavailable)?;
+        let source = Node::WritableFile(self.file_index);
         if fs.revision != self.base
-            || fs.lookup(self.parent, old_name) != Some(Node::WritableFile(self.file_index))
+            || fs.lookup(self.parent, old_name) != Some(source)
             || fs.lookup(self.parent, new_name).is_some()
         {
             return Err(PublicationError::Conflict);
         }
+        fs.rename_source(source)
+            .ok_or(PublicationError::PostconditionFailed)?;
         Name::new(new_name).ok_or(PublicationError::Unavailable)
     }
 
@@ -296,7 +299,7 @@ impl RamFs {
         policy: &RenamePolicy,
     ) -> Result<StagedRename, RenameDenial> {
         let (index, file) = self
-            .linked_file(source)
+            .rename_source(source)
             .ok_or(RenameDenial::InvalidSource)?;
         if !policy.allows(self, index, file.parent) {
             return Err(RenameDenial::OutsideRenameScope);

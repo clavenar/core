@@ -28,6 +28,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Restrict direct serial output](#restrict-direct-serial-output)
   - [Block guest-only rename publication](#block-guest-only-rename-publication)
   - [Read a protected RamFS input](#read-a-protected-ramfs-input)
+  - [Create a guest-only RamFS file](#create-a-guest-only-ramfs-file)
 - [Requests, replies and file streams](#requests-replies-and-file-streams)
 - [Delegation and read limits](#delegation-and-read-limits)
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
@@ -2276,6 +2277,65 @@ denied call. [Native MCP fixture](#call-the-mcp-search-tool-over-native-https)
 An older durable journal can restore a writable file at this path.
 That file keeps the name until it is moved or unlinked, when the fixture
 appears. [RamFS access rules](native-syscall-abi.md#ramfs)
+
+### Create a guest-only RamFS file
+
+Start a fresh default QEMU boot. Use sample text because `clsh` echoes
+typed input to the trusted serial console. Enter these commands at `clsh>`.
+[Build and boot](../README.md#build-and-run-the-rv64-kernel)
+
+```text
+write --guest-only /notes.txt Hello from my guest
+write /notes.txt ordinary replacement
+cat /notes.txt
+write --guest-only /notes.txt Hello from my guest again
+goal create
+goal grant-file /notes.txt
+goal close
+askat hello / notes.txt
+wait hello
+```
+
+The ordinary write prints `cannot open path`. `cat` shows the original
+contents. The protected rewrite succeeds, and the ordinary goal's grant
+prints `cannot grant file`. The standalone child prints `cannot read
+requested file` and exits with status 1.
+
+Search the rewritten file in a guest-only goal.
+
+```text
+goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 27 --reply-bytes 1051
+goal grant-file --delegate-to grep --argument Hello /notes.txt
+agent run hello --mock find-greeting@4
+wait hello
+recv hello
+goal audit --reads
+goal close
+```
+
+The shell prints `Hello from my guest again`, and the audit reports
+`read_bytes=27`.
+
+For the storage check, prepare a fresh writable journal at the Linux prompt.
+Copy it with `cp "$durable_disk" "$durable_disk.before"` before running
+`boot_durable off`. Enter the following at `clsh>`. [Journal setup](#persist-a-reviewed-rename)
+
+```text
+write --guest-only /notes.txt Hello from my guest
+goal create --durable --preserve-file /notes.txt
+goal create --durable
+goal grant-file --stage-rename /notes.txt
+goal stage-rename /notes.txt published.txt
+goal audit --renames
+goal diff
+goal close
+```
+
+The preservation request, rename grant and staging call fail. The audit
+shows `denied=invalid-source`, and the diff has no staged changes. After
+stopping QEMU, run `cmp "$durable_disk" "$durable_disk.before"` at the Linux
+prompt to confirm the image is intact. Reboot with `boot_durable off` and
+run `cat /notes.txt` at `clsh>`. The shell prints `cannot open path`.
 
 ### Run a host-backed mock plan
 

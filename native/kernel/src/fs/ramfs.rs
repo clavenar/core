@@ -62,17 +62,17 @@ enum PathBase {
     Confined(DirectoryId),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum OpenMode {
+    Read,
+    WriteTruncate { guest_only: bool },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Node {
     Directory(DirectoryId),
     BootFile(usize),
     WritableFile(usize),
-}
-
-impl Node {
-    fn requires_guest_only(self) -> bool {
-        matches!(self, Self::BootFile(index) if BOOT_FILES[index].requires_guest_only)
-    }
 }
 
 enum ResolvedPath<'a> {
@@ -121,18 +121,20 @@ struct WritableFile {
     contents: [u8; WRITABLE_FILE_CAPACITY],
     length: usize,
     linked: bool,
+    requires_guest_only: bool,
     // Handles, goal transactions and the journal binding retain this file's identity.
     references: usize,
 }
 
 impl WritableFile {
-    fn new(parent: DirectoryId, name: &[u8]) -> Option<Self> {
+    fn new(parent: DirectoryId, name: &[u8], requires_guest_only: bool) -> Option<Self> {
         Some(Self {
             parent,
             name: Name::new(name)?,
             contents: [0; WRITABLE_FILE_CAPACITY],
             length: 0,
             linked: true,
+            requires_guest_only,
             references: 0,
         })
     }
@@ -171,29 +173,48 @@ impl RamFs {
         }
     }
 
-    fn linked_file(&self, node: Node) -> Option<(usize, &WritableFile)> {
+    fn requires_guest_only(&self, node: Node) -> bool {
+        match node {
+            Node::Directory(_) => false,
+            Node::BootFile(index) => BOOT_FILES[index].requires_guest_only,
+            Node::WritableFile(index) => self.writable[index]
+                .as_ref()
+                .is_some_and(|file| file.requires_guest_only),
+        }
+    }
+
+    fn rename_source(&self, node: Node) -> Option<(usize, &WritableFile)> {
         let Node::WritableFile(index) = node else {
             return None;
         };
-        let file = self.writable[index].as_ref().filter(|file| file.linked)?;
+        let file = self.writable[index]
+            .as_ref()
+            .filter(|file| file.linked && !file.requires_guest_only)?;
         Some((index, file))
     }
 
-    fn open(&mut self, base: PathBase, path: &[u8], writable: bool) -> Option<Node> {
+    fn open(&mut self, base: PathBase, path: &[u8], mode: OpenMode) -> Option<Node> {
+        let write_policy = match mode {
+            OpenMode::Read => None,
+            OpenMode::WriteTruncate { guest_only } => Some(guest_only),
+        };
         let (parent, name) = match self.resolve_path(base, path)? {
             ResolvedPath::Directory(directory) => {
-                return (!writable).then_some(Node::Directory(directory));
+                return write_policy.is_none().then_some(Node::Directory(directory));
             }
             ResolvedPath::Entry(parent, name) => (parent, name),
         };
         let requires_directory = path.ends_with(b"/");
         if let Some(node) = self.lookup(parent, name) {
             return match node {
-                Node::Directory(_) if !writable => Some(node),
-                Node::BootFile(_) if !writable && !requires_directory => Some(node),
+                Node::Directory(_) if write_policy.is_none() => Some(node),
+                Node::BootFile(_) if write_policy.is_none() && !requires_directory => Some(node),
                 Node::WritableFile(index) if !requires_directory => {
                     let file = self.writable[index].as_mut()?;
-                    if writable {
+                    if let Some(guest_only) = write_policy {
+                        if file.requires_guest_only != guest_only {
+                            return None;
+                        }
                         self.revision.advance()?;
                         file.contents.fill(0);
                         file.length = 0;
@@ -203,12 +224,13 @@ impl RamFs {
                 _ => None,
             };
         }
-        if !writable || requires_directory {
+        if requires_directory {
             return None;
         }
 
+        let guest_only = write_policy?;
         let index = self.writable.iter().position(Option::is_none)?;
-        let file = WritableFile::new(parent, name)?;
+        let file = WritableFile::new(parent, name, guest_only)?;
         self.revision.advance()?;
         self.writable[index] = Some(file);
         Some(Node::WritableFile(index))

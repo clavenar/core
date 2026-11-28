@@ -18,9 +18,9 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
-    ChildEvent, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ, OPEN_WRITE_TRUNCATE,
-    PATH_MAX_BYTES, PROBE_VALUE, PROGRAM_HELLO, PipeStream, Program, ReplyKind, RequestKind,
-    SPAWN_STDIO, SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE,
+    ChildEvent, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ, OPEN_WRITE_GUEST_ONLY,
+    OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, PROBE_VALUE, PROGRAM_HELLO, PipeStream, Program,
+    ReplyKind, RequestKind, SPAWN_STDIO, SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE,
     SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL, SYS_AGENT_LAUNCH_SUPERVISOR,
     SYS_AGENT_RESUME, SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN, SYS_AGENT_RUN_SUSPENDED,
     SYS_AGENT_RUN_WITH_REPLY_BUDGET, SYS_AGENT_RUN_WITH_REQUEST, SYS_AGENT_STAGE_RENAME,
@@ -46,7 +46,7 @@ use crate::console::write_task;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::Nic;
 use crate::fs::ramfs::{
-    FileGrantMode, GrantArgument, RamFs, StagedRename, StagedRenames, TaskFs,
+    FileGrantMode, GrantArgument, OpenMode, RamFs, StagedRename, StagedRenames, TaskFs,
     WRITABLE_FILE_CAPACITY,
 };
 use crate::ipc::pipe::PipeResult;
@@ -101,7 +101,7 @@ pub(crate) fn dispatch(
         SYS_READ_CONSOLE if scheduler.is_shell() => {
             uart::read_byte().map_or(SYSCALL_ERROR, usize::from)
         }
-        SYS_OPEN => open_file(scheduler.task_fs(), fs, stack, a0, a1, a2).unwrap_or(SYSCALL_ERROR),
+        SYS_OPEN => open_file(scheduler, fs, stack, a0, a1, a2).unwrap_or(SYSCALL_ERROR),
         SYS_OPEN_AT => with_user_path(stack, a1, a2, |path| {
             scheduler.task_fs().open_at(fs, a0, path)
         })
@@ -770,20 +770,23 @@ fn read_goal_create_request(
 }
 
 fn open_file(
-    task_fs: &mut TaskFs,
+    scheduler: &mut Scheduler,
     fs: &mut RamFs,
     stack: UserStack,
     address: usize,
     length: usize,
     mode: usize,
 ) -> Option<usize> {
-    let writable = match mode {
-        OPEN_READ => false,
-        OPEN_WRITE_TRUNCATE => true,
+    let mode = match mode {
+        OPEN_READ => OpenMode::Read,
+        OPEN_WRITE_TRUNCATE => OpenMode::WriteTruncate { guest_only: false },
+        OPEN_WRITE_GUEST_ONLY if scheduler.is_shell() => {
+            OpenMode::WriteTruncate { guest_only: true }
+        }
         _ => return None,
     };
     with_user_path(stack, address, length, |path| {
-        task_fs.open(fs, path, writable)
+        scheduler.task_fs().open(fs, path, mode)
     })
 }
 

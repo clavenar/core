@@ -1,5 +1,5 @@
 use clv::{fs, print};
-use clv_abi::{OPEN_READ, OPEN_WRITE_TRUNCATE};
+use clv_abi::{OPEN_READ, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE};
 
 use super::{LINE_LIMIT, help::Entry, split_word};
 
@@ -104,6 +104,12 @@ fn show(path: &[u8], list_entries: bool) {
 
 pub(super) fn write_file(arguments: &[u8]) {
     let (path, text) = split_word(arguments);
+    let (mode, path, text) = if path == b"--guest-only" {
+        let (path, text) = split_word(text);
+        (OPEN_WRITE_GUEST_ONLY, path, text)
+    } else {
+        (OPEN_WRITE_TRUNCATE, path, text)
+    };
     if text.is_empty() {
         return Entry::Write.usage();
     }
@@ -111,7 +117,7 @@ pub(super) fn write_file(arguments: &[u8]) {
     buffer[..text.len()].copy_from_slice(text);
     let length = text.len() + 2;
     buffer[text.len()..length].copy_from_slice(b"\r\n");
-    let Some(handle) = OpenHandle::open(path, OPEN_WRITE_TRUNCATE) else {
+    let Some(handle) = OpenHandle::open(path, mode) else {
         return print(b"cannot open path\r\n");
     };
     if fs::write(handle.id(), &buffer[..length]) != Some(length) {

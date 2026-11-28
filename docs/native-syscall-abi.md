@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.23,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.24,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -91,8 +91,13 @@ handle closes or the task stops.
 | 14 `rmdir` | `a0` path address, `a1` path length up to 64 bytes | 0 |
 | 17 `open_at` | `a0` directory handle, `a1` path address, `a2` path length up to 64 bytes | Read-only handle |
 
-Open mode 0 opens a path for reading. Mode 1 opens a writable file for reading
-and writing, creating it if absent and truncating it to zero length otherwise.
+Open mode 0 opens a path for reading. Modes 1 and 2 return read/write
+handles, creating a file if absent and truncating it otherwise. Mode 1
+selects an ordinary file. Mode 2 selects a guest-only file and is restricted
+to the boot shell. A write mode that differs from an existing file's policy
+returns -1 before truncating it. `write --guest-only <path> <text>` uses
+mode 2. [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
+
 File calls return -1 on error. Paths and data buffers must reside in the
 calling task's stack. Writes validate and copy the entire input before
 changing bytes or the cursor. Reads and directory listings advance their
@@ -103,13 +108,13 @@ without a trailing newline or NUL.
 and opens an existing file or directory for reading. It rejects absolute
 paths and any `..` step above the starting directory.
 
-RamFS stores the fixture's guest-only requirement on its boot file entry.
-Direct file grants require a guest-only goal, including grants intended for
-delegation to a helper. Call 6 admits reads by the trusted boot shell and
-live members of a guest-only goal. The same check applies when `open_at`
-supplies the handle. A policy denial returns -1 before copying bytes,
-charging the read budget or advancing the cursor.
-[Protected RamFS input](qemu-walkthroughs.md#read-a-protected-ramfs-input)
+The guest-only requirement belongs to the file. Rewrites and retained
+handles after unlink preserve its policy. Granting a protected file requires
+a guest-only goal, including grants for delegation to a helper. Call 6
+admits reads by the trusted boot shell and live members of a guest-only goal.
+The same check applies when `open_at` supplies the handle. A policy denial
+returns -1 before copying bytes, charging the read budget or advancing the
+cursor. [Protected RamFS input](qemu-walkthroughs.md#read-a-protected-ramfs-input)
 
 An older durable journal can contain a writable file named
 `/guest-only.txt`. The recovered file has ordinary file policy and takes
@@ -633,8 +638,8 @@ table. The goal pins the selected directories until close or owner exit.
 RamFS checks the source's directory ancestry at rename staging, review and
 commit. On call 6 it checks the open file's current parent ancestry before
 accounting for bytes or changing the cursor. Each preservation descriptor
-must resolve to a distinct linked writable file. The number of protected
-files must fit the goal's rename limit. The kernel retains each file and
+must resolve to a distinct ordinary linked writable file. Their number
+must fit the goal's rename limit. The kernel retains each file and
 snapshots all its contents (0–256 bytes), independent of its descriptor
 cursor. The owner can close the supplied descriptors after creation.
 
@@ -812,13 +817,16 @@ policy denial in the staging audit. Call 62 rejects guest-only publication
 before consuming a review token or writing to RamFS or the journal.
 [Guest-only rename walkthrough](qemu-walkthroughs.md#block-guest-only-rename-publication)
 
-Call 61 requires a linked writable RamFS file and a free staging slot in
-a ready or running goal. Each rename stays in the source directory. The
-kernel rejects an occupied name, `.`, `..`, and names containing a slash or
-NUL. Goals have one slot by default. Bit 6 of the goal creation flags
-allows two slots. Both renames must share a base revision, with distinct
-sources and distinct destination paths. A
-rejected staging attempt preserves the existing diff.
+Calls 61, 63 and 64 require an ordinary linked writable file for a rename.
+The same requirement applies to preservation descriptors and to the source
+check at review and commit. Guest-only writable files live for one boot.
+
+Call 61 requires a free staging slot in a ready or running goal. Each rename
+stays in the source directory. The kernel rejects an occupied name, `.`, `..`,
+and names containing a slash or NUL. Goals have one slot by default. Bit 6
+of the goal creation flags allows two slots. Both renames must share a base
+revision, with distinct sources and distinct destination paths. A rejected
+staging attempt preserves the existing diff.
 
 The goal owner uses call 74 to read the complete diff in staging order.
 Each entry begins with two little-endian 16-bit lengths for the absolute
@@ -902,8 +910,8 @@ requiring a new revision fails if the counter is exhausted.
 Successful publication, cancellation, goal expiry, close or owner exit
 releases the preserved files.
 
-Call 63 retains a linked writable RamFS file while the goal is ready. A
-goal with two rename slots can use call 63 twice for distinct files. Both
+Call 63 retains an ordinary linked writable file while the goal is ready.
+A goal with two rename slots can use call 63 twice for distinct files. Both
 grants must come from call 63 to form a pair. The agent's issued handles
 carry read access and permission to stage a rename. Ordinary direct
 children receive read access to the first file. Delegating a file to a
@@ -1288,7 +1296,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 2 | `invalid-basename` — the name is empty, exceeds 64 bytes, is `.` or `..`, or contains a slash or NUL |
 | 3 | `destination-exists` — the name already exists in the source directory |
 | 4 | `already-staged` — the active goal has filled its staging slots |
-| 5 | `invalid-source` — the owner's descriptor is invalid or the source is unavailable as a linked writable file |
+| 5 | `invalid-source` — the owner's descriptor is invalid or the source is unavailable as an ordinary linked writable file |
 | 6 | `goal-inactive` — the goal has completed, failed or been cancelled |
 | 7 | `invalid-buffer` — the nonempty name does not fit inside the caller's user stack |
 | 8 | `outside-rename-scope` — the source falls outside the goal's directory tree or its durable file scope |

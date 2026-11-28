@@ -2,7 +2,9 @@ use clv_abi::audit::{DelegationDenial, RenameDenial};
 use clv_abi::goal::FileRecipient;
 use clv_abi::{GrantKind, MESSAGE_MAX_BYTES, Program};
 
-use super::{CWD_PATH_CAPACITY, DirectoryId, Node, PathBase, RamFs, RenamePolicy, StagedRename};
+use super::{
+    CWD_PATH_CAPACITY, DirectoryId, Node, OpenMode, PathBase, RamFs, RenamePolicy, StagedRename,
+};
 
 const HANDLE_COUNT: usize = 4;
 
@@ -209,7 +211,7 @@ impl TaskFs {
 
     pub(crate) fn grant(&self, fs: &mut RamFs, fd: usize, kind: GrantKind) -> Option<Self> {
         let node = self.grant_node(fd, kind)?;
-        if node.requires_guest_only() {
+        if fs.requires_guest_only(node) {
             return None;
         }
         Self::from_grant(fs, node, Access::ReadOnly)
@@ -225,11 +227,11 @@ impl TaskFs {
         guest_only: bool,
     ) -> Option<FileGrant> {
         let node = self.grant_node(fd, GrantKind::File)?;
-        if node.requires_guest_only() && !guest_only {
+        if fs.requires_guest_only(node) && !guest_only {
             return None;
         }
         if mode == FileGrantMode::StageRename {
-            fs.linked_file(node)?;
+            fs.rename_source(node)?;
         }
         fs.retain(node);
         Some(FileGrant {
@@ -284,8 +286,8 @@ impl TaskFs {
         }
     }
 
-    pub(crate) fn open(&mut self, fs: &mut RamFs, path: &[u8], writable: bool) -> Option<usize> {
-        self.open_path(fs, PathBase::WorkingDirectory(self.cwd?), path, writable)
+    pub(crate) fn open(&mut self, fs: &mut RamFs, path: &[u8], mode: OpenMode) -> Option<usize> {
+        self.open_path(fs, PathBase::WorkingDirectory(self.cwd?), path, mode)
     }
 
     pub(crate) fn open_at(
@@ -295,7 +297,7 @@ impl TaskFs {
         path: &[u8],
     ) -> Option<usize> {
         let directory = self.directory_for_handle(directory_fd)?;
-        self.open_path(fs, PathBase::Confined(directory), path, false)
+        self.open_path(fs, PathBase::Confined(directory), path, OpenMode::Read)
     }
 
     pub(crate) fn directory_for_handle(&self, fd: usize) -> Option<DirectoryId> {
@@ -325,15 +327,14 @@ impl TaskFs {
         fs: &mut RamFs,
         base: PathBase,
         path: &[u8],
-        writable: bool,
+        mode: OpenMode,
     ) -> Option<usize> {
         let slot = self.slots.iter().position(Option::is_none)?;
-        let access = if writable {
-            Access::ReadWrite
-        } else {
-            Access::ReadOnly
+        let access = match mode {
+            OpenMode::Read => Access::ReadOnly,
+            OpenMode::WriteTruncate { .. } => Access::ReadWrite,
         };
-        let handle = Handle::allocate(fs, access, |fs| fs.open(base, path, writable))?;
+        let handle = Handle::allocate(fs, access, |fs| fs.open(base, path, mode))?;
         let id = handle.id;
         self.slots[slot] = Some(handle);
         Some(id)
@@ -391,7 +392,7 @@ impl TaskFs {
         let (contents, parent) = fs.readable_file(handle.node)?;
         let remaining = contents.get(handle.cursor..).unwrap_or(&[]);
         let bytes = &remaining[..remaining.len().min(length)];
-        if !deliver(parent, handle.node.requires_guest_only(), bytes) {
+        if !deliver(parent, fs.requires_guest_only(handle.node), bytes) {
             return None;
         }
         handle.cursor += bytes.len();

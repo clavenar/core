@@ -29,7 +29,10 @@ entries! {
     Mkdir { "mkdir <path>" => "Create a directory" },
     Rmdir { "rmdir <path>" => "Remove an empty directory" },
     Cat { "cat <path>" => "Print file contents" },
-    Write { "write <path> <text>" => "Create or overwrite a file with one line" },
+    Write {
+        "write <path> <text>" => "Create or overwrite an ordinary file with one line",
+        "write --guest-only <path> <text>" => "Create or overwrite a guest-only file",
+    },
     Rm { "rm <path>" => "Remove a file" },
     Grep { "grep -F <pattern> <path>" => "Print matching lines (literal search)" },
 

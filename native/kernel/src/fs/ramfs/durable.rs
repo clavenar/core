@@ -58,7 +58,7 @@ fn decode_file(name: &[u8], contents: &[u8]) -> Option<WritableFile> {
     if contents.len() > WRITABLE_FILE_CAPACITY || reserved {
         return None;
     }
-    let mut file = WritableFile::new(DirectoryId::Root, name)?;
+    let mut file = WritableFile::new(DirectoryId::Root, name, false)?;
     file.contents[..contents.len()].copy_from_slice(contents);
     file.length = contents.len();
     Some(file)
