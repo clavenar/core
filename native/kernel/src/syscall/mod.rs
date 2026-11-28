@@ -38,7 +38,7 @@ use clv_abi::{
     SYS_READ_CONSOLE, SYS_READDIR, SYS_REPLY_RECV, SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_RMDIR,
     SYS_SPAWN, SYS_SPAWN_AT, SYS_SPAWN_AT_WITH_MESSAGE, SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE,
     SYS_SPAWN_WITH_FILE_ARG, SYS_SPAWN_WITH_FILE_PIPE, SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED,
-    SYS_UNLINK, SYS_WAIT, SYS_WRITE, SYS_WRITE_CONSOLE, SYSCALL_ERROR,
+    SYS_UNLINK, SYS_WAIT, SYS_WRITE, SYS_WRITE_CONSOLE, SYSCALL_ERROR, WAIT_SHOW_PROTECTED,
 };
 
 use crate::arch::riscv64::trap::TrapFrame;
@@ -578,15 +578,18 @@ pub(crate) fn dispatch(
                 .and_then(|kind| spawn_with_request(scheduler, fs, a0, scope, kind, a2, a3))
                 .unwrap_or(SYSCALL_ERROR)
         }
-        SYS_WAIT => match scheduler.wait_child(a0, frame) {
-            WaitResult::Unavailable => SYSCALL_ERROR,
-            WaitResult::Blocked => return Outcome::Wait,
-            WaitResult::Ready(completion) => {
-                let (kind, value) = completion.kind_and_value();
-                frame.registers[REG_A1] = value;
-                kind as usize
+        SYS_WAIT if matches!(a1, 0 | WAIT_SHOW_PROTECTED) => {
+            match scheduler.wait_child(a0, a1 == WAIT_SHOW_PROTECTED, frame) {
+                WaitResult::Unavailable => SYSCALL_ERROR,
+                WaitResult::Blocked => return Outcome::Wait,
+                WaitResult::Ready(completion) => {
+                    let (kind, value, protected) = completion.registers();
+                    frame.registers[REG_A1] = value;
+                    frame.registers[REG_A2] = protected;
+                    kind
+                }
             }
-        },
+        }
         SYS_EVENT_WAIT => match scheduler.wait_event(frame) {
             WaitResult::Unavailable => SYSCALL_ERROR,
             WaitResult::Blocked => return Outcome::Wait,

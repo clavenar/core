@@ -3,7 +3,7 @@ use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{GoalMonitorKind, MAX_READ_DENIAL_THRESHOLD};
 use clv_abi::{
     ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, OPEN_READ, PIPE_CAPACITY,
-    PROGRAM_HELLO, PROGRAMS, Program, ReplyKind, RequestKind,
+    PROGRAM_HELLO, PROGRAMS, Program, ReplyKind, RequestKind, WaitCompletion,
 };
 
 use super::{
@@ -463,13 +463,7 @@ impl Children {
     }
 
     pub(super) fn recv(&self, arguments: &[u8]) {
-        let (name, rest) = split_word(arguments);
-        let show_protected = name == b"--show-protected";
-        let (name, rest) = if show_protected {
-            split_word(rest)
-        } else {
-            (name, rest)
-        };
+        let (show_protected, name, rest) = split_show_protected(arguments);
         match (name, rest) {
             (b"--checkpoint", b"hello") => super::goal::recv_checkpoint(show_protected),
             (name, b"") => match Program::named(name) {
@@ -499,25 +493,50 @@ impl Children {
         } else {
             return print(b"unknown child handle\r\n");
         };
-        let status: &[u8] = match kind {
-            CompletionKind::Exited => b" exited",
-            CompletionKind::Faulted => b" faulted",
-            CompletionKind::Cancelled => b" cancelled",
-        };
-        print_line(&[name, status]);
+        print_line(&[name, completion_label(kind)]);
     }
 
-    pub(super) fn wait(&self, name: &[u8]) {
-        let Some(program) = Program::named(name) else {
+    pub(super) fn wait(&self, arguments: &[u8]) {
+        let (show_protected, name, rest) = split_show_protected(arguments);
+        let Some(program) = Program::named(name).filter(|_| rest.is_empty()) else {
             return Entry::Wait.usage();
         };
-        let (status, value): (&[u8], usize) = match clv::wait(self.handles[program as usize]) {
-            Some(ChildStatus::Exited(code)) => (b" exited ", code),
-            Some(ChildStatus::Faulted(cause)) => (b" fault scause=", cause),
-            Some(ChildStatus::Cancelled) => return print_line(&[name, b" cancelled"]),
-            None => return print(b"no pending launch\r\n"),
+        let completion =
+            match clv::wait_with_options(self.handles[program as usize], show_protected) {
+                Some(WaitCompletion::Collected(completion)) => completion,
+                Some(WaitCompletion::Protected(kind)) => {
+                    return print_line(&[
+                        name,
+                        completion_label(kind),
+                        b" (detail protected). Use wait --show-protected.",
+                    ]);
+                }
+                None => return print(b"no pending launch\r\n"),
+            };
+        let (status, value): (&[u8], usize) = match completion {
+            ChildStatus::Exited(code) => (b" exited ", code),
+            ChildStatus::Faulted(cause) => (b" fault scause=", cause),
+            ChildStatus::Cancelled => return print_line(&[name, b" cancelled"]),
         };
         print_line(&[name, status, &hex(value)]);
+    }
+}
+
+fn split_show_protected(arguments: &[u8]) -> (bool, &[u8], &[u8]) {
+    let (name, rest) = split_word(arguments);
+    if name == b"--show-protected" {
+        let (name, rest) = split_word(rest);
+        (true, name, rest)
+    } else {
+        (false, name, rest)
+    }
+}
+
+fn completion_label(kind: CompletionKind) -> &'static [u8] {
+    match kind {
+        CompletionKind::Exited => b" exited",
+        CompletionKind::Faulted => b" faulted",
+        CompletionKind::Cancelled => b" cancelled",
     }
 }
 

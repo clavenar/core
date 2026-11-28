@@ -264,6 +264,8 @@ pub const NO_CHILD_HANDLE: usize = 0;
 pub const WAIT_EXITED: usize = 0;
 pub const WAIT_FAULTED: usize = 1;
 pub const WAIT_CANCELLED: usize = 2;
+/// Allows the boot shell to collect a guest-only completion's numeric detail.
+pub const WAIT_SHOW_PROTECTED: usize = 1;
 
 /// Completion tags shared by `wait` and `event_wait`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -299,6 +301,39 @@ impl TaskCompletion {
             Self::Exited(status) => (CompletionKind::Exited, status),
             Self::Faulted(cause) => (CompletionKind::Faulted, cause),
             Self::Cancelled => (CompletionKind::Cancelled, 0),
+        }
+    }
+}
+
+/// The child's completion after applying the launch's disclosure policy.
+pub enum WaitCompletion {
+    Collected(TaskCompletion),
+    /// The completion remains pending. Only its kind is disclosed.
+    Protected(CompletionKind),
+}
+
+impl WaitCompletion {
+    /// The result in a0 (kind), a1 (detail) and a2 (protected flag).
+    pub const fn registers(self) -> (usize, usize, usize) {
+        match self {
+            Self::Collected(completion) => {
+                let (kind, value) = completion.kind_and_value();
+                (kind as usize, value, 0)
+            }
+            Self::Protected(kind) => (kind as usize, 0, 1),
+        }
+    }
+
+    pub fn from_registers(tag: usize, value: usize, protected: usize) -> Option<Self> {
+        let kind = CompletionKind::from_raw(tag)?;
+        match protected {
+            0 => Some(Self::Collected(match kind {
+                CompletionKind::Exited => TaskCompletion::Exited(value),
+                CompletionKind::Faulted => TaskCompletion::Faulted(value),
+                CompletionKind::Cancelled => TaskCompletion::Cancelled,
+            })),
+            1 => Some(Self::Protected(kind)),
+            _ => None,
         }
     }
 }

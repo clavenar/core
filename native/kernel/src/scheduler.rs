@@ -16,7 +16,7 @@ use clv_abi::net::{
 };
 use clv_abi::{
     ChildEvent, CompletionKind, GrantKind, LaunchParent, Program, ReplyKind, RequestKind,
-    TaskCompletion,
+    TaskCompletion, WaitCompletion,
 };
 
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
@@ -613,13 +613,21 @@ impl Scheduler {
     pub(crate) fn wait_child(
         &mut self,
         handle: usize,
+        show_protected: bool,
         frame: &mut TrapFrame,
-    ) -> WaitResult<TaskCompletion> {
+    ) -> WaitResult<WaitCompletion> {
         let Some((launch, state)) = self.launch_for_parent(handle) else {
             return WaitResult::Unavailable;
         };
-        if let Some(completion) = launch.completion.take() {
-            return WaitResult::Ready(completion);
+        if let Some(completion) = launch.completion {
+            if launch.shell_output_is_protected()
+                && !show_protected
+                && !matches!(completion, TaskCompletion::Cancelled)
+            {
+                return WaitResult::Ready(WaitCompletion::Protected(completion.kind_and_value().0));
+            }
+            launch.completion = None;
+            return WaitResult::Ready(WaitCompletion::Collected(completion));
         }
         if state.can_finish(handle)
             && self.can_wait_for_monitor(handle)

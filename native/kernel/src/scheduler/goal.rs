@@ -76,7 +76,7 @@ impl Member {
         self.handle == handle && self.completion.is_none()
     }
 
-    fn status(&self) -> GoalStatus {
+    fn status(&self, guest_only: bool) -> GoalStatus {
         let child = self.handle;
         match self.completion {
             None => GoalStatus::Running { child },
@@ -84,7 +84,11 @@ impl Member {
             Some(TaskCompletion::Cancelled) => GoalStatus::Cancelled { child: Some(child) },
             Some(completion) => {
                 let (kind, value) = completion.kind_and_value();
-                GoalStatus::Failed { child, kind, value }
+                GoalStatus::Failed {
+                    child,
+                    kind,
+                    value: (!guest_only).then_some(value),
+                }
             }
         }
     }
@@ -175,7 +179,7 @@ impl Goal {
             Some(_) => 2,
         });
         match representative {
-            Some(member) => member.status(),
+            Some(member) => member.status(self.guest_only),
             None if self.cancelled_before_launch => GoalStatus::Cancelled { child: None },
             None => GoalStatus::Ready,
         }
@@ -613,7 +617,7 @@ impl Scheduler {
         Some((
             AgentStatus {
                 goal: goal.handle,
-                status: member.status(),
+                status: member.status(goal.guest_only),
                 suspended,
             },
             binding.definition,

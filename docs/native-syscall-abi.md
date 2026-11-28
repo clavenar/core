@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.26,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.27,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -47,8 +47,8 @@ fits in one write stays together when another task prints to the console.
 For live members of a guest-only goal, call 2 returns -1 before copying the
 buffer or writing to the UART, including for empty writes. Automatic exit
 and fault logs for those members omit exit status and trap registers. The
-parent can collect the completion with `wait`, and the trusted shell can
-explicitly display a reply with `recv --show-protected`. [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
+trusted shell uses `wait --show-protected` to collect the completion detail
+and `recv --show-protected` to display the reply. [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
 
 Call 4 lets the boot shell poll the console. It returns one UART byte in
 `a0` when input is ready and -1 when the queue is empty. For every other task,
@@ -152,12 +152,20 @@ the selector or mode is unknown or the program slot is occupied. Child
 launches, goals and agents draw distinct handles from one boot-wide sequence.
 RamFS allocates its handles independently.
 
-Call 16 (`wait`) takes the child handle in `a0`. On success, `a0` contains
-the result type. For exit (0) or fault (1), `a1` holds the full exit status
-or fault cause. For cancellation (2), `a1` is zero. The call returns -1 in
-`a0` for an invalid handle, a caller other than the launch parent, or an
-already collected status. Waiting on a suspended child returns -1 immediately.
-A parent can wait for an agent that is itself waiting on a helper.
+Call 16 (`wait`) takes the child handle in `a0` and flags in `a1` (0 for
+default or 1 to collect protected detail). On collection, `a0` contains the
+result kind, `a1` holds the full exit status for exit (0) or fault cause for
+fault (1), and `a2` is zero. Cancellation (2) returns zero in `a1`.
+
+For a guest-only launch owned by the shell, a default wait reports the exit
+or fault kind in `a0`, zero in `a1` and 1 in `a2`. The completion stays
+queued after this summary and after goal close. The shell passes flag 1 to
+collect it once. An agent waiting for its own helper within the goal
+receives the full result.
+
+The call returns -1 in `a0` for an invalid handle, invalid flags, a caller
+other than the launch parent, an already collected result or a suspended
+child. A parent can wait for an agent that is itself waiting on a helper.
 
 Call 18 (`spawn_at`) takes a program selector in `a0` and a directory handle
 from the caller in `a1`. It returns a child handle on success and -1 on error.
@@ -700,9 +708,10 @@ slot replaces only that slot's previous results.
 
 For a call 67 launch, call 68 takes one atomic sample from the bound goal.
 The record contains eight little-endian RV64 words. The first four encode
-the state tag, representative child, exit status or fault detail and deadline
-as in call 35. The next four encode the budget flags, available reply bytes,
-reserved reply bytes and spent reply bytes as in call 43.
+the state tag, representative child, state detail and deadline as in call
+35, including the tags for protected failure details. The next four encode
+the budget flags, available reply bytes, reserved reply bytes and spent
+reply bytes as in call 43.
 The kernel copies the record to the observer and queues identical bytes as a
 typed reply under its launch handle. Call 27 reads that reply. The report
 uses the observer's mailbox and leaves the goal's reply balance and audit
@@ -1391,9 +1400,9 @@ destination range or short buffer fails before copying any bytes.
 
 ## Status and reply accounting
 
-`agent_status` uses tags 1–5 below and tag 6 for a suspended child (`a2` is
-zero). It always returns the original child handle on success. `goal_status`
-reports tag 1 throughout a live child's suspension.
+`agent_status` uses the running and terminal tags below and tag 6 for a
+suspended child (`a2` is zero). It always returns the original child handle
+on success. `goal_status` reports tag 1 throughout a live child's suspension.
 
 | `goal_status` tag | State | `a1` | `a2` |
 | --- | --- | --- | --- |
@@ -1403,6 +1412,12 @@ reports tag 1 throughout a live child's suspension.
 | 3 | Failed | Child handle | Nonzero exit status |
 | 4 | Failed | Child handle | Fault cause |
 | 5 | Cancelled | Cancelled child handle, or 0 if cancelled while ready | 0 |
+| 7 | Failed with protected exit status | Child handle | 0 |
+| 8 | Failed with protected fault cause | Child handle | 0 |
+
+Guest-only goals use tags 7 and 8 in goal status, both agent status calls,
+and immediate and finish observer snapshots. The shell can request the
+exact value through call 16.
 
 `goal_status` reports the earliest-launched live member. Once all members
 have stopped, it reports a cancelled member first, then a member that failed,
@@ -1419,8 +1434,7 @@ If an agent exits or faults, the kernel records its completion and cancels
 all its live helpers in launch order before scheduling another task. Each
 helper releases its unused reply reservation. The shell can collect events
 and wait results for the agent and for each helper the shell launched.
-An agent-issued helper's results belong to that agent. `agent_status`
-retains the agent's own exit status or fault cause.
+An agent-issued helper's results belong to that agent.
 
 The owner's direct suspend and resume calls (40 and 41) succeed when a live
 agent is already in the requested state. A paused child keeps its slot and

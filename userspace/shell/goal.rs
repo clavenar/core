@@ -490,6 +490,8 @@ fn print_deadline(deadline: GoalDeadline) {
     }
 }
 
+// Keep the snapshot and its output buffer out of the callers' fixed stack frames.
+#[inline(never)]
 pub(super) fn print_observation(bytes: &[u8]) {
     if let Some(snapshot) = GoalObservation::decode(bytes) {
         print_status(snapshot.status);
@@ -671,7 +673,7 @@ fn print_status(status: GoalStatus) {
     let (state, child, reason, value): (&[u8], _, &[u8], _) = match status {
         GoalStatus::Ready => return print(b"Ready\r\n"),
         GoalStatus::Running { child } => return print_handle(b"Running child=", child),
-        GoalStatus::Completed { child } => (b"Completed child=", child, b" exit=", 0),
+        GoalStatus::Completed { child } => (b"Completed child=", child, b" exit=", Some(0)),
         GoalStatus::Failed {
             child,
             kind: CompletionKind::Exited,
@@ -692,5 +694,7 @@ fn print_status(status: GoalStatus) {
         }
         GoalStatus::Cancelled { child: None } => return print(b"Cancelled\r\n"),
     };
-    print_line(&[state, &hex(child), reason, &hex(value)]);
+    let value = value.map(hex);
+    let detail: &[u8] = value.as_ref().map_or(b"<protected>", |value| value);
+    print_line(&[state, &hex(child), reason, detail]);
 }

@@ -685,6 +685,9 @@ const COMPLETED: usize = 2;
 const FAILED_EXIT: usize = 3;
 const FAILED_FAULT: usize = 4;
 const CANCELLED: usize = 5;
+// Agent status uses 6 for suspended agents.
+const FAILED_EXIT_PROTECTED: usize = 7;
+const FAILED_FAULT_PROTECTED: usize = 8;
 
 /// A non-consuming goal snapshot. The child handle identifies the member reporting the state.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -696,11 +699,11 @@ pub enum GoalStatus {
     Completed {
         child: usize,
     },
-    /// The kernel reports a nonzero exit status or a fault cause here.
+    /// A nonzero exit status or fault. `None` means the numeric detail is protected.
     Failed {
         child: usize,
         kind: CompletionKind,
-        value: usize,
+        value: Option<usize>,
     },
     Cancelled {
         child: Option<usize>,
@@ -718,12 +721,18 @@ impl GoalStatus {
                 child,
                 kind: CompletionKind::Exited,
                 value,
-            } => (FAILED_EXIT, child, value),
+            } => match value {
+                Some(value) => (FAILED_EXIT, child, value),
+                None => (FAILED_EXIT_PROTECTED, child, 0),
+            },
             Self::Failed {
                 child,
                 kind: CompletionKind::Faulted,
                 value,
-            } => (FAILED_FAULT, child, value),
+            } => match value {
+                Some(value) => (FAILED_FAULT, child, value),
+                None => (FAILED_FAULT_PROTECTED, child, 0),
+            },
             Self::Cancelled { child: Some(child) }
             | Self::Failed {
                 child,
@@ -739,15 +748,23 @@ impl GoalStatus {
             READY => Self::Ready,
             RUNNING => Self::Running { child },
             COMPLETED => Self::Completed { child },
-            FAILED_EXIT => Self::Failed {
+            FAILED_EXIT | FAILED_EXIT_PROTECTED => Self::Failed {
                 child,
                 kind: CompletionKind::Exited,
-                value,
+                value: if tag == FAILED_EXIT {
+                    Some(value)
+                } else {
+                    None
+                },
             },
-            FAILED_FAULT => Self::Failed {
+            FAILED_FAULT | FAILED_FAULT_PROTECTED => Self::Failed {
                 child,
                 kind: CompletionKind::Faulted,
-                value,
+                value: if tag == FAILED_FAULT {
+                    Some(value)
+                } else {
+                    None
+                },
             },
             CANCELLED if child == NO_CHILD_HANDLE => Self::Cancelled { child: None },
             CANCELLED => Self::Cancelled { child: Some(child) },

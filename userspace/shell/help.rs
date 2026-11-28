@@ -57,7 +57,10 @@ entries! {
         "recv [--show-protected] --checkpoint hello" => "Read the completed checkpoint reply and charges",
         "  --show-protected" => "Explicitly display a guest-only reply",
     },
-    Wait { "wait <program>" => "Wait for the child's result" },
+    Wait {
+        "wait [--show-protected] <program>" => "Wait for the child's completion",
+        "  --show-protected" => "Collect a guest-only exit code or fault cause",
+    },
     Event { "event" => "Get the next completion event" },
 
     GoalCreate {

@@ -540,7 +540,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
 
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, guest_only=False):
-    status = guest_command(guest, "wait hello")
+    status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
         withheld = guest_command(guest, "recv hello")
         if b"protected reply pending" not in withheld or expected in withheld.splitlines():

@@ -1504,10 +1504,11 @@ traces on the shared UART so they do not interrupt the file contents.
 Fault diagnostics still appear immediately.
 
 The shell records the latest successful launch handle for each program.
-`wait <program>` collects the selected child's exit status or fault cause
-once, waiting if the child is still running. `recv <program>` waits for the
-selected child's reply or completion. A queued reply remains available
-after exit or fault. Relaunching a program
+`wait <program>` waits for completion. For a protected exit or fault it
+reports the kind, and `wait --show-protected <program>` collects the
+retained status or cause. Ordinary waits collect the exact value once.
+`recv <program>` waits for the selected child's reply or completion. A
+queued reply remains available after exit or fault. Relaunching a program
 invalidates its previous handle and discards the results for that handle.
 A failed launch preserves the previous handle and its results.
 
@@ -2022,6 +2023,8 @@ To exercise egress recovery, include `--egress guest-only` in the initial
 Plain `recv hello` and `recv --checkpoint hello` report that their replies
 are protected. Display the queued reply with `recv --show-protected hello`
 and the saved reply with `recv --show-protected --checkpoint hello`.
+Plain `wait hello` reports the protected completion. Use
+`wait --show-protected hello` to collect its exit status.
 
 Quit and run `boot_checkpoint on` a third time to attach the same image
 read-only. Look for `agent checkpoint completed`. At `clsh>`, run these
@@ -2186,18 +2189,26 @@ wait hello
 recv hello
 goal close
 goal create --egress guest-only --reply-bytes 11
-goal run hello
+goal observe --on-finish echo
+agent run hello
 wait hello
+goal status
+agent status
+goal observe echo
 recv --show-protected hello
 goal close
+goal observe --collect
+wait --show-protected hello
+wait --show-protected hello
 ```
 
 The ordinary run prints `Hello from user mode` and exits with status 0.
-The guest-only run prints the kernel's `task 1 user exit` without a status
-field or the child's greeting. The program exits with status 1 after its
-write is denied. The trusted shell reports that status at `wait hello`.
-The shell prints `hello ready` when you collect each reply with the command
-shown above.
+The guest-only console log shows `task 1 user exit`. Plain `wait hello`
+reports `hello exited (detail protected)`, and the goal status, agent
+status and both observer reports show `exit=<protected>`. Both replies
+print `hello ready` when collected. After closing the guest-only goal, the
+first explicit wait reports `hello exited 0x0000000000000001` for the failed
+serial write. The second explicit wait reports `no pending launch`.
 
 ### Block guest-only rename publication
 
@@ -2228,11 +2239,11 @@ cat /draft.txt
 
 The first creation prints `cannot create durable goal`, and `goal status`
 reports `no current goal`. The guest-only goal refuses the rename grant
-and the shell's staging attempt. The read grant succeeds, and the agent
-exits with status 1 when staging fails. Both staging audit rows show
-`name=<unavailable> denied=guest-only` and identify their callers. The
-diff shows `no staged changes`. The directory lists `draft.txt`, whose
-contents are `keep`.
+and the shell's staging attempt. The read grant succeeds. The agent exits
+when staging fails, and the wait reports a protected exit. Both staging
+audit rows show `name=<unavailable> denied=guest-only` and identify their
+callers. The diff shows `no staged changes`. The directory lists
+`draft.txt`, whose contents are `keep`.
 
 Exit QEMU and run `cmp "$durable_disk" "$durable_disk.before"` at the Linux
 prompt. A successful comparison produces no output. The durable rename

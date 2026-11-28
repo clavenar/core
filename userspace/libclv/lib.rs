@@ -18,7 +18,7 @@ use clv_abi::{
     SYS_READ_CONSOLE, SYS_REPLY_RECV, SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_SPAWN, SYS_SPAWN_AT,
     SYS_SPAWN_AT_WITH_MESSAGE, SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE, SYS_SPAWN_WITH_FILE_ARG,
     SYS_SPAWN_WITH_FILE_PIPE, SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED, SYS_WAIT, SYS_WRITE_CONSOLE,
-    SYSCALL_ERROR,
+    SYSCALL_ERROR, WAIT_SHOW_PROTECTED, WaitCompletion,
 };
 use core::arch::asm;
 
@@ -194,16 +194,26 @@ pub fn spawn_request(
 
 pub use clv_abi::TaskCompletion as ChildStatus;
 
+/// Collects a child's completion when its detail is available to the caller.
 pub fn wait(handle: usize) -> Option<ChildStatus> {
-    let (tag, value, ..) = ecall(SYS_WAIT, handle, 0, 0, 0, 0);
-    Some(match CompletionKind::from_raw(tag)? {
-        CompletionKind::Exited => ChildStatus::Exited(value),
-        CompletionKind::Faulted => ChildStatus::Faulted(value),
-        CompletionKind::Cancelled => ChildStatus::Cancelled,
-    })
+    match wait_with_options(handle, false)? {
+        WaitCompletion::Collected(completion) => Some(completion),
+        WaitCompletion::Protected(_) => None,
+    }
 }
 
-/// Takes the oldest child notification. Its full result is available through `wait`.
+/// Collects a completion or reports its retained protected detail.
+pub fn wait_with_options(handle: usize, show_protected: bool) -> Option<WaitCompletion> {
+    let flags = if show_protected {
+        WAIT_SHOW_PROTECTED
+    } else {
+        0
+    };
+    let (tag, value, protected, _) = ecall(SYS_WAIT, handle, flags, 0, 0, 0);
+    WaitCompletion::from_registers(tag, value, protected)
+}
+
+/// Takes the oldest child notification. Use `wait_with_options` to collect its result.
 pub fn event_wait() -> Option<ChildEvent> {
     let (handle, tag, ..) = ecall(SYS_EVENT_WAIT, 0, 0, 0, 0, 0);
     match handle {
