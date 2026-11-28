@@ -1,6 +1,7 @@
 use core::num::NonZeroU64;
 
 use crate::budget::ReplyBudget;
+use crate::net::HttpsPeer;
 use crate::tool::ToolId;
 use crate::{CompletionKind, NO_CHILD_HANDLE, NO_RAMFS_HANDLE, PATH_MAX_BYTES, Program};
 
@@ -451,6 +452,8 @@ pub struct CreatePolicy {
     pub allow_mcp_list: bool,
     /// Authorize one MCP search invocation against the native fixture.
     pub allow_mcp_call: bool,
+    /// Select the peer for all HTTPS grants in this goal.
+    pub https_peer: HttpsPeer,
 }
 
 impl CreatePolicy {
@@ -461,6 +464,7 @@ impl CreatePolicy {
     const ALLOW_MCP_INIT: usize = 1 << 9;
     const ALLOW_MCP_LIST: usize = 1 << 10;
     const ALLOW_MCP_CALL: usize = 1 << 11;
+    const HTTPS_SECONDARY: usize = 1 << 12;
 
     pub fn registers(&self) -> Option<[usize; 6]> {
         if let [first, Some(second)] = self.allowed_tools
@@ -494,6 +498,9 @@ impl CreatePolicy {
         if self.allow_mcp_call {
             words[1] |= Self::ALLOW_MCP_CALL;
         }
+        if self.https_peer == HttpsPeer::Secondary {
+            words[1] |= Self::HTTPS_SECONDARY;
+        }
         Some(words)
     }
 
@@ -504,6 +511,11 @@ impl CreatePolicy {
         let allow_mcp_init = words[1] & Self::ALLOW_MCP_INIT != 0;
         let allow_mcp_list = words[1] & Self::ALLOW_MCP_LIST != 0;
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
+        let https_peer = if words[1] & Self::HTTPS_SECONDARY != 0 {
+            HttpsPeer::Secondary
+        } else {
+            HttpsPeer::Primary
+        };
         let rename_limit = if words[1] & Self::ALLOW_TWO_RENAMES != 0 {
             MAX_GOAL_RENAMES
         } else {
@@ -515,7 +527,8 @@ impl CreatePolicy {
             | Self::ALLOW_HTTPS_PROBE
             | Self::ALLOW_MCP_INIT
             | Self::ALLOW_MCP_LIST
-            | Self::ALLOW_MCP_CALL);
+            | Self::ALLOW_MCP_CALL
+            | Self::HTTPS_SECONDARY);
         let (options, read_limits, allowed_tool) =
             CreateOptions::from_registers_with_allowed_tool(words)?;
         if second_tool.is_some() && (allowed_tool.is_none() || allowed_tool == second_tool) {
@@ -532,6 +545,7 @@ impl CreatePolicy {
             allow_mcp_init,
             allow_mcp_list,
             allow_mcp_call,
+            https_peer,
         })
     }
 }

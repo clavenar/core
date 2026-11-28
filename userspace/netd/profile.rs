@@ -1,6 +1,26 @@
 #[cfg(feature = "tls-probe")]
+use clv::net::HttpsPeer;
+#[cfg(feature = "tls-probe")]
 use smoltcp::wire::IpAddress;
 use smoltcp::wire::{Ipv4Address, Ipv4Cidr};
+
+#[cfg(feature = "tls-probe")]
+pub(crate) struct HttpsEndpoint {
+    pub hostname: &'static str,
+    pub port: u16,
+    pub trust_anchor: &'static [u8],
+}
+
+#[cfg(feature = "tls-probe")]
+macro_rules! https_endpoint {
+    ($hostname:literal, $port:literal, $ca:expr) => {
+        HttpsEndpoint {
+            hostname: $hostname,
+            port: $port,
+            trust_anchor: include_bytes!($ca),
+        }
+    };
+}
 
 macro_rules! network_profile {
     (
@@ -8,8 +28,8 @@ macro_rules! network_profile {
         prefix: $prefix:expr,
         gateway: $gateway:expr,
         resolver: $dns:expr,
-        hostname: $hostname:literal,
-        port: $port:literal,
+        primary: $primary:expr,
+        secondary: $secondary:expr,
     ) => {
         pub(crate) const GUEST_SUBNET: Ipv4Cidr =
             Ipv4Cidr::new(Ipv4Address::from_bits(u32::from_be_bytes($guest)), $prefix);
@@ -19,34 +39,13 @@ macro_rules! network_profile {
         pub(crate) const RESOLVER: IpAddress =
             IpAddress::Ipv4(Ipv4Address::from_bits(u32::from_be_bytes($dns)));
         #[cfg(feature = "tls-probe")]
-        pub(crate) const SERVER_NAME: &str = $hostname;
-        #[cfg(feature = "tls-probe")]
-        pub(crate) const HTTPS_PORT: u16 = $port;
-        #[cfg(feature = "tls-probe")]
-        pub(crate) const PROBE_REQUEST: &[u8] = concat!(
-            "GET /probe HTTP/1.1\r\nHost: ",
-            $hostname,
-            ":",
-            stringify!($port),
-            "\r\nConnection: close\r\n\r\n"
-        )
-        .as_bytes();
-        #[cfg(feature = "tls-probe")]
-        pub(crate) const MCP_HEADERS: &str = concat!(
-            "POST /mcp HTTP/1.1\r\nHost: ",
-            $hostname,
-            ":",
-            stringify!($port),
-            "\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n",
-            "Connection: close\r\n"
-        );
-        #[cfg(feature = "tls-probe")]
-        pub(crate) const DNS_RESOLVED: &[u8] =
-            concat!("netd DNS resolved ", $hostname, "\r\n").as_bytes();
-        #[cfg(feature = "tls-probe")]
-        pub(crate) const TLS_AUTHENTICATED: &[u8] =
-            concat!("netd TLS probe authenticated ", $hostname, "\r\n").as_bytes();
+        static HTTPS_ENDPOINTS: [Option<HttpsEndpoint>; 2] = [Some($primary), $secondary];
     };
 }
 
 include!(concat!(env!("OUT_DIR"), "/network-profile.rs"));
+
+#[cfg(feature = "tls-probe")]
+pub(crate) fn https_endpoint(peer: HttpsPeer) -> Option<&'static HttpsEndpoint> {
+    HTTPS_ENDPOINTS[peer as usize].as_ref()
+}

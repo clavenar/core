@@ -71,9 +71,10 @@ uses the RTC-backed Unix clock to check certificate validity dates.
 
 ### Configure a native network profile
 
-The builder can select static IPv4 settings and one approved HTTPS peer
-through `CLV_NET_PROFILE`. Save a TOML file like this as `network.toml` and
-put the peer's DER CA certificate alongside it.
+The builder selects static IPv4 settings and the primary HTTPS peer
+through `CLV_NET_PROFILE`. Add `[https_secondary]` to approve a second peer.
+Save a TOML file like this as `network.toml` and put the DER CA certificates
+alongside it.
 
 ```toml
 guest_ipv4 = "10.23.0.2"
@@ -86,13 +87,20 @@ hostname = "mcp.lab.clavenar.test"
 ipv4 = "198.51.100.7"
 port = 9443
 ca_der = "fixture.der"
+
+[https_secondary]
+hostname = "mcp2.lab.clavenar.test"
+ipv4 = "198.51.100.8"
+port = 9444
+ca_der = "other.der"
 ```
 
 Supply an on-subnet gateway when the resolver or HTTPS peer is off-subnet.
-`netd` queries the resolver on UDP port 53. Its answer must include
-`https.ipv4`, and the server's P-256 leaf certificate must match
-`https.hostname` and chain directly to the configured CA. A relative
-`ca_der` path resolves from the profile's directory.
+`netd` queries the resolver on UDP port 53. Its answer must include the
+selected peer's `ipv4`, and the server's P-256 leaf certificate must match
+that peer's `hostname` and chain directly to its CA. Hostnames are limited
+to 64 bytes by the TLS verifier. A relative `ca_der` path resolves from the
+profile's directory.
 
 From `core`, build a TLS image with the profile.
 
@@ -107,10 +115,14 @@ CLV_NET_PROFILE="$PWD/network.toml" \
 Attach a modern VirtIO-net device on the configured link, a VirtIO RNG
 and a usable guest RTC when booting the TLS image.
 
+At `clsh>`, select the peer when creating a goal with
+`--https-peer primary|secondary`. The default is primary. Each HTTPS
+operation still requires its own goal grant.
+
 With `CLV_NET_PROFILE` unset, the image uses the default QEMU addresses
-and the TLS build takes its CA file from `CLV_TLS_CA_DER`. The routed
-walkthrough generates its own profile and certificate files.
-[Routed MCP walkthrough](docs/qemu-walkthroughs.md#call-mcp-through-an-ipv4-gateway)
+and the TLS build takes the primary CA from `CLV_TLS_CA_DER`. The routed
+walkthroughs generate their own profiles and certificate files.
+[Routed MCP walkthrough](docs/qemu-walkthroughs.md#call-mcp-through-an-ipv4-gateway) · [Select an HTTPS peer per goal](docs/qemu-walkthroughs.md#select-an-https-peer-per-goal)
 
 ## Run the QEMU host broker
 

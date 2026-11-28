@@ -2,6 +2,7 @@ use crate::command::GoalFlag;
 use crate::{number, split_literal, split_word};
 use clv_abi::Program;
 use clv_abi::goal::{MAX_CHILDREN, MAX_GOAL_RENAMES, ReadLimits};
+use clv_abi::net::HttpsPeer;
 use clv_abi::tool::ToolId;
 
 pub(crate) enum GoalCommand {
@@ -20,6 +21,7 @@ pub(crate) struct GoalOptions<'a> {
     pub read_under: Option<&'a [u8]>,
     pub allowed_helper: Option<Program>,
     pub allowed_tools: [Option<ToolId>; 2],
+    pub https_peer: Option<HttpsPeer>,
     pub allow_https_probe: bool,
     pub allow_mcp_init: bool,
     pub allow_mcp_list: bool,
@@ -113,6 +115,17 @@ impl<'a> GoalOptions<'a> {
                     if matches!(command, GoalCommand::Create) && !options.allow_mcp_call =>
                 {
                     options.allow_mcp_call = true;
+                    rest
+                }
+                GoalFlag::HttpsPeer
+                    if matches!(command, GoalCommand::Create) && options.https_peer.is_none() =>
+                {
+                    let (name, rest) = split_word(rest);
+                    options.https_peer = Some(match name {
+                        b"primary" => HttpsPeer::Primary,
+                        b"secondary" => HttpsPeer::Secondary,
+                        _ => return None,
+                    });
                     rest
                 }
                 GoalFlag::RenameUnder if matches!(command, GoalCommand::Create) => {

@@ -1,10 +1,17 @@
 use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::goal::GoalDeadline;
-use clv_abi::net::{HTTPS_PROBE_TIMEOUT_NS, HttpsRequest, HttpsStatus};
+use clv_abi::net::{HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus};
 
 use super::super::{Scheduler, TaskState};
 use crate::arch::monotonic_nanos;
 use crate::programs::NETD_TASK_INDEX;
+
+const PEER_ADDRESSES: [Option<[u8; 4]>; 2] =
+    include!(concat!(env!("OUT_DIR"), "/https-peer-addresses.rs"));
+
+pub(super) fn peer_address(peer: HttpsPeer) -> Option<[u8; 4]> {
+    PEER_ADDRESSES[peer as usize]
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -18,6 +25,7 @@ pub(in crate::scheduler) struct HttpsExchange {
     launch: usize,
     id: usize,
     kind: HttpsRequest,
+    address: usize,
     deadline: u64,
     phase: Phase,
     result: [u8; MESSAGE_MAX_BYTES],
@@ -32,6 +40,8 @@ impl Scheduler {
         let (_, member, _) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
         let launch = member.handle;
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
+        let ipv4 = peer_address(goal.https_peer).ok_or(HttpsStatus::Denied)?;
+        let address = goal.https_peer.address_register(ipv4);
         let grant = match kind {
             HttpsRequest::Probe => &mut goal.https_available,
             HttpsRequest::McpInit => &mut goal.mcp_init_available,
@@ -68,6 +78,7 @@ impl Scheduler {
             launch,
             id,
             kind,
+            address,
             deadline,
             phase: Phase::Queued,
             result: [0; MESSAGE_MAX_BYTES],
@@ -115,7 +126,7 @@ impl Scheduler {
             .is_some_and(|exchange| exchange.phase == Phase::Queued)
     }
 
-    pub(crate) fn take_https(&mut self) -> Option<(usize, u64, HttpsRequest)> {
+    pub(crate) fn take_https(&mut self) -> Option<(usize, usize, u64, HttpsRequest)> {
         let exchange = self
             .https
             .as_mut()
@@ -128,7 +139,12 @@ impl Scheduler {
             return None;
         }
         exchange.phase = Phase::Running;
-        Some((exchange.id, exchange.deadline, exchange.kind))
+        Some((
+            exchange.id,
+            exchange.address,
+            exchange.deadline,
+            exchange.kind,
+        ))
     }
 
     pub(crate) fn https_pending(&self) -> bool {

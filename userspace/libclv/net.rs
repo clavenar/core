@@ -1,7 +1,7 @@
 pub use clv_abi::MESSAGE_MAX_BYTES;
 pub use clv_abi::net::{
-    CRYPTO_SEED_BYTES, HTTPS_PROBE_BODY, HttpsRequest, HttpsStatus, MAX_FRAME_BYTES, crypto_seed,
-    unix_nanos,
+    CRYPTO_SEED_BYTES, HTTPS_PROBE_BODY, HttpsPeer, HttpsRequest, HttpsStatus, MAX_FRAME_BYTES,
+    crypto_seed, unix_nanos,
 };
 
 use clv_abi::SYS_NET_FRAME;
@@ -81,17 +81,21 @@ pub fn request_https(kind: HttpsRequest, output: &mut [u8]) -> Result<&[u8], Htt
 pub struct HttpsProbe {
     pub request: usize,
     pub kind: HttpsRequest,
+    pub peer: HttpsPeer,
     pub ipv4: [u8; 4],
     pub deadline: u64,
 }
 
 /// Claim a goal-bound HTTPS operation as the dedicated network service.
 pub fn take_https_probe() -> Option<HttpsProbe> {
-    let (request, ipv4, deadline, kind) = ecall(SYS_NET_FRAME, TAKE_HTTPS_PROBE, 0, 0, 0, 0);
+    let (request, address, deadline, kind) = ecall(SYS_NET_FRAME, TAKE_HTTPS_PROBE, 0, 0, 0, 0);
+    let request = syscall_result(request).filter(|&request| request != 0)?;
+    let (peer, ipv4) = HttpsPeer::from_address_register(address)?;
     Some(HttpsProbe {
-        request: syscall_result(request).filter(|&request| request != 0)?,
+        request,
         kind: HttpsRequest::from_raw(kind)?,
-        ipv4: (ipv4 as u32).to_le_bytes(),
+        peer,
+        ipv4,
         deadline: deadline as u64,
     })
 }

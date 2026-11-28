@@ -6,6 +6,9 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
+// embedded-tls's rustpki verifier stores the hostname in a fixed-size buffer.
+const TLS_HOSTNAME_MAX_BYTES: usize = 64;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
@@ -14,6 +17,7 @@ struct Profile {
     gateway: Option<Ipv4Addr>,
     resolver: Ipv4Addr,
     https: Peer,
+    https_secondary: Option<Peer>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +47,10 @@ impl Profile {
             ("gateway", self.gateway),
             ("resolver", Some(self.resolver)),
             ("https.ipv4", Some(self.https.ipv4)),
+            (
+                "https_secondary.ipv4",
+                self.https_secondary.as_ref().map(|peer| peer.ipv4),
+            ),
         ];
         for (field, address) in addresses {
             let Some(address) = address else { continue };
@@ -68,18 +76,35 @@ impl Profile {
             );
         } else {
             assert!(
-                on_link(self.resolver) && on_link(self.https.ipv4),
+                on_link(self.resolver)
+                    && on_link(self.https.ipv4)
+                    && self
+                        .https_secondary
+                        .as_ref()
+                        .is_none_or(|peer| on_link(peer.ipv4)),
                 "network profile needs a gateway for off-subnet destinations"
             );
         }
+        self.https.validate("https");
+        if let Some(peer) = &self.https_secondary {
+            peer.validate("https_secondary");
+        }
+    }
+}
+
+impl Peer {
+    fn validate(&self, field: &str) {
         assert!(
-            !self.https.hostname.ends_with('.')
-                && DnsName::try_from(self.https.hostname.as_str()).is_ok(),
-            "network profile https.hostname must be a DNS hostname without a trailing dot"
+            !self.hostname.ends_with('.') && DnsName::try_from(self.hostname.as_str()).is_ok(),
+            "network profile {field}.hostname must be a DNS hostname without a trailing dot"
         );
         assert!(
-            self.https.port != 0,
-            "network profile https.port must be nonzero"
+            self.hostname.len() <= TLS_HOSTNAME_MAX_BYTES,
+            "network profile {field}.hostname exceeds the TLS verifier's {TLS_HOSTNAME_MAX_BYTES}-byte limit"
+        );
+        assert!(
+            self.port != 0,
+            "network profile {field}.port must be nonzero"
         );
     }
 }
@@ -87,11 +112,14 @@ impl Profile {
 pub(super) struct BuildProfile {
     pub source: PathBuf,
     pub ca_der: Option<PathBuf>,
+    pub secondary_ca_der: Option<PathBuf>,
 }
 
 pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
     println!("cargo:rerun-if-env-changed=CLV_NET_PROFILE");
-    let (source, ipv4, ca_der) = if let Some(path) = env::var_os("CLV_NET_PROFILE") {
+    let (source, addresses, ca_der, secondary_ca_der) = if let Some(path) =
+        env::var_os("CLV_NET_PROFILE")
+    {
         let path = PathBuf::from(path);
         println!("cargo:rerun-if-changed={}", path.display());
         let contents = fs::read_to_string(&path)
@@ -100,11 +128,21 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
             .unwrap_or_else(|error| panic!("parse network profile {}: {error}", path.display()));
         profile.validate();
         let source = output.join("network-profile.rs");
+        let secondary = profile.https_secondary.as_ref().map_or_else(
+            || String::from("None"),
+            |peer| {
+                format!(
+                    "Some(https_endpoint!({:?}, {}, env!(\"CLV_TLS_SECONDARY_CA_DER\")))",
+                    peer.hostname, peer.port
+                )
+            },
+        );
         fs::write(
             &source,
             format!(
                 "network_profile! {{\n    guest_ipv4: {:?},\n    prefix: {},\n    gateway: {:?},\n    \
-                 resolver: {:?},\n    hostname: {:?},\n    port: {},\n}}\n",
+                 resolver: {:?},\n    primary: https_endpoint!({:?}, {}, env!(\"CLV_TLS_CA_DER\")),\n    \
+                 secondary: {secondary},\n}}\n",
                 profile.guest_ipv4.octets(),
                 profile.prefix,
                 profile.gateway.map(|address| address.octets()),
@@ -114,31 +152,62 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
             ),
         )
         .expect("write compiled network profile");
-        let ca_der = path.parent().unwrap().join(&profile.https.ca_der);
-        (source, profile.https.ipv4.octets(), Some(ca_der))
+        let directory = path.parent().unwrap();
+        let addresses = [
+            Some(profile.https.ipv4.octets()),
+            profile
+                .https_secondary
+                .as_ref()
+                .map(|peer| peer.ipv4.octets()),
+        ];
+        (
+            source,
+            addresses,
+            Some(directory.join(&profile.https.ca_der)),
+            profile
+                .https_secondary
+                .map(|peer| directory.join(peer.ca_der)),
+        )
     } else {
         println!("cargo:rerun-if-env-changed=CLV_TLS_CA_DER");
         (
             default_source,
-            HTTPS_PROBE_IPV4,
+            [Some(HTTPS_PROBE_IPV4), None],
             env::var_os("CLV_TLS_CA_DER").map(PathBuf::from),
+            None,
         )
     };
 
-    fs::write(output.join("https-peer-ipv4.bin"), ipv4).expect("write approved IPv4 address");
-    let ca_der = cfg!(feature = "tls-probe").then(|| {
-        let path = ca_der.expect("set CLV_NET_PROFILE or CLV_TLS_CA_DER for tls-probe");
-        println!("cargo:rerun-if-changed={}", path.display());
-        let bytes = fs::read(&path)
-            .unwrap_or_else(|error| panic!("read DER trust anchor {}: {error}", path.display()));
-        assert!(
-            !bytes.is_empty(),
-            "DER trust anchor is empty: {}",
-            path.display()
-        );
-        let staged = output.join("tls-ca.der");
-        fs::write(&staged, bytes).expect("stage the DER trust anchor");
-        staged
-    });
-    BuildProfile { source, ca_der }
+    fs::write(
+        output.join("https-peer-addresses.rs"),
+        format!("{addresses:?}\n"),
+    )
+    .expect("write approved IPv4 addresses");
+    let (ca_der, secondary_ca_der) = if cfg!(feature = "tls-probe") {
+        let ca_der = ca_der.expect("set CLV_NET_PROFILE or CLV_TLS_CA_DER for tls-probe");
+        (
+            Some(stage_ca(&ca_der, output.join("tls-ca.der"))),
+            secondary_ca_der.map(|path| stage_ca(&path, output.join("tls-secondary-ca.der"))),
+        )
+    } else {
+        (None, None)
+    };
+    BuildProfile {
+        source,
+        ca_der,
+        secondary_ca_der,
+    }
+}
+
+fn stage_ca(path: &Path, staged: PathBuf) -> PathBuf {
+    println!("cargo:rerun-if-changed={}", path.display());
+    let bytes = fs::read(path)
+        .unwrap_or_else(|error| panic!("read DER trust anchor {}: {error}", path.display()));
+    assert!(
+        !bytes.is_empty(),
+        "DER trust anchor is empty: {}",
+        path.display()
+    );
+    fs::write(&staged, bytes).expect("stage the DER trust anchor");
+    staged
 }

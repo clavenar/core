@@ -28,6 +28,7 @@ use clv_abi::goal::{
     CancelOutcome, CancelResult, CloseResult, CreateOptions, CreatePolicy, DiscardResult,
     FileOptions, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
+use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ReplyKind, RequestKind, TaskCompletion};
 
@@ -94,6 +95,7 @@ pub(super) struct Goal {
     options: CreateOptions,
     deadline: GoalDeadline,
     allowed_tools: [Option<ToolId>; 2],
+    https_peer: HttpsPeer,
     https_available: bool,
     mcp_init_available: bool,
     mcp_list_available: bool,
@@ -127,6 +129,7 @@ impl Goal {
             options: policy.options,
             deadline,
             allowed_tools: policy.allowed_tools,
+            https_peer: policy.https_peer,
             https_available: policy.allow_https_probe,
             mcp_init_available: policy.allow_mcp_init,
             mcp_list_available: policy.allow_mcp_list,
@@ -331,6 +334,7 @@ impl Scheduler {
         {
             return None;
         }
+        https::peer_address(policy.https_peer)?;
         for id in policy.allowed_tools.into_iter().flatten() {
             if id != HOST_TEXT_SEARCH_V1 {
                 crate::programs::file_tool(id)?;

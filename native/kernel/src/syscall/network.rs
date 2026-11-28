@@ -12,8 +12,6 @@ use crate::drivers::virtio::net::{self, BUFFER_BYTES, NetError, Nic};
 use crate::memory::usercopy::UserStack;
 use crate::scheduler::{Scheduler, WaitResult};
 
-const HTTPS_PEER_IPV4: [u8; 4] = *include_bytes!(concat!(env!("OUT_DIR"), "/https-peer-ipv4.bin"));
-
 pub(super) fn dispatch(
     scheduler: &mut Scheduler,
     interface: &mut Option<Nic>,
@@ -57,10 +55,10 @@ pub(super) fn dispatch(
                 .map_or(WaitResult::Unavailable, WaitResult::Ready);
         }
         TAKE_HTTPS_PROBE => {
-            let Some((request, deadline, kind)) = scheduler.take_https() else {
+            let Some((request, address, deadline, kind)) = scheduler.take_https() else {
                 return WaitResult::Ready(0);
             };
-            frame.registers[REG_A1] = u32::from_le_bytes(HTTPS_PEER_IPV4) as usize;
+            frame.registers[REG_A1] = address;
             frame.registers[REG_A2] = deadline as usize;
             frame.registers[REG_A3] = kind as usize;
             return WaitResult::Ready(request);

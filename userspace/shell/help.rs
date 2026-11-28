@@ -75,6 +75,7 @@ entries! {
         "  --allow-mcp-init" => "Authorize one native MCP initialization",
         "  --allow-mcp-list" => "Authorize one native MCP tool discovery",
         "  --allow-mcp-call" => "Authorize one native MCP text.search call",
+        "  --https-peer primary|secondary" => "Select the HTTPS peer for this goal (default primary)",
     },
     GrantFile {
         "goal grant-file [mode] <path>" => "Grant a read-only file. Choose at most one mode",

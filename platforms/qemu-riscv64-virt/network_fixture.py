@@ -46,12 +46,18 @@ class HttpsFixture(NamedTuple):
     hostname: str
     port: int
     gateway_ip: bytes | None = None
+    selection: str | None = None
+    result_text: str | None = None
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
 routed_https = HttpsFixture(
     inet_aton("10.23.0.2"), inet_aton("192.0.2.53"), inet_aton("198.51.100.7"),
     "mcp.lab.clavenar.test", 9443, inet_aton("10.23.0.1"),
+)
+secondary_https = routed_https._replace(
+    peer_ip=inet_aton("198.51.100.8"), hostname="mcp2.lab.clavenar.test",
+    port=9444, selection="secondary", result_text="Hello from Lab",
 )
 
 
@@ -501,7 +507,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
-                     allowance=None):
+                     allowance=None, peer=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -509,6 +515,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     granted_operation = operation if grant else other_grant.get(operation)
     if granted_operation:
         command += f" --allow-{granted_operation}"
+    if peer is not None:
+        command += f" --https-peer {peer}"
     if timeout_ms is not None:
         command += f" --timeout-ms {timeout_ms}"
     created = guest_command(guest, command)
@@ -532,19 +540,20 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1):
         raise RuntimeError("Unexpected goal result, reply budget or close")
 
 
-def check_dns_failure(host, guest, log, *, case, operation="https-probe", profile=default_https):
+def check_dns_failure(host, guest, log, *, case, operation="https-probe", profile=default_https,
+                      outside_address=inet_aton("192.0.2.4")):
     expected, reason = {
         "nxdomain": (b"netd DNS lookup failed", b" DNS lookup failed"),
         "unusable": (b"netd DNS address rejected", b" destination denied"),
         "outside-grant": (b"netd DNS address rejected", b" destination denied"),
         "silent": (b"netd DNS lookup timed out", b" timed out"),
     }[case]
-    allowance = start_https_goal(guest, log, operation=operation)
+    allowance = start_https_goal(guest, log, operation=operation, peer=profile.selection)
     answer_guest_arp(host, profile.gateway_ip or profile.resolver_ip, client_ip=profile.client_ip)
     query = read_dns_query(host, profile)
     if case != "silent":
         address = {"nxdomain": None, "unusable": profile.client_ip,
-                   "outside-grant": inet_aton("192.0.2.4")}[case]
+                   "outside-grant": outside_address}[case]
         send_dns_answer(host, query, address, profile)
 
     deadline = monotonic() + 7
@@ -722,7 +731,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
                 server.unwrap()
         return True
 
-    start_https_goal(guest, log)
+    start_https_goal(guest, log, peer=profile.selection)
     resolve_tls_peer(host, profile=profile, cached=cached)
     peer = TlsPeer(host, tls_context(credentials, profile), profile)
     peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
@@ -865,6 +874,11 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
             }[case]
         reply = json.dumps(result).encode()
 
+    if method == "tools/call" and case == "complete" and profile.result_text is not None:
+        result = json.loads(reply)
+        result["result"]["content"][0]["text"] = profile.result_text
+        reply = json.dumps(result).encode()
+
     if content_type is not None:
         status_line += f"Content-Type: {content_type}\r\n"
     head = f"{status_line}Content-Length: {len(reply)}\r\nConnection: close\r\n\r\n".encode()
@@ -882,7 +896,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    profile=default_https, cached=False):
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
-        allowance={"short-budget": 13, "max-result": 64}.get(case),
+        allowance={"short-budget": 13, "max-result": 64}.get(case), peer=profile.selection,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -939,7 +953,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
-                "mcp-call": b"Hello from MCP",
+                "mcp-call": (profile.result_text or "Hello from MCP").encode(),
             }[operation] if case == "complete" else b"x" * 63
             spent, exit_status = allowance, 0
         else:
@@ -954,7 +968,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
 
 
 def check_mcp_certificate_denial(host, guest, log, *, credentials, profile):
-    allowance = start_https_goal(guest, log, operation="mcp-call")
+    allowance = start_https_goal(guest, log, operation="mcp-call", peer=profile.selection)
     resolve_tls_peer(host, profile=profile)
     peer = TlsPeer(host, tls_context(credentials, profile), profile)
 
@@ -967,12 +981,26 @@ def check_mcp_certificate_denial(host, guest, log, *, credentials, profile):
     finish_https_goal(guest, b"MCP call TLS failed", allowance=allowance)
 
 
-def check_tls(*, mcp_operation=None, profile=default_https):
+def check_unconfigured_peer(host, guest, _log):
+    result = guest_command(guest, "goal create --https-peer secondary --allow-mcp-call")
+    if b"cannot create goal" not in result or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("Expected goal creation to reject an unconfigured HTTPS peer")
+
+
+def profile_endpoint(section, profile, ca):
+    return (
+        f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n'
+    )
+
+
+def check_tls(*, mcp_operation=None, profile=default_https, secondary=None):
     def openssl(*args):
         run(["openssl", *args], check=True)
 
     routed = profile.gateway_ip is not None
-    target = core_root / ("target/mcp-routed" if routed else "target/tls-probe")
+    name = "mcp-routed" if routed else "tls-probe"
+    target = core_root / "target" / ("mcp-peers" if secondary is not None else name)
     with TemporaryDirectory(prefix="clavenar-tls-") as directory:
         files = Path(directory)
         keygen = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc")
@@ -984,6 +1012,9 @@ def check_tls(*, mcp_operation=None, profile=default_https):
                     "-keyout", files / f"{authority}.key", "-out", files / f"{authority}.pem")
         ca = files / "fixture.der"
         openssl("x509", "-in", files / "fixture.pem", "-outform", "DER", "-out", ca)
+        if secondary is not None:
+            secondary_ca = files / "other.der"
+            openssl("x509", "-in", files / "other.pem", "-outform", "DER", "-out", secondary_ca)
 
         def leaf(label, name, authority, serial):
             key, csr, pem = (files / f"{label}.{suffix}" for suffix in ("key", "csr", "pem"))
@@ -1001,12 +1032,14 @@ def check_tls(*, mcp_operation=None, profile=default_https):
         profile_path = None
         if routed:
             profile_path = files / "network.toml"
-            profile_path.write_text(
+            text = (
                 f'guest_ipv4 = "{inet_ntoa(profile.client_ip)}"\nprefix = 24\n'
                 f'gateway = "{inet_ntoa(profile.gateway_ip)}"\nresolver = "{inet_ntoa(profile.resolver_ip)}"\n'
-                f'\n[https]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-                f'port = {profile.port}\nca_der = "{ca.name}"\n'
+                + profile_endpoint("https", profile, ca)
             )
+            if secondary is not None:
+                text += profile_endpoint("https_secondary", secondary, secondary_ca)
+            profile_path.write_text(text)
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
         image = files / "clavenar-kernel"
@@ -1021,6 +1054,37 @@ def check_tls(*, mcp_operation=None, profile=default_https):
 
         def rtc(time):
             return "-rtc", f"base={time:%Y-%m-%dT%H:%M:%S},clock=vm"
+
+        if secondary is not None:
+            secondary_leaf = leaf("secondary", secondary.hostname, "other", 1)
+            wrong_ca = leaf("wrong-secondary-ca", secondary.hostname, "fixture", 2)
+            args = system_rng + rtc(now)
+
+            def check_both(host, guest, log):
+                check_mcp_peer(host, guest, log, credentials=valid, profile=profile,
+                               operation="mcp-call", case="complete")
+                check_mcp_peer(host, guest, bytearray(), credentials=secondary_leaf,
+                               profile=secondary, operation="mcp-call", case="complete", cached=True)
+                check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
+                               profile=secondary, case="complete", cached=True)
+                check_mcp_peer(host, guest, bytearray(), credentials=valid,
+                               profile=profile._replace(selection="primary"),
+                               operation="mcp-call", case="complete", cached=True)
+
+            boot(image, extra_args=args, verify=check_both)
+            print("Host verified primary, secondary and primary goals in one QEMU boot", flush=True)
+            boot(image, extra_args=args,
+                 verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
+                                operation="mcp-call", case="missing-grant"))
+            print("Host verified a secondary selection still requires the call grant", flush=True)
+            boot(image, extra_args=args,
+                 verify=partial(check_dns_failure, profile=secondary, operation="mcp-call",
+                                case="outside-grant", outside_address=profile.peer_ip))
+            print("Host verified the secondary rejects the primary's DNS address", flush=True)
+            boot(image, extra_args=args,
+                 verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary))
+            print("Host verified the secondary rejects the primary's CA", flush=True)
+            return
 
         if routed:
             args = system_rng + rtc(now)
@@ -1043,6 +1107,9 @@ def check_tls(*, mcp_operation=None, profile=default_https):
             return
 
         if mcp_operation:
+            if mcp_operation == "mcp-call":
+                boot(image, extra_args=system_rng + rtc(now), verify=check_unconfigured_peer)
+                print("Host verified goal creation rejects an unconfigured secondary", flush=True)
             cases = {
                 "mcp-init": ("complete", "missing-grant", "wrong-id", "wrong-version",
                              "cancelled", "nonempty-accepted"),
@@ -1106,7 +1173,7 @@ def main():
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
                         choices=("ethernet", "http", "rng", "rtc", "tls", "mcp", "mcp-list", "mcp-call",
-                                 "mcp-routed"),
+                                 "mcp-routed", "mcp-peers"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
     if mode == "ethernet":
@@ -1117,6 +1184,8 @@ def main():
         print("Silent peer reached clsh>", flush=True)
     elif mode == "mcp-routed":
         check_tls(mcp_operation="mcp-call", profile=routed_https)
+    elif mode == "mcp-peers":
+        check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https)
     elif mode in ("tls", "mcp", "mcp-list", "mcp-call"):
         operation = {"tls": None, "mcp": "mcp-init", "mcp-list": "mcp-list", "mcp-call": "mcp-call"}[mode]
         check_tls(mcp_operation=operation)

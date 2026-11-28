@@ -16,6 +16,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Discover the MCP search tool over native HTTPS](#discover-the-mcp-search-tool-over-native-https)
   - [Call the MCP search tool over native HTTPS](#call-the-mcp-search-tool-over-native-https)
   - [Call MCP through an IPv4 gateway](#call-mcp-through-an-ipv4-gateway)
+  - [Select an HTTPS peer per goal](#select-an-https-peer-per-goal)
   - [Probe a VirtIO block device](#probe-a-virtio-block-device)
   - [Recover a VirtIO block marker after reboot](#recover-a-virtio-block-marker-after-reboot)
   - [Recover a previous journal record](#recover-a-previous-journal-record)
@@ -346,7 +347,7 @@ Run the networking fixture from `core` in a second Linux terminal.
 python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-call
 ```
 
-The first QEMU boot runs this sequence at `clsh>`.
+The successful invocation boot runs this sequence at `clsh>`.
 
 ```text
 goal create --reply-bytes 14 --allow-mcp-call
@@ -359,10 +360,11 @@ goal close
 
 The server logs one `tools/call text.search`. The guest prints the
 server's `Hello from MCP` and reports `available=0 reserved=0 spent=14`.
-The other boots check the separate grant, the pinned tool schema, the
-64-byte result limit and reply accounting. Cancellation before the last
-POST prevents the call. A reply delivered after cancellation is discarded
-and a fresh goal in the same VM can call the tool.
+The other boots check an unconfigured secondary peer, the separate grant,
+the pinned tool schema, the 64-byte result limit and reply accounting.
+Cancellation before the last POST prevents the call. A reply delivered
+after cancellation is discarded and a fresh goal in the same VM can call
+the tool.
 
 With the default network profile, kernel 0.1.2 and Rust 1.100.1, the
 `netd` executable segment is about 166.2 KiB with `tls-probe` and
@@ -392,6 +394,41 @@ The successful MCP boot prints `Hello from MCP` and
 a missing call grant, an unapproved DNS answer, and a certificate signed
 by a different CA. The walkthrough prints five `Host verified routed`
 lines and exits after closing the VMs. [Network profile](../README.md#configure-a-native-network-profile)
+
+### Select an HTTPS peer per goal
+
+Start the loopback MCP fixture in the first Linux terminal. Run this command
+from `core` in a second Linux terminal.
+[Start the MCP fixture](#search-a-host-mcp-fixture)
+
+```sh
+python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-peers
+```
+
+The fixture builds one image with primary and secondary peers on the same
+simulated routed network. Each peer has its own DNS name, address, HTTPS
+port and CA. Both fixture endpoints forward to the loopback MCP server.
+The primary returns `Hello from MCP` and the secondary returns
+`Hello from Lab`. Each successful search spends 14 reply bytes.
+
+The fixture runs successive primary, secondary and primary calls in one VM
+and exercises a secondary HTTPS GET. It uses this sequence for the
+secondary search.
+
+```text
+goal create --https-peer secondary --allow-mcp-call --reply-bytes 14
+agent run hello --mcp-call
+wait hello
+recv hello
+goal budget
+goal close
+```
+
+Other boots check that the secondary requires the call grant, rejects an A
+record pointing to the primary, and rejects a leaf signed by the primary's
+CA even when the secondary hostname matches. With both probe features,
+the two-peer `netd` executable segment measures about 175.2 KiB in
+kernel 0.1.3. [Network profile](../README.md#configure-a-native-network-profile)
 
 ### Probe a VirtIO block device
 

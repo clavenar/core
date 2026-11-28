@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.19,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.20,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -354,12 +354,13 @@ and the boot offset. Only `netd` can call it.
 
 On a `tls-probe` build, policy bits 8–11 independently grant one
 `GET /probe`, MCP initialization, MCP tool discovery, or MCP tool call,
-respectively. The MCP operations use `/mcp`. All operations fix the
-destination to the HTTPS peer selected at build time. The default QEMU
-profile uses `probe.clavenar.test:8443` at `192.0.2.3`.
+respectively. The MCP operations use `/mcp`. A goal selects one configured
+peer for all its HTTPS grants. Policy bit 12 selects the secondary peer.
+A clear bit selects the primary peer, which is `probe.clavenar.test:8443`
+at `192.0.2.3` in the default QEMU profile.
 [Network profile](../README.md#configure-a-native-network-profile)
-Admission consumes the selected grant and binds the operation to the calling
-agent's live goal and boot-unique child launch. The GET uses the launch handle
+Admission consumes the operation's grant and binds the operation and peer
+to the calling agent's live goal and boot-unique child launch. The GET uses the launch handle
 as its request ID. Each MCP operation receives a fresh request ID for the
 whole exchange. The deadline is the earlier of five seconds after submission
 and the goal deadline.
@@ -368,7 +369,7 @@ and the goal deadline.
 | --- | --- | --- |
 | 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
 | 4 poll | The submitting agent, request ID in `a1`. For a successful MCP call, stack destination in `a2` and capacity in `a3`. | 0 while pending, a final status consumed once in `a0` and the copied length in `a1` for a successful MCP call, or -1 for an invalid request or result buffer |
-| 5 take | `netd` | 0 while idle, or request ID in `a0`, permitted IPv4 as four little-endian octets in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
+| 5 take | `netd` | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
 | 6 complete | `netd`, request ID in `a1` and final status in `a2`. For a successful MCP call, stack source in `a3` and length in `a4`. | 0 after recording the result, or -1 for an invalid status, result buffer or stale request |
 
 Final status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
@@ -377,6 +378,10 @@ response. The kernel rejects late completion after revocation and records
 timeout if an otherwise live request completes after its deadline.
 It stages up to 64 result bytes from a successful MCP call. An invalid
 poll buffer leaves the result available for the submitting agent to retry.
+
+For operation 5, the low 32 bits of `a1` hold the permitted IPv4 address
+as four little-endian octets. The high 32 bits hold the peer selector,
+0 for primary and 1 for secondary.
 
 For frame I/O during the exchange, `netd` puts the request ID in `a4`.
 The kernel checks it before accessing the device, including when a parked
@@ -388,8 +393,9 @@ result before the kernel polls the NIC. Cancelling or stopping the
 submitting launch releases the request and wakes `netd`
 to discard its DNS and TCP state.
 
-`netd` checks the resolved address before connecting and verifies TLS
-against the original hostname. MCP initialization covers the `initialize`
+`netd` checks the selected peer's address before connecting. It verifies TLS
+against that peer's hostname and CA and uses its hostname and port in the
+HTTP `Host` header. MCP initialization covers the `initialize`
 and `notifications/initialized` POSTs. Tool discovery continues with
 `tools/list` under the same request ID and deadline. The MCP call also
 validates the discovery response, then sends one `tools/call` for
@@ -567,7 +573,9 @@ a writable journal with flush support. Use the single-file format
 A supplied rename directory must be the root for either format.
 Bit 8 grants one [native HTTPS probe](#goal-authorized-https) to a live
 agent in this goal. Bits 9–11 independently grant one native MCP
-initialization, discovery, or invocation, respectively.
+initialization, discovery, or invocation, respectively. Bit 12 selects
+the secondary HTTPS peer for those grants. Goal creation fails when bit 12
+selects an unconfigured peer.
 
 An omitted descriptor is `NO_RAMFS_HANDLE` (all ones). Zero is a valid
 descriptor. A read or rename directory must be open in the owner's handle

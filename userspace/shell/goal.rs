@@ -365,6 +365,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         allow_mcp_init: options.allow_mcp_init,
         allow_mcp_list: options.allow_mcp_list,
         allow_mcp_call: options.allow_mcp_call,
+        https_peer: options.https_peer.unwrap_or_default(),
     };
     // Keep the policy descriptors open through goal creation.
     let read_directory = open_policy_handle(options.read_under)?;

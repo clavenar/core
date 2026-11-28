@@ -72,6 +72,7 @@ keywords!(GoalFlag {
     HelperReadBytes => "--helper-read-bytes",
     AllowHelper => "--allow-helper",
     AllowTool => "--allow-tool",
+    HttpsPeer => "--https-peer",
     AllowHttpsProbe => "--allow-https-probe",
     HttpsProbe => "--https-probe",
     AllowMcpInit => "--allow-mcp-init",

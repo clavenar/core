@@ -127,6 +127,9 @@ fn build_netd(
             .args(["--features", "tls-probe"])
             .env("CLV_TLS_CA_DER", ca);
     }
+    if let Some(ca) = profile.secondary_ca_der {
+        cargo.env("CLV_TLS_SECONDARY_CA_DER", ca);
+    }
     let status = cargo
         .arg("--")
         .args(user_linker_args(linker_script, NETD_IMAGE_MAX_BYTES))

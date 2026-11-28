@@ -1,6 +1,8 @@
 mod mcp;
 
+use clv::mcp::{FRAME_BYTES, Frame};
 use clv::net::{self, HTTPS_PROBE_BODY, HttpsRequest, HttpsStatus, MESSAGE_MAX_BYTES};
+use core::fmt::Write as _;
 use core::ops::Range;
 use embedded_io::{ErrorKind, ErrorType, Read, Write};
 use embedded_tls::blocking::{
@@ -21,16 +23,14 @@ use webpki::EndEntityCert;
 
 use super::http_response::{ExpectedResponse, RESPONSE_BYTES, body_range};
 use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
-use crate::profile::{
-    DNS_RESOLVED, HTTPS_PORT, PROBE_REQUEST, RESOLVER, SERVER_NAME, TLS_AUTHENTICATED,
-};
+use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
 
-const TRUST_ANCHOR: &[u8] = include_bytes!(env!("CLV_TLS_CA_DER"));
 const CERTIFICATE_BYTES: usize = 1024;
 const READ_RECORD_BYTES: usize = 4096;
 const WRITE_RECORD_BYTES: usize = 2048;
 
 enum Failure {
+    PeerUnavailable,
     EntropyUnavailable,
     ClockUnavailable,
     DnsLookup,
@@ -91,6 +91,9 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
             HttpsStatus::Unavailable,
             b"netd TLS probe clock unavailable\r\n",
         ),
+        Err(Failure::PeerUnavailable) => {
+            (HttpsStatus::Unavailable, b"netd HTTPS peer unavailable\r\n")
+        }
         Err(Failure::DnsLookup) => (HttpsStatus::DnsFailed, b"netd DNS lookup failed\r\n"),
         Err(Failure::DnsTimeout) => (HttpsStatus::TimedOut, b"netd DNS lookup timed out\r\n"),
         Err(Failure::DnsAddress) => (HttpsStatus::AddressDenied, b"netd DNS address rejected\r\n"),
@@ -133,33 +136,53 @@ fn exchange(
     rng: &mut ChaCha20Rng,
     output: &mut [u8; MESSAGE_MAX_BYTES],
 ) -> Result<usize, Failure> {
+    let endpoint = https_endpoint(probe.peer).ok_or(Failure::PeerUnavailable)?;
     network
         .receive(Some(Instant::ZERO))
         .ok_or(TlsError::IoError)?;
     let deadline = Instant::from_micros((probe.deadline / 1_000) as i64);
     let allowed = IpAddress::Ipv4(Ipv4Address::from(probe.ipv4));
     network.resolving_dns = true;
-    let peer = resolve_peer(network, dns_handle, allowed, deadline);
+    let peer = resolve_peer(network, dns_handle, endpoint, allowed, deadline);
     network.resolving_dns = false;
     let peer = peer?;
-    clv::print(DNS_RESOLVED);
+    print_peer("netd DNS resolved ", endpoint.hostname);
 
     let mut https = HttpsConnection {
         network,
         handle,
         peer,
+        endpoint,
         deadline,
         rng,
         recent_ports: [0; 3],
     };
     let mut response = [0; RESPONSE_BYTES];
     match probe.kind {
-        HttpsRequest::Probe => https
-            .request(PROBE_REQUEST, b"", ExpectedResponse::Ok, &mut response)
-            .map(|_| 0),
+        HttpsRequest::Probe => {
+            let mut buffer = [0; FRAME_BYTES];
+            let mut header = https.header(&mut buffer, "GET /probe HTTP/1.1")?;
+            header.write_str("\r\n")?;
+            https
+                .request(
+                    header.into_bytes(),
+                    b"",
+                    ExpectedResponse::Ok,
+                    &mut response,
+                )
+                .map(|_| 0)
+        }
         HttpsRequest::McpInit => mcp::initialize(&mut https, &mut response).map(|()| 0),
         HttpsRequest::McpList => mcp::discover(&mut https, &mut response).map(|()| 0),
         HttpsRequest::McpCall => mcp::call_search(&mut https, &mut response, output),
+    }
+}
+
+fn print_peer(prefix: &str, hostname: &str) {
+    let mut buffer = [0; FRAME_BYTES];
+    let mut line = Frame::new(&mut buffer);
+    if write!(line, "{prefix}{hostname}\r\n").is_ok() {
+        clv::print(line.into_bytes());
     }
 }
 
@@ -167,12 +190,27 @@ struct HttpsConnection<'a, 's> {
     network: &'a mut Network<'s>,
     handle: SocketHandle,
     peer: IpEndpoint,
+    endpoint: &'static HttpsEndpoint,
     deadline: Instant,
     rng: &'a mut ChaCha20Rng,
     recent_ports: [u16; 3],
 }
 
 impl HttpsConnection<'_, '_> {
+    fn header<'a>(
+        &self,
+        buffer: &'a mut [u8; FRAME_BYTES],
+        request_line: &str,
+    ) -> Result<Frame<'a>, Failure> {
+        let mut header = Frame::new(buffer);
+        write!(
+            header,
+            "{request_line}\r\nHost: {}:{}\r\nConnection: close\r\n",
+            self.endpoint.hostname, self.endpoint.port
+        )?;
+        Ok(header)
+    }
+
     fn request<'a>(
         &mut self,
         header: &[u8],
@@ -184,7 +222,7 @@ impl HttpsConnection<'_, '_> {
         let socket = self.network.sockets.get_mut::<tcp::Socket>(self.handle);
         // Discard the old tuple and queued traffic before reusing the buffers.
         socket.abort();
-        socket.listen(HTTPS_PORT).unwrap();
+        socket.listen(self.peer.port).unwrap();
         socket.close();
         Ok(&response[range?])
     }
@@ -226,11 +264,12 @@ impl HttpsConnection<'_, '_> {
         let mut read_buffer = [0; READ_RECORD_BYTES];
         let mut write_buffer = [0; WRITE_RECORD_BYTES];
         let mut tls = TlsConnection::new(stream, &mut read_buffer, &mut write_buffer);
-        let config = TlsConfig::new().with_server_name(SERVER_NAME);
+        let config = TlsConfig::new().with_server_name(self.endpoint.hostname);
         let mut provider = Provider {
             rng: self.rng,
             peer: PeerVerifier {
-                inner: CertVerifier::new(Certificate::X509(TRUST_ANCHOR)),
+                inner: CertVerifier::new(Certificate::X509(self.endpoint.trust_anchor)),
+                hostname: self.endpoint.hostname,
                 state: Verification::Certificate,
             },
         };
@@ -238,7 +277,7 @@ impl HttpsConnection<'_, '_> {
         if provider.peer.state != Verification::Complete {
             return Err(TlsError::InvalidCertificate.into());
         }
-        clv::print(TLS_AUTHENTICATED);
+        print_peer("netd TLS probe authenticated ", self.endpoint.hostname);
         tls.write_all(header)?;
         tls.write_all(body)?;
         tls.flush()?;
@@ -262,13 +301,18 @@ impl HttpsConnection<'_, '_> {
 fn resolve_peer(
     network: &mut Network<'_>,
     handle: SocketHandle,
+    endpoint: &HttpsEndpoint,
     allowed: IpAddress,
     deadline: Instant,
 ) -> Result<IpEndpoint, Failure> {
     let query = network
         .sockets
         .get_mut::<dns::Socket>(handle)
-        .start_query(network.interface.context(), SERVER_NAME, DnsQueryType::A)
+        .start_query(
+            network.interface.context(),
+            endpoint.hostname,
+            DnsQueryType::A,
+        )
         .map_err(|_| Failure::DnsLookup)?;
     let failure = loop {
         network.flush();
@@ -280,7 +324,7 @@ fn resolve_peer(
             Ok(addresses) => {
                 return addresses
                     .contains(&allowed)
-                    .then_some(IpEndpoint::new(allowed, HTTPS_PORT))
+                    .then_some(IpEndpoint::new(allowed, endpoint.port))
                     .ok_or(Failure::DnsAddress);
             }
             Err(dns::GetQueryResultError::Pending) => {}
@@ -392,6 +436,7 @@ enum Verification {
 
 struct PeerVerifier {
     inner: CertVerifier<'static, Aes128GcmSha256, Clock, CERTIFICATE_BYTES>,
+    hostname: &'static str,
     state: Verification,
 }
 
@@ -414,7 +459,7 @@ impl TlsVerifier<Aes128GcmSha256> for PeerVerifier {
         };
         // Require a matching DNS SAN because rustpki also accepts a matching common name.
         let leaf = CertificateDer::from(*leaf);
-        let name = ServerName::try_from(SERVER_NAME).map_err(|_| TlsError::InvalidCertificate)?;
+        let name = ServerName::try_from(self.hostname).map_err(|_| TlsError::InvalidCertificate)?;
         EndEntityCert::try_from(&leaf)
             .and_then(|leaf| leaf.verify_is_valid_for_subject_name(&name))
             .map_err(|_| TlsError::InvalidCertificate)?;

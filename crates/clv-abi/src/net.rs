@@ -27,6 +27,31 @@ pub const HTTPS_PROBE_BODY: &[u8] = b"Hello from native HTTPS\n";
 pub const MCP_INIT_REPLY: &[u8] = b"MCP initialized\n";
 pub const MCP_LIST_REPLY: &[u8] = b"text.search\n";
 
+/// Peer selected by the goal owner from the image's HTTPS configuration.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HttpsPeer {
+    #[default]
+    Primary = 0,
+    Secondary = 1,
+}
+
+impl HttpsPeer {
+    /// Pack the peer selector and its pinned address into the RV64 claim result.
+    pub const fn address_register(self, ipv4: [u8; 4]) -> usize {
+        ((self as u64) << 32 | u32::from_le_bytes(ipv4) as u64) as usize
+    }
+
+    pub const fn from_address_register(word: usize) -> Option<(Self, [u8; 4])> {
+        let peer = match (word as u64) >> 32 {
+            0 => Self::Primary,
+            1 => Self::Secondary,
+            _ => return None,
+        };
+        Some((peer, (word as u32).to_le_bytes()))
+    }
+}
+
 /// The fixed HTTPS operation authorized by the goal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
