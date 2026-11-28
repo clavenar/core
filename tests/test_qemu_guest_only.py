@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from select import select
 from signal import SIGKILL
+import socket
 import sqlite3
 from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
 import sys
@@ -27,14 +28,12 @@ HELLO_TEXT = b"Hello from RamFS"
 
 
 class QemuShell:
-    def __init__(self, journal=None, *, read_only=False, host_journal=None):
+    def __init__(self, journal=None, *, read_only=False, broker_args=()):
         self.pending = bytearray()
-        self.with_broker = host_journal is not None
+        self.broker_pending = bytearray()
+        self.with_broker = bool(broker_args)
         if self.with_broker:
-            args = [
-                sys.executable, "-B", HOST_BRIDGE, "--mode", "search",
-                "--budget-units", "2", "--journal", host_journal,
-            ]
+            args = [sys.executable, "-B", HOST_BRIDGE, *broker_args]
         else:
             args = [
                 "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
@@ -54,27 +53,38 @@ class QemuShell:
             cwd=ROOT,
             stdin=PIPE,
             stdout=PIPE,
-            stderr=STDOUT,
+            stderr=PIPE if self.with_broker else STDOUT,
             start_new_session=True,
         )
 
     def read_prompt(self, action):
         return self.read_until(PROMPT, action)
 
-    def read_until(self, marker, action):
+    def read_until(self, marker, action, *, broker=False):
+        target = self.guest.stderr if broker else self.guest.stdout
+        streams = {self.guest.stdout: self.pending}
+        if self.guest.stderr is not None:
+            streams[self.guest.stderr] = self.broker_pending
+        pending = streams[target]
         deadline = monotonic() + SHELL_TIMEOUT
-        while (end := self.pending.find(marker)) < 0:
+        while (end := pending.find(marker)) < 0:
             remaining = deadline - monotonic()
-            if remaining <= 0 or not select([self.guest.stdout], [], [], remaining)[0]:
-                raise AssertionError(f"Timed out waiting for {marker!r} after {action}: {bytes(self.pending)!r}")
-            chunk = os.read(self.guest.stdout.fileno(), 4096)
-            if not chunk:
-                raise AssertionError(f"QEMU closed its console after {action}: {bytes(self.pending)!r}")
-            self.pending.extend(chunk)
+            if remaining <= 0 or target not in streams:
+                raise AssertionError(
+                    f"Missing {marker!r} after {action}\n"
+                    f"Console output {bytes(self.pending)!r}\n"
+                    f"Broker output {bytes(self.broker_pending)!r}"
+                )
+            for stream in select(streams, [], [], remaining)[0]:
+                chunk = os.read(stream.fileno(), 4096)
+                if chunk:
+                    streams[stream].extend(chunk)
+                else:
+                    del streams[stream]
 
         # Preserve any output that followed the marker in this read.
-        output = bytes(self.pending[:end])
-        del self.pending[:end + len(marker)]
+        output = bytes(pending[:end])
+        del pending[:end + len(marker)]
         return output
 
     def command(self, command):
@@ -96,6 +106,8 @@ class QemuShell:
         finally:
             self.guest.stdin.close()
             self.guest.stdout.close()
+            if self.guest.stderr is not None:
+                self.guest.stderr.close()
 
 
 class GuestOnlyShellTest(unittest.TestCase):
@@ -116,8 +128,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         )
 
     @contextmanager
-    def boot_shell(self, journal=None, *, read_only=False, host_journal=None):
-        with closing(QemuShell(journal, read_only=read_only, host_journal=host_journal)) as self.shell:
+    def boot_shell(self, journal=None, *, read_only=False, broker_args=()):
+        with closing(QemuShell(journal, read_only=read_only, broker_args=broker_args)) as self.shell:
             boot = self.shell.read_prompt("boot")
             self.assertIn(b"Clavenar kernel booted", boot)
             self.assertIn(b"Sv39 paging enabled", boot)
@@ -337,7 +349,8 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_guest_only_host_plan_denial(self):
         with TemporaryDirectory(prefix="clavenar-host-plan-") as directory:
             journal = Path(directory) / "bridge.sqlite3"
-            with self.boot_shell(host_journal=journal) as boot:
+            broker_args = ("--mode", "search", "--budget-units", "2", "--journal", journal)
+            with self.boot_shell(broker_args=broker_args) as boot:
                 self.assertIn(b"host bridge ready", boot.splitlines())
                 with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
                     select_requests = "SELECT state, max_units, used_units FROM requests"
@@ -356,6 +369,52 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("recv hello", HELLO_TEXT)
                     self.expect_line("goal close", b"goal closed")
                     self.assertEqual(db.execute(select_requests).fetchall(), [("settled", 2, 1)])
+
+    def create_host_checkpoint_goal(self, *, guest_only=False):
+        policy = " --egress guest-only" if guest_only else ""
+        created = self.shell.command(
+            "goal create --children 1 --allow-tool host.text.search@1"
+            f" --read-bytes 0 --reply-bytes 20{policy}"
+        )
+        self.assertIn(b"goal created 0x", created)
+
+    def test_guest_only_host_checkpoint_denial(self):
+        with TemporaryDirectory(prefix="clavenar-host-checkpoint-") as directory, socket.socket() as endpoint:
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            # Reserve a private port for the broker configuration. Its zero-call budget stops dispatch.
+            endpoint.bind(("127.0.0.1", 0))
+            port = str(endpoint.getsockname()[1])
+            broker_args = (
+                "--mode", "mcp", "--mcp-port", port, "--budget-calls", "0",
+                "--journal", journal, "--checkpoint-disk", checkpoint,
+            )
+            with self.boot_shell(broker_args=broker_args) as boot:
+                self.assertIn(b"host bridge ready", boot.splitlines())
+                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                initial = checkpoint.read_bytes()
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    select_requests = "SELECT state, max_units, used_units FROM requests"
+                    launch = "agent run --checkpoint hello --plan find-greeting@7"
+                    self.create_host_checkpoint_goal(guest_only=True)
+                    self.expect_line(launch, b"host checkpoint denied by guest-only egress policy")
+                    status = self.expect_line("goal status", b"Ready")
+                    self.assertIn(b"egress=guest-only", status.splitlines())
+                    self.expect_line("goal budget", b"available=20 reserved=0 spent=0")
+                    self.expect_line(
+                        "goal audit --egress",
+                        b"operation=host-checkpoint denied=guest-only caller=shell",
+                    )
+                    self.assertEqual(checkpoint.read_bytes(), initial, "Guest-only launch modified the checkpoint")
+                    self.assertEqual(db.execute(select_requests).fetchall(), [])
+                    self.expect_line("goal close", b"goal closed")
+
+                    self.create_host_checkpoint_goal()
+                    self.expect_line(launch, b"agent host checkpoint saved (pending)")
+                    self.shell.read_until(b" receipt recorded\n", "ordinary host checkpoint", broker=True)
+                    self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
+                    self.assertNotEqual(checkpoint.read_bytes(), initial, "Ordinary launch did not write a checkpoint")
+                    self.assertEqual(db.execute(select_requests).fetchall(), [("denied", 1, 0)])
 
 
 if __name__ == "__main__":

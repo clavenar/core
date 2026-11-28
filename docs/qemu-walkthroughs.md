@@ -2609,6 +2609,11 @@ in the guest. Stop the fixture server with `Ctrl+c` in its host terminal.
 
 ### Recover a host MCP search checkpoint
 
+The QEMU suite checks that a guest-only launch leaves the checkpoint image
+intact and the broker journal empty. It repeats the launch under an ordinary
+goal with `--budget-calls 0` and checks for a pending checkpoint and one broker
+budget denial. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 Start the [MCP fixture](#search-a-host-mcp-fixture) in a host terminal.
 After building the kernel, run the following at the Linux prompt in
 `core`. The broker creates the image at the new path and binds one
