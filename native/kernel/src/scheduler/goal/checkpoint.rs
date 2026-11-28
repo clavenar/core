@@ -11,7 +11,7 @@ use clv_abi::goal::{
     RenameOptions,
 };
 use clv_abi::tool::TEXT_SEARCH_V1;
-use clv_abi::{LaunchParent, Program, ReplyKind, TaskCompletion};
+use clv_abi::{LaunchParent, NO_CHILD_HANDLE, Program, ReplyKind, TaskCompletion};
 
 use super::{Goal, GoalReads, MemberRole, ReplyReservation};
 use crate::console::write_hex;
@@ -294,6 +294,13 @@ impl CheckpointJournal {
             }
     }
 
+    fn is_pending(&self) -> bool {
+        matches!(
+            self.record,
+            Some(CheckpointRecord::Paused(_) | CheckpointRecord::Host(_, None))
+        )
+    }
+
     fn paused(&self) -> Option<GreetingCheckpoint> {
         match self.record {
             Some(CheckpointRecord::Paused(checkpoint)) => Some(checkpoint),
@@ -507,21 +514,37 @@ impl Scheduler {
         self.goal
             .as_ref()
             .is_some_and(|goal| goal.checkpoint_child == Some(child))
-            && self.checkpoint_disk.as_ref().is_some_and(|journal| {
-                journal.paused().is_some() || journal.host_pending().is_some()
-            })
+            && self
+                .checkpoint_disk
+                .as_ref()
+                .is_some_and(CheckpointJournal::is_pending)
     }
 
-    pub(super) fn cancel_checkpoint(&mut self) -> Option<()> {
-        let journal = self.checkpoint_disk.as_mut()?;
-        if journal.paused().is_none() && journal.host_pending().is_none() {
-            return None;
+    pub(super) fn cancel_checkpoint(&mut self) -> Result<(), CheckpointCancelError> {
+        use CheckpointCancelError::{Unavailable, Unconfirmed, WritesUnavailable};
+
+        let journal = self
+            .checkpoint_disk
+            .as_mut()
+            .filter(|journal| journal.is_pending())
+            .ok_or(Unavailable)?;
+        if !journal.disk.is_writable() {
+            return Err(WritesUnavailable);
         }
-        journal.save(CheckpointRecord::Cancelled)
+        journal
+            .save(CheckpointRecord::Cancelled)
+            .ok_or(Unconfirmed)?;
+        if journal.operation.is_some()
+            && let Some(bridge) = self.host_bridge.as_mut()
+        {
+            // A host receipt lookup belongs to the shell.
+            bridge.release(NO_CHILD_HANDLE);
+        }
+        Ok(())
     }
 
     pub(crate) fn cancel_recovered_checkpoint(&mut self) -> Result<(), CheckpointCancelError> {
-        use CheckpointCancelError::{GoalOpen, Unavailable, Unconfirmed, WritesUnavailable};
+        use CheckpointCancelError::{GoalOpen, Unavailable};
 
         if !self.is_shell() {
             return Err(Unavailable);
@@ -529,15 +552,7 @@ impl Scheduler {
         if self.goal.is_some() {
             return Err(GoalOpen);
         }
-        let journal = self
-            .checkpoint_disk
-            .as_mut()
-            .filter(|journal| journal.paused().is_some())
-            .ok_or(Unavailable)?;
-        if !journal.disk.is_writable() {
-            return Err(WritesUnavailable);
-        }
-        journal.save(CheckpointRecord::Cancelled).ok_or(Unconfirmed)
+        self.cancel_checkpoint()
     }
 
     pub(crate) fn local_checkpoint_status(&self) -> Option<LocalCheckpointStatus> {

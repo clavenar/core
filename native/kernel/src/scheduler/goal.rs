@@ -732,7 +732,7 @@ impl Scheduler {
             .checkpoint_child
             .is_some_and(|child| self.has_live_checkpoint(child))
         {
-            self.cancel_checkpoint()?;
+            self.cancel_checkpoint().ok()?;
         }
         self.stop_goal_work(fs, PublicationOutcome::DiscardedByCancel)
     }

@@ -2847,6 +2847,28 @@ query above. It shows a single `in_flight` row with one reserved call.
 Repeated resumes preserve the pending checkpoint and the fixture log contains
 one call across both boots.
 
+#### Cancel a recovered host checkpoint
+
+After the recovery boot reports `agent host checkpoint recovered (pending)`,
+run these commands at `clsh>` with no goal open.
+
+```text
+goal cancel --checkpoint
+agent resume
+recv --checkpoint hello
+```
+
+The shell reports `agent checkpoint cancelled` after flushing the guest
+journal. Resume reports `no current agent`, and the read reports
+`no completed checkpoint reply`. The cancellation appears again on a
+later boot with the same `--mode recover` command. In the unknown-outcome
+case, the broker journal still has one `in_flight` row with its original
+reservation. The fixture log shows the single tool call.
+
+The QEMU regression drops the MCP reply after receiving the call. It checks
+the read-only and open-goal guards, cancels on the writable boot and compares
+the broker row after reboot. [Run the QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 ### Run Ollama and both MCP searches in one goal
 
 Start local-only Ollama with `qwen2.5:0.5b` and the MCP fixture in host

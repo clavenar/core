@@ -322,7 +322,7 @@ fn cancel(goal: &mut CurrentGoal) {
 fn cancel_recovered_checkpoint() {
     print(match goal::cancel_recovered_checkpoint() {
         Ok(()) => b"agent checkpoint cancelled\r\n",
-        Err(CheckpointCancelError::Unavailable) => b"no paused local checkpoint\r\n",
+        Err(CheckpointCancelError::Unavailable) => b"no pending checkpoint\r\n",
         Err(CheckpointCancelError::GoalOpen) => {
             b"close the current goal before cancelling a checkpoint\r\n"
         }
