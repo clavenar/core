@@ -2628,10 +2628,13 @@ in the guest. Stop the fixture server with `Ctrl+c` in its host terminal.
 
 ### Recover a host MCP search checkpoint
 
-The QEMU suite checks that a guest-only launch leaves the checkpoint image
-intact and the broker journal empty. It repeats the launch under an ordinary
-goal with `--budget-calls 0` and checks for a pending checkpoint and one broker
-budget denial. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+The QEMU suite issues six denied checkpoint launches in one guest-only goal.
+The audit reports `entries=4 overwritten=2`. A subsequent host-tool denial
+appears last with its calling child and raises the overwrite count to three.
+The checkpoint image matches its initial bytes and the broker journal contains
+zero requests. The next goal starts with an empty audit. Its ordinary launch
+writes a pending checkpoint and reaches the broker's `--budget-calls 0`
+check. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 Start the [MCP fixture](#search-a-host-mcp-fixture) in a host terminal.
 After building the kernel, run the following at the Linux prompt in

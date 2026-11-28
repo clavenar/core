@@ -82,19 +82,20 @@ on the same image verifies recovery across reboot. The host-plan test
 runs two goals against the same mock broker. Its temporary SQLite journal
 shows zero requests after the guest-only denial and one settled request after
 the ordinary goal. The host-tool test checks that a denied MCP call produces
-a protected reply and zero broker requests. The host checkpoint test also
-checks for zero requests and compares the image byte for byte after denial.
+a protected reply and zero broker requests. The host checkpoint test checks
+for zero requests and compares the image byte for byte after repeated denials.
+It verifies the four-entry egress audit and its reset when a new goal opens.
 Both ordinary controls reach the broker's zero-call budget check, and the
 ordinary checkpoint launch writes a pending record. The local checkpoint
 test checks reply protection and byte charges after resume and verifies that
 a completed checkpoint cannot resume again.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. To run only the directory-read
-case, use its test name.
+The cases live in `tests/test_qemu_guest_only.py`. To run only the host
+checkpoint case, use its test name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_directory_reads
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_host_checkpoint_denial
 ```
 
 ### Native networking in QEMU
