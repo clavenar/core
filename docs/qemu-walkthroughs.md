@@ -2114,6 +2114,12 @@ keep the saved reply private. A rejected write preserves the paused journal
 byte for byte and a retry succeeds after reboot. In the flush-error fixture,
 the completed write remains readable. The next boot validates the terminal
 record and reports `agent checkpoint cancelled`.
+
+The damaged record test changes one checksum byte in a copy of a cancelled
+journal with a valid older pause. A writable boot reports
+`agent checkpoint journal invalid slots`, and resume and both checkpoint
+reply reads are unavailable. The test compares the damaged image byte for
+byte after those requests and boots the intact image to verify cancellation.
 [Run the checkpoint cancellation tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 ### Invoke a registered file tool over stdio

@@ -674,6 +674,38 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_checkpoint_unavailable()
             self.assertEqual(journal.read_bytes(), cancelled, "Cancelled checkpoint requests changed the journal")
 
+    def test_damaged_checkpoint_cancellation_record(self):
+        sector_bytes = 512
+        terminal_start = 2 * sector_bytes
+        # The last four bytes of sector 2 hold the terminal record's CRC-32.
+        checksum_offset = terminal_start + sector_bytes - 4
+
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_paused_checkpoint(journal)
+            paused = journal.read_bytes()
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.expect_line("goal cancel --checkpoint", b"agent checkpoint cancelled")
+
+            cancelled = journal.read_bytes()
+            self.assertEqual(
+                cancelled[:terminal_start], paused[:terminal_start], "The earlier paused record must remain intact",
+            )
+            damaged = bytearray(cancelled)
+            damaged[checksum_offset] ^= 1
+            damaged_journal = journal.with_name("damaged-checkpoint.img")
+            damaged_journal.write_bytes(damaged)
+
+            with self.boot_shell(damaged_journal, read_only=False) as boot:
+                self.assertIn(b"agent checkpoint journal invalid slots", boot.splitlines())
+                self.assertNotIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.expect_checkpoint_unavailable()
+            self.assertEqual(damaged_journal.read_bytes(), damaged, "Recovery changed the damaged journal")
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_unavailable()
+
     def launch_host_plan(self, *, guest_only=False):
         policy = " --egress guest-only" if guest_only else ""
         created = self.shell.command(

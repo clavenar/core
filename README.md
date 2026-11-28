@@ -121,15 +121,16 @@ cancels on a writable boot and verifies the terminal record after reboot.
 The storage fault cases inject write and flush errors during cancellation.
 The rejected write preserves the paused journal for a retry. The flush-error
 fixture recovers cancellation from the terminal record that remains readable.
+A damaged terminal checksum blocks recovery even with a valid paused slot.
+The test compares the damaged image after a writable boot and checks that
+the intact journal recovers as cancelled.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. Run the cancellation
-storage fault cases by name.
+The cases live in `tests/test_qemu_guest_only.py`. Run the damaged
+cancellation record case by name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v \
-  GuestOnlyShellTest.test_recovered_checkpoint_cancellation_write_error \
-  GuestOnlyShellTest.test_recovered_checkpoint_cancellation_flush_error
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_damaged_checkpoint_cancellation_record
 ```
 
 ### Native networking in QEMU
