@@ -1,7 +1,11 @@
-//! Wire formats for the goal owner's delegation, reply and RamFS histories.
+//! Wire formats for the goal owner's audit histories.
 
+mod egress;
 mod publication;
 mod rename;
+pub use egress::{
+    EgressDenial, EgressOperation, EgressRecord, EncodedEgressRecord, GOAL_AUDIT_EGRESS,
+};
 pub use publication::{
     EncodedPublicationObservation, EncodedPublicationRecord, PublicationAuditView,
     PublicationObservation, PublicationOutcome, PublicationRecord, PublicationReviewer,

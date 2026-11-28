@@ -361,16 +361,19 @@ agent run hello --mcp-call
 wait hello
 recv hello
 goal budget
+goal audit --egress
 goal close
 ```
 
 The server logs one `tools/call text.search`. The guest prints the
-server's `Hello from MCP` and reports `available=0 reserved=0 spent=14`.
+server's `Hello from MCP`, reports `available=0 reserved=0 spent=14`
+and shows `entries=0 overwritten=0` in the egress audit.
 The other boots check an unconfigured secondary peer, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting. A
 guest-only goal with the protected file and the call grant reports
-`MCP call denied by guest-only egress policy`. The fixture checks that
-the goal sends zero frames.
+`MCP call denied by guest-only egress policy`. The fixture checks for
+`operation=mcp-call denied=guest-only` with the calling child handle and
+verifies that the goal sends zero frames.
 Cancellation before the last POST prevents the call. A reply delivered
 after cancellation is discarded and a fresh goal in the same VM can call
 the tool.
@@ -2164,15 +2167,17 @@ under the guest-only policy. [Start the host MCP broker](#search-a-host-mcp-fixt
 goal create --egress guest-only --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20
 agent run hello --plan find-greeting@7
 wait hello
+goal audit --egress
 recv --show-protected hello
 goal close
 ```
 
-`recv --show-protected hello` prints `host tool denied by guest-only egress
-policy`. The broker journal has zero requests after this goal. In the same VM, the
-ordinary goal in the host search walkthrough returns `Hello from MCP` and
-produces one settled journal row. The guest-only policy also blocks the
-host-backed plan at submit. [Host plan walkthrough](#run-a-host-backed-mock-plan)
+The audit shows `operation=host-tool denied=guest-only` with the calling
+child handle. `recv --show-protected hello` prints `host tool denied by
+guest-only egress policy`. The broker journal has zero requests after this
+goal. In the same VM, the ordinary goal in the host search walkthrough
+returns `Hello from MCP` and produces one settled journal row. The policy
+also blocks a host-backed plan at submit. [Host plan walkthrough](#run-a-host-backed-mock-plan)
 
 The checkpoint walkthroughs verify the restored policy for a local
 search and the denial before a host search starts. [Local search checkpoint](#resume-a-local-search-checkpoint) · [Host search checkpoint](#recover-a-host-mcp-search-checkpoint)
@@ -2397,8 +2402,10 @@ accepted invocation of `text.search@1`, and the read audit shows
 dispatch and settles one before replying.
 
 With `--egress guest-only` on the goal, the same launch adds zero broker
-requests. `recv --show-protected hello` prints
-`host plan denied by guest-only egress policy`.
+requests. Before closing the goal, run `goal audit --egress` to see
+`operation=host-plan denied=guest-only` with the caller's child handle.
+`recv --show-protected hello` prints `host plan denied by guest-only egress
+policy`.
 
 Repeat the commands in the **same QEMU boot**. With one host unit
 available, the broker declines the next request before dispatch.
@@ -2619,6 +2626,8 @@ recv --checkpoint hello
 For the guest-only denial case, add `--egress guest-only` to `goal create`
 on a fresh image. The launch prints `host checkpoint denied by guest-only
 egress policy`. `goal status` prints `Ready` and `egress=guest-only`.
+`goal audit --egress` shows `operation=host-checkpoint denied=guest-only
+caller=shell`.
 The goal keeps all 20 reply bytes available and the checkpoint image
 contains zero saved records. Close that goal to try the ordinary sequence
 on the same image.

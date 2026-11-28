@@ -1,10 +1,10 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
-    EncodedPublicationObservation, EncodedPublicationRecord, EncodedReadDecision,
-    EncodedReadDenialSnapshot, EncodedReadRecordWithLimit, EncodedRecordWithTool,
-    EncodedRenameRecord, EncodedReplyRecord, PublicationAuditView, PublicationObservation,
-    PublicationReviewer, ReadAuditView, ReadDenialSnapshot, ReadRecord, ReadRecordWithLimit,
-    ReplyRecord,
+    EncodedEgressRecord, EncodedPublicationObservation, EncodedPublicationRecord,
+    EncodedReadDecision, EncodedReadDenialSnapshot, EncodedReadRecordWithLimit,
+    EncodedRecordWithTool, EncodedRenameRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS,
+    PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
+    ReadDenialSnapshot, ReadRecord, ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::HTTPS_TX_BUDGET;
 pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -338,6 +338,15 @@ pub fn audit_with_tool(
     records: &mut [EncodedRecordWithTool; AUDIT_CAPACITY],
 ) -> Option<(&[EncodedRecordWithTool], usize)> {
     let (rows, overwritten, _) = audit_rows(SYS_GOAL_AUDIT, goal, 0, records)?;
+    Some((rows, overwritten))
+}
+
+/// Reads the goal's retained egress denials in attempt order.
+pub fn egress_audit_rows(
+    goal: usize,
+    records: &mut [EncodedEgressRecord; AUDIT_CAPACITY],
+) -> Option<(&[EncodedEgressRecord], usize)> {
+    let (rows, overwritten, _) = audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_EGRESS, records)?;
     Some((rows, overwritten))
 }
 

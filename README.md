@@ -13,6 +13,8 @@ block journal and restore them at boot.
 
 `goal create --egress guest-only` blocks native HTTPS, host-broker requests,
 direct serial writes from goal members and publication of RamFS renames.
+`goal audit --egress` shows kernel-recorded denials of HTTPS, broker and
+host-backed checkpoint requests.
 The boot shell enters the text of a volatile protected file silently with
 `write --guest-only` and displays it with `cat --show-protected`. Local MCP
 over stdio can search that file or the built-in `/guest-only.txt` with a file

@@ -1,9 +1,9 @@
 use crate::{ConsoleLine, help::Entry};
 use clv::goal;
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, PublicationOutcome,
-    PublicationRecord, PublicationReviewer, ReadDecision, ReadLimitScope, RenameDenial,
-    RenameRecord, ReplyRecord,
+    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, EgressDenial, EgressOperation,
+    EgressRecord, PublicationOutcome, PublicationRecord, PublicationReviewer, ReadDecision,
+    ReadLimitScope, RenameDenial, RenameRecord, ReplyRecord,
 };
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
@@ -12,6 +12,7 @@ use super::{DIGITS, amount, decimal, hex, hex_digest, print, print_line};
 
 enum View {
     Delegations,
+    Egress,
     Replies,
     Reads,
     Renames,
@@ -21,6 +22,7 @@ enum View {
 pub(super) fn show(handle: Option<usize>, option: &[u8]) {
     let view = match option {
         b"" => View::Delegations,
+        b"--egress" => View::Egress,
         b"--replies" => View::Replies,
         b"--reads" => View::Reads,
         b"--renames" => View::Renames,
@@ -98,6 +100,16 @@ fn show_rows(handle: usize, view: View) -> Option<()> {
                 print_delegation,
             )
         }
+        View::Egress => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::egress_audit_rows(handle, &mut records)?;
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(EgressRecord::decode),
+                print_egress,
+            )
+        }
     }
 }
 
@@ -133,6 +145,24 @@ fn caller_fields(caller: LaunchParent, child: &mut [u8; 18]) -> (&'static [u8], 
             (b" caller=agent caller_child=", child)
         }
     }
+}
+
+fn print_egress(record: EgressRecord) {
+    let operation: &[u8] = match record.operation {
+        EgressOperation::HttpsProbe => b"https-probe",
+        EgressOperation::McpInit => b"mcp-init",
+        EgressOperation::McpList => b"mcp-list",
+        EgressOperation::McpCall => b"mcp-call",
+        EgressOperation::HostPlan => b"host-plan",
+        EgressOperation::HostTool => b"host-tool",
+        EgressOperation::HostCheckpoint => b"host-checkpoint",
+    };
+    let reason = match record.denial {
+        EgressDenial::GuestOnly => b"guest-only",
+    };
+    let mut caller_child = [0; 18];
+    let (caller, child) = caller_fields(record.caller, &mut caller_child);
+    print_line(&[b"operation=", operation, b" denied=", reason, caller, child]);
 }
 
 fn print_delegation(record: DelegationRecordWithTool<'_>) {

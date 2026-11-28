@@ -539,7 +539,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     return allowance
 
 
-def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, guest_only=False):
+def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, expected_denial=None):
+    guest_only = expected_denial is not None
     status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
         withheld = guest_command(guest, "recv hello")
@@ -547,6 +548,10 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
             raise RuntimeError("Unexpected result from the protected HTTPS reply check")
     reply = guest_command(guest, "recv --show-protected hello" if guest_only else "recv hello")
     budget = guest_command(guest, "goal budget")
+    audit = guest_command(guest, "goal audit --egress")
+    audit_counts = f"entries={int(guest_only)} overwritten=0".encode()
+    if audit_counts not in audit or (guest_only and expected_denial not in audit.splitlines()):
+        raise RuntimeError("Unexpected HTTPS egress audit")
     closed = guest_command(guest, "goal close")
     outcome = (b"hello cancelled" if exit_status is None else
                f"hello exited 0x{exit_status:016x}".encode())
@@ -917,12 +922,20 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         tx_limit=tx_limit, guest_only=case == "guest-only",
     )
     label = operation.replace("mcp-", "MCP ").encode()
+    expected_denial = None
     held_reply = None
     exit_status = 1
     if case == "missing-grant":
         reply, spent = label + b" grant required", 1
     elif case == "guest-only":
         reply, spent = label + b" denied by guest-only egress policy", 1
+        launches = re.findall(rb"^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", log, re.MULTILINE)
+        if not launches:
+            raise RuntimeError("Could not identify the caller of the denied request")
+        expected_denial = (
+            f"operation={operation} denied=guest-only caller=agent caller_child=".encode()
+            + launches[-1]
+        )
     else:
         resolve_tls_peer(host, profile=profile, cached=cached)
         context = tls_context(credentials, profile)
@@ -979,7 +992,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         else:
             reply, spent = label + b" invalid response", 1
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
-                               guest_only=case == "guest-only")
+                               expected_denial=expected_denial)
     if case == "guest-only":
         require_transmit_balance(budget, 0, tx_limit)
     if held_reply is not None:

@@ -19,8 +19,8 @@ use clv_abi::agent::{
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ResumeReceipt,
 };
 use clv_abi::audit::{
-    EncodedRecordWithTool, EncodedRenameRecord, EncodedReplyRecord, PublicationObservation,
-    PublicationOutcome, ReplyRecord,
+    EgressOperation, EncodedEgressRecord, EncodedRecordWithTool, EncodedRenameRecord,
+    EncodedReplyRecord, PublicationObservation, PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -30,7 +30,7 @@ use clv_abi::goal::{
 };
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
-use clv_abi::{ReplyKind, RequestKind, TaskCompletion};
+use clv_abi::{LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 
 use super::{AgentBinding, LaunchGrant, SHELL_TASK_INDEX, Scheduler, TaskState};
 use crate::arch::monotonic_nanos;
@@ -117,6 +117,7 @@ pub(super) struct Goal {
     rename: Option<PendingRenames>,
     publication_report: Option<PublicationObservation>,
     delegation_audit: AuditHistory<EncodedRecordWithTool>,
+    egress_audit: AuditHistory<EncodedEgressRecord>,
     reply_audit: AuditHistory<EncodedReplyRecord>,
     rename_audit: AuditHistory<EncodedRenameRecord>,
     publication_audit: PublicationHistory,
@@ -156,6 +157,7 @@ impl Goal {
             rename: None,
             publication_report: None,
             delegation_audit: AuditHistory::default(),
+            egress_audit: AuditHistory::default(),
             reply_audit: AuditHistory::default(),
             rename_audit: AuditHistory::default(),
             publication_audit: PublicationHistory::default(),
@@ -484,17 +486,25 @@ impl Scheduler {
     }
 
     pub(crate) fn submit_host_request(&mut self, tool: bool) -> Result<usize, BridgeFailure> {
-        let (goal, member, binding) = self
+        let (_, member, binding) = self
             .current_agent_member()
             .ok_or(BridgeFailure::Unavailable)?;
+        let launch = member.handle;
+        let host_step = member.host_step;
+        let goal = self.goal.as_mut().ok_or(BridgeFailure::Unavailable)?;
         if goal.guest_only {
+            let operation = if tool {
+                EgressOperation::HostTool
+            } else {
+                EgressOperation::HostPlan
+            };
+            goal.record_guest_only_egress(LaunchParent::Agent(launch), operation);
             return Err(BridgeFailure::EgressDenied);
         }
         let pin = binding
             .definition
             .and_then(DefinitionPin::decode)
             .ok_or(BridgeFailure::Unavailable)?;
-        let launch = member.handle;
         let combined = pin.id == FIND_GREETING_V8;
         let host_granted = goal.allowed_tools.contains(&Some(HOST_TEXT_SEARCH_V1));
         let (request, timeout_ns) = match (pin.id, tool) {
@@ -516,7 +526,7 @@ impl Scheduler {
                 } else {
                     (HostStep::Ready, 30_000_000_000)
                 };
-                if member.host_step != required_step {
+                if host_step != required_step {
                     return Err(BridgeFailure::Unavailable);
                 }
                 (

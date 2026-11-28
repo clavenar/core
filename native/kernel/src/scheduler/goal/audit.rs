@@ -1,9 +1,11 @@
+use clv_abi::LaunchParent;
 use clv_abi::audit::{
-    AUDIT_CAPACITY, EncodedPublicationRecord, PublicationAuditView, PublicationOutcome,
-    PublicationReviewer,
+    AUDIT_CAPACITY, EgressDenial, EgressOperation, EgressRecord, EncodedPublicationRecord,
+    PublicationAuditView, PublicationOutcome, PublicationReviewer,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
 
+use super::Goal;
 use crate::fs::ramfs::{RamFs, StagedRename};
 use crate::scheduler::Scheduler;
 
@@ -118,6 +120,23 @@ impl PublicationHistory {
     }
 }
 
+impl Goal {
+    pub(super) fn record_guest_only_egress(
+        &mut self,
+        caller: LaunchParent,
+        operation: EgressOperation,
+    ) {
+        self.egress_audit.record(
+            EgressRecord {
+                caller,
+                operation,
+                denial: EgressDenial::GuestOnly,
+            }
+            .encode(),
+        );
+    }
+}
+
 impl Scheduler {
     pub(crate) fn goal_delegation_audit(
         &self,
@@ -125,6 +144,14 @@ impl Scheduler {
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
         self.shell_goal(handle)?.delegation_audit.read(copy)
+    }
+
+    pub(crate) fn goal_egress_audit(
+        &self,
+        handle: usize,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize)> {
+        self.shell_goal(handle)?.egress_audit.read(copy)
     }
 
     pub(crate) fn goal_reply_audit(

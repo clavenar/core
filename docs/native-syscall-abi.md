@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.28,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.29,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -500,12 +500,12 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes | Retained delegation count (0–4), with overwritten count in `a1`, or -1 on failure |
-| 51 `goal_reply_audit` | Same arguments as call 50 | Retained reply-budget entry count (0–4), with overwritten reply entry count in `a1`, or -1 on failure |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials) | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure |
+| 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), with overwritten reply entry count in `a1`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
-| 55 `goal_read_audit` | Same arguments as call 50, plus `a3` [history view](#read-audit) (0 or 1) | Retained read entry count (0–4), overwritten count in `a1` and lifetime bytes delivered in `a2`, or -1 on failure |
+| 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) | Retained read entry count (0–4), overwritten count in `a1` and lifetime bytes delivered in `a2`, or -1 on failure |
 | 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic launch failure or 1 for a guest-only host checkpoint denial. |
 | 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, 0 otherwise. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
@@ -1231,7 +1231,7 @@ the overwritten count, which saturates at the largest RV64 unsigned value.
 
 ### Delegation audit
 
-Call 50 reads the delegation decisions from calls 47, 49, 54 and 60.
+Call 50 with view 0 reads the delegation decisions from calls 47, 49, 54 and 60.
 The kernel records accepted and denied requests after authenticating the
 caller and resolving the agent handle. Each 104-byte entry starts with nine
 little-endian RV64 words followed by 32 digest bytes in SHA-256 order.
@@ -1265,6 +1265,31 @@ that denial as `unknown-tool`.
 | 12 | The file grant requires an argument and the launch omits it or supplies different bytes |
 | 13 | The goal requires an exact tool revision and this delegation requests a program or a different registered tool |
 | 14 | The shell requested raw or MCP stdio for a guest-only helper (`guest-only-stream`) |
+
+### Egress denial audit
+
+Call 50 with view 1 reads denials by the guest-only policy. The kernel
+authenticates the live goal agent before recording a denied HTTPS or broker
+submission. The host-backed checkpoint record identifies the shell
+that requested launch. It is recorded before the kernel creates a child
+or writes a pending checkpoint. HTTPS and broker denials are recorded
+before grant consumption or dispatch.
+
+Each entry contains three little-endian RV64 words. The first word is the
+agent's original child launch handle, or zero for the shell. The second
+holds the operation code below. The third holds denial code 1, which the
+shell displays as `denied=guest-only`. The record contains only these
+kernel-supplied fields. Use `goal audit --egress` while the goal is open.
+
+| Operation code | Operation |
+| --- | --- |
+| 1 | Native HTTPS probe (`https-probe`) |
+| 2 | Native MCP initialization (`mcp-init`) |
+| 3 | Native MCP discovery (`mcp-list`) |
+| 4 | Native MCP invocation (`mcp-call`) |
+| 5 | Host plan request (`host-plan`) |
+| 6 | Host tool request (`host-tool`) |
+| 7 | Host-backed checkpoint launch (`host-checkpoint`) |
 
 ### Reply audit
 

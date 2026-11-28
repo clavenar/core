@@ -4,6 +4,7 @@ use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, CheckpointReply, CheckpointResumeError, DefinitionPin,
     EncodedDefinitionPin, FIND_GREETING_V2,
 };
+use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::{CheckpointId, SearchReceipt};
 use clv_abi::goal::{
     CreateOptions, CreatePolicy, GoalDeadline, GoalStatus, ReadLimits, RenameOptions,
@@ -360,7 +361,7 @@ impl Scheduler {
     }
 
     pub(in crate::scheduler) fn check_checkpoint_launch(
-        &self,
+        &mut self,
         handle: usize,
         binding: AgentBinding,
         reply_bytes: Option<usize>,
@@ -369,7 +370,8 @@ impl Scheduler {
         use AgentLaunchError::{EgressDenied, Unavailable};
 
         let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
-        let goal = self.shell_goal(handle).ok_or(Unavailable)?;
+        self.shell_goal(handle).ok_or(Unavailable)?;
+        let goal = self.goal.as_mut().ok_or(Unavailable)?;
         if journal.record.is_some()
             || !journal.disk.is_writable()
             || goal.status() != GoalStatus::Ready
@@ -379,6 +381,7 @@ impl Scheduler {
         }
         if let Some(operation) = journal.operation {
             if goal.guest_only {
+                goal.record_guest_only_egress(LaunchParent::Shell, EgressOperation::HostCheckpoint);
                 return Err(EgressDenied);
             }
             if suspended || self.host_bridge.is_none() {

@@ -1,7 +1,7 @@
-use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::budget::HttpsTxBudget;
 use clv_abi::goal::GoalDeadline;
 use clv_abi::net::{HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus};
+use clv_abi::{LaunchParent, MESSAGE_MAX_BYTES};
 
 use super::super::{Scheduler, TaskState};
 use crate::arch::monotonic_nanos;
@@ -40,12 +40,13 @@ impl Scheduler {
         kind: HttpsRequest,
         network_available: bool,
     ) -> Result<usize, HttpsStatus> {
-        let (goal, member, _) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
-        if goal.guest_only {
-            return Err(HttpsStatus::EgressDenied);
-        }
+        let (_, member, _) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
         let launch = member.handle;
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
+        if goal.guest_only {
+            goal.record_guest_only_egress(LaunchParent::Agent(launch), kind.into());
+            return Err(HttpsStatus::EgressDenied);
+        }
         let ipv4 = peer_address(goal.https_peer).ok_or(HttpsStatus::Denied)?;
         let address = goal.https_peer.address_register(ipv4);
         let grant = match kind {
