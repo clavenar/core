@@ -44,6 +44,12 @@ oversized write or a range outside the user stack returns -1 without output.
 The `libclv` print helper uses the same 128-byte limit. A diagnostic that
 fits in one write stays together when another task prints to the console.
 
+For live members of a guest-only goal, call 2 returns -1 before copying the
+buffer or writing to the UART, including for empty writes. Automatic exit
+and fault logs for those members omit exit status and trap registers. The
+parent can collect the completion with `wait`, and the trusted shell can
+explicitly display a reply with `recv`. [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
+
 Call 4 polls the console. It returns one UART byte in `a0` when input is ready
 and -1 otherwise. At the `clsh>` prompt, type `help` to see the available
 commands.
@@ -611,10 +617,11 @@ selects an unconfigured peer.
 Bit 13 enables a finite HTTPS transmit allowance in version 4. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 
-Bit 14 sets the guest-only policy for the lifetime of the goal. This
-blocks native HTTPS and host-broker requests before dispatch, even when
-the operation has a grant. The shell displays `egress=guest-only` from
-the policy view of call 35. A clear bit uses grant-controlled egress.
+Bit 14 sets the guest-only policy for the lifetime of the goal. This blocks
+native HTTPS and host-broker requests before dispatch, even when the
+operation has a grant. It also blocks direct serial writes by goal members
+through call 2. The shell displays `egress=guest-only` from the policy view
+of call 35. A clear bit uses grant-controlled egress.
 [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
 An omitted descriptor is `NO_RAMFS_HANDLE` (all ones). Zero is a valid

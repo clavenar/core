@@ -25,6 +25,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Goals and file grants](#goals-and-file-grants)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Use a guest-only goal](#use-a-guest-only-goal)
+  - [Restrict direct serial output](#restrict-direct-serial-output)
   - [Read a protected RamFS input](#read-a-protected-ramfs-input)
 - [Requests, replies and file streams](#requests-replies-and-file-streams)
 - [Delegation and read limits](#delegation-and-read-limits)
@@ -2122,9 +2123,10 @@ toward the reply budget.
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and
-host-broker requests before dispatch. The owner can grant local files and
-tools and collect replies in the shell. In a default RV64 boot, run the
-local MCP search under the policy. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+host-broker requests before dispatch and deny direct serial writes by
+goal members. The owner can grant local files and tools and collect
+replies in the shell. In a default RV64 boot, run the local MCP search
+under the policy. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
 
 ```text
 goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042
@@ -2161,6 +2163,30 @@ host-backed plan at submit. [Host plan walkthrough](#run-a-host-backed-mock-plan
 
 The checkpoint walkthroughs verify the restored policy for a local
 search and the denial before a host search starts. [Local search checkpoint](#resume-a-local-search-checkpoint) · [Host search checkpoint](#recover-a-host-mcp-search-checkpoint)
+
+### Restrict direct serial output
+
+After the boot greeting, run `hello` first in an ordinary goal, then in a
+guest-only goal. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+
+```text
+goal create --reply-bytes 11
+goal run hello
+wait hello
+recv hello
+goal close
+goal create --egress guest-only --reply-bytes 11
+goal run hello
+wait hello
+recv hello
+goal close
+```
+
+The ordinary run prints `Hello from user mode` and exits with status 0.
+The guest-only run prints the kernel's `task 1 user exit` without a status
+field or the child's greeting. The program exits with status 1 after its
+write is denied. The trusted shell reports that status at `wait hello`.
+In both runs the shell prints `hello ready` when you enter `recv hello`.
 
 ### Read a protected RamFS input
 

@@ -89,7 +89,9 @@ pub(crate) fn dispatch(
             PROBE_VALUE
         }
         SYS_EXIT => return Outcome::Exit(a0),
-        SYS_WRITE_CONSOLE => write_console(stack, a0, a1),
+        SYS_WRITE_CONSOLE if !scheduler.current_in_guest_only_goal() => {
+            write_console(stack, a0, a1)
+        }
         SYS_TIMER_FIRED => usize::from(scheduler.timer_fired()),
         SYS_NET_FRAME => match network::dispatch(scheduler, nic, frame) {
             WaitResult::Blocked => return Outcome::Wait,
