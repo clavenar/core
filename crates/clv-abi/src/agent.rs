@@ -25,6 +25,10 @@ pub const RUN_MCP_LIST: usize = 512;
 pub const RUN_MCP_CALL: usize = 1024;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
+/// Allows the boot shell to receive a protected reply.
+pub const RECV_SHOW_PROTECTED: usize = 2;
+/// The protected reply remains available for an authorized receive.
+pub const RECV_PROTECTED: usize = usize::MAX - 1;
 /// A zero agent handle on a delegation call selects the calling task's live agent.
 pub const CURRENT_AGENT: usize = 0;
 

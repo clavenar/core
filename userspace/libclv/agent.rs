@@ -6,8 +6,8 @@ pub use clv_abi::agent::{
     ResumeReceipt,
 };
 use clv_abi::agent::{
-    EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT, RUN_CHECKPOINT,
-    RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
+    EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT, RECV_SHOW_PROTECTED,
+    RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
     RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED,
     encode_rename_pair,
 };
@@ -21,7 +21,9 @@ use clv_abi::{
     SYS_REPLY_RECV,
 };
 
-use super::{ecall, ecall6, syscall, syscall_result, with_stack_bytes};
+use super::{
+    ReceiveError, ecall, ecall6, received_bytes, syscall, syscall_result, with_stack_bytes,
+};
 
 /// Creates the goal's agent and starts its child in one call.
 pub fn run(goal: usize, program: usize) -> Option<AgentLaunch> {
@@ -336,16 +338,31 @@ fn resume_call(agent: usize) -> Result<(usize, usize, usize), CheckpointResumeEr
 }
 
 /// Inspects the completed checkpoint reply and its final byte charges.
-pub fn receive_checkpoint_reply(buffer: &mut [u8]) -> Option<CheckpointReply<'_>> {
+pub fn receive_checkpoint_reply(
+    buffer: &mut [u8],
+    show_protected: bool,
+) -> Result<CheckpointReply<'_>, ReceiveError> {
+    let mode = RECV_CHECKPOINT
+        | if show_protected {
+            RECV_SHOW_PROTECTED
+        } else {
+            0
+        };
     let (length, read_spent, reply_spent, metadata) = ecall(
         SYS_REPLY_RECV,
         buffer.as_mut_ptr().expose_provenance(),
         buffer.len(),
         NO_CHILD_HANDLE,
-        RECV_CHECKPOINT,
+        mode,
         0,
     );
-    CheckpointReply::from_registers(buffer.get(..length)?, read_spent, reply_spent, metadata)
+    CheckpointReply::from_registers(
+        received_bytes(buffer, length)?,
+        read_spent,
+        reply_spent,
+        metadata,
+    )
+    .ok_or(ReceiveError::Unavailable)
 }
 
 /// Starts a shell-owned supervisor for this agent's current suspension.

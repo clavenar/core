@@ -8,7 +8,7 @@ use clv::goal::{
     GoalObservation, GoalStatus, PublicationError, RenameReviewReceipt, ReplyBudget, ReviewToken,
     TimedRenameReview,
 };
-use clv::{agent, print};
+use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{PublicationObservation, ReadDenialEvent};
 use clv_abi::{CompletionKind, OPEN_READ, Program};
@@ -403,10 +403,16 @@ fn decimal(mut value: usize, buf: &mut [u8; DIGITS]) -> &[u8] {
     }
 }
 
-pub(super) fn recv_checkpoint() {
+pub(super) fn recv_checkpoint(show_protected: bool) {
     let mut buffer = [0; clv_abi::MESSAGE_MAX_BYTES];
-    let Some(reply) = agent::receive_checkpoint_reply(&mut buffer) else {
-        return print(b"no completed checkpoint reply\r\n");
+    let reply = match agent::receive_checkpoint_reply(&mut buffer, show_protected) {
+        Ok(reply) => reply,
+        Err(ReceiveError::Protected) => {
+            return print(
+                b"protected checkpoint reply. Use recv --show-protected --checkpoint hello.\r\n",
+            );
+        }
+        Err(ReceiveError::Unavailable) => return print(b"no completed checkpoint reply\r\n"),
     };
     super::children::display_reply(0, reply.kind, reply.bytes);
     let mut calls_buffer = [0; DIGITS];

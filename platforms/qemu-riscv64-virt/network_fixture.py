@@ -539,9 +539,13 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     return allowance
 
 
-def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1):
+def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, guest_only=False):
     status = guest_command(guest, "wait hello")
-    reply = guest_command(guest, "recv hello")
+    if guest_only:
+        withheld = guest_command(guest, "recv hello")
+        if b"protected reply pending" not in withheld or expected in withheld.splitlines():
+            raise RuntimeError("Unexpected result from the protected HTTPS reply check")
+    reply = guest_command(guest, "recv --show-protected hello" if guest_only else "recv hello")
     budget = guest_command(guest, "goal budget")
     closed = guest_command(guest, "goal close")
     outcome = (b"hello cancelled" if exit_status is None else
@@ -974,7 +978,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             spent, exit_status = allowance, 0
         else:
             reply, spent = label + b" invalid response", 1
-    budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status)
+    budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
+                               guest_only=case == "guest-only")
     if case == "guest-only":
         require_transmit_balance(budget, 0, tx_limit)
     if held_reply is not None:

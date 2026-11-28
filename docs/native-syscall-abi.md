@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.24,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.25,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -48,7 +48,7 @@ For live members of a guest-only goal, call 2 returns -1 before copying the
 buffer or writing to the UART, including for empty writes. Automatic exit
 and fault logs for those members omit exit status and trap registers. The
 parent can collect the completion with `wait`, and the trusted shell can
-explicitly display a reply with `recv`. [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
+explicitly display a reply with `recv --show-protected`. [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
 
 Call 4 lets the boot shell poll the console. It returns one UART byte in
 `a0` when input is ready and -1 when the queue is empty. For every other task,
@@ -253,7 +253,7 @@ For `ReadFile`, `hello` opens the requested path through its directory grant
 using `open_at`. The child exits with status 0 after sending a successful reply
 and status 1 if the request or send fails.
 
-With `a3` set to zero, call 27 (`reply_recv`) takes a user stack destination
+For a child reply, call 27 (`reply_recv`) takes a user stack destination
 in `a0`, its capacity in `a1`, and a child handle owned by the caller in `a2`.
 It waits for a reply or child completion. On delivery it returns the byte
 count in `a0`, the kernel-recorded
@@ -263,6 +263,14 @@ mailbox returns zero in all three registers. An invalid handle, invalid buffer
 or insufficient capacity returns -1 and leaves the reply available for retry.
 The shell uses the reply kind to display the result and collects exit status
 separately with `wait`.
+
+Mode 0 in `a3` is the default. Mode 2 (`RECV_SHOW_PROTECTED`) explicitly
+authorizes the boot shell to receive a guest-only child's reply. The
+kernel records the policy on the launch, so it applies after the child
+exits and after the goal closes. A pending protected reply gives the shell
+-2 in mode 0 and -1 through legacy call 20. Either denial leaves the reply
+queued and returns before copying bytes. A helper's parent inside the goal
+uses mode 0. [Guest-only reply walkthrough](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
 Calls 20 and 27 consume the same reply once. Call 20 returns `Echo` bytes
 verbatim. For `FileData` it returns the legacy status byte 0 followed by up
@@ -1137,11 +1145,14 @@ Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
 and 0x83 represent the corresponding guest-only records. A failed or
 unconfirmed write leaves the reply private in the running guest.
 
-To read a completed checkpoint, the shell uses call 27 with mode 1 in
-`a3` and `NO_CHILD_HANDLE` in `a2`. Registers `a0` and `a1` supply the user
-stack destination and capacity. On success the call copies the saved reply
-and returns its length in `a0`, read bytes spent in `a1`, and reply bytes spent
-in `a2`. The low byte of `a3` is the reply kind. The high bits are zero
+To read a completed checkpoint, the shell uses call 27 with mode 1 or 3
+in `a3` and `NO_CHILD_HANDLE` in `a2`. Mode 3 combines `RECV_CHECKPOINT`
+and `RECV_SHOW_PROTECTED`. A saved guest-only reply returns -2 in mode 1
+before copying bytes. This protection follows the record after reboot.
+Registers `a0` and `a1` supply the user stack destination and capacity.
+On success the call copies the saved reply and returns its length in `a0`,
+read bytes spent in `a1`, and reply bytes spent in `a2`. The low byte of
+`a3` is the reply kind. The high bits are zero
 for a local checkpoint or one plus the number of spent host calls for a
 host checkpoint. This read can be repeated from a read-only image and adds zero
 charges. The kernel requires a completed record with the current definition

@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod net;
 pub mod pipe;
 
+use clv_abi::agent::{RECV_PROTECTED, RECV_SHOW_PROTECTED};
 use clv_abi::{
     ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, ReplyKind,
     RequestKind, SPAWN_STDIO, SYS_EVENT_WAIT, SYS_EXIT, SYS_MESSAGE_RECV, SYS_MESSAGE_SEND,
@@ -228,21 +229,38 @@ pub fn send_reply(kind: ReplyKind, bytes: &[u8]) -> bool {
     }) == Some(bytes.len())
 }
 
-fn receive(number: usize, handle: usize, buffer: &mut [u8]) -> Option<(&[u8], usize, usize)> {
+pub enum ReceiveError {
+    Unavailable,
+    Protected,
+}
+
+fn received_bytes(buffer: &[u8], count: usize) -> Result<&[u8], ReceiveError> {
+    if count == RECV_PROTECTED {
+        return Err(ReceiveError::Protected);
+    }
+    buffer.get(..count).ok_or(ReceiveError::Unavailable)
+}
+
+fn receive(
+    number: usize,
+    handle: usize,
+    buffer: &mut [u8],
+    mode: usize,
+) -> Result<(&[u8], usize, usize), ReceiveError> {
     let (count, sender, tag, _) = ecall(
         number,
         buffer.as_mut_ptr().expose_provenance(),
         buffer.len(),
         handle,
-        0,
+        mode,
         0,
     );
-    Some((buffer.get(..count)?, sender, tag))
+    Ok((received_bytes(buffer, count)?, sender, tag))
 }
 
 /// Returns the received bytes and the sender's task ID.
 pub fn receive_message(handle: usize, buffer: &mut [u8]) -> Option<(&[u8], usize)> {
-    let (bytes, sender, _) = receive(SYS_MESSAGE_RECV, handle, buffer)?;
+    let (bytes, sender, _) = receive(SYS_MESSAGE_RECV, handle, buffer, 0).ok()?;
     Some((bytes, sender))
 }
 
@@ -257,7 +275,7 @@ pub enum LaunchRequest<'a> {
 
 /// Reads the calling child's launch request. The kernel supplies the sender's task ID.
 pub fn receive_request(buffer: &mut [u8]) -> Option<LaunchRequest<'_>> {
-    let (bytes, sender, kind) = receive(SYS_REQUEST_RECV, 0, buffer)?;
+    let (bytes, sender, kind) = receive(SYS_REQUEST_RECV, 0, buffer, 0).ok()?;
     if kind == 0 {
         return Some(LaunchRequest::Empty);
     }
@@ -279,12 +297,26 @@ pub enum ChildReply<'a> {
 
 /// A received reply has a kind and a sender even when its payload is empty.
 pub fn receive_reply(handle: usize, buffer: &mut [u8]) -> Option<ChildReply<'_>> {
-    let (bytes, sender, kind) = receive(SYS_REPLY_RECV, handle, buffer)?;
+    receive_reply_with_options(handle, buffer, false).ok()
+}
+
+/// The boot shell can explicitly accept protected reply bytes for display.
+pub fn receive_reply_with_options(
+    handle: usize,
+    buffer: &mut [u8],
+    show_protected: bool,
+) -> Result<ChildReply<'_>, ReceiveError> {
+    let mode = if show_protected {
+        RECV_SHOW_PROTECTED
+    } else {
+        0
+    };
+    let (bytes, sender, kind) = receive(SYS_REPLY_RECV, handle, buffer, mode)?;
     if kind == 0 {
-        return Some(ChildReply::Empty);
+        return Ok(ChildReply::Empty);
     }
-    Some(ChildReply::Received {
-        kind: ReplyKind::from_raw(kind)?,
+    Ok(ChildReply::Received {
+        kind: ReplyKind::from_raw(kind).ok_or(ReceiveError::Unavailable)?,
         bytes,
         sender,
     })

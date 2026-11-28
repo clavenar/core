@@ -1,4 +1,4 @@
-use clv::{ChildReply, ChildStatus, agent, pipe, print};
+use clv::{ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{GoalMonitorKind, MAX_READ_DENIAL_THRESHOLD};
 use clv_abi::{
@@ -83,7 +83,7 @@ impl Children {
 
     fn collect_reply(&mut self, program: Program, handle: usize) {
         self.handles[program as usize] = handle;
-        print_reply(handle);
+        print_reply(handle, false);
     }
 
     pub(super) fn run(&mut self, arguments: &[u8]) {
@@ -457,16 +457,23 @@ impl Children {
             if stream {
                 print_stream(handle);
             } else {
-                print_reply(handle);
+                print_reply(handle, false);
             }
         }
     }
 
     pub(super) fn recv(&self, arguments: &[u8]) {
-        match split_word(arguments) {
-            (b"--checkpoint", b"hello") => super::goal::recv_checkpoint(),
+        let (name, rest) = split_word(arguments);
+        let show_protected = name == b"--show-protected";
+        let (name, rest) = if show_protected {
+            split_word(rest)
+        } else {
+            (name, rest)
+        };
+        match (name, rest) {
+            (b"--checkpoint", b"hello") => super::goal::recv_checkpoint(show_protected),
             (name, b"") => match Program::named(name) {
-                Some(program) => print_reply(self.handles[program as usize]),
+                Some(program) => print_reply(self.handles[program as usize], show_protected),
                 None => Entry::Recv.usage(),
             },
             _ => Entry::Recv.usage(),
@@ -647,15 +654,18 @@ fn receive_report(
     }
 }
 
-fn print_reply(handle: usize) {
+fn print_reply(handle: usize, show_protected: bool) {
     if handle == NO_CHILD_HANDLE {
         return print(b"no message\r\n");
     }
     let mut buffer = [0; MESSAGE_MAX_BYTES];
-    match clv::receive_reply(handle, &mut buffer) {
-        Some(ChildReply::Empty) => print(b"no message\r\n"),
-        Some(ChildReply::Received { kind, bytes, .. }) => display_reply(handle, kind, bytes),
-        None => print(b"recv failed\r\n"),
+    match clv::receive_reply_with_options(handle, &mut buffer, show_protected) {
+        Ok(ChildReply::Empty) => print(b"no message\r\n"),
+        Ok(ChildReply::Received { kind, bytes, .. }) => display_reply(handle, kind, bytes),
+        Err(ReceiveError::Protected) => {
+            print(b"protected reply pending. Use recv --show-protected.\r\n")
+        }
+        Err(ReceiveError::Unavailable) => print(b"recv failed\r\n"),
     }
 }
 

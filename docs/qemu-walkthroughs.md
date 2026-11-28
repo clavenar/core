@@ -2019,6 +2019,9 @@ charged for forwarding the result.
 To exercise egress recovery, include `--egress guest-only` in the initial
 `goal create` on a fresh checkpoint image. Run `goal status` after
 `agent resume` and before closing the goal. It shows `egress=guest-only`.
+Plain `recv hello` and `recv --checkpoint hello` report that their replies
+are protected. Display the queued reply with `recv --show-protected hello`
+and the saved reply with `recv --show-protected --checkpoint hello`.
 
 Quit and run `boot_checkpoint on` a third time to attach the same image
 read-only. Look for `agent checkpoint completed`. At `clsh>`, run these
@@ -2030,9 +2033,10 @@ recv --checkpoint hello
 agent resume
 ```
 
-Both reads print the saved result and the same charges. `agent resume`
-reports `no current agent`. Prepare a fresh checkpoint image to run the
-search again.
+For an ordinary checkpoint, both reads print the saved result and the same
+charges. For a guest-only checkpoint, each display uses
+`recv --show-protected --checkpoint hello`. `agent resume` reports
+`no current agent`. Prepare a fresh checkpoint image to run the search again.
 
 Sector 0 contains `CLVCHK01` followed by zeros. Slots 1 and 2 use the
 512-byte journal format. The generation 1 payload starts with byte 1 and
@@ -2050,7 +2054,8 @@ terminal record.
 
 The kernel flushes the completed record before queueing the live reply.
 After a crash in that interval, boot with the same image and use
-`recv --checkpoint hello` to read the completed reply directly. In the
+`recv --checkpoint hello` to read the completed reply directly. Add
+`--show-protected` before `--checkpoint` for a guest-only reply. In the
 boot that saved a paused checkpoint, `agent resume` can finish directly
 and `goal cancel` can record cancellation and discard the reply.
 
@@ -2128,15 +2133,16 @@ toward the reply budget.
 Choose `--egress guest-only` at goal creation to block native HTTPS and
 host-broker requests before dispatch and deny direct serial writes by
 goal members. The owner can grant local files and tools and collect
-replies in the shell. In a default RV64 boot, run the local MCP search
-under the policy. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+protected replies with `recv --show-protected`. Plain `recv` reports a
+pending protected reply and leaves it queued. In a default RV64 boot, run
+the local MCP search under the policy. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
 
 ```text
 goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042
 goal grant-file --delegate-to grep --argument Hello /hello.txt
 agent run hello --mock find-greeting@4
 wait hello
-recv hello
+recv --show-protected hello
 goal status
 goal close
 ```
@@ -2154,12 +2160,12 @@ under the guest-only policy. [Start the host MCP broker](#search-a-host-mcp-fixt
 goal create --egress guest-only --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20
 agent run hello --plan find-greeting@7
 wait hello
-recv hello
+recv --show-protected hello
 goal close
 ```
 
-`recv hello` prints `host tool denied by guest-only egress policy`. The
-broker journal has zero requests after this goal. In the same VM, the
+`recv --show-protected hello` prints `host tool denied by guest-only egress
+policy`. The broker journal has zero requests after this goal. In the same VM, the
 ordinary goal in the host search walkthrough returns `Hello from MCP` and
 produces one settled journal row. The guest-only policy also blocks the
 host-backed plan at submit. [Host plan walkthrough](#run-a-host-backed-mock-plan)
@@ -2181,7 +2187,7 @@ goal close
 goal create --egress guest-only --reply-bytes 11
 goal run hello
 wait hello
-recv hello
+recv --show-protected hello
 goal close
 ```
 
@@ -2189,7 +2195,8 @@ The ordinary run prints `Hello from user mode` and exits with status 0.
 The guest-only run prints the kernel's `task 1 user exit` without a status
 field or the child's greeting. The program exits with status 1 after its
 write is denied. The trusted shell reports that status at `wait hello`.
-In both runs the shell prints `hello ready` when you enter `recv hello`.
+The shell prints `hello ready` when you collect each reply with the command
+shown above.
 
 ### Block guest-only rename publication
 
@@ -2262,7 +2269,7 @@ goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-b
 goal grant-file --delegate-to grep --argument Hello /guest-only.txt
 agent run hello --mock find-greeting@4
 wait hello
-recv hello
+recv --show-protected hello
 goal status
 goal audit --reads
 goal close
@@ -2308,13 +2315,16 @@ goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-b
 goal grant-file --delegate-to grep --argument Hello /notes.txt
 agent run hello --mock find-greeting@4
 wait hello
-recv hello
 goal audit --reads
 goal close
+recv hello
+recv --show-protected hello
+recv --show-protected hello
 ```
 
-The shell prints `Hello from my guest again`, and the audit reports
-`read_bytes=27`.
+The audit reports `read_bytes=27`. After goal close, plain `recv hello`
+reports `protected reply pending`. The first explicit receive prints
+`Hello from my guest again`. The second reports `no message`.
 
 For the storage check, prepare a fresh writable journal at the Linux prompt.
 Copy it with `cp "$durable_disk" "$durable_disk.before"` before running
@@ -2365,9 +2375,9 @@ accepted invocation of `text.search@1`, and the read audit shows
 462 guest reply bytes. The host broker reserves two mock units before
 dispatch and settles one before replying.
 
-With `--egress guest-only` on the goal, the same launch prints
-`host plan denied by guest-only egress policy` at `recv hello` and
-adds zero broker requests.
+With `--egress guest-only` on the goal, the same launch adds zero broker
+requests. `recv --show-protected hello` prints
+`host plan denied by guest-only egress policy`.
 
 Repeat the commands in the **same QEMU boot**. With one host unit
 available, the broker declines the next request before dispatch.

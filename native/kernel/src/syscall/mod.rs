@@ -1,10 +1,10 @@
 mod network;
 
 use clv_abi::agent::{
-    AgentLaunch, AgentLaunchError, CURRENT_AGENT, NO_DEFINITION, RECV_CHECKPOINT, RUN_CHECKPOINT,
-    RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED,
-    decode_rename_pair,
+    AgentLaunch, AgentLaunchError, CURRENT_AGENT, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED,
+    RECV_SHOW_PROTECTED, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST,
+    RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_SUSPENDED, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EncodedReadDenialSnapshot, PublicationAuditView, ReadAuditView,
@@ -618,34 +618,48 @@ pub(crate) fn dispatch(
             .unwrap_or(SYSCALL_ERROR)
         }
         SYS_REPLY_RECV
-            if a3 == RECV_CHECKPOINT && a2 == NO_CHILD_HANDLE && stack.contains(a0, a1) =>
+            if a3 & !RECV_SHOW_PROTECTED == RECV_CHECKPOINT
+                && a2 == NO_CHILD_HANDLE
+                && stack.contains(a0, a1) =>
         {
-            scheduler.checkpoint_reply().map_or(SYSCALL_ERROR, |reply| {
-                if !stack.copy_to_user(reply.bytes, a0, a1) {
-                    return SYSCALL_ERROR;
-                }
-                frame.registers[REG_A1] = reply.read_spent;
-                frame.registers[REG_A2] = reply.reply_spent;
-                frame.registers[REG_A3] = reply.metadata();
-                reply.bytes.len()
-            })
+            scheduler
+                .checkpoint_reply()
+                .map_or(SYSCALL_ERROR, |(reply, guest_only)| {
+                    if guest_only && a3 & RECV_SHOW_PROTECTED == 0 {
+                        return RECV_PROTECTED;
+                    }
+                    if !stack.copy_to_user(reply.bytes, a0, a1) {
+                        return SYSCALL_ERROR;
+                    }
+                    frame.registers[REG_A1] = reply.read_spent;
+                    frame.registers[REG_A2] = reply.reply_spent;
+                    frame.registers[REG_A3] = reply.metadata();
+                    reply.bytes.len()
+                })
         }
         SYS_MESSAGE_RECV | SYS_REQUEST_RECV | SYS_REPLY_RECV
             if (a1 > 0 || number == SYS_REPLY_RECV)
-                && (number != SYS_REPLY_RECV || a3 == 0)
+                && (number != SYS_REPLY_RECV
+                    || a3 == 0
+                    || (a3 == RECV_SHOW_PROTECTED && scheduler.is_shell()))
                 && stack.contains(a0, a1) =>
         {
             let legacy = number == SYS_MESSAGE_RECV;
             let mailbox = match number {
                 SYS_REQUEST_RECV => Mailbox::LaunchRequest,
                 SYS_MESSAGE_RECV if a2 == NO_CHILD_HANDLE => Mailbox::LaunchRequest,
-                _ => Mailbox::ChildReply(a2),
+                _ => Mailbox::ChildReply {
+                    handle: a2,
+                    show_protected: number == SYS_REPLY_RECV && a3 == RECV_SHOW_PROTECTED,
+                },
             };
             match scheduler.receive_message(mailbox, legacy, frame, |bytes| {
                 stack.copy_to_user(bytes, a0, a1)
             }) {
                 ReceiveResult::Error => SYSCALL_ERROR,
                 ReceiveResult::Blocked => return Outcome::Wait,
+                ReceiveResult::Protected if legacy => SYSCALL_ERROR,
+                ReceiveResult::Protected => RECV_PROTECTED,
                 ReceiveResult::Ready {
                     length,
                     sender,

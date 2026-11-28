@@ -53,8 +53,9 @@ entries! {
         "askfile [--stream] hello <path>" => "Print file data from one reply or a stream",
     },
     Recv {
-        "recv <program>" => "Collect a child reply",
-        "recv --checkpoint hello" => "Read the completed checkpoint reply and charges",
+        "recv [--show-protected] <program>" => "Collect a child reply",
+        "recv [--show-protected] --checkpoint hello" => "Read the completed checkpoint reply and charges",
+        "  --show-protected" => "Explicitly display a guest-only reply",
     },
     Wait { "wait <program>" => "Wait for the child's result" },
     Event { "event" => "Get the next completion event" },

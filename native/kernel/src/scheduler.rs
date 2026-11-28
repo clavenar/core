@@ -104,6 +104,8 @@ enum LaunchGrant {
 struct ChildLaunch {
     handle: usize,
     parent: LaunchParent,
+    /// The reply keeps its protection after the goal closes.
+    guest_only: bool,
     grant: Option<LaunchGrant>,
     request: Option<Message>,
     reply: Option<Message>,
@@ -154,12 +156,13 @@ pub(crate) enum WaitResult<T> {
 
 pub(crate) enum Mailbox {
     LaunchRequest,
-    ChildReply(usize),
+    ChildReply { handle: usize, show_protected: bool },
 }
 
 pub(crate) enum ReceiveResult {
     Error,
     Blocked,
+    Protected,
     Ready {
         length: usize,
         sender: usize,
@@ -558,6 +561,7 @@ impl Scheduler {
             grant,
             ..
         } = launch;
+        let guest_only = self.guest_only_member(handle);
         let task = &mut self.tasks[slot];
         let mut frame = TrapFrame::new_user(
             task.entry,
@@ -586,6 +590,7 @@ impl Scheduler {
         task.launch = Some(ChildLaunch {
             handle,
             parent,
+            guest_only,
             grant,
             request,
             reply: None,
@@ -698,9 +703,22 @@ impl Scheduler {
                 .launch
                 .as_mut()
                 .map(|launch| (&mut launch.request, None)),
-            Mailbox::ChildReply(handle) => self
-                .launch_for_parent(handle)
-                .map(|(launch, state)| (&mut launch.reply, Some((handle, *state)))),
+            Mailbox::ChildReply {
+                handle,
+                show_protected,
+            } => {
+                let Some((launch, state)) = self.launch_for_parent(handle) else {
+                    return ReceiveResult::Error;
+                };
+                if launch.parent == LaunchParent::Shell
+                    && launch.guest_only
+                    && launch.reply.is_some()
+                    && !show_protected
+                {
+                    return ReceiveResult::Protected;
+                }
+                Some((&mut launch.reply, Some((handle, *state))))
+            }
         };
         let Some((pending, wait_for)) = pending else {
             return ReceiveResult::Error;

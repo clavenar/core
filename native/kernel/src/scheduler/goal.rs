@@ -383,13 +383,16 @@ impl Scheduler {
     }
 
     pub(crate) fn current_in_guest_only_goal(&self) -> bool {
-        let Some(goal) = self.goal.as_ref().filter(|goal| goal.guest_only) else {
-            return false;
-        };
         self.tasks[self.current]
             .launch
             .as_ref()
-            .is_some_and(|launch| goal.members().any(|member| member.is_live(launch.handle)))
+            .is_some_and(|launch| self.guest_only_member(launch.handle))
+    }
+
+    pub(super) fn guest_only_member(&self, handle: usize) -> bool {
+        self.goal.as_ref().is_some_and(|goal| {
+            goal.guest_only && goal.members().any(|member| member.is_live(handle))
+        })
     }
 
     pub(crate) fn goal_budget(&self, handle: usize) -> Option<ReplyBudget> {

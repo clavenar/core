@@ -481,11 +481,13 @@ impl Scheduler {
         journal.save(CheckpointRecord::Cancelled)
     }
 
-    pub(crate) fn checkpoint_reply(&self) -> Option<CheckpointReply<'_>> {
+    pub(crate) fn checkpoint_reply(&self) -> Option<(CheckpointReply<'_>, bool)> {
         if self.current != SHELL_TASK_INDEX {
             return None;
         }
-        self.checkpoint_disk.as_ref()?.record.as_ref()?.reply()
+        let record = self.checkpoint_disk.as_ref()?.record.as_ref()?;
+        let guest_only = matches!(record, CheckpointRecord::Completed(saved) if saved.guest_only);
+        Some((record.reply()?, guest_only))
     }
 
     pub(super) fn complete_live_checkpoint(
