@@ -235,11 +235,15 @@ impl Scheduler {
     ) -> Option<usize> {
         let goal = self.goal.as_mut()?;
         let mut buffer = [0; PATH_MAX_BYTES];
-        let name = match buffer.get_mut(..length) {
-            Some(name) => copy(name)
-                .then_some(&*name)
-                .ok_or(RenameDenial::InvalidBuffer),
-            None => Err(RenameDenial::InvalidBasename),
+        let name = if goal.guest_only {
+            Err(RenameDenial::GuestOnly)
+        } else {
+            match buffer.get_mut(..length) {
+                Some(name) => copy(name)
+                    .then_some(&*name)
+                    .ok_or(RenameDenial::InvalidBuffer),
+                None => Err(RenameDenial::InvalidBasename),
+            }
         };
         let outcome = name
             .and_then(|name| goal.stage_rename(fs, &self.tasks[self.current].fs, fd, name, caller));
@@ -346,10 +350,8 @@ impl Scheduler {
         token: ReviewToken,
         fs: &mut RamFs,
     ) -> Option<CommitOutcome> {
-        if !matches!(
-            self.shell_goal(handle)?.status(),
-            GoalStatus::Completed { .. }
-        ) {
+        let goal = self.shell_goal(handle)?;
+        if goal.guest_only || !matches!(goal.status(), GoalStatus::Completed { .. }) {
             return None;
         }
         let goal = self.goal.as_mut()?;

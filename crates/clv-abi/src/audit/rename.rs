@@ -19,6 +19,7 @@ pub enum RenameDenial {
     BaseChanged = 9,
     SourceAlreadyStaged = 10,
     DestinationAlreadyStaged = 11,
+    GuestOnly = 12,
 }
 
 impl RenameDenial {
@@ -35,6 +36,7 @@ impl RenameDenial {
             9 => Self::BaseChanged,
             10 => Self::SourceAlreadyStaged,
             11 => Self::DestinationAlreadyStaged,
+            12 => Self::GuestOnly,
             _ => return None,
         })
     }
@@ -42,7 +44,7 @@ impl RenameDenial {
 
 pub struct RenameRecord<'a> {
     pub caller: LaunchParent,
-    /// Absent when the submitted length or buffer prevented copying the name.
+    /// Absent when policy, length or an invalid buffer prevents copying the name.
     pub basename: Option<&'a [u8]>,
     pub outcome: Result<(), RenameDenial>,
 }
@@ -72,8 +74,17 @@ impl<'a> RenameRecord<'a> {
             code => Err(RenameDenial::from_code(code)?),
         };
         let basename = match (outcome, u64::from_le_bytes(*length)) {
-            (Err(RenameDenial::InvalidBasename | RenameDenial::InvalidBuffer), NO_NAME) => None,
-            (Err(RenameDenial::InvalidBuffer), _) | (Ok(()), 0) => return None,
+            (
+                Err(
+                    RenameDenial::InvalidBasename
+                    | RenameDenial::InvalidBuffer
+                    | RenameDenial::GuestOnly,
+                ),
+                NO_NAME,
+            ) => None,
+            (Err(RenameDenial::InvalidBuffer | RenameDenial::GuestOnly), _) | (Ok(()), 0) => {
+                return None;
+            }
             (_, len) if len <= PATH_MAX_BYTES as u64 => {
                 Some(&storage.as_flattened()[..len as usize])
             }

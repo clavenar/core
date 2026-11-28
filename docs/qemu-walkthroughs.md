@@ -26,6 +26,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
+  - [Block guest-only rename publication](#block-guest-only-rename-publication)
   - [Read a protected RamFS input](#read-a-protected-ramfs-input)
 - [Requests, replies and file streams](#requests-replies-and-file-streams)
 - [Delegation and read limits](#delegation-and-read-limits)
@@ -2187,6 +2188,46 @@ The guest-only run prints the kernel's `task 1 user exit` without a status
 field or the child's greeting. The program exits with status 1 after its
 write is denied. The trusted shell reports that status at `wait hello`.
 In both runs the shell prints `hello ready` when you enter `recv hello`.
+
+### Block guest-only rename publication
+
+At the Linux prompt, prepare a fresh writable journal using the durable
+rename walkthrough. Before `boot_durable off`, copy the image with
+`cp "$durable_disk" "$durable_disk.before"`. [Journal setup](#persist-a-reviewed-rename)
+
+After QEMU reports `durable rename journal ready`, enter these commands at
+`clsh>`.
+
+```text
+write /draft.txt keep
+goal create --egress guest-only --durable
+goal status
+goal create --egress guest-only
+goal grant-file --stage-rename /draft.txt
+goal stage-rename /draft.txt shell.txt
+goal grant-file /draft.txt
+agent run hello --stage-rename agent.txt
+wait hello
+goal audit --renames
+goal diff
+goal commit
+goal close
+ls /
+cat /draft.txt
+```
+
+The first creation prints `cannot create durable goal`, and `goal status`
+reports `no current goal`. The guest-only goal refuses the rename grant
+and the shell's staging attempt. The read grant succeeds, and the agent
+exits with status 1 when staging fails. Both staging audit rows show
+`name=<unavailable> denied=guest-only` and identify their callers. The
+diff shows `no staged changes`. The directory lists `draft.txt`, whose
+contents are `keep`.
+
+Exit QEMU and run `cmp "$durable_disk" "$durable_disk.before"` at the Linux
+prompt. A successful comparison produces no output. The durable rename
+walkthrough exercises publication and recovery with an ordinary goal.
+[Ordinary durable rename](#persist-a-reviewed-rename)
 
 ### Read a protected RamFS input
 

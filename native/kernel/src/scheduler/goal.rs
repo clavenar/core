@@ -330,6 +330,7 @@ impl Scheduler {
         let durable_renames = policy.durable.then_some(policy.rename_limit);
         if self.current != SHELL_TASK_INDEX
             || self.goal.is_some()
+            || (policy.guest_only && policy.durable)
             || !(1..=MAX_CHILDREN).contains(&policy.options.child_limit)
             || files.rename.preserve_files.iter().flatten().count() > policy.rename_limit
             || durable_renames.is_some_and(|count| {
@@ -411,6 +412,9 @@ impl Scheduler {
             return None;
         }
         let goal = self.goal.as_mut()?;
+        if goal.guest_only && mode == FileGrantMode::StageRename {
+            return None;
+        }
         let slot = match &goal.file_grants {
             [None, None] => 0,
             [Some(first), None]

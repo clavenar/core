@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.22,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.23,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -620,8 +620,10 @@ gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 Bit 14 sets the guest-only policy for the lifetime of the goal. This blocks
 native HTTPS and host-broker requests before dispatch, even when the
 operation has a grant. It also blocks direct serial writes by goal members
-through call 2. The shell displays `egress=guest-only` from the policy view
-of call 35. A clear bit uses grant-controlled egress.
+through call 2 and prevents rename grants, staging and publication. Goal
+creation rejects a request with both bit 14 and the durable bit (7) set.
+The shell displays `egress=guest-only` from the policy view of call 35.
+A clear bit uses grant-controlled egress.
 [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
 An omitted descriptor is `NO_RAMFS_HANDLE` (all ones). Zero is a valid
@@ -802,6 +804,12 @@ suspension. Goal cancellation, expiry, closure or supervisor exit also
 invalidates unused resume authority.
 
 ## Rename review and publication
+
+Call 63 refuses rename grants for guest-only goals. Calls 61 and 64 reject
+staging before copying the requested basename and record the
+policy denial in the staging audit. Call 62 rejects guest-only publication
+before consuming a review token or writing to RamFS or the journal.
+[Guest-only rename walkthrough](qemu-walkthroughs.md#block-guest-only-rename-publication)
 
 Call 61 requires a linked writable RamFS file and a free staging slot in
 a ready or running goal. Each rename stays in the source directory. The
@@ -1268,9 +1276,9 @@ its live agent. Each 88-byte row starts with three little-endian RV64 words
 for the caller, decision and copied basename length. Caller zero identifies
 the shell. An agent row carries the original child launch handle. The final
 64 bytes contain the submitted name followed by zero padding. An empty name
-has length zero. An oversized name or unreadable buffer has length
-`u64::MAX` and a zeroed name field. The shell quotes and escapes copied
-bytes and displays `<unavailable>` when the field could not be copied.
+has length zero. An oversized name, unreadable buffer or guest-only denial
+uses length `u64::MAX` and a zeroed name field. The shell quotes and escapes
+copied bytes and displays `<unavailable>` when the row omits the name.
 
 | Decision code | Result |
 | --- | --- |
@@ -1286,13 +1294,14 @@ bytes and displays `<unavailable>` when the field could not be copied.
 | 9 | `base-changed` — the additional rename comes from a different RamFS revision |
 | 10 | `source-already-staged` — the source file already has a staged rename |
 | 11 | `destination-already-staged` — another staged rename targets the same destination path |
+| 12 | `guest-only` — the goal's egress policy denies rename staging |
 
-Each row reports the first failed check. The kernel copies the bounded
-input, checks the goal state and staging slot, then resolves the file
-descriptor and validates the source and destination. A failed launch or
-shell path open ends before a staging call. Revocation, cancellation, goal
-expiry and publication preserve earlier decisions. Closing the goal releases
-its history.
+Each row reports the first failed check. The kernel checks the guest-only
+policy before copying the bounded input, then checks the goal state and
+staging slot, resolves the file descriptor and validates the source and
+destination. A failed launch or shell path open ends before a staging call.
+Revocation, cancellation, goal expiry and publication preserve earlier
+decisions. Closing the goal releases its history.
 
 ### Publication audit
 
