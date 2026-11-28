@@ -85,6 +85,9 @@ and guest-only goals, including the deferred report after close.
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.
+The grant revocation test removes the descriptor from a suspended
+guest-only agent. The resumed agent returns a protected read failure with
+an empty read audit. A fresh grant returns the file and charges 29 bytes.
 The retained-handle test builds a shell fixture in
 `target/qemu-retained-handle-test`. It checks that a denied read preserves
 the destination buffer and cursor after the protected pathname is reused.
@@ -111,11 +114,11 @@ checkpoint reply reads are unavailable after a writable reboot. It compares
 the journal byte for byte after those requests.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. Run the checkpoint
-cancellation case by name.
+The cases live in `tests/test_qemu_guest_only.py`. Run the grant revocation
+case by name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_checkpoint_cancellation
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_file_grant_revocation
 ```
 
 ### Native networking in QEMU

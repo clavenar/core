@@ -26,6 +26,8 @@ SHELL_TIMEOUT = 12
 
 PROTECTED_PATH = "/notes.txt"
 PROTECTED_TEXT = b"Hello from the guest-only check"
+BOOT_PROTECTED_PATH = "/guest-only.txt"
+BOOT_PROTECTED_TEXT = b"Hello from guest-only RamFS"
 HELLO_TEXT = b"Hello from RamFS"
 HELLO_GREETING = b"Hello from user mode"
 
@@ -194,7 +196,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_guest_only_directory_reads(self):
         protected_files = (
-            ("/guest-only.txt", b"Hello from guest-only RamFS"),
+            (BOOT_PROTECTED_PATH, BOOT_PROTECTED_TEXT),
             (PROTECTED_PATH, PROTECTED_TEXT),
         )
         with self.boot_shell():
@@ -222,6 +224,43 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             self.expect_line("askat hello / hello.txt", HELLO_TEXT)
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+
+    def test_guest_only_file_grant_revocation(self):
+        file_bytes = BOOT_PROTECTED_TEXT + b"\r\n"
+        byte_count = len(file_bytes)
+        denied_reply = b"cannot read requested file"
+
+        def launch_suspended_reader():
+            created = self.shell.command(
+                f"goal create --egress guest-only --read-bytes {byte_count} --reply-bytes {byte_count}"
+            )
+            self.assertIn(b"goal created 0x", created)
+            self.expect_line(f"goal grant-file {BOOT_PROTECTED_PATH}", b"file granted")
+            child = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            self.expect_line("agent status", b"Suspended child=" + child)
+
+        with self.boot_shell():
+            launch_suspended_reader()
+            self.expect_line("goal revoke-file", b"file revoked")
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_protected_wait()
+            hidden = self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+            self.assertNotIn(denied_reply, hidden)
+            self.assertNotIn(BOOT_PROTECTED_TEXT, hidden)
+            reply = self.expect_line("recv --show-protected hello", denied_reply)
+            self.assertNotIn(BOOT_PROTECTED_TEXT, reply)
+            reads = self.expect_line("goal audit --reads", b"read_bytes=0")
+            self.assertRegex(reads, rb"(?m)^goal=0x[0-9a-f]{16} entries=0 overwritten=0\r?$")
+            self.expect_wait_once(1)
+            self.expect_line("goal close", b"goal closed")
+
+            launch_suspended_reader()
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_wait_once(0)
+            reply = self.expect_line("recv --show-protected hello", BOOT_PROTECTED_TEXT)
+            self.assertIn(file_bytes, reply)
+            self.expect_line("goal audit --reads", f"read_bytes={byte_count}".encode("ascii"))
+            self.expect_line("goal close", b"goal closed")
 
     def expect_shell_fixture_pass(self, feature, success_line, *, inputs=()):
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)

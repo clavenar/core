@@ -3873,6 +3873,13 @@ goal close
 The read audit shows `entries=0` and `read_bytes=0`. The shell's `cat`
 still prints `Hello from RamFS`.
 
+The QEMU regression repeats this with a guest-only goal and
+`/guest-only.txt`. Plain `recv hello` reports a protected reply.
+`recv --show-protected hello` reports the read failure, and the read
+audit shows zero entries and zero bytes. A fresh grant returns the
+protected file and charges 29 read bytes.
+[Run the grant revocation test](../README.md#test-the-guest-only-shell-in-qemu)
+
 To check delegation, repeat the two-caller example above with
 `--allow-helper grep`. Replace the shell's `agent delegate` command with
 `goal revoke-file`, then run `agent resume`, `wait hello` and `goal audit`.
