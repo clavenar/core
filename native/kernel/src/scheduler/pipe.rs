@@ -73,12 +73,16 @@ impl Scheduler {
         let Some(access) = self.pipe_access(handle) else {
             return PipeResult::Error;
         };
+        let launch = self.tasks[access.child].launch.as_mut().unwrap();
         let stream = if access.is_parent {
+            if launch.shell_output_is_protected() {
+                return PipeResult::Error;
+            }
             PipeStream::Stdout
         } else {
             PipeStream::Stdin
         };
-        let Some(pipe) = self.pipes(access.child).get_mut(stream) else {
+        let Some(pipe) = launch.pipes.get_mut(stream) else {
             return PipeResult::Error;
         };
         let result = pipe.read(capacity, copy);

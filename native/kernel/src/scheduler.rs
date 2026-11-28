@@ -104,7 +104,7 @@ enum LaunchGrant {
 struct ChildLaunch {
     handle: usize,
     parent: LaunchParent,
-    /// The reply keeps its protection after the goal closes.
+    /// Output stays protected after the goal closes.
     guest_only: bool,
     grant: Option<LaunchGrant>,
     request: Option<Message>,
@@ -113,6 +113,12 @@ struct ChildLaunch {
     pipes: LaunchPipes,
     completion: Option<TaskCompletion>,
     event: Option<PendingEvent>,
+}
+
+impl ChildLaunch {
+    fn shell_output_is_protected(&self) -> bool {
+        self.parent == LaunchParent::Shell && self.guest_only
+    }
 }
 
 struct PreparedLaunch {
@@ -710,11 +716,7 @@ impl Scheduler {
                 let Some((launch, state)) = self.launch_for_parent(handle) else {
                     return ReceiveResult::Error;
                 };
-                if launch.parent == LaunchParent::Shell
-                    && launch.guest_only
-                    && launch.reply.is_some()
-                    && !show_protected
-                {
+                if launch.shell_output_is_protected() && launch.reply.is_some() && !show_protected {
                     return ReceiveResult::Protected;
                 }
                 Some((&mut launch.reply, Some((handle, *state))))

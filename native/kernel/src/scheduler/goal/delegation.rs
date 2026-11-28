@@ -43,6 +43,15 @@ impl Scheduler {
         let goal = self.goal.as_mut()?;
         let admission = launch.and_then(|launch| {
             let argument = argument?;
+            let with_pipes = argument.as_ref().is_some_and(|message| {
+                matches!(
+                    message.kind,
+                    MessageKind::Request(RequestKind::FileToolStdio | RequestKind::FileToolMcp)
+                )
+            });
+            if with_pipes && goal.guest_only && owner == LaunchParent::Shell {
+                return Err(DelegationDenial::GuestOnlyStream);
+            }
             let child_fs = goal.admit_helper(
                 fs,
                 &self.tasks,
@@ -51,7 +60,7 @@ impl Scheduler {
                 request,
                 argument.as_ref().map(|message| message.bytes(false)),
             )?;
-            Ok((launch, child_fs, argument))
+            Ok((launch, child_fs, argument, with_pipes))
         });
         let outcome = match &admission {
             Ok((launch, ..)) => Ok(launch.handle),
@@ -67,13 +76,8 @@ impl Scheduler {
             }
             .encode(),
         );
-        let (launch, child_fs, argument) = admission.ok()?;
-        let pipes = if argument.as_ref().is_some_and(|message| {
-            matches!(
-                message.kind,
-                MessageKind::Request(RequestKind::FileToolStdio | RequestKind::FileToolMcp)
-            )
-        }) {
+        let (launch, child_fs, argument, with_pipes) = admission.ok()?;
+        let pipes = if with_pipes {
             LaunchPipes::stdio()
         } else {
             LaunchPipes::default()

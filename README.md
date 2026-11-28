@@ -15,7 +15,8 @@ block journal and restore them at boot.
 direct serial writes from goal members and publication of RamFS renames.
 The boot shell can create a volatile protected file with `write --guest-only`.
 Local MCP over stdio can search that file or the built-in `/guest-only.txt`
-with a file grant. The trusted shell displays a guest-only reply with
+with a file grant. In a guest-only goal, tool streams connect the agent and
+its helper. The trusted shell displays a guest-only reply with
 `recv --show-protected hello`.
 [Guest-only walkthrough](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Serial output](docs/qemu-walkthroughs.md#restrict-direct-serial-output) · [Rename publication](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Create a guest-only file](docs/qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 

@@ -346,5 +346,6 @@ fn denial_name(reason: DelegationDenial) -> &'static [u8] {
         DelegationDenial::HelperNotAllowed => b"helper-not-allowed",
         DelegationDenial::ArgumentNotAllowed => b"argument-not-allowed",
         DelegationDenial::ToolNotAllowed => b"tool-not-allowed",
+        DelegationDenial::GuestOnlyStream => b"guest-only-stream",
     }
 }

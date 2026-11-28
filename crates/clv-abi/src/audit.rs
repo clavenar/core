@@ -73,6 +73,7 @@ pub enum DelegationDenial {
     HelperNotAllowed = 11,
     ArgumentNotAllowed = 12,
     ToolNotAllowed = 13,
+    GuestOnlyStream = 14,
 }
 
 impl DelegationDenial {
@@ -91,6 +92,7 @@ impl DelegationDenial {
             11 => Self::HelperNotAllowed,
             12 => Self::ArgumentNotAllowed,
             13 => Self::ToolNotAllowed,
+            14 => Self::GuestOnlyStream,
             _ => return None,
         })
     }

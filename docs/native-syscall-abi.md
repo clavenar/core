@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.25,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.26,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -292,6 +292,9 @@ endpoint of either stream independently.
 Call 60 in mode 1 or 2 attaches the same two pipes to a registered helper.
 The calling agent or shell owns the parent endpoints. The helper receives
 its file handle in `a1`, file kind 2 in `a2` and the pipe handle in `a3`.
+In a guest-only goal, only the agent can invoke either stream mode. An
+otherwise valid shell request fails before helper admission or reply
+reservation and records `guest-only-stream` in the delegation audit.
 
 Call 28 (`spawn_with_file_pipe`) takes the program selector in `a0` and the
 shell's regular file handle in `a1`. The kernel grants the child an independent
@@ -314,6 +317,9 @@ block returns -1 so its caller can service the other stream. Each transfer
 validates the full user buffer before moving bytes. Zero-length I/O on a
 connected endpoint returns 0 immediately. An invalid handle, caller, buffer
 or stream selection returns -1. An unavailable stream also returns -1.
+Call 29 refuses a shell read of stdout from a guest-only launch before
+copying or draining the pipe. It checks the launch's retained policy even
+after the goal closes.
 
 For a goal member's stdout, the kernel checks the available pipe prefix
 against the member's reply reservation before making the bytes readable.
@@ -1243,6 +1249,7 @@ that denial as `unknown-tool`.
 | 11 | The goal does not allow this program as a delegated helper |
 | 12 | The file grant requires an argument and the launch omits it or supplies different bytes |
 | 13 | The goal requires an exact tool revision and this delegation requests a program or a different registered tool |
+| 14 | The shell requested raw or MCP stdio for a guest-only helper (`guest-only-stream`) |
 
 ### Reply audit
 

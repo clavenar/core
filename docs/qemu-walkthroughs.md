@@ -2147,10 +2147,11 @@ goal status
 goal close
 ```
 
-The guest returns `Hello from RamFS` and `goal status` prints
-`egress=guest-only`. The native MCP fixture checks the same policy with
-an HTTPS grant. That run spends zero transmit bytes and stops before
-DNS. [Run the native MCP fixture](#call-the-mcp-search-tool-over-native-https)
+The local MCP session runs over pipes between the agent and its helper.
+The shell displays `Hello from RamFS` through the protected reply, and
+`goal status` prints `egress=guest-only`. The native MCP fixture also checks
+the network restriction with an HTTPS grant. That run spends zero transmit
+bytes and stops before DNS. [Run the native MCP fixture](#call-the-mcp-search-tool-over-native-https)
 
 For the broker check, start a fresh broker and loopback MCP server using
 the host search walkthrough. At `clsh>`, grant the host tool and try it
