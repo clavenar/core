@@ -17,6 +17,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Call the MCP search tool over native HTTPS](#call-the-mcp-search-tool-over-native-https)
   - [Call MCP through an IPv4 gateway](#call-mcp-through-an-ipv4-gateway)
   - [Select an HTTPS peer per goal](#select-an-https-peer-per-goal)
+  - [Call MCP across a Linux route](#call-mcp-across-a-linux-route)
   - [Probe a VirtIO block device](#probe-a-virtio-block-device)
   - [Recover a VirtIO block marker after reboot](#recover-a-virtio-block-marker-after-reboot)
   - [Recover a previous journal record](#recover-a-previous-journal-record)
@@ -439,6 +440,213 @@ record pointing to the primary, and rejects a leaf signed by the primary's
 CA even when the secondary hostname matches. With both probe features,
 the two-peer `netd` executable segment measures 179,456 bytes in
 kernel 0.1.4 against the 176 KiB limit. [Network profile](../README.md#configure-a-native-network-profile)
+
+### Call MCP across a Linux route
+
+Run the host commands from `core` in one Linux Bash session. This walkthrough
+uses two isolated network namespaces. QEMU attaches its VirtIO NIC to a TAP
+interface in the router namespace. Linux forwards between `10.23.0.0/24` and
+`10.24.0.0/24`. The peer at `10.24.0.2` runs dnsmasq and serves the existing
+stateless MCP fixture directly over TLS with Uvicorn. The console remains
+available in the QEMU terminal.
+[QEMU TAP backend](https://www.qemu.org/docs/master/system/invocation.html) · [dnsmasq options](https://thekelleys.org.uk/dnsmasq/docs/dnsmasq-man.html) · [Uvicorn TLS settings](https://uvicorn.dev/settings/)
+
+On Debian 13, use the RV64 build prerequisites and install the host tools.
+Creating the namespaces and binding DNS port 53 uses `sudo`.
+[Build prerequisites](../README.md#build-and-run-the-rv64-kernel)
+
+```sh
+sudo apt-get install --no-install-recommends iproute2 dnsmasq-base openssl python3-pip tcpdump
+```
+
+Create a temporary directory for the profile, certificates and logs.
+Both leaf certificates match the approved hostname. The second is signed
+by a different CA so the TLS denial can run with the same guest image.
+
+```bash
+lab="$(mktemp -d)" || exit
+router="clv-router-${lab##*.}"
+peer="clv-mcp-${lab##*.}"
+owner="$(id -un)"
+python3 -m pip install --target "$lab/deps" 'mcp==1.26.0'
+
+for ca in approved other; do
+  openssl ecparam -name prime256v1 -genkey -noout -out "$lab/$ca-ca.key"
+  openssl req -new -x509 -sha256 -key "$lab/$ca-ca.key" -days 2 \
+    -subj "/CN=Clavenar routed MCP $ca CA" \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' -out "$lab/$ca-ca.pem"
+done
+openssl ecparam -name prime256v1 -genkey -noout -out "$lab/mcp.key"
+openssl req -new -sha256 -key "$lab/mcp.key" -subj '/CN=mcp.lab.clavenar.test' \
+  -out "$lab/mcp.csr"
+cat > "$lab/leaf.ext" <<'EOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:mcp.lab.clavenar.test
+EOF
+for ca in approved other; do
+  openssl x509 -req -sha256 -days 1 -in "$lab/mcp.csr" \
+    -CA "$lab/$ca-ca.pem" -CAkey "$lab/$ca-ca.key" -set_serial 1 \
+    -extfile "$lab/leaf.ext" -out "$lab/$ca-peer.pem"
+done
+openssl x509 -in "$lab/approved-ca.pem" -outform DER -out "$lab/approved-ca.der"
+
+cat > "$lab/network.toml" <<'EOF'
+guest_ipv4 = "10.23.0.2"
+prefix = 24
+gateway = "10.23.0.1"
+resolver = "10.24.0.2"
+
+[https]
+hostname = "mcp.lab.clavenar.test"
+ipv4 = "10.24.0.2"
+port = 9443
+ca_der = "approved-ca.der"
+EOF
+CLV_NET_PROFILE="$lab/network.toml" cargo rustc --locked \
+  --manifest-path native/kernel/Cargo.toml --features tls-probe \
+  --target riscv64gc-unknown-none-elf --target-dir target/tap-mcp --release \
+  -- -C "link-arg=-T${PWD}/native/linker/riscv64.ld" -C link-arg=--no-relax
+```
+
+Create the route. Forwarding is enabled inside the router namespace.
+
+```bash
+sudo ip netns add "$router"
+sudo ip netns add "$peer"
+sudo ip -n "$router" tuntap add dev tap0 mode tap user "$(id -u)"
+sudo ip -n "$router" addr add 10.23.0.1/24 dev tap0
+sudo ip -n "$router" link set tap0 up
+sudo ip -n "$router" link add to-mcp type veth peer name to-router netns "$peer"
+sudo ip -n "$router" addr add 10.24.0.1/24 dev to-mcp
+sudo ip -n "$router" link set to-mcp up
+sudo ip netns exec "$router" sysctl -qw net.ipv4.ip_forward=1
+sudo ip -n "$peer" link set lo up
+sudo ip -n "$peer" addr add 10.24.0.2/24 dev to-router
+sudo ip -n "$peer" link set to-router up
+sudo ip -n "$peer" route add 10.23.0.0/24 via 10.24.0.1
+```
+
+Define the host commands for each run. `start_services` takes the DNS
+answer and the certificate name, either `approved` or `other`. It puts
+the current server logs in the temporary directory. `boot_lab` saves
+a capture named for the run.
+
+```bash
+start_services() {
+  sudo ip netns exec "$peer" true || return
+  sudo -n ip netns exec "$peer" dnsmasq \
+    --conf-file=/dev/null --keep-in-foreground --user="$owner" \
+    --pid-file="$lab/dnsmasq.pid" --no-resolv --no-hosts --bind-interfaces \
+    --listen-address=10.24.0.2 --host-record="mcp.lab.clavenar.test,$1" \
+    --log-queries --log-facility=- > "$lab/dns.log" 2>&1 &
+  dns_job=$!
+
+  sudo -n ip netns exec "$peer" runuser -u "$owner" -- \
+    env PYTHONPATH="$lab/deps:$PWD/platforms/qemu-riscv64-virt" PYTHONDONTWRITEBYTECODE=1 \
+    python3 -u - "$lab/$2-peer.pem" "$lab/mcp.key" > "$lab/https.log" 2>&1 <<'PY' &
+import sys
+
+import uvicorn
+from mcp_fixture import server
+
+server.settings.transport_security.allowed_hosts.append("mcp.lab.clavenar.test:9443")
+uvicorn.run(server.streamable_http_app(), host="10.24.0.2", port=9443,
+            ssl_certfile=sys.argv[1], ssl_keyfile=sys.argv[2])
+PY
+  https_job=$!
+}
+
+stop_services() {
+  sudo ip netns pids "$peer" | xargs -r sudo kill --
+  wait "$dns_job" "$https_job" 2>/dev/null || true
+}
+
+boot_lab() {
+  sudo ip netns exec "$router" runuser -u "$owner" -- \
+    qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default \
+    -nographic -nic none -global virtio-mmio.force-legacy=off \
+    -netdev tap,id=labnet,ifname=tap0,script=,downscript= \
+    -device virtio-net-device,netdev=labnet,mac=52:54:00:12:34:56 \
+    -object "filter-dump,id=labcap,netdev=labnet,file=$lab/$1.pcap" \
+    -object rng-random,id=rng0,filename=/dev/urandom -device virtio-rng-device,rng=rng0 \
+    -rtc base=utc,clock=host \
+    -kernel "$PWD/target/tap-mcp/riscv64gc-unknown-none-elf/release/clavenar-kernel"
+}
+```
+
+Start the approved services on the host. Use the `ss` command to check that
+`10.24.0.2:53` and `10.24.0.2:9443` are listening before booting.
+
+```bash
+start_services 10.24.0.2 approved
+sudo ip netns exec "$peer" ss -lnut
+```
+
+Boot once both listeners appear.
+
+```bash
+boot_lab success
+```
+
+At the guest's `clsh>` prompt, enter these commands.
+
+```text
+goal create --allow-mcp-call --https-tx-bytes 32768 --reply-bytes 14
+agent run hello --mcp-call
+wait hello
+recv hello
+goal budget
+goal close
+```
+
+The guest returns `Hello from MCP` and `available=0 reserved=0 spent=14`.
+The transmit line shows positive bytes sent and the remaining allowance.
+Press `Ctrl+a`, then `x`, to leave QEMU. On the host, inspect the server
+log. It shows four POSTs from `10.23.0.2`, with HTTP statuses 200, 202, 200
+and 200, and the fixture prints `tools/call text.search`.
+
+```bash
+grep -E 'POST /mcp|tools/call text.search' "$lab/https.log"
+```
+
+For each row below, run `stop_services`, then the indicated host start
+command. Check the listeners again with `sudo ip netns exec "$peer" ss -lnut`.
+Boot with the indicated command and enter the same guest sequence with the
+specified transmit allowance. Exit QEMU and inspect `$lab/https.log` after
+each case, before restarting the services.
+
+| Start on the host | Boot | Transmit bytes | Guest reply |
+| --- | --- | --- | --- |
+| `start_services 10.24.0.3 approved` | `boot_lab dns-denied` | 32768 | `MCP call destination denied` |
+| `start_services 10.24.0.2 other` | `boot_lab ca-denied` | 32768 | `MCP call TLS failed` |
+| `start_services 10.24.0.2 approved` | `boot_lab tx-denied` | 1 | `MCP call transmit budget exhausted` |
+
+Use the captures to check where each exchange stops.
+
+```bash
+for run in dns-denied ca-denied tx-denied; do
+  printf '\n%s\n' "$run"
+  tcpdump -nn -r "$lab/$run.pcap" 'host 10.23.0.2 and (udp port 53 or tcp port 9443)'
+done
+```
+
+The DNS denial has a DNS answer and zero TCP connections. The CA denial
+reaches the TLS handshake and produces zero MCP POSTs in its server log.
+The one-byte allowance reports `https_tx_sent=0 https_tx_remaining=1`,
+with zero DNS or TCP packets from the request.
+
+After the final run, remove the lab from the Linux shell. The packet captures
+and server logs are in `$lab` until this cleanup.
+
+```bash
+stop_services
+sudo ip netns del "$peer"
+sudo ip netns del "$router"
+rm -r -- "$lab"
+```
 
 ### Probe a VirtIO block device
 

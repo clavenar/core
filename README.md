@@ -50,7 +50,7 @@ command reference. Press `Ctrl+a`, then `x`, to quit QEMU.
 
 The quickstart boots with `-nic none`. The network walkthroughs attach a
 modern VirtIO-net device and start `netd`, the guest's user-space network
-service. It uses smoltcp at `192.0.2.2/24` on a private link to the fixture.
+service. The default profile uses smoltcp at `192.0.2.2/24` on a private link.
 From the Linux prompt in `core`, run the Ethernet walkthrough with the
 command below. It builds the kernel, boots QEMU and closes each VM after
 checking its output. Use `--help` to see the other walkthroughs.
@@ -125,8 +125,9 @@ all its native HTTPS and MCP exchanges. The default allowance is unlimited.
 
 With `CLV_NET_PROFILE` unset, the image uses the default QEMU addresses
 and the TLS build takes the primary CA from `CLV_TLS_CA_DER`. The routed
-walkthroughs generate their own profiles and certificate files.
-[Routed MCP walkthrough](docs/qemu-walkthroughs.md#call-mcp-through-an-ipv4-gateway) · [Select an HTTPS peer per goal](docs/qemu-walkthroughs.md#select-an-https-peer-per-goal)
+walkthroughs generate their own profiles and certificate files. The Linux
+route walkthrough uses TAP, dnsmasq and the MCP fixture served by Uvicorn.
+[Simulated gateway](docs/qemu-walkthroughs.md#call-mcp-through-an-ipv4-gateway) · [Select an HTTPS peer per goal](docs/qemu-walkthroughs.md#select-an-https-peer-per-goal) · [Linux route setup and prerequisites](docs/qemu-walkthroughs.md#call-mcp-across-a-linux-route)
 
 ## Run the QEMU host broker
 
