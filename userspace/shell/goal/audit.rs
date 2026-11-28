@@ -156,12 +156,25 @@ fn print_egress(record: EgressRecord) {
         EgressOperation::HostPlan => b"host-plan",
         EgressOperation::HostTool => b"host-tool",
         EgressOperation::HostCheckpoint => b"host-checkpoint",
+        EgressOperation::ConsoleWrite => b"console-write",
     };
     let reason = match record.denial {
         EgressDenial::GuestOnly => b"guest-only",
     };
     let mut caller_child = [0; 18];
-    let (caller, child) = caller_fields(record.caller, &mut caller_child);
+    let (caller, child) = match (record.operation, record.caller_child) {
+        (EgressOperation::ConsoleWrite, Some(handle)) => {
+            caller_child = hex(handle);
+            (
+                b" caller=member caller_child=".as_slice(),
+                caller_child.as_slice(),
+            )
+        }
+        (_, child) => caller_fields(
+            child.map_or(LaunchParent::Shell, LaunchParent::Agent),
+            &mut caller_child,
+        ),
+    };
     print_line(&[b"operation=", operation, b" denied=", reason, caller, child]);
 }
 

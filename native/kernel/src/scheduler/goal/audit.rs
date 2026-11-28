@@ -1,4 +1,3 @@
-use clv_abi::LaunchParent;
 use clv_abi::audit::{
     AUDIT_CAPACITY, EgressDenial, EgressOperation, EgressRecord, EncodedPublicationRecord,
     PublicationAuditView, PublicationOutcome, PublicationReviewer,
@@ -123,12 +122,12 @@ impl PublicationHistory {
 impl Goal {
     pub(super) fn record_guest_only_egress(
         &mut self,
-        caller: LaunchParent,
+        caller_child: Option<usize>,
         operation: EgressOperation,
     ) {
         self.egress_audit.record(
             EgressRecord {
-                caller,
+                caller_child,
                 operation,
                 denial: EgressDenial::GuestOnly,
             }
@@ -138,6 +137,17 @@ impl Goal {
 }
 
 impl Scheduler {
+    pub(crate) fn record_console_write_denial(&mut self) -> bool {
+        let Some(child) = self.current_guest_only_launch() else {
+            return false;
+        };
+        self.goal
+            .as_mut()
+            .expect("a live guest-only launch belongs to the current goal")
+            .record_guest_only_egress(Some(child), EgressOperation::ConsoleWrite);
+        true
+    }
+
     pub(crate) fn goal_delegation_audit(
         &self,
         handle: usize,

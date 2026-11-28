@@ -155,7 +155,7 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     if scause != USER_ECALL {
         write_task(current);
         uart::write(b" fault");
-        if scheduler.current_in_guest_only_goal() {
+        if scheduler.current_guest_only_launch().is_some() {
             uart::write(b"\r\n");
         } else {
             write_trap_registers(scause, frame.sepc, stval);
@@ -177,7 +177,7 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
             if !scheduler.has_active_pipe_reader() {
                 write_task(current);
                 uart::write(b" user exit");
-                if !scheduler.current_in_guest_only_goal() {
+                if scheduler.current_guest_only_launch().is_none() {
                     uart::write(b" status=");
                     write_hex(status);
                 }

@@ -1,5 +1,4 @@
-use super::{decode_caller, encode_caller};
-use crate::LaunchParent;
+use crate::NO_CHILD_HANDLE;
 use crate::net::HttpsRequest;
 
 /// Selects the egress denial history in `a3` of `goal_audit`.
@@ -18,6 +17,7 @@ pub enum EgressOperation {
     HostPlan = 5,
     HostTool = 6,
     HostCheckpoint = 7,
+    ConsoleWrite = 8,
 }
 
 impl EgressOperation {
@@ -30,6 +30,7 @@ impl EgressOperation {
             5 => Self::HostPlan,
             6 => Self::HostTool,
             7 => Self::HostCheckpoint,
+            8 => Self::ConsoleWrite,
             _ => return None,
         })
     }
@@ -54,7 +55,8 @@ pub enum EgressDenial {
 
 #[derive(Clone, Copy)]
 pub struct EgressRecord {
-    pub caller: LaunchParent,
+    /// The caller's launch handle, or `None` for the boot shell.
+    pub caller_child: Option<usize>,
     pub operation: EgressOperation,
     pub denial: EgressDenial,
 }
@@ -62,7 +64,7 @@ pub struct EgressRecord {
 impl EgressRecord {
     pub fn encode(self) -> EncodedEgressRecord {
         [
-            encode_caller(self.caller),
+            (self.caller_child.unwrap_or(NO_CHILD_HANDLE) as u64).to_le_bytes(),
             (self.operation as u64).to_le_bytes(),
             (self.denial as u64).to_le_bytes(),
         ]
@@ -70,8 +72,9 @@ impl EgressRecord {
 
     pub fn decode(record: &EncodedEgressRecord) -> Option<Self> {
         let [caller, operation, denial] = *record;
+        let caller = usize::try_from(u64::from_le_bytes(caller)).ok()?;
         Some(Self {
-            caller: decode_caller(caller)?,
+            caller_child: (caller != NO_CHILD_HANDLE).then_some(caller),
             operation: EgressOperation::from_code(u64::from_le_bytes(operation))?,
             denial: match u64::from_le_bytes(denial) {
                 1 => EgressDenial::GuestOnly,

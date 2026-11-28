@@ -14,7 +14,7 @@ block journal and restore them at boot.
 `goal create --egress guest-only` blocks native HTTPS, host-broker requests,
 direct serial writes from goal members and publication of RamFS renames.
 `goal audit --egress` shows kernel-recorded denials of HTTPS, broker and
-host-backed checkpoint requests.
+host-backed checkpoint requests, and direct UART writes.
 The boot shell enters the text of a volatile protected file silently with
 `write --guest-only` and displays it with `cat --show-protected`. Local MCP
 over stdio can search that file or the built-in `/guest-only.txt` with a file
@@ -74,6 +74,9 @@ replies and exit statuses after goal close, and ordinary reads and waits.
 The serial-output test checks the ordinary UART greeting and verifies that
 guest-only goal status, agent status and both observer reports show
 `exit=<protected>` for the same child. Explicit wait collects the status once.
+The egress audit is empty after the ordinary write. The suite checks
+`console-write` denial records for both a guest-only agent and an ordinary
+child in a guest-only goal.
 The UART-input test builds a shell and a console-read probe in
 `target/qemu-uart-input-test`. Each probe starts with a byte pending. The
 test checks denial for standalone and guest-only children and verifies that
@@ -114,11 +117,13 @@ checkpoint reply reads are unavailable after a writable reboot. It compares
 the journal byte for byte after those requests.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. Run the grant revocation
-case by name.
+The cases live in `tests/test_qemu_guest_only.py`. Run the console write
+audits by test name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_file_grant_revocation
+python3 -B tests/test_qemu_guest_only.py -v \
+  GuestOnlyShellTest.test_nonzero_wait_after_goal_close \
+  GuestOnlyShellTest.test_guest_only_goal_child_console_write_denial
 ```
 
 ### Native networking in QEMU

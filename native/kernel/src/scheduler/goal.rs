@@ -30,7 +30,7 @@ use clv_abi::goal::{
 };
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
-use clv_abi::{LaunchParent, ReplyKind, RequestKind, TaskCompletion};
+use clv_abi::{ReplyKind, RequestKind, TaskCompletion};
 
 use super::{AgentBinding, LaunchGrant, SHELL_TASK_INDEX, Scheduler, TaskState};
 use crate::arch::monotonic_nanos;
@@ -388,11 +388,9 @@ impl Scheduler {
         Some(self.shell_goal(handle)?.guest_only)
     }
 
-    pub(crate) fn current_in_guest_only_goal(&self) -> bool {
-        self.tasks[self.current]
-            .launch
-            .as_ref()
-            .is_some_and(|launch| self.guest_only_member(launch.handle))
+    pub(crate) fn current_guest_only_launch(&self) -> Option<usize> {
+        let child = self.tasks[self.current].launch.as_ref()?.handle;
+        self.guest_only_member(child).then_some(child)
     }
 
     pub(super) fn guest_only_member(&self, handle: usize) -> bool {
@@ -498,7 +496,7 @@ impl Scheduler {
             } else {
                 EgressOperation::HostPlan
             };
-            goal.record_guest_only_egress(LaunchParent::Agent(launch), operation);
+            goal.record_guest_only_egress(Some(launch), operation);
             return Err(BridgeFailure::EgressDenied);
         }
         let pin = binding

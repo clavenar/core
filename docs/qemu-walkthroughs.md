@@ -2225,11 +2225,13 @@ goal create --reply-bytes 11
 goal run hello
 wait hello
 recv hello
+goal audit --egress
 goal close
 goal create --egress guest-only --reply-bytes 11
 goal observe --on-finish echo
 agent run hello
 wait hello
+goal audit --egress
 goal status
 agent status
 goal observe echo
@@ -2241,16 +2243,19 @@ wait --show-protected hello
 ```
 
 The ordinary run prints `Hello from user mode` and exits with status 0.
-The guest-only console log shows `task 1 user exit`. Plain `wait hello`
-reports `hello exited (detail protected)`, and the goal status, agent
-status and both observer reports show `exit=<protected>`. Both replies
+Its egress audit is empty. The guest-only console log shows
+`task 1 user exit`, and the audit reports `operation=console-write`,
+`denied=guest-only` and `caller=member caller_child=<handle>`.
+Plain `wait hello` reports `hello exited (detail protected)`. Goal status,
+agent status and both observer reports show `exit=<protected>`. Both replies
 print `hello ready` when collected. After closing the guest-only goal, the
 first explicit wait reports `hello exited 0x0000000000000001` for the failed
 serial write. The second explicit wait reports `no pending launch`.
 
-The QEMU suite checks both UART outcomes and matches the protected exit
-reports to the same child. It collects the deferred observer after closing
-the guest-only goal. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+The QEMU suite matches the denial to the calling launch for both
+`agent run hello` and `goal run hello` in guest-only goals. It checks the
+ordinary greeting and collects the deferred observer after closing the
+guest-only goal. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 The fault case builds a separate image in `target/qemu-fault-test` and runs
 the `hello` breakpoint fixture. The ordinary goal exposes breakpoint cause 3

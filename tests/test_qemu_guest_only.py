@@ -156,6 +156,14 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertRegex(output, rb"(?m)^goal=0x[0-9a-f]{16} " + counts + rb"\r?$")
         rows = [line for line in output.splitlines() if line.startswith(b"operation=")]
         self.assertEqual(rows, expected_rows, output)
+        return output
+
+    def expect_console_write_denial(self, child):
+        output = self.expect_egress_audit(
+            [b"operation=console-write denied=guest-only caller=member caller_child=" + child],
+            overwritten=0,
+        )
+        self.assertNotIn(HELLO_GREETING, output, "The audit printed the denied console payload")
 
     def agent_child_handle(self, output):
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", output)
@@ -336,6 +344,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             waited = self.expect_line("wait hello", b"hello exited 0x0000000000000000")
             self.assertIn(HELLO_GREETING, (launched + waited).splitlines())
             self.expect_line("recv hello", b"hello ready")
+            self.expect_egress_audit([], overwritten=0)
             self.expect_line("goal close", b"goal closed")
 
             created = self.shell.command("goal create --egress guest-only --reply-bytes 11")
@@ -347,6 +356,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             output = launched + self.expect_protected_wait()
             self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
             self.assertNotIn(b"task 1 user exit status=", output, "UART log printed the protected exit status")
+            self.expect_console_write_denial(child)
 
             for command in ("goal status", "agent status", "goal observe echo"):
                 self.expect_protected_failure_report(command, child)
@@ -356,6 +366,19 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_protected_wait()
             # hello exits with status 1 when the guest-only policy denies its serial write.
             self.expect_wait_once(1)
+
+    def test_guest_only_goal_child_console_write_denial(self):
+        with self.boot_shell():
+            created = self.shell.command("goal create --egress guest-only --reply-bytes 11")
+            self.assertIn(b"goal created 0x", created)
+            launched = self.shell.command("goal run hello")
+            child = re.search(rb"(?m)^goal child=(0x[0-9a-f]{16})\r?$", launched)
+            self.assertIsNotNone(child, launched)
+            output = launched + self.expect_protected_wait()
+            self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
+            self.expect_console_write_denial(child[1])
+            self.expect_wait_once(1)
+            self.expect_line("goal close", b"goal closed")
 
     def test_guest_only_fault_after_goal_close(self):
         kernel = build_kernel(TARGET_DIR / "qemu-fault-test", feature="qemu-fault-test")

@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.29,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.30,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -26,6 +26,7 @@ The caller places the call number in `a7`, passes up to six arguments in
   - [Local search checkpoint](#local-search-checkpoint)
   - [Host MCP search checkpoint](#host-mcp-search-checkpoint)
 - [Audit records](#audit-records)
+  - [Egress denial audit](#egress-denial-audit)
   - [Read audit](#read-audit)
   - [Publication audit](#publication-audit)
 - [Status and reply accounting](#status-and-reply-accounting)
@@ -44,11 +45,12 @@ oversized write or a range outside the user stack returns -1 without output.
 The `libclv` print helper uses the same 128-byte limit. A diagnostic that
 fits in one write stays together when another task prints to the console.
 
-For live members of a guest-only goal, call 2 returns -1 before copying the
-buffer or writing to the UART, including for empty writes. Automatic exit
-and fault logs for those members omit exit status and trap registers. The
-trusted shell uses `wait --show-protected` to collect the completion detail
-and `recv --show-protected` to display the reply. [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
+For live members of a guest-only goal, call 2 records a `console-write`
+denial and returns -1 before copying the buffer or writing to the UART,
+including for empty writes. Automatic exit and fault logs for those members
+omit exit status and trap registers. The trusted shell uses
+`wait --show-protected` to collect the completion detail and
+`recv --show-protected` to display the reply. [Egress denial audit](#egress-denial-audit) · [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
 
 Call 4 lets the boot shell poll the console. It returns one UART byte in
 `a0` when input is ready and -1 when the queue is empty. For every other task,
@@ -1269,17 +1271,20 @@ that denial as `unknown-tool`.
 ### Egress denial audit
 
 Call 50 with view 1 reads denials by the guest-only policy. The kernel
-authenticates the live goal agent before recording a denied HTTPS or broker
-submission. The host-backed checkpoint record identifies the shell
-that requested launch. It is recorded before the kernel creates a child
-or writes a pending checkpoint. HTTPS and broker denials are recorded
-before grant consumption or dispatch.
+authenticates the live goal agent and records denied HTTPS or broker
+submissions before grant consumption or dispatch.
+A denied console write identifies the live goal member and is recorded
+before the kernel reads the caller's buffer. The host-backed checkpoint
+record identifies the shell and is recorded before child creation or
+writing a pending checkpoint.
 
 Each entry contains three little-endian RV64 words. The first word is the
-agent's original child launch handle, or zero for the shell. The second
-holds the operation code below. The third holds denial code 1, which the
-shell displays as `denied=guest-only`. The record contains only these
-kernel-supplied fields. Use `goal audit --egress` while the goal is open.
+caller's original child launch handle, or zero for the shell. The second
+holds the operation code below. The third holds denial code 1, displayed
+as `denied=guest-only`. The record contains only these kernel-supplied
+fields. Use `goal audit --egress` while the goal is open. Console write
+denials display `caller=member` and the calling child's launch handle in
+`caller_child`. This applies to agents, helpers and ordinary goal children.
 
 | Operation code | Operation |
 | --- | --- |
@@ -1290,6 +1295,7 @@ kernel-supplied fields. Use `goal audit --egress` while the goal is open.
 | 5 | Host plan request (`host-plan`) |
 | 6 | Host tool request (`host-tool`) |
 | 7 | Host-backed checkpoint launch (`host-checkpoint`) |
+| 8 | Direct UART write (`console-write`) |
 
 ### Reply audit
 
