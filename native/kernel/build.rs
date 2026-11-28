@@ -52,7 +52,14 @@ fn main() {
     {
         let program = userspace.join(name);
         println!("cargo:rerun-if-changed={}", program.display());
-        build_program(&program.join("main.rs"), &linker_script, &output, name);
+        let source = if name == "hello" && cfg!(feature = "qemu-fault-test") {
+            let fixture = root.join("tests/fixtures/fault_hello.rs");
+            println!("cargo:rerun-if-changed={}", fixture.display());
+            fixture
+        } else {
+            program.join("main.rs")
+        };
+        build_program(&source, &linker_script, &output, name);
     }
     build_netd(&userspace.join("netd"), &linker_script, &output, profile);
     let hashes: Vec<[u8; SHA256_BYTES]> = FILE_TOOLS

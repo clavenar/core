@@ -2233,6 +2233,12 @@ The QEMU suite checks both UART outcomes and matches the protected exit
 reports to the same child. It collects the deferred observer after closing
 the guest-only goal. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
 
+The fault case builds a separate image in `target/qemu-fault-test` and runs
+the `hello` breakpoint fixture. The ordinary goal exposes breakpoint cause 3
+and the trap registers. The guest-only goal logs the fault without register values,
+and status and observer reports show `scause=<protected>`. Explicit wait
+collects the cause once after goal close. [Run the fault case](../README.md#test-the-guest-only-shell-in-qemu)
+
 ### Block guest-only rename publication
 
 The QEMU test suite automates this check and verifies recovery of an ordinary

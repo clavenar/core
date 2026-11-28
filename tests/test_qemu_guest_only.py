@@ -17,7 +17,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
-KERNEL = ROOT / "target" / TARGET / "release" / "clavenar-kernel"
+TARGET_DIR = ROOT / "target"
+KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
@@ -29,8 +30,22 @@ HELLO_TEXT = b"Hello from RamFS"
 HELLO_GREETING = b"Hello from user mode"
 
 
+def build_kernel(target_dir, *, feature=None):
+    env = os.environ.copy()
+    env.pop("CLV_NET_PROFILE", None)
+    args = [
+        "cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
+        "--target", TARGET, "--target-dir", target_dir, "--release",
+    ]
+    if feature is not None:
+        args.extend(["--features", feature])
+    args.extend(["--", "-C", f"link-arg=-T{ROOT / 'native/linker/riscv64.ld'}", "-C", "link-arg=--no-relax"])
+    run(args, cwd=ROOT, env=env, check=True)
+    return target_dir / TARGET / "release" / "clavenar-kernel"
+
+
 class QemuShell:
-    def __init__(self, journal=None, *, read_only=False, broker_args=()):
+    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL):
         self.pending = bytearray()
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
@@ -40,7 +55,7 @@ class QemuShell:
             args = [
                 "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
                 "-bios", "default", "-display", "none", "-monitor", "none",
-                "-serial", "stdio", "-nic", "none", "-kernel", KERNEL,
+                "-serial", "stdio", "-nic", "none", "-kernel", kernel,
             ]
             if journal is not None:
                 filename = str(journal).replace(",", ",,")
@@ -115,23 +130,11 @@ class QemuShell:
 class GuestOnlyShellTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        env = os.environ.copy()
-        env.pop("CLV_NET_PROFILE", None)
-        run(
-            [
-                "cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
-                "--target", TARGET, "--target-dir", "target", "--release", "--",
-                "-C", f"link-arg=-T{ROOT / 'native/linker/riscv64.ld'}",
-                "-C", "link-arg=--no-relax",
-            ],
-            cwd=ROOT,
-            env=env,
-            check=True,
-        )
+        build_kernel(TARGET_DIR)
 
     @contextmanager
-    def boot_shell(self, journal=None, *, read_only=False, broker_args=()):
-        with closing(QemuShell(journal, read_only=read_only, broker_args=broker_args)) as self.shell:
+    def boot_shell(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL):
+        with closing(QemuShell(journal, read_only=read_only, broker_args=broker_args, kernel=kernel)) as self.shell:
             boot = self.shell.read_prompt("boot")
             self.assertIn(b"Clavenar kernel booted", boot)
             self.assertIn(b"Sv39 paging enabled", boot)
@@ -171,9 +174,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertNotIn(b"hello exited 0x", output, "Plain wait printed protected exit details")
         return output
 
-    def expect_protected_exit_report(self, command, child):
-        output = self.expect_line(command, b"Failed child=" + child + b" exit=<protected>")
-        self.assertNotIn(b"exit=0x", output, f"{command!r} printed protected exit details")
+    def expect_protected_failure_report(self, command, child, *, field=b"exit"):
+        output = self.expect_line(command, b"Failed child=" + child + b" " + field + b"=<protected>")
+        self.assertNotIn(field + b"=0x", output, f"{command!r} printed protected failure details")
 
     def expect_wait_once(self, status):
         self.expect_line("wait --show-protected hello", f"hello exited 0x{status:016x}".encode("ascii"))
@@ -265,13 +268,48 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"task 1 user exit status=", output, "UART log printed the protected exit status")
 
             for command in ("goal status", "agent status", "goal observe echo"):
-                self.expect_protected_exit_report(command, child)
+                self.expect_protected_failure_report(command, child)
             self.expect_line("recv --show-protected hello", b"hello ready")
             self.expect_line("goal close", b"goal closed")
-            self.expect_protected_exit_report("goal observe --collect", child)
+            self.expect_protected_failure_report("goal observe --collect", child)
             self.expect_protected_wait()
             # hello exits with status 1 when the guest-only policy denies its serial write.
             self.expect_wait_once(1)
+
+    def test_guest_only_fault_after_goal_close(self):
+        kernel = build_kernel(TARGET_DIR / "qemu-fault-test", feature="qemu-fault-test")
+        fault = b"hello fault scause=0x0000000000000003"
+        notice = b"hello faulted (detail protected). Use wait --show-protected."
+        with self.boot_shell(kernel=kernel):
+            self.assertIn(b"goal created 0x", self.shell.command("goal create --reply-bytes 0"))
+            launched = self.shell.command("agent run hello")
+            self.agent_child_handle(launched)
+            waited = self.expect_line("wait hello", fault)
+            self.assertRegex(
+                launched + waited,
+                rb"(?m)^task 1 fault scause=0x0000000000000003 sepc=0x[0-9a-f]{16} stval=0x[0-9a-f]{16}\r?$",
+            )
+            self.expect_line("goal close", b"goal closed")
+
+            created = self.shell.command("goal create --egress guest-only --reply-bytes 0")
+            self.assertIn(b"goal created 0x", created)
+            monitor = self.shell.command("goal observe --on-finish echo")
+            self.assertIn(b"goal monitor=0x", monitor)
+            launched = self.shell.command("agent run hello")
+            child = self.agent_child_handle(launched)
+            output = launched + self.expect_line("wait hello", notice)
+            self.assertIn(b"task 1 fault", output.splitlines(), output)
+            for register in (b"scause=", b"sepc=", b"stval="):
+                self.assertNotIn(register, output, f"Guest-only UART log printed {register!r}")
+
+            for command in ("goal status", "agent status", "goal observe echo"):
+                self.expect_protected_failure_report(command, child, field=b"scause")
+            self.expect_line("goal close", b"goal closed")
+            self.expect_protected_failure_report("goal observe --collect", child, field=b"scause")
+            output = self.expect_line("wait hello", notice)
+            self.assertNotIn(b"scause=0x", output, "Plain wait printed the protected fault cause")
+            self.expect_line("wait --show-protected hello", fault)
+            self.expect_line("wait --show-protected hello", b"no pending launch")
 
     def test_ordinary_reads_and_wait(self):
         with self.boot_shell():

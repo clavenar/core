@@ -74,6 +74,9 @@ replies and exit statuses after goal close, and ordinary reads and waits.
 The serial-output test checks the ordinary UART greeting and verifies that
 guest-only goal status, agent status and both observer reports show
 `exit=<protected>` for the same child. Explicit wait collects the status once.
+The fault test uses the `qemu-fault-test` feature to build a breakpoint image
+in `target/qemu-fault-test`. It checks trap register visibility in ordinary
+and guest-only goals, including the deferred report after close.
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.
@@ -94,11 +97,11 @@ test checks reply protection and byte charges after resume and verifies that
 a completed checkpoint cannot resume again.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. To run only the
-serial-output case, use its test name.
+The cases live in `tests/test_qemu_guest_only.py`. To run only the fault case,
+use its test name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_nonzero_wait_after_goal_close
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_fault_after_goal_close
 ```
 
 ### Native networking in QEMU
