@@ -30,6 +30,7 @@ BOOT_PROTECTED_PATH = "/guest-only.txt"
 BOOT_PROTECTED_TEXT = b"Hello from guest-only RamFS"
 HELLO_TEXT = b"Hello from RamFS"
 HELLO_GREETING = b"Hello from user mode"
+LOCAL_CHECKPOINT_COMMAND = "agent run --checkpoint hello --mock find-greeting@2"
 
 
 def build_kernel(target_dir, *, feature=None):
@@ -515,14 +516,17 @@ class GuestOnlyShellTest(unittest.TestCase):
             journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
             yield journal
 
-    def save_guest_only_checkpoint(self):
+    def open_guest_only_checkpoint_goal(self):
         created = self.shell.command(
             "goal create --egress guest-only --children 2 --allow-tool text.search@1"
             " --read-bytes 18 --reply-bytes 36"
         )
         self.assertIn(b"goal created 0x", created)
         self.expect_line("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
-        launched = self.shell.command("agent run --checkpoint hello --mock find-greeting@2")
+
+    def save_guest_only_checkpoint(self):
+        self.open_guest_only_checkpoint_goal()
+        launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
         self.assertIn(b"agent=0x", launched)
         # The pause can be reported either before or after the shell prompt.
         saved = b"agent checkpoint saved (paused)\r\n"
@@ -535,6 +539,12 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.boot_shell(journal) as boot:
             self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
             self.save_guest_only_checkpoint()
+
+    def prepare_cancelled_checkpoint(self, journal):
+        self.prepare_paused_checkpoint(journal)
+        with self.boot_shell(journal) as boot:
+            self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+            self.expect_line("goal cancel --checkpoint", b"agent checkpoint cancelled")
 
     def expect_protected_checkpoint_reply(self):
         notice = b"protected checkpoint reply. Use recv --show-protected --checkpoint hello."
@@ -655,6 +665,83 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_checkpoint_unavailable()
                 self.expect_line("goal cancel --checkpoint", b"no paused local checkpoint")
             self.assertEqual(journal.read_bytes(), cancelled, "Cancelled checkpoint requests changed the journal")
+
+    def test_reuse_cancelled_local_checkpoint(self):
+        sector_bytes = 512
+        terminal_start = 2 * sector_bytes
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_cancelled_checkpoint(journal)
+            cancelled = journal.read_bytes()
+
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.open_guest_only_checkpoint_goal()
+                self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
+            self.assertEqual(journal.read_bytes(), cancelled)
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_unavailable()
+                self.save_guest_only_checkpoint()
+            paused = journal.read_bytes()
+            self.assertEqual(paused[terminal_start:], cancelled[terminal_start:])
+            self.assertEqual(int.from_bytes(paused[sector_bytes + 8:sector_bytes + 16], "little"), 3)
+
+            unpaired = bytearray(paused)
+            unpaired[terminal_start:terminal_start + sector_bytes] = bytes(sector_bytes)
+            unpaired_journal = journal.with_name("unpaired-checkpoint.img")
+            unpaired_journal.write_bytes(unpaired)
+            with self.boot_shell(unpaired_journal) as boot:
+                self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
+                self.expect_checkpoint_unavailable()
+            self.assertEqual(unpaired_journal.read_bytes(), unpaired)
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=available")
+                self.resume_guest_only_checkpoint()
+            completed = journal.read_bytes()
+            self.assertEqual(completed[:terminal_start], paused[:terminal_start])
+            self.assertEqual(int.from_bytes(completed[terminal_start + 8:terminal_start + 16], "little"), 4)
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint completed", boot.splitlines())
+                self.expect_protected_checkpoint_reply()
+                self.expect_line("agent resume", b"no current agent")
+                self.open_guest_only_checkpoint_goal()
+                self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
+            self.assertEqual(journal.read_bytes(), completed)
+
+    def test_reuse_cancelled_local_checkpoint_write_error(self):
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_cancelled_checkpoint(journal)
+            cancelled = journal.read_bytes()
+            config = journal.with_suffix(".blkdebug")
+            config.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n')
+
+            with self.boot_shell(f"blkdebug:{config}:{journal}") as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.open_guest_only_checkpoint_goal()
+                launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
+                self.assertIn(b"agent=0x", launched)
+                unconfirmed = b"agent checkpoint storage outcome unknown generation=0x0000000000000003 checksum="
+                if unconfirmed not in launched:
+                    launched += self.shell.read_until(unconfirmed, "reused checkpoint write")
+                    self.shell.read_until(b"\r\n", "reused checkpoint write")
+                self.assertNotIn(b"agent checkpoint saved (paused)", launched)
+                self.expect_protected_wait()
+                self.expect_wait_once(2)
+                self.expect_line("recv --show-protected hello", b"no message")
+                self.expect_line("goal budget", b"available=18 reserved=0 spent=18")
+                self.expect_line("goal close", b"goal closed")
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=unavailable")
+                self.expect_checkpoint_unavailable()
+            self.assertEqual(journal.read_bytes(), cancelled, "The rejected write changed the cancelled journal")
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_unavailable()
+                self.save_guest_only_checkpoint()
 
     def expect_checkpoint_cancellation_unconfirmed(self, journal, event):
         config = journal.with_suffix(".blkdebug")

@@ -177,12 +177,12 @@ impl Journal {
         format: Format,
         require_intact_slots: bool,
         decode: impl Fn(&[u8]) -> Option<T>,
-    ) -> Result<(Self, Option<T>), JournalLoadError> {
+    ) -> Result<(Self, Option<T>, Option<JournalRecord>), JournalLoadError> {
         if block.sectors < 1 + 2 * format.file_count() as u64 {
             return Err(JournalLoadError::TooSmall);
         }
         let slots = [format.read_slot(block, 0)?, format.read_slot(block, 1)?];
-        let records = [0, 1].map(|slot| {
+        let mut records = [0, 1].map(|slot| {
             let (record, checksum) = Record::decode(&slots[slot], format)?;
             let value = decode(record.payload)?;
             Some((record.report(format.slot_start(slot), checksum), value))
@@ -201,10 +201,8 @@ impl Journal {
         {
             return Err(JournalLoadError::InvalidSlots);
         }
-        let latest = records
-            .into_iter()
-            .flatten()
-            .max_by_key(|(record, _)| record.generation);
+        records.sort_unstable_by_key(|entry| entry.as_ref().map(|(record, _)| record.generation));
+        let [previous, latest] = records;
         if let Some((record, value)) = latest {
             Ok((
                 Self {
@@ -212,6 +210,7 @@ impl Journal {
                     latest: Some(record),
                 },
                 Some(value),
+                previous.map(|(record, _)| record),
             ))
         } else if slots == [[0; MAX_SLOT_BYTES]; 2] {
             Ok((
@@ -219,6 +218,7 @@ impl Journal {
                     format,
                     latest: None,
                 },
+                None,
                 None,
             ))
         } else {
@@ -269,7 +269,7 @@ impl Journal {
 }
 
 pub(super) fn run(block: &mut Block) -> Result<JournalProbe, JournalLoadError> {
-    let (mut journal, _) = Journal::load(block, Format::Single, false, |_| Some(()))?;
+    let (mut journal, _, _) = Journal::load(block, Format::Single, false, |_| Some(()))?;
     let recovered = journal.latest;
     let payload = DEMO_PAYLOADS[journal.next_slot()];
     let update = journal.append(block, payload);

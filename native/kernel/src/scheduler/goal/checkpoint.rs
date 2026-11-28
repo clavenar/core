@@ -17,7 +17,7 @@ use super::{Goal, GoalReads, MemberRole, ReplyReservation};
 use crate::console::write_hex;
 use crate::drivers::uart;
 use crate::drivers::virtio::block::{
-    JournalDevice, JournalDisk, JournalLoadError, JournalSaveError,
+    JournalDevice, JournalDisk, JournalLoadError, JournalRecord, JournalSaveError,
 };
 use crate::fs::ramfs::{HELLO_FILE_CONTENTS, RamFs, RenamePolicy, TaskFs};
 use crate::ipc::{Message, MessageKind};
@@ -187,6 +187,39 @@ impl CheckpointRecord {
         }
     }
 
+    fn valid_history(
+        &self,
+        entry: JournalRecord,
+        previous: Option<JournalRecord>,
+        local: bool,
+    ) -> bool {
+        let sector = match self {
+            Self::Paused(_) | Self::Host(_, None) => 1,
+            _ => 2,
+        };
+        if entry.sector != sector {
+            return false;
+        }
+        if entry.generation == sector {
+            return true;
+        }
+        if !local || entry.generation % 2 != sector % 2 || entry.generation == u64::MAX {
+            return false;
+        }
+        // A later local run leaves its predecessor cancellation or its own pause intact.
+        let previous_tag = previous
+            .filter(|prior| prior.generation == entry.generation - 1)
+            .map(|prior| prior.prefix[0]);
+        matches!(
+            (self, previous_tag),
+            (Self::Paused(_), Some(CANCELLED))
+                | (
+                    Self::Completed(_) | Self::Cancelled,
+                    Some(PAUSED | GUEST_ONLY_PAUSED)
+                )
+        )
+    }
+
     fn reply(&self) -> Option<CheckpointReply<'_>> {
         match self {
             Self::Completed(saved) if saved.definition_is_current() => Some(CheckpointReply {
@@ -249,6 +282,18 @@ pub(in crate::scheduler) struct CheckpointJournal {
 }
 
 impl CheckpointJournal {
+    fn can_start(&self) -> bool {
+        self.disk.is_writable()
+            && match self.record {
+                None => true,
+                Some(CheckpointRecord::Cancelled) if self.operation.is_none() => self
+                    .disk
+                    .latest_record()
+                    .is_some_and(|entry| entry.generation.checked_add(2).is_some()),
+                _ => false,
+            }
+    }
+
     fn paused(&self) -> Option<GreetingCheckpoint> {
         match self.record {
             Some(CheckpointRecord::Paused(checkpoint)) => Some(checkpoint),
@@ -300,7 +345,7 @@ impl CheckpointJournal {
 impl Scheduler {
     pub(crate) fn attach_checkpoint_disk(&mut self, disk: JournalDevice) {
         let operation = disk.checkpoint_operation();
-        let (disk, record) = match disk
+        let (disk, record, previous) = match disk
             .open_journal(|payload| CheckpointRecord::decode(payload, operation))
         {
             Ok(recovered) => recovered,
@@ -315,20 +360,11 @@ impl Scheduler {
                 return;
             }
         };
-        if let Some(entry) = disk.latest_record() {
-            // A paused record occupies the first slot and a terminal record occupies the second.
-            let expected = if matches!(
-                record,
-                Some(CheckpointRecord::Paused(_) | CheckpointRecord::Host(_, None))
-            ) {
-                1
-            } else {
-                2
-            };
-            if entry.generation != expected || entry.sector != expected {
-                uart::write(b"agent checkpoint journal invalid generation\r\n");
-                return;
-            }
+        if let Some((entry, checkpoint)) = disk.latest_record().zip(record.as_ref())
+            && !checkpoint.valid_history(entry, previous, operation.is_none())
+        {
+            uart::write(b"agent checkpoint journal invalid generation\r\n");
+            return;
         }
         uart::write(match &record {
             Some(CheckpointRecord::Consumed) => b"agent checkpoint consumed\r\n",
@@ -373,8 +409,7 @@ impl Scheduler {
         let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
         self.shell_goal(handle).ok_or(Unavailable)?;
         let goal = self.goal.as_mut().ok_or(Unavailable)?;
-        if journal.record.is_some()
-            || !journal.disk.is_writable()
+        if !journal.can_start()
             || goal.status() != GoalStatus::Ready
             || goal.deadline != GoalDeadline::Unlimited
         {

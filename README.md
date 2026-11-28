@@ -26,11 +26,12 @@ Use `wait --show-protected hello` to collect an exit status or fault cause.
 A checkpoint can save the result of the local `find-greeting@2` search
 and resume the reply step after reboot. A completed reply stays readable
 on the checkpoint image. The shell can cancel a recovered paused local
-checkpoint with `goal cancel --checkpoint`. With no open goal, `agent status`
-shows the saved local state, write availability and egress policy when stored.
+checkpoint with `goal cancel --checkpoint` and use the same writable journal
+for a fresh search. With no open goal, `agent status` shows the saved local
+state, write availability and egress policy when stored.
 The pinned host MCP search can recover its broker receipt using the same
 checkpoint image and SQLite journal across boots.
-[Resume a local search checkpoint](docs/qemu-walkthroughs.md#resume-a-local-search-checkpoint) · [Recover a host MCP search checkpoint](docs/qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint)
+[Resume a local search checkpoint](docs/qemu-walkthroughs.md#resume-a-local-search-checkpoint) · [Reuse a cancelled local journal](docs/qemu-walkthroughs.md#reuse-a-cancelled-local-journal) · [Recover a host MCP search checkpoint](docs/qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint)
 
 ## Build and run the RV64 kernel
 
@@ -127,6 +128,9 @@ The test compares the damaged image after a writable boot and checks that
 the intact journal recovers as cancelled.
 The checkpoint status tests compare the journal after writable and read-only
 queries and verify the paused, completed and cancelled states.
+The reuse tests verify generations 3 and 4 after cancellation and reject
+a pause without its preceding cancellation. A rejected reuse write leaves
+the cancelled journal intact and a writable reboot permits a retry.
 A failed shell assertion reports the command and its console output.
 
 The cases live in `tests/test_qemu_guest_only.py`. Run the recovered

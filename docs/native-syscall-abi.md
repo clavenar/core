@@ -1143,7 +1143,9 @@ Invalid arguments fail before admission or reservation.
 ### Local search checkpoint
 
 With bits 3 and 6 set, call 56 admits `find-greeting@2` to a ready,
-untimed goal with two child slots and a writable, empty `CLVCHK01` journal.
+untimed goal with two child slots and a writable `CLVCHK01` journal.
+The journal must be empty or hold a validated cancellation with room
+for the next pause and terminal generations.
 The goal needs finite read and reply budgets with at least 18 read bytes
 and 36 bytes reserved for the agent. Its file grant must pin the built-in
 `/hello.txt` to `grep` with the argument `Hello`, and goal policy must allow
@@ -1155,7 +1157,8 @@ An owner waiting for the child can issue another command when the child
 parks. The owner resumes the checkpoint. Call 41 with the live agent
 handle saves the completed reply and final budget counts before it queues
 the reply on that launch. Goal cancellation saves a distinct terminal state
-before discarding the reply.
+before discarding the reply. A new search uses the next two generations
+and the new goal's file grant and budgets.
 
 After reboot the shell can use call 41 with `a0` set to zero and no open
 goal. The kernel validates the saved definition pin and the reply reservation,

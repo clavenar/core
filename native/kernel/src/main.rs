@@ -131,7 +131,8 @@ fn probe_bridge(bridge: Console) -> Option<Port> {
 fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<block::JournalDisk> {
     use block::JournalLoadError;
     let count = disk.file_count();
-    let (journal, saved) = match disk.open_journal(|payload| SavedFiles::decode(payload, count)) {
+    let (journal, saved, _) = match disk.open_journal(|payload| SavedFiles::decode(payload, count))
+    {
         Ok(recovered) => recovered,
         Err(error) => {
             uart::write(match error {

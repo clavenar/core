@@ -1974,7 +1974,7 @@ revision 1, whose ordinary program delegation has no tool identity.
 ### Resume a local search checkpoint
 
 After building the kernel, run this block at the Linux prompt in `core`.
-It creates a dedicated image for one checkpoint.
+It creates a dedicated local checkpoint image.
 
 ```sh
 checkpoint_disk="$(mktemp -t clavenar-checkpoint.XXXXXX)"
@@ -2054,24 +2054,28 @@ agent resume
 For an ordinary checkpoint, both reads print the saved result and the same
 charges. For a guest-only checkpoint, each display uses
 `recv --show-protected --checkpoint hello`. `agent resume` reports
-`no current agent`. Prepare a fresh checkpoint image to run the search again.
+`no current agent`. Use a fresh checkpoint image for the next search after
+completion.
 
 The QEMU suite automates guest-only resume, read-only reply recovery and
-cancellation across reboot.
+cancellation and reuse across reboots.
 [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 Sector 0 contains `CLVCHK01` followed by zeros. Slots 1 and 2 use the
-512-byte journal format. The generation 1 payload starts with byte 1 and
-the 34-byte definition pin. Five little-endian 64-bit words follow in
-order for the read limit, read bytes spent, reply limit, reply bytes spent
-and remaining reply reservation. The last 18 bytes hold the saved
-`Matches` reply. The generation 2 completion payload uses the same
+512-byte journal format. Slot 1 holds odd-numbered paused generations.
+Slot 2 holds even-numbered terminal generations. The paused payload starts
+with byte 1 and the 34-byte definition pin. Five little-endian 64-bit words
+follow in order for the read limit, read bytes spent, reply limit, reply
+bytes spent and remaining reply reservation. The last 18 bytes hold the saved
+`Matches` reply. The completion payload uses the same
 layout with byte 3, the final reply charge and a zero reply reservation.
 Guest-only checkpoints use 0x81 and 0x83 for these two tags and require
 kernel 0.1.6 or later to recover. A single byte 4 records cancellation.
 The legacy single-byte 2 marker still reports `agent checkpoint consumed`.
 An invalid nonblank slot blocks recovery because it may have held a
-terminal record.
+terminal record. Kernel 0.1.40 or later recovers generations above 2 by
+requiring the preceding generation in the other slot. A new pause must
+follow cancellation, and a terminal update must follow a pause.
 [Journal record format](#recover-a-previous-journal-record)
 
 The kernel flushes the completed record before queueing the live reply.
@@ -2121,6 +2125,48 @@ journal with a valid older pause. A writable boot reports
 reply reads are unavailable. The test compares the damaged image byte for
 byte after those requests and boots the intact image to verify cancellation.
 [Run the checkpoint cancellation tests](../README.md#test-the-guest-only-shell-in-qemu)
+
+#### Reuse a cancelled local journal
+
+After cancelling a paused local checkpoint, quit QEMU and run
+`boot_checkpoint` with the same image. The boot log reports
+`agent checkpoint cancelled`. At `clsh>`, check the saved state, then
+create a new goal and grant its input file.
+
+```text
+agent status
+agent resume
+recv --show-protected --checkpoint hello
+goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36
+goal grant-file --delegate-to grep --argument Hello /hello.txt
+agent run --checkpoint hello --mock find-greeting@2
+```
+
+The status shows `checkpoint=cancelled journal_writes=available`. The
+resume and reply commands report `no current agent` and
+`no completed checkpoint reply`. After cancellation at generation 2,
+the new launch flushes its pause at generation 3 and reports
+`agent checkpoint saved (paused)`.
+
+Quit QEMU and run `boot_checkpoint` again. The boot log reports
+`agent checkpoint recovered (paused)`. At `clsh>`, resume and check the
+new goal's policy, budget and saved reply.
+
+```text
+agent resume
+goal status
+goal budget
+recv --checkpoint hello
+recv --show-protected --checkpoint hello
+```
+
+Expect `egress=guest-only` and `available=0 reserved=0 spent=36`. The
+plain read asks for explicit display. The second read prints
+`Hello from RamFS` and `read_bytes=18 reply_bytes=36`. Completion is saved
+at generation 4. The QEMU write-error case rejects the generation 3
+write, verifies the cancelled image byte for byte, then retries after
+reboot.
+[Run the checkpoint reuse tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 #### Inspect a local checkpoint
 
