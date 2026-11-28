@@ -1,9 +1,12 @@
-"""Exercise the guest-only shell boundary on the default RV64 kernel."""
+"""Exercise guest-only shell and publication boundaries on the default RV64 kernel."""
 
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
+import re
 from select import select
 from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
+from tempfile import TemporaryDirectory
 from time import monotonic
 import unittest
 
@@ -19,14 +22,23 @@ PROTECTED_TEXT = b"Hello from the guest-only check"
 
 
 class QemuShell:
-    def __init__(self):
+    def __init__(self, journal=None, *, read_only=False):
         self.pending = bytearray()
+        args = [
+            "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
+            "-bios", "default", "-display", "none", "-monitor", "none",
+            "-serial", "stdio", "-nic", "none", "-kernel", KERNEL,
+        ]
+        if journal is not None:
+            filename = str(journal).replace(",", ",,")
+            mode = "on" if read_only else "off"
+            args.extend([
+                "-global", "virtio-mmio.force-legacy=off",
+                "-drive", f"file={filename},format=raw,if=none,id=journal,readonly={mode}",
+                "-device", "virtio-blk-device,drive=journal",
+            ])
         self.guest = Popen(
-            [
-                "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
-                "-bios", "default", "-display", "none", "-monitor", "none",
-                "-serial", "stdio", "-nic", "none", "-kernel", KERNEL,
-            ],
+            args,
             cwd=ROOT,
             stdin=PIPE,
             stdout=PIPE,
@@ -84,12 +96,13 @@ class GuestOnlyShellTest(unittest.TestCase):
             check=True,
         )
 
-    def setUp(self):
-        self.shell = QemuShell()
-        self.addCleanup(self.shell.close)
-        boot = self.shell.read_prompt("boot")
-        self.assertIn(b"Clavenar kernel booted", boot)
-        self.assertIn(b"Sv39 paging enabled", boot)
+    @contextmanager
+    def boot_shell(self, journal=None, *, read_only=False):
+        with closing(QemuShell(journal, read_only=read_only)) as self.shell:
+            boot = self.shell.read_prompt("boot")
+            self.assertIn(b"Clavenar kernel booted", boot)
+            self.assertIn(b"Sv39 paging enabled", boot)
+            yield boot
 
     def expect_line(self, command, line):
         output = self.shell.command(command)
@@ -110,54 +123,124 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_line("wait --show-protected hello", b"no pending launch")
 
     def test_guest_only_file_display(self):
-        self.write_protected_file()
-        command = f"cat {PROTECTED_PATH}"
-        notice = b"protected file. Use cat --show-protected."
-        output = self.expect_line(command, notice)
-        self.assertNotIn(PROTECTED_TEXT, output, "Plain cat printed protected text")
-        self.expect_line(f"cat --show-protected {PROTECTED_PATH}", PROTECTED_TEXT)
-        output = self.expect_line(command, notice)
-        self.assertNotIn(PROTECTED_TEXT, output, "Plain cat printed protected text after opt-in")
+        with self.boot_shell():
+            self.write_protected_file()
+            command = f"cat {PROTECTED_PATH}"
+            notice = b"protected file. Use cat --show-protected."
+            output = self.expect_line(command, notice)
+            self.assertNotIn(PROTECTED_TEXT, output, "Plain cat printed protected text")
+            self.expect_line(f"cat --show-protected {PROTECTED_PATH}", PROTECTED_TEXT)
+            output = self.expect_line(command, notice)
+            self.assertNotIn(PROTECTED_TEXT, output, "Plain cat printed protected text after opt-in")
 
     def test_reply_and_wait_after_goal_close(self):
-        self.write_protected_file()
-        # The write adds CRLF. find-greeting@4 reserves 1,024 bytes for local MCP.
-        read_bytes = len(PROTECTED_TEXT) + 2
-        created = self.shell.command(
-            "goal create --egress guest-only --children 2 --allow-tool text.search@1 "
-            f"--read-bytes {read_bytes} --reply-bytes {1024 + read_bytes}"
-        )
-        self.assertIn(b"goal created 0x", created)
-        self.expect_line(f"goal grant-file --delegate-to grep --argument Hello {PROTECTED_PATH}", b"file granted")
-        launched = self.shell.command("agent run hello --mock find-greeting@4")
-        self.assertIn(b"agent=0x", launched)
-        self.expect_protected_wait()
-        self.expect_line("goal audit --reads", f"read_bytes={read_bytes}".encode("ascii"))
-        self.expect_line("goal close", b"goal closed")
+        with self.boot_shell():
+            self.write_protected_file()
+            # The write adds CRLF. find-greeting@4 reserves 1,024 bytes for local MCP.
+            read_bytes = len(PROTECTED_TEXT) + 2
+            created = self.shell.command(
+                "goal create --egress guest-only --children 2 --allow-tool text.search@1 "
+                f"--read-bytes {read_bytes} --reply-bytes {1024 + read_bytes}"
+            )
+            self.assertIn(b"goal created 0x", created)
+            self.expect_line(f"goal grant-file --delegate-to grep --argument Hello {PROTECTED_PATH}", b"file granted")
+            launched = self.shell.command("agent run hello --mock find-greeting@4")
+            self.assertIn(b"agent=0x", launched)
+            self.expect_protected_wait()
+            self.expect_line("goal audit --reads", f"read_bytes={read_bytes}".encode("ascii"))
+            self.expect_line("goal close", b"goal closed")
 
-        output = self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
-        self.assertNotIn(PROTECTED_TEXT, output, "Plain recv printed protected text after goal close")
-        self.expect_protected_wait()
+            output = self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+            self.assertNotIn(PROTECTED_TEXT, output, "Plain recv printed protected text after goal close")
+            self.expect_protected_wait()
 
-        output = self.expect_line("recv --show-protected hello", PROTECTED_TEXT)
-        self.assertEqual(output.splitlines().count(PROTECTED_TEXT), 1, output)
-        self.expect_line("recv --show-protected hello", b"no message")
-        self.expect_wait_once(0)
+            output = self.expect_line("recv --show-protected hello", PROTECTED_TEXT)
+            self.assertEqual(output.splitlines().count(PROTECTED_TEXT), 1, output)
+            self.expect_line("recv --show-protected hello", b"no message")
+            self.expect_wait_once(0)
 
     def test_nonzero_wait_after_goal_close(self):
-        self.assertIn(b"goal created 0x", self.shell.command("goal create --egress guest-only --reply-bytes 11"))
-        launched = self.shell.command("goal run hello")
-        self.assertIn(b"goal child=0x", launched)
-        self.expect_protected_wait()
-        self.expect_line("goal close", b"goal closed")
-        self.expect_protected_wait()
-        # hello exits with status 1 when the guest-only policy denies its serial write.
-        self.expect_wait_once(1)
+        with self.boot_shell():
+            self.assertIn(b"goal created 0x", self.shell.command("goal create --egress guest-only --reply-bytes 11"))
+            launched = self.shell.command("goal run hello")
+            self.assertIn(b"goal child=0x", launched)
+            self.expect_protected_wait()
+            self.expect_line("goal close", b"goal closed")
+            self.expect_protected_wait()
+            # hello exits with status 1 when the guest-only policy denies its serial write.
+            self.expect_wait_once(1)
 
     def test_ordinary_reads_and_wait(self):
-        self.expect_line("cat /hello.txt", b"Hello from RamFS")
-        self.expect_line("ask echo sample", b"sample")
-        self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+        with self.boot_shell():
+            self.expect_line("cat /hello.txt", b"Hello from RamFS")
+            self.expect_line("ask echo sample", b"sample")
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+
+    def assert_guest_only_rename_denied(self):
+        self.shell.command("write /draft.txt keep")
+        self.expect_line("goal create --egress guest-only --durable", b"cannot create durable goal")
+        self.expect_line("goal status", b"no current goal")
+        self.assertIn(b"goal created 0x", self.shell.command("goal create --egress guest-only"))
+        self.expect_line("goal grant-file --stage-rename /draft.txt", b"cannot grant file")
+        self.expect_line("goal stage-rename /draft.txt shell.txt", b"cannot stage rename")
+        self.expect_line("goal grant-file /draft.txt", b"file granted")
+        launched = self.shell.command("agent run hello --stage-rename agent.txt")
+        child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launched)
+        self.assertIsNotNone(child, launched)
+        self.expect_protected_wait()
+
+        audit = self.shell.command("goal audit --renames")
+        rows = [line for line in audit.splitlines() if line.startswith(b"name=")]
+        self.assertCountEqual(rows, [
+            b"name=<unavailable> denied=guest-only caller=shell",
+            b"name=<unavailable> denied=guest-only caller=agent caller_child=" + child[1],
+        ], audit)
+        self.expect_line("goal diff", b"no staged changes")
+        self.expect_line("goal commit", b"goal commit requires a passing goal diff after completion")
+        self.expect_line("goal close", b"goal closed")
+        entries = self.expect_line("ls /", b"draft.txt").splitlines()
+        self.assertNotIn(b"shell.txt", entries)
+        self.assertNotIn(b"agent.txt", entries)
+        self.expect_line("cat /draft.txt", b"keep")
+
+    def commit_durable_rename(self):
+        self.shell.command("write /draft.txt keep")
+        created = self.shell.command("goal create --durable --preserve-file /draft.txt --reply-bytes 0")
+        self.assertIn(b"goal created 0x", created)
+        self.expect_line("goal grant-file --stage-rename /draft.txt", b"file granted")
+        launched = self.shell.command("agent run hello --stage-rename final.txt")
+        self.assertIn(b"agent=0x", launched)
+        self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+        reviewed = self.expect_line("goal diff --via echo", b"rename /draft.txt -> final.txt")
+        self.assertIn(b"reviewed by supervisor=0x", reviewed)
+        committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+        receipt = re.search(
+            rb"(?m)^durable commit (generation=0x[0-9a-f]{16} checksum=0x[0-9a-f]{16})\r?$",
+            committed,
+        )
+        self.assertIsNotNone(receipt, committed)
+        self.expect_line("cat /final.txt", b"keep")
+        self.expect_line("goal close", b"goal closed")
+        return receipt[1]
+
+    def test_guest_only_rename_publication(self):
+        with TemporaryDirectory(prefix="clavenar-rename-") as directory:
+            journal = Path(directory) / "rename.img"
+            initial = b"CLVRNM01".ljust(1024 * 1024, b"\0")
+            journal.write_bytes(initial)
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.assert_guest_only_rename_denied()
+            self.assertEqual(journal.read_bytes(), initial, "Guest-only rename modified the journal")
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                receipt = self.commit_durable_rename()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
+                self.expect_line("cat /final.txt", b"keep")
+                self.expect_line("cat /draft.txt", b"cannot open path")
 
 
 if __name__ == "__main__":

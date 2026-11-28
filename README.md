@@ -68,16 +68,19 @@ With Python 3 and the build and boot prerequisites above, run this from the
 python3 -B -m unittest discover -s tests -v
 ```
 
-The tests build the default RV64 release image and boot a fresh QEMU guest
-for each case. They check silent protected file entry, explicit file display,
-local MCP replies and exit statuses after goal close, and ordinary reads and
-waits. A failed shell assertion reports the command and its console output.
+The tests build the default RV64 release image and boot fresh QEMU guests.
+They check silent protected file entry, explicit file display, local MCP
+replies and exit statuses after goal close, and ordinary reads and waits.
+The rename test checks caller-attributed denials and compares a temporary
+writable VirtIO journal byte for byte after QEMU exits. An ordinary reviewed
+rename on the same image verifies recovery across reboot. A failed shell
+assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. To run the file display
-case on its own, use the test's name.
+The cases live in `tests/test_qemu_guest_only.py`. To run only the rename
+case, use its test name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_file_display
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_rename_publication
 ```
 
 ### Native networking in QEMU

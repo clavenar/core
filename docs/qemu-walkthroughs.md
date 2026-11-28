@@ -2217,6 +2217,9 @@ serial write. The second explicit wait reports `no pending launch`.
 
 ### Block guest-only rename publication
 
+The QEMU test suite automates this check and verifies recovery of an ordinary
+reviewed rename. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 At the Linux prompt, prepare a fresh writable journal using the durable
 rename walkthrough. Before `boot_durable off`, copy the image with
 `cp "$durable_disk" "$durable_disk.before"`. [Journal setup](#persist-a-reviewed-rename)
