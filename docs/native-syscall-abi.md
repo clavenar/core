@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.21,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.22,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -359,6 +359,9 @@ peer for all its HTTPS grants. Policy bit 12 selects the secondary peer.
 A clear bit selects the primary peer, which is `probe.clavenar.test:8443`
 at `192.0.2.3` in the default QEMU profile.
 [Network profile](../README.md#configure-a-native-network-profile)
+
+For a guest-only goal, submit returns status 10 before grant consumption
+or queueing an exchange.
 Admission consumes the operation's grant and binds the operation and peer
 to the calling agent's live goal and boot-unique child launch. The GET uses the launch handle
 as its request ID. Each MCP operation receives a fresh request ID for the
@@ -372,11 +375,11 @@ and the goal deadline.
 | 5 take | `netd` | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
 | 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful MCP call, stack source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
 
-Final status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
+HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
-response and 9 transmit budget exhausted. The kernel rejects late completion
-after cancellation and records timeout if an otherwise live request completes
-after its deadline.
+response, 9 transmit budget exhausted and 10 guest-only egress denied.
+The kernel rejects late completion after cancellation and records timeout
+if an otherwise live request completes after its deadline.
 It stages up to 64 result bytes from a successful MCP call. An invalid
 poll buffer leaves the result available for the submitting agent to retry.
 
@@ -428,7 +431,7 @@ agent's reply-byte allowance.
 | --- | --- | --- |
 | 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
-| 35 `goal_status` | `a0` goal handle | State tag, member in `a1`, detail in `a2`, and goal deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired) |
+| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
 | 36 `goal_close` | `a0` goal handle | 0 on release, 1 while running |
 | 37 `goal_cancel` | `a0` goal handle | `a0` is 0 for a new or repeated cancellation, 1 for already completed or failed, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
@@ -449,7 +452,7 @@ agent's reply-byte allowance.
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
 | 55 `goal_read_audit` | Same arguments as call 50, plus `a3` [history view](#read-audit) (0 or 1) | Retained read entry count (0–4), overwritten count in `a1` and lifetime bytes delivered in `a2`, or -1 on failure |
-| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1` |
+| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic launch failure or 1 for a guest-only host checkpoint denial. |
 | 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, 0 otherwise. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
@@ -474,8 +477,9 @@ agent's reply-byte allowance.
 ### Host bridge requests
 
 Call 76 accepts live agent launches pinned to revisions 5 through 8 of
-`find-greeting`. The kernel selects the request from the pin and the
-operation. Revisions 5–7 use the launch handle as the ID of their single
+`find-greeting`. A guest-only goal receives reason 8 at submit before
+the kernel sends a bridge request. The kernel selects the request from
+the pin and the operation. Revisions 5–7 use the launch handle as the ID of their single
 host request. Revision 8 allocates a fresh ID for each of its two requests.
 There is one exchange at a time, and calls return without waiting for the
 host. Mock plans have a two-second deadline, model plans a 30-second
@@ -511,7 +515,8 @@ before it asks the kernel to invoke the registered file tool.
 Failure codes in `a1` are 1 for unavailable or denied, 2 for timeout and 3
 for an invalid reply. The agent uses the same codes in a `HostPlanFailed`
 reply, code 4 for host budget exhaustion, code 5 for a skipped search,
-code 6 for an unavailable model and code 7 for a missing tool grant.
+code 6 for an unavailable model, code 7 for a missing tool grant and
+code 8 for guest-only egress denial.
 The typed reply spends one byte of the
 agent's reply allowance.
 [Mock planner walkthrough](qemu-walkthroughs.md#run-a-host-backed-mock-plan) · [Model planner walkthrough](qemu-walkthroughs.md#run-a-model-backed-plan)
@@ -531,7 +536,7 @@ reply uses status 1 for success, 0 for host call budget exhaustion,
 outcome. A successful reply appends up to 20 printable ASCII bytes with
 an optional final line feed. Other statuses have no trailing bytes. The
 agent forwards successful text as `Matches`, spending its reply allowance,
-or sends a one-byte `HostToolFailed` with reason 1, 2, 3, 4 or 7.
+or sends a one-byte `HostToolFailed` with reason 1, 2, 3, 4, 7 or 8.
 [Host MCP walkthrough](qemu-walkthroughs.md#search-a-host-mcp-fixture)
 
 #### Combined plan and tool requests
@@ -591,6 +596,12 @@ the secondary HTTPS peer for those grants. Goal creation fails when bit 12
 selects an unconfigured peer.
 Bit 13 enables a finite HTTPS transmit allowance in version 4. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
+
+Bit 14 sets the guest-only policy for the lifetime of the goal. This
+blocks native HTTPS and host-broker requests before dispatch, even when
+the operation has a grant. The shell displays `egress=guest-only` from
+the policy view of call 35. A clear bit uses grant-controlled egress.
+[Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
 An omitted descriptor is `NO_RAMFS_HANDLE` (all ones). Zero is a valid
 descriptor. A read or rename directory must be open in the owner's handle
@@ -1082,9 +1093,11 @@ goal. The kernel validates the saved definition pin and the reply reservation,
 flushes the completion record, and completes the reply step under fresh
 handles. On success `a0`, `a1` and `a2` contain the agent, child and goal handles
 respectively. The new goal carries forward the recorded read and reply
-spending and charges for forwarding the saved result. Its continuation
-has reply authority and fresh audit histories. A failed or unconfirmed
-write leaves the reply private in the running guest.
+spending and the guest-only policy, then charges for forwarding the saved
+result. The continuation has reply authority and fresh audit histories.
+Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
+and 0x83 represent the corresponding guest-only records. A failed or
+unconfirmed write leaves the reply private in the running guest.
 
 To read a completed checkpoint, the shell uses call 27 with mode 1 in
 `a3` and `NO_CHILD_HANDLE` in `a2`. Registers `a0` and `a1` supply the user
@@ -1106,8 +1119,10 @@ Call 56 with bits 3 and 6 admits `find-greeting@7` with a writable, empty
 `CLVHCP01` journal and an available bridge. The goal must be ready and
 untimed and have one child slot, a zero-byte read limit, the exact
 `host.text.search@1` grant and a finite reply budget with at least 20 bytes
-reserved. It takes no file grant and bit 0 must be clear. The kernel holds the
-agent suspended for the receipt.
+reserved. It takes no file grant and bit 0 must be clear. The goal must allow
+broker egress. A guest-only goal receives call 56 failure reason 1 before
+launch or pending journal creation. The kernel holds the admitted agent
+suspended for the receipt.
 
 The disk header contains the eight-byte magic, the broker's 16-byte session
 ID and zero padding. Before dispatch, the kernel flushes a pending record

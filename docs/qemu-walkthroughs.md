@@ -24,6 +24,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Probe the QEMU host bridge](#probe-the-qemu-host-bridge)
 - [Goals and file grants](#goals-and-file-grants)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
+  - [Use a guest-only goal](#use-a-guest-only-goal)
 - [Requests, replies and file streams](#requests-replies-and-file-streams)
 - [Delegation and read limits](#delegation-and-read-limits)
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
@@ -362,7 +363,9 @@ goal close
 The server logs one `tools/call text.search`. The guest prints the
 server's `Hello from MCP` and reports `available=0 reserved=0 spent=14`.
 The other boots check an unconfigured secondary peer, the separate grant,
-the pinned tool schema, the 64-byte result limit and reply accounting.
+the pinned tool schema, the 64-byte result limit and reply accounting. A
+guest-only goal with the call grant reports `MCP call denied by guest-only
+egress policy`. The fixture checks that the goal sends zero frames.
 Cancellation before the last POST prevents the call. A reply delivered
 after cancellation is discarded and a fresh goal in the same VM can call
 the tool.
@@ -2007,6 +2010,10 @@ delegations and zero new read audit entries. It still reports
 The original search was already charged for its reply, and this resume
 charged for forwarding the result.
 
+To exercise egress recovery, include `--egress guest-only` in the initial
+`goal create` on a fresh checkpoint image. Run `goal status` after
+`agent resume` and before closing the goal. It shows `egress=guest-only`.
+
 Quit and run `boot_checkpoint on` a third time to attach the same image
 read-only. Look for `agent checkpoint completed`. At `clsh>`, run these
 commands.
@@ -2028,9 +2035,11 @@ order for the read limit, read bytes spent, reply limit, reply bytes spent
 and remaining reply reservation. The last 18 bytes hold the saved
 `Matches` reply. The generation 2 completion payload uses the same
 layout with byte 3, the final reply charge and a zero reply reservation.
-A single byte 4 records cancellation. The legacy single-byte 2 marker
-still reports `agent checkpoint consumed`. An invalid nonblank slot
-blocks recovery because it may have held a terminal record.
+Guest-only checkpoints use 0x81 and 0x83 for these two tags and require
+kernel 0.1.6 or later to recover. A single byte 4 records cancellation.
+The legacy single-byte 2 marker still reports `agent checkpoint consumed`.
+An invalid nonblank slot blocks recovery because it may have held a
+terminal record.
 [Journal record format](#recover-a-previous-journal-record)
 
 The kernel flushes the completed record before queueing the live reply.
@@ -2108,6 +2117,49 @@ Repeat with `--read-bytes 17` to see a tool error. The audit reports
 `cannot read requested file`. The encoded error response still counts
 toward the reply budget.
 
+### Use a guest-only goal
+
+Choose `--egress guest-only` at goal creation to block native HTTPS and
+host-broker requests before dispatch. The owner can grant local files and
+tools and collect replies in the shell. In a default RV64 boot, run the
+local MCP search under the policy. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+
+```text
+goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042
+goal grant-file --delegate-to grep --argument Hello /hello.txt
+agent run hello --mock find-greeting@4
+wait hello
+recv hello
+goal status
+goal close
+```
+
+The guest returns `Hello from RamFS` and `goal status` prints
+`egress=guest-only`. The native MCP fixture checks the same policy with
+an HTTPS grant. That run spends zero transmit bytes and stops before
+DNS. [Run the native MCP fixture](#call-the-mcp-search-tool-over-native-https)
+
+For the broker check, start a fresh broker and loopback MCP server using
+the host search walkthrough. At `clsh>`, grant the host tool and try it
+under the guest-only policy. [Start the host MCP broker](#search-a-host-mcp-fixture)
+
+```text
+goal create --egress guest-only --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20
+agent run hello --plan find-greeting@7
+wait hello
+recv hello
+goal close
+```
+
+`recv hello` prints `host tool denied by guest-only egress policy`. The
+broker journal has zero requests after this goal. In the same VM, the
+ordinary goal in the host search walkthrough returns `Hello from MCP` and
+produces one settled journal row. The guest-only policy also blocks the
+host-backed plan at submit. [Host plan walkthrough](#run-a-host-backed-mock-plan)
+
+The checkpoint walkthroughs verify the restored policy for a local
+search and the denial before a host search starts. [Local search checkpoint](#resume-a-local-search-checkpoint) · [Host search checkpoint](#recover-a-host-mcp-search-checkpoint)
+
 ### Run a host-backed mock plan
 
 Start the host broker with the two-unit allowance above. In revision 5,
@@ -2135,6 +2187,10 @@ accepted invocation of `text.search@1`, and the read audit shows
 `read_bytes=18`. The local MCP session and forwarded result consume
 462 guest reply bytes. The host broker reserves two mock units before
 dispatch and settles one before replying.
+
+With `--egress guest-only` on the goal, the same launch prints
+`host plan denied by guest-only egress policy` at `recv hello` and
+adds zero broker requests.
 
 Repeat the commands in the **same QEMU boot**. With one host unit
 available, the broker declines the next request before dispatch.
@@ -2351,6 +2407,13 @@ agent status
 goal budget
 recv --checkpoint hello
 ```
+
+For the guest-only denial case, add `--egress guest-only` to `goal create`
+on a fresh image. The launch prints `host checkpoint denied by guest-only
+egress policy`. `goal status` prints `Ready` and `egress=guest-only`.
+The goal keeps all 20 reply bytes available and the checkpoint image
+contains zero saved records. Close that goal to try the ordinary sequence
+on the same image.
 
 The agent is suspended at a pending checkpoint with 20 reply bytes reserved
 and zero spent. The fixture logs one `tools/call text.search`. Wait for

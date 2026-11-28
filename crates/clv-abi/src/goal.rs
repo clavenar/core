@@ -8,6 +8,9 @@ use crate::{CompletionKind, NO_CHILD_HANDLE, NO_RAMFS_HANDLE, PATH_MAX_BYTES, Pr
 /// Maximum number of successful member launches over the lifetime of a goal.
 pub const MAX_CHILDREN: usize = 3;
 
+/// Select the guest-only policy in SYS_GOAL_STATUS.
+pub const GOAL_STATUS_GUEST_ONLY: usize = 1;
+
 /// Maximum combined byte length of a canonical source path and a destination basename.
 pub const RENAME_DIFF_MAX_BYTES: usize = 512;
 pub const MAX_GOAL_RENAMES: usize = 2;
@@ -456,6 +459,8 @@ pub struct CreatePolicy {
     pub https_peer: HttpsPeer,
     /// Bound the cumulative request-tagged HTTPS Ethernet frames sent by netd.
     pub https_tx_limit: Option<usize>,
+    /// Deny external service requests through native HTTPS or the host bridge.
+    pub guest_only: bool,
 }
 
 impl CreatePolicy {
@@ -468,6 +473,7 @@ impl CreatePolicy {
     const ALLOW_MCP_CALL: usize = 1 << 11;
     const HTTPS_SECONDARY: usize = 1 << 12;
     const LIMIT_HTTPS_TX: usize = 1 << 13;
+    const GUEST_ONLY: usize = 1 << 14;
 
     pub fn registers(&self) -> Option<[usize; 6]> {
         if let [first, Some(second)] = self.allowed_tools
@@ -507,6 +513,9 @@ impl CreatePolicy {
         if self.https_tx_limit.is_some() {
             words[1] |= Self::LIMIT_HTTPS_TX;
         }
+        if self.guest_only {
+            words[1] |= Self::GUEST_ONLY;
+        }
         Some(words)
     }
 
@@ -521,6 +530,7 @@ impl CreatePolicy {
         let allow_mcp_init = words[1] & Self::ALLOW_MCP_INIT != 0;
         let allow_mcp_list = words[1] & Self::ALLOW_MCP_LIST != 0;
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
+        let guest_only = words[1] & Self::GUEST_ONLY != 0;
         let https_peer = if words[1] & Self::HTTPS_SECONDARY != 0 {
             HttpsPeer::Secondary
         } else {
@@ -544,7 +554,8 @@ impl CreatePolicy {
             | Self::ALLOW_MCP_LIST
             | Self::ALLOW_MCP_CALL
             | Self::HTTPS_SECONDARY
-            | Self::LIMIT_HTTPS_TX);
+            | Self::LIMIT_HTTPS_TX
+            | Self::GUEST_ONLY);
         let (options, read_limits, allowed_tool) =
             CreateOptions::from_registers_with_allowed_tool(words)?;
         if second_tool.is_some() && (allowed_tool.is_none() || allowed_tool == second_tool) {
@@ -563,6 +574,7 @@ impl CreatePolicy {
             allow_mcp_call,
             https_peer,
             https_tx_limit,
+            guest_only,
         })
     }
 }

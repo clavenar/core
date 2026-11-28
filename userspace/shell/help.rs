@@ -61,6 +61,7 @@ entries! {
         "  --children 1|2|3" => "Limit child launches",
         "  --timeout-ms N" => "Expire the goal after N milliseconds",
         "  --reply-bytes N" => "Limit reply bytes",
+        "  --egress guest-only" => "Block native HTTPS and host-broker requests for this goal",
         "  --read-bytes N" => "Limit all file reads in bytes",
         "  --read-under <dir>" => "Limit file reads to this directory tree",
         "  --helper-read-bytes N" => "Limit helper reads in bytes",

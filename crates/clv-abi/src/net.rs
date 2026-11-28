@@ -86,6 +86,7 @@ pub enum HttpsStatus {
     TlsFailed = 7,
     InvalidResponse = 8,
     TransmitBudgetExhausted = 9,
+    EgressDenied = 10,
 }
 
 impl HttpsStatus {
@@ -100,6 +101,7 @@ impl HttpsStatus {
             7 => Some(Self::TlsFailed),
             8 => Some(Self::InvalidResponse),
             9 => Some(Self::TransmitBudgetExhausted),
+            10 => Some(Self::EgressDenied),
             _ => None,
         }
     }

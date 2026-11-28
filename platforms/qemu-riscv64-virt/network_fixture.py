@@ -507,7 +507,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
-                     allowance=None, peer=None, tx_limit=None):
+                     allowance=None, peer=None, tx_limit=None, guest_only=False):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -519,6 +519,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         command += f" --https-peer {peer}"
     if tx_limit is not None:
         command += f" --https-tx-bytes {tx_limit}"
+    if guest_only:
+        command += " --egress guest-only"
     if timeout_ms is not None:
         command += f" --timeout-ms {timeout_ms}"
     created = guest_command(guest, command)
@@ -900,13 +902,15 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
         allowance={"short-budget": 13, "max-result": 64}.get(case), peer=profile.selection,
-        tx_limit=tx_limit,
+        tx_limit=tx_limit, guest_only=case == "guest-only",
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
     exit_status = 1
     if case == "missing-grant":
         reply, spent = label + b" grant required", 1
+    elif case == "guest-only":
+        reply, spent = label + b" denied by guest-only egress policy", 1
     else:
         resolve_tls_peer(host, profile=profile, cached=cached)
         context = tls_context(credentials, profile)
@@ -963,6 +967,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         else:
             reply, spent = label + b" invalid response", 1
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status)
+    if case == "guest-only":
+        require_transmit_balance(budget, 0, tx_limit)
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -1170,7 +1176,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None):
                              "cancelled", "nonempty-accepted"),
                 "mcp-list": ("complete", "missing-grant", "wrong-version", "list-wrong-id",
                              "wrong-schema", "paginated", "cancelled"),
-                "mcp-call": ("complete", "missing-grant", "wrong-schema", "call-wrong-id",
+                "mcp-call": ("complete", "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "short-budget", "cancelled", "late-response"),
             }

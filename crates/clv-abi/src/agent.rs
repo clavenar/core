@@ -272,6 +272,23 @@ pub struct AgentLaunch {
     pub child: usize,
 }
 
+/// Agent run calls return this in a1 when a0 indicates failure.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum AgentLaunchError {
+    Unavailable = 0,
+    EgressDenied = 1,
+}
+
+impl AgentLaunchError {
+    pub const fn from_raw(value: usize) -> Self {
+        match value {
+            1 => Self::EgressDenied,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
 /// The saved result and final byte charges of a completed checkpoint.
 pub struct CheckpointReply<'a> {
     pub kind: ReplyKind,

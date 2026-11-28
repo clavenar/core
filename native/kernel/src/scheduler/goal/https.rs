@@ -40,7 +40,10 @@ impl Scheduler {
         kind: HttpsRequest,
         network_available: bool,
     ) -> Result<usize, HttpsStatus> {
-        let (_, member, _) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
+        let (goal, member, _) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
+        if goal.guest_only {
+            return Err(HttpsStatus::EgressDenied);
+        }
         let launch = member.handle;
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
         let ipv4 = peer_address(goal.https_peer).ok_or(HttpsStatus::Denied)?;

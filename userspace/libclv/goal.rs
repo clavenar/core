@@ -15,8 +15,8 @@ pub use clv_abi::goal::{
     RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
-    DISARM_READ_WATCH, GoalCreateRequest, RESTART_FINISH_MONITOR, TAKE_READ_WATCH_SUPPRESSED,
-    WAIT_READ_WATCH_UPDATE, decode_rename_batch,
+    DISARM_READ_WATCH, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest, RESTART_FINISH_MONITOR,
+    TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE, decode_rename_batch,
 };
 use clv_abi::tool::ToolId;
 use clv_abi::{
@@ -147,6 +147,7 @@ pub fn create_with_timeout(
             allow_mcp_call: false,
             https_peer: Default::default(),
             https_tx_limit: None,
+            guest_only: false,
         },
         files,
         timeout_ms,
@@ -649,6 +650,15 @@ pub fn status_with_deadline(goal: usize) -> Option<(GoalStatus, GoalDeadline)> {
         GoalStatus::from_registers(state, child, value)?,
         GoalDeadline::from_register(deadline),
     ))
+}
+
+/// Reads the owner-selected external egress policy from the open goal.
+pub fn guest_only(goal: usize) -> Option<bool> {
+    match syscall(SYS_GOAL_STATUS, goal, GOAL_STATUS_GUEST_ONLY, 0) {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 pub fn close(goal: usize) -> Option<CloseResult> {

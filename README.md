@@ -10,6 +10,10 @@ A durable goal can save one or two root-level files to a dedicated VirtIO
 block journal and restore them at boot.
 [Try a required supervisor review](docs/qemu-walkthroughs.md#require-a-supervisor-review-before-commit) · [Persist a reviewed rename](docs/qemu-walkthroughs.md#persist-a-reviewed-rename) · [Persist a two-file batch](docs/qemu-walkthroughs.md#persist-two-renames-in-one-commit)
 
+`goal create --egress guest-only` blocks native HTTPS and host-broker
+requests for the goal. Local MCP over stdio uses the goal's ordinary file
+and tool grants. [Guest-only walkthrough](docs/qemu-walkthroughs.md#use-a-guest-only-goal)
+
 A checkpoint can save the result of the local `find-greeting@2` search
 and resume the reply step after reboot. A completed reply stays readable
 on the checkpoint image.

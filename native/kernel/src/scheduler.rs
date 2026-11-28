@@ -8,7 +8,7 @@ use self::goal::{
     CheckpointJournal, CheckpointLaunch, Goal, HttpsExchange, MonitorReport, ReadDenialWatch,
 };
 use self::pipe::LaunchPipes;
-use clv_abi::agent::AgentLaunch;
+use clv_abi::agent::{AgentLaunch, AgentLaunchError};
 use clv_abi::audit::DelegationDenial;
 use clv_abi::goal::GoalMonitorKind;
 use clv_abi::net::{
@@ -379,9 +379,12 @@ impl Scheduler {
         goal: usize,
         program: usize,
         options: AgentRunOptions,
-    ) -> Option<AgentLaunch> {
+    ) -> Result<AgentLaunch, AgentLaunchError> {
+        use AgentLaunchError::Unavailable;
+
         let agent = self.next_handle;
-        let binding = AgentBinding::resolve(agent, program, options.request.as_ref())?;
+        let binding =
+            AgentBinding::resolve(agent, program, options.request.as_ref()).ok_or(Unavailable)?;
         let checkpoint = if options.checkpoint {
             Some(self.check_checkpoint_launch(
                 goal,
@@ -393,24 +396,26 @@ impl Scheduler {
             None
         };
         let await_receipt = matches!(checkpoint, Some(CheckpointLaunch::Host(_)));
-        let child = self.start_child(
-            fs,
-            program,
-            LaunchScope::Goal {
-                handle: goal,
-                reply_bytes: options.reply_bytes,
-            },
-            options.request,
-            Some(binding),
-            TaskState::for_agent(options.suspended || await_receipt),
-        )?;
+        let child = self
+            .start_child(
+                fs,
+                program,
+                LaunchScope::Goal {
+                    handle: goal,
+                    reply_bytes: options.reply_bytes,
+                },
+                options.request,
+                Some(binding),
+                TaskState::for_agent(options.suspended || await_receipt),
+            )
+            .ok_or(Unavailable)?;
         if checkpoint.is_some() {
             self.arm_checkpoint(child);
         }
         if let Some(CheckpointLaunch::Host(pending)) = checkpoint {
             self.dispatch_host_checkpoint(pending, goal, child, fs);
         }
-        Some(AgentLaunch { agent, child })
+        Ok(AgentLaunch { agent, child })
     }
 
     fn prepare_launch(

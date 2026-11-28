@@ -1,9 +1,10 @@
 mod network;
 
 use clv_abi::agent::{
-    AgentLaunch, CURRENT_AGENT, NO_DEFINITION, RECV_CHECKPOINT, RUN_CHECKPOINT, RUN_HTTPS_PROBE,
-    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
-    RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, decode_rename_pair,
+    AgentLaunch, AgentLaunchError, CURRENT_AGENT, NO_DEFINITION, RECV_CHECKPOINT, RUN_CHECKPOINT,
+    RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
+    RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED,
+    decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EncodedReadDenialSnapshot, PublicationAuditView, ReadAuditView,
@@ -11,9 +12,9 @@ use clv_abi::audit::{
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
 use clv_abi::budget::HTTPS_TX_BUDGET;
 use clv_abi::goal::{
-    DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GoalCreateRequest, GoalMonitorKind,
-    RENAME_DIFF_HEADER_BYTES, RESTART_FINISH_MONITOR, ReviewToken, TAKE_READ_WATCH_SUPPRESSED,
-    WAIT_READ_WATCH_UPDATE,
+    DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
+    GoalMonitorKind, RENAME_DIFF_HEADER_BYTES, RESTART_FINISH_MONITOR, ReviewToken,
+    TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -330,6 +331,9 @@ pub(crate) fn dispatch(
                     0
                 })
         }
+        SYS_GOAL_STATUS if a1 == GOAL_STATUS_GUEST_ONLY => scheduler
+            .goal_guest_only(a0)
+            .map_or(SYSCALL_ERROR, usize::from),
         SYS_GOAL_STATUS => scheduler
             .goal_status(a0)
             .map_or(SYSCALL_ERROR, |(status, deadline)| {
@@ -400,10 +404,12 @@ pub(crate) fn dispatch(
                         frame.registers[REG_A5],
                     )
                 })
+                .filter(|request| {
+                    request.kind != MessageKind::Request(RequestKind::StageRenamePair)
+                        || decode_rename_pair(request.bytes(false)).is_some()
+                })
+                .ok_or(AgentLaunchError::Unavailable)
                 .and_then(|request| {
-                    if request.kind == MessageKind::Request(RequestKind::StageRenamePair) {
-                        decode_rename_pair(request.bytes(false))?;
-                    }
                     scheduler.run_agent(
                         fs,
                         a0,
@@ -486,7 +492,7 @@ pub(crate) fn dispatch(
                     .resume_recovered_checkpoint(fs)
                     .map(|(goal, launch)| {
                         frame.registers[REG_A2] = goal;
-                        write_agent_launch(frame, Some(launch))
+                        write_agent_launch(frame, Ok(launch))
                     })
             } else {
                 scheduler
@@ -701,11 +707,20 @@ fn write_status(frame: &mut TrapFrame, (state, child, value): (usize, usize, usi
     state
 }
 
-fn write_agent_launch(frame: &mut TrapFrame, launch: Option<AgentLaunch>) -> usize {
-    launch.map_or(SYSCALL_ERROR, |launch| {
-        frame.registers[REG_A1] = launch.child;
-        launch.agent
-    })
+fn write_agent_launch(
+    frame: &mut TrapFrame,
+    launch: Result<AgentLaunch, AgentLaunchError>,
+) -> usize {
+    match launch {
+        Ok(launch) => {
+            frame.registers[REG_A1] = launch.child;
+            launch.agent
+        }
+        Err(reason) => {
+            frame.registers[REG_A1] = reason as usize;
+            SYSCALL_ERROR
+        }
+    }
 }
 
 fn spawn_with_request(

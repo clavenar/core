@@ -1,8 +1,8 @@
 mod host;
 
 use clv_abi::agent::{
-    AgentLaunch, CheckpointReply, CheckpointResumeError, DefinitionPin, EncodedDefinitionPin,
-    FIND_GREETING_V2,
+    AgentLaunch, AgentLaunchError, CheckpointReply, CheckpointResumeError, DefinitionPin,
+    EncodedDefinitionPin, FIND_GREETING_V2,
 };
 use clv_abi::bridge::{CheckpointId, SearchReceipt};
 use clv_abi::goal::{
@@ -28,6 +28,10 @@ const PAUSED: u8 = 1;
 const CONSUMED: u8 = 2;
 const COMPLETED: u8 = 3;
 const CANCELLED: u8 = 4;
+// Local checkpoint tags carry the guest-only policy in their high bit.
+const GUEST_ONLY: u8 = 1 << 7;
+const GUEST_ONLY_PAUSED: u8 = PAUSED | GUEST_ONLY;
+const GUEST_ONLY_COMPLETED: u8 = COMPLETED | GUEST_ONLY;
 const PIN_BYTES: usize = size_of::<EncodedDefinitionPin>();
 const BUDGET_BYTES: usize = 5 * size_of::<u64>();
 const REPLY_BYTES: usize = HELLO_FILE_CONTENTS.len();
@@ -37,6 +41,7 @@ const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES;
 #[derive(Clone, Copy)]
 struct GreetingCheckpoint {
     definition: EncodedDefinitionPin,
+    guest_only: bool,
     read_limit: usize,
     read_spent: usize,
     reply_limit: usize,
@@ -54,6 +59,7 @@ impl GreetingCheckpoint {
         let budget = goal.budget();
         let checkpoint = Self {
             definition: *binding.definition?,
+            guest_only: goal.guest_only,
             read_limit,
             read_spent,
             reply_limit: goal.options.reply_limit?,
@@ -90,7 +96,7 @@ impl GreetingCheckpoint {
 
     fn encode(self, tag: u8) -> [u8; RESULT_RECORD_BYTES] {
         let mut bytes = [0; RESULT_RECORD_BYTES];
-        bytes[0] = tag;
+        bytes[0] = tag | if self.guest_only { GUEST_ONLY } else { 0 };
         bytes[1..1 + PIN_BYTES].copy_from_slice(&self.definition);
         let (budget, reply) = bytes[1 + PIN_BYTES..].split_at_mut(BUDGET_BYTES);
         let (fields, _) = budget.as_chunks_mut::<8>();
@@ -107,7 +113,7 @@ impl GreetingCheckpoint {
         bytes
     }
 
-    fn decode(bytes: &[u8]) -> Option<Self> {
+    fn decode(bytes: &[u8], guest_only: bool) -> Option<Self> {
         let (definition, rest) = bytes.split_first_chunk::<PIN_BYTES>()?;
         let (budget, reply) = rest.split_at_checked(BUDGET_BYTES)?;
         let (
@@ -126,6 +132,7 @@ impl GreetingCheckpoint {
         let count = |bytes: &[u8; 8]| usize::try_from(u64::from_le_bytes(*bytes)).ok();
         let checkpoint = Self {
             definition: *definition,
+            guest_only,
             read_limit: count(read_limit)?,
             read_spent: count(read_spent)?,
             reply_limit: count(reply_limit)?,
@@ -161,14 +168,14 @@ impl CheckpointRecord {
             };
         }
         match payload {
-            [PAUSED, bytes @ ..] => {
-                let checkpoint = GreetingCheckpoint::decode(bytes)?;
+            [tag @ (PAUSED | GUEST_ONLY_PAUSED), bytes @ ..] => {
+                let checkpoint = GreetingCheckpoint::decode(bytes, *tag == GUEST_ONLY_PAUSED)?;
                 checkpoint
                     .valid_paused()
                     .then_some(Self::Paused(checkpoint))
             }
-            [COMPLETED, bytes @ ..] => {
-                let checkpoint = GreetingCheckpoint::decode(bytes)?;
+            [tag @ (COMPLETED | GUEST_ONLY_COMPLETED), bytes @ ..] => {
+                let checkpoint = GreetingCheckpoint::decode(bytes, *tag == GUEST_ONLY_COMPLETED)?;
                 (checkpoint.reply_spent == PLAN_REPLY_BUDGET && checkpoint.reply_reserved == 0)
                     .then_some(Self::Completed(checkpoint))
             }
@@ -222,6 +229,7 @@ impl CheckpointRecord {
 
 struct RecoveredGoal {
     definition: &'static EncodedDefinitionPin,
+    guest_only: bool,
     read_limit: usize,
     reply_limit: usize,
     reply_reserved: usize,
@@ -357,37 +365,43 @@ impl Scheduler {
         binding: AgentBinding,
         reply_bytes: Option<usize>,
         suspended: bool,
-    ) -> Option<CheckpointLaunch> {
-        let journal = self.checkpoint_disk.as_ref()?;
-        let goal = self.shell_goal(handle)?;
+    ) -> Result<CheckpointLaunch, AgentLaunchError> {
+        use AgentLaunchError::{EgressDenied, Unavailable};
+
+        let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
+        let goal = self.shell_goal(handle).ok_or(Unavailable)?;
         if journal.record.is_some()
             || !journal.disk.is_writable()
             || goal.status() != GoalStatus::Ready
             || goal.deadline != GoalDeadline::Unlimited
         {
-            return None;
+            return Err(Unavailable);
         }
         if let Some(operation) = journal.operation {
+            if goal.guest_only {
+                return Err(EgressDenied);
+            }
             if suspended || self.host_bridge.is_none() {
-                return None;
+                return Err(Unavailable);
             }
             return HostCheckpoint::prepare(operation, goal, binding, reply_bytes)
-                .map(CheckpointLaunch::Host);
+                .map(CheckpointLaunch::Host)
+                .ok_or(Unavailable);
         }
-        let (read_limit, _) = goal.reads.checkpoint_counts()?;
-        let reply_limit = goal.options.reply_limit?;
-        let input = goal.file_grants[0].as_ref()?;
+        let (read_limit, _) = goal.reads.checkpoint_counts().ok_or(Unavailable)?;
+        let reply_limit = goal.options.reply_limit.ok_or(Unavailable)?;
+        let input = goal.file_grants[0].as_ref().ok_or(Unavailable)?;
         if binding.definition != Some(FIND_GREETING_V2_PIN)
             || goal.options.child_limit != 2
             || read_limit < REPLY_BYTES
             || reply_bytes.unwrap_or(reply_limit) < PLAN_REPLY_BUDGET
             || !input.delegates_boot_file(b"hello.txt", Program::Grep, b"Hello")
         {
-            return None;
+            return Err(Unavailable);
         }
         goal.helper_program(Program::Grep as usize, Some(TEXT_SEARCH_V1.id))
-            .ok()?;
-        Some(CheckpointLaunch::Local)
+            .map_err(|_| Unavailable)?;
+        Ok(CheckpointLaunch::Local)
     }
 
     pub(in crate::scheduler) fn arm_checkpoint(&mut self, child: usize) {
@@ -536,6 +550,7 @@ impl Scheduler {
             (
                 RecoveredGoal {
                     definition: FIND_GREETING_V7_PIN,
+                    guest_only: false,
                     read_limit: 0,
                     reply_limit: pending.reply_limit,
                     reply_reserved: pending.reply_reserved,
@@ -547,6 +562,7 @@ impl Scheduler {
             (
                 RecoveredGoal {
                     definition: FIND_GREETING_V2_PIN,
+                    guest_only: saved.guest_only,
                     read_limit: saved.read_limit,
                     reply_limit: saved.reply_limit,
                     reply_reserved: saved.reply_reserved,
@@ -592,6 +608,7 @@ impl Scheduler {
             allow_mcp_call: false,
             https_peer: Default::default(),
             https_tx_limit: None,
+            guest_only: recovered.guest_only,
         };
         let rename_policy = RenamePolicy::capture(
             &self.tasks[self.current].fs,

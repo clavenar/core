@@ -23,6 +23,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allowed_tools: [Option<ToolId>; 2],
     pub https_peer: Option<HttpsPeer>,
     pub https_tx_bytes: Option<usize>,
+    pub guest_only: bool,
     pub allow_https_probe: bool,
     pub allow_mcp_init: bool,
     pub allow_mcp_list: bool,
@@ -50,6 +51,15 @@ impl<'a> GoalOptions<'a> {
                 GoalFlag::ReplyBytes => parse_count(rest, &mut options.reply_bytes)?,
                 GoalFlag::HttpsTxBytes if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.https_tx_bytes)?
+                }
+                GoalFlag::Egress
+                    if matches!(command, GoalCommand::Create) && !options.guest_only =>
+                {
+                    let (b"guest-only", rest) = split_word(rest) else {
+                        return None;
+                    };
+                    options.guest_only = true;
+                    rest
                 }
                 GoalFlag::Children if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.children)?

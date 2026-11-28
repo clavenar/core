@@ -315,15 +315,24 @@ impl Children {
             Entry::AgentRun.usage();
             return None;
         };
-        let Some(launch) = agent::launch(
+        let result = agent::try_launch(
             goal,
             program as usize,
             options.suspended,
             options.reply_bytes,
             request,
-        ) else {
-            print(b"cannot start agent\r\n");
-            return None;
+        );
+        let launch = match result {
+            Ok(launch) => launch,
+            Err(reason) => {
+                print(match reason {
+                    agent::AgentLaunchError::EgressDenied => {
+                        b"host checkpoint denied by guest-only egress policy\r\n"
+                    }
+                    agent::AgentLaunchError::Unavailable => b"cannot start agent\r\n",
+                });
+                return None;
+            }
         };
         self.handles[program as usize] = launch.child;
         Some(launch)
@@ -686,6 +695,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(AddressDenied) => b" destination denied",
                 Some(TlsFailed) => b" TLS failed",
                 Some(TransmitBudgetExhausted) => b" transmit budget exhausted",
+                Some(EgressDenied) => b" denied by guest-only egress policy",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);
@@ -702,6 +712,9 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 (HostToolFailed, Some(Unavailable)) => b"host MCP tool unavailable\r\n",
                 (HostToolFailed, Some(TimedOut)) => b"host MCP tool timed out\r\n",
                 (HostToolFailed, Some(BudgetExhausted)) => b"host tool budget exhausted\r\n",
+                (HostToolFailed, Some(EgressDenied)) => {
+                    b"host tool denied by guest-only egress policy\r\n"
+                }
                 (HostToolFailed, _) => b"invalid host tool reply\r\n",
                 (_, Some(Unavailable)) => b"host bridge unavailable\r\n",
                 (_, Some(TimedOut)) => b"host plan timed out\r\n",
@@ -709,6 +722,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 (_, Some(Skipped)) => b"host plan skipped the search\r\n",
                 (_, Some(ModelUnavailable)) => b"host model unavailable\r\n",
                 (_, Some(ToolNotAllowed)) => b"plan tool grants required\r\n",
+                (_, Some(EgressDenied)) => b"host plan denied by guest-only egress policy\r\n",
                 _ => b"invalid host plan reply\r\n",
             });
         }

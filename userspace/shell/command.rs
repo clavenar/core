@@ -74,6 +74,7 @@ keywords!(GoalFlag {
     AllowTool => "--allow-tool",
     HttpsPeer => "--https-peer",
     HttpsTxBytes => "--https-tx-bytes",
+    Egress => "--egress",
     AllowHttpsProbe => "--allow-https-probe",
     HttpsProbe => "--https-probe",
     AllowMcpInit => "--allow-mcp-init",

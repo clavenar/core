@@ -95,6 +95,7 @@ pub(super) struct Goal {
     options: CreateOptions,
     deadline: GoalDeadline,
     allowed_tools: [Option<ToolId>; 2],
+    guest_only: bool,
     https_peer: HttpsPeer,
     https_tx: HttpsTxBudget,
     https_available: bool,
@@ -130,6 +131,7 @@ impl Goal {
             options: policy.options,
             deadline,
             allowed_tools: policy.allowed_tools,
+            guest_only: policy.guest_only,
             https_peer: policy.https_peer,
             https_tx: HttpsTxBudget {
                 remaining: policy.https_tx_limit,
@@ -375,6 +377,10 @@ impl Scheduler {
         Some((goal.status(), goal.deadline))
     }
 
+    pub(crate) fn goal_guest_only(&self, handle: usize) -> Option<bool> {
+        Some(self.shell_goal(handle)?.guest_only)
+    }
+
     pub(crate) fn goal_budget(&self, handle: usize) -> Option<ReplyBudget> {
         Some(self.shell_goal(handle)?.budget())
     }
@@ -455,6 +461,9 @@ impl Scheduler {
         let (goal, member, binding) = self
             .current_agent_member()
             .ok_or(BridgeFailure::Unavailable)?;
+        if goal.guest_only {
+            return Err(BridgeFailure::EgressDenied);
+        }
         let pin = binding
             .definition
             .and_then(DefinitionPin::decode)

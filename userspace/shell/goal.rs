@@ -66,15 +66,7 @@ pub(super) fn command(
         (Subcommand::Observe, arguments) => children.observe_goal(handle, arguments),
         (Subcommand::Audit, option) => audit::show(handle, option),
         (Subcommand::Budget, b"") => with_current(current, |goal| show_budget(goal.handle)),
-        (Subcommand::Status, b"") => match handle.and_then(goal::status_with_deadline) {
-            Some((status, deadline)) => {
-                print_status(status);
-                if deadline != GoalDeadline::Unlimited {
-                    print_deadline(deadline);
-                }
-            }
-            None => print(b"no current goal\r\n"),
-        },
+        (Subcommand::Status, b"") => with_current(current, |goal| show_status(goal.handle)),
         (Subcommand::Close, b"") => match handle.and_then(goal::close) {
             Some(CloseResult::Closed) => {
                 *current = None;
@@ -364,6 +356,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         allow_mcp_call: options.allow_mcp_call,
         https_peer: options.https_peer.unwrap_or_default(),
         https_tx_limit: options.https_tx_bytes,
+        guest_only: options.guest_only,
     };
     // Keep the policy descriptors open through goal creation.
     let read_directory = open_policy_handle(options.read_under)?;
@@ -466,6 +459,19 @@ fn write_budget(line: &mut ConsoleLine, budget: ReplyBudget) {
     line.write(amount(budget.reserved, &mut digits));
     line.write(b" spent=");
     line.write(decimal(budget.spent, &mut digits));
+}
+
+fn show_status(handle: usize) {
+    let Some((status, deadline)) = goal::status_with_deadline(handle) else {
+        return print(b"no current goal\r\n");
+    };
+    print_status(status);
+    if deadline != GoalDeadline::Unlimited {
+        print_deadline(deadline);
+    }
+    if goal::guest_only(handle) == Some(true) {
+        print(b"egress=guest-only\r\n");
+    }
 }
 
 fn print_deadline(deadline: GoalDeadline) {

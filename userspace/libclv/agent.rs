@@ -1,8 +1,9 @@
 pub use clv_abi::agent::{
-    AgentLaunch, AgentStatus, CURRENT_AGENT, CheckpointReply, CheckpointResumeError, ControlResult,
-    DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3,
-    FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    FileDelegation, FileToolInvocation, PlanIntent, ResumeReceipt,
+    AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
+    CheckpointResumeError, ControlResult, DefinitionId, DefinitionPin, FIND_GREETING_V1,
+    FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6,
+    FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation, FileToolInvocation, PlanIntent,
+    ResumeReceipt,
 };
 use clv_abi::agent::{
     EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT, RUN_CHECKPOINT,
@@ -96,8 +97,21 @@ pub fn launch(
     reply_bytes: Option<usize>,
     request: Option<RunRequest<'_>>,
 ) -> Option<AgentLaunch> {
+    try_launch(goal, program, suspended, reply_bytes, request).ok()
+}
+
+/// Reports an agent launch denial as well as the successful handles.
+pub fn try_launch(
+    goal: usize,
+    program: usize,
+    suspended: bool,
+    reply_bytes: Option<usize>,
+    request: Option<RunRequest<'_>>,
+) -> Result<AgentLaunch, AgentLaunchError> {
+    use AgentLaunchError::Unavailable;
+
     let Some(request) = request else {
-        return run_with_options(goal, program, suspended, reply_bytes);
+        return run_with_options(goal, program, suspended, reply_bytes).ok_or(Unavailable);
     };
     let mut buffer = [0; LAUNCH_REQUEST_MAX_BYTES];
     let mut flags = if suspended { RUN_SUSPENDED } else { 0 };
@@ -105,7 +119,9 @@ pub fn launch(
         flags |= RUN_REPLY_LIMIT;
     }
     let bytes = match request {
-        RunRequest::DelegateWithFile(request) => request.encode(buffer.first_chunk_mut()?)?,
+        RunRequest::DelegateWithFile(request) => request
+            .encode(buffer.first_chunk_mut().ok_or(Unavailable)?)
+            .ok_or(Unavailable)?,
         RunRequest::Plan(intent) => {
             flags |= RUN_PLAN_INTENT;
             buffer[0] = intent as u8;
@@ -123,13 +139,15 @@ pub fn launch(
         }
         RunRequest::StageRename(name) => {
             flags |= RUN_STAGE_RENAME;
-            let bytes = buffer[..PATH_MAX_BYTES].get_mut(..name.len())?;
+            let bytes = buffer[..PATH_MAX_BYTES]
+                .get_mut(..name.len())
+                .ok_or(Unavailable)?;
             bytes.copy_from_slice(name);
             bytes
         }
         RunRequest::StageRenamePair(names) => {
             flags |= RUN_STAGE_RENAME_PAIR;
-            encode_rename_pair(names, &mut buffer)?
+            encode_rename_pair(names, &mut buffer).ok_or(Unavailable)?
         }
         RunRequest::HttpsProbe => {
             flags |= RUN_HTTPS_PROBE;
@@ -148,7 +166,7 @@ pub fn launch(
             &[]
         }
     };
-    let (agent, child, ..) = ecall6(
+    let (agent, child_or_error, ..) = ecall6(
         SYS_AGENT_RUN_WITH_REQUEST,
         goal,
         program,
@@ -157,9 +175,9 @@ pub fn launch(
         bytes.as_ptr().expose_provenance(),
         bytes.len(),
     );
-    Some(AgentLaunch {
-        agent: syscall_result(agent)?,
-        child,
+    Ok(AgentLaunch {
+        agent: syscall_result(agent).ok_or_else(|| AgentLaunchError::from_raw(child_or_error))?,
+        child: child_or_error,
     })
 }
 

@@ -94,6 +94,7 @@ pub enum BridgeFailure {
     Skipped = 5,
     ModelUnavailable = 6,
     ToolNotAllowed = 7,
+    EgressDenied = 8,
 }
 
 impl BridgeFailure {
@@ -106,6 +107,7 @@ impl BridgeFailure {
             5 => Some(Self::Skipped),
             6 => Some(Self::ModelUnavailable),
             7 => Some(Self::ToolNotAllowed),
+            8 => Some(Self::EgressDenied),
             _ => None,
         }
     }
