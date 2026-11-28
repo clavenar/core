@@ -650,9 +650,11 @@ fn print_handles(label: &[u8], handle: usize, related_label: &[u8], related: usi
 }
 
 fn print_checkpoint_status() {
-    use agent::LocalCheckpointState::{Cancelled, Completed, Consumed, Paused};
+    use agent::CheckpointState::{
+        Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending, Paused,
+    };
 
-    let Some(status) = agent::local_checkpoint_status() else {
+    let Some(status) = agent::checkpoint_status() else {
         return print(b"no current agent\r\n");
     };
     let state: &[u8] = match status.state {
@@ -660,6 +662,9 @@ fn print_checkpoint_status() {
         Completed => b"completed",
         Cancelled => b"cancelled",
         Consumed => b"consumed",
+        HostPending => b"host-pending",
+        HostCompleted => b"host-completed",
+        HostCancelled => b"host-cancelled",
     };
     let policy: &[u8] = match status.guest_only {
         Some(true) => b" egress=guest-only",

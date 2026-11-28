@@ -24,6 +24,7 @@ TARGET_DIR = ROOT / "target"
 KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
+CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 SHELL_TIMEOUT = 12
 
@@ -33,6 +34,7 @@ BOOT_PROTECTED_PATH = "/guest-only.txt"
 BOOT_PROTECTED_TEXT = b"Hello from guest-only RamFS"
 HELLO_TEXT = b"Hello from RamFS"
 HELLO_GREETING = b"Hello from user mode"
+HOST_SEARCH_TEXT = b"Hello from MCP"
 LOCAL_CHECKPOINT_COMMAND = "agent run --checkpoint hello --mock find-greeting@2"
 HOST_CHECKPOINT_COMMAND = "agent run --checkpoint hello --plan find-greeting@7"
 
@@ -52,7 +54,7 @@ def build_kernel(target_dir, *, feature=None):
 
 
 @contextmanager
-def mcp_search_without_reply():
+def mcp_search_fixture(*, drop_reply=False):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -64,13 +66,15 @@ def mcp_search_without_reply():
             method = request["method"]
             if method == "tools/call":
                 calls.append((request["id"], request["params"]))
-                self.close_connection = True
-                return
-            if method == "notifications/initialized":
+                if drop_reply:
+                    self.close_connection = True
+                    return
+                result = {"content": [{"type": "text", "text": HOST_SEARCH_TEXT.decode("ascii")}]}
+            elif method == "notifications/initialized":
                 self.send_response(202)
                 self.end_headers()
                 return
-            if method == "initialize":
+            elif method == "initialize":
                 result = {
                     "protocolVersion": request["params"]["protocolVersion"],
                     "capabilities": {"tools": {}},
@@ -637,6 +641,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def expect_checkpoint_status(self, status):
         output = self.expect_line("agent status", status)
         self.assertNotIn(HELLO_TEXT, output)
+        self.assertNotIn(HOST_SEARCH_TEXT, output)
 
     def test_recovered_local_checkpoint_status(self):
         with self.local_checkpoint_journal() as journal:
@@ -1003,27 +1008,77 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertNotEqual(checkpoint.read_bytes(), initial, "Ordinary launch did not write a checkpoint")
                 self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("denied", 1, 0)])
 
-    def test_cancel_recovered_host_checkpoint(self):
+    def prepare_host_checkpoint(self, journal, checkpoint, port, *, outcome):
+        broker_args = (
+            "--mode", "mcp", "--mcp-port", str(port), "--budget-calls", "1",
+            "--checkpoint-disk", checkpoint, "--journal", journal,
+        )
+        with self.boot_shell(broker_args=broker_args) as boot:
+            self.assertIn(b"host bridge ready", boot.splitlines())
+            self.create_host_search_goal()
+            self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
+            self.shell.read_until(outcome, "host checkpoint call", broker=True)
+            self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
+
+    def test_recovered_host_checkpoint_status(self):
         with (
-            TemporaryDirectory(prefix="clavenar-host-cancel-") as directory,
-            mcp_search_without_reply() as (port, calls),
+            TemporaryDirectory(prefix="clavenar-host-status-") as directory,
+            mcp_search_fixture() as (port, calls),
         ):
             journal = Path(directory) / "bridge.sqlite3"
             checkpoint = Path(directory) / "checkpoint.img"
-            disk_args = ("--checkpoint-disk", checkpoint, "--journal", journal)
-            launch_args = ("--mode", "mcp", "--mcp-port", str(port), "--budget-calls", "1", *disk_args)
-            recovery_args = ("--mode", "recover", *disk_args)
-            with self.boot_shell(broker_args=launch_args) as boot:
-                self.assertIn(b"host bridge ready", boot.splitlines())
-                self.create_host_search_goal()
-                self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
-                self.shell.read_until(b" outcome unknown\n", "host checkpoint call", broker=True)
-                self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
-
+            recovery_args = ("--mode", "recover", "--checkpoint-disk", checkpoint, "--journal", journal)
+            self.prepare_host_checkpoint(journal, checkpoint, port, outcome=b" receipt recorded\n")
             pending = checkpoint.read_bytes()
-            requests = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
+
             with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
-                original = db.execute(requests).fetchall()
+                original = db.execute(CHECKPOINT_REQUESTS_SQL).fetchall()
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 1, 1)])
+                self.assertEqual(db.execute("SELECT result FROM mcp_calls").fetchall(), [(HOST_SEARCH_TEXT,)])
+                self.assertEqual(len(calls), 1)
+
+                with self.boot_shell(checkpoint, read_only=True) as boot:
+                    self.assertIn(b"agent host checkpoint recovered (pending)", boot.splitlines())
+                    self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=unavailable")
+                    self.expect_line("goal status", b"no current goal")
+                self.assertEqual(checkpoint.read_bytes(), pending)
+
+                with self.boot_shell(broker_args=recovery_args) as boot:
+                    self.assertIn(b"agent host checkpoint recovered (pending)", boot.splitlines())
+                    self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                    self.assertEqual(checkpoint.read_bytes(), pending)
+                    self.expect_line("agent resume", b"agent checkpoint resumed")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("recv hello", HOST_SEARCH_TEXT)
+                    self.expect_line("goal budget", b"available=6 reserved=0 spent=14")
+                    self.expect_line("goal close", b"goal closed")
+                    completed = checkpoint.read_bytes()
+                    self.expect_checkpoint_status(b"checkpoint=host-completed journal_writes=available")
+                self.assertNotEqual(completed, pending)
+                self.assertEqual(checkpoint.read_bytes(), completed)
+
+                with self.boot_shell(checkpoint, read_only=True) as boot:
+                    self.assertIn(b"agent host checkpoint completed", boot.splitlines())
+                    self.expect_checkpoint_status(b"checkpoint=host-completed journal_writes=unavailable")
+                    reply = self.expect_line("recv --checkpoint hello", HOST_SEARCH_TEXT)
+                    self.assertIn(b"read_bytes=0 reply_bytes=14 host_calls=1", reply.splitlines())
+                    self.expect_line("goal status", b"no current goal")
+                self.assertEqual(checkpoint.read_bytes(), completed)
+                self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
+            self.assertEqual(len(calls), 1)
+
+    def test_cancel_recovered_host_checkpoint(self):
+        with (
+            TemporaryDirectory(prefix="clavenar-host-cancel-") as directory,
+            mcp_search_fixture(drop_reply=True) as (port, calls),
+        ):
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            recovery_args = ("--mode", "recover", "--checkpoint-disk", checkpoint, "--journal", journal)
+            self.prepare_host_checkpoint(journal, checkpoint, port, outcome=b" outcome unknown\n")
+            pending = checkpoint.read_bytes()
+            with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                original = db.execute(CHECKPOINT_REQUESTS_SQL).fetchall()
                 self.assertEqual(len(original), 1)
                 session_id, request_id, state, reserved, used, reply = original[0]
                 self.assertEqual(session_id, pending[8:24].hex())
@@ -1056,12 +1111,13 @@ class GuestOnlyShellTest(unittest.TestCase):
 
                 with self.boot_shell(broker_args=recovery_args) as boot:
                     self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                    self.expect_checkpoint_status(b"checkpoint=host-cancelled journal_writes=available")
                     self.expect_checkpoint_unavailable()
                     self.expect_line("goal cancel --checkpoint", b"no pending checkpoint")
                     self.create_host_search_goal()
                     self.expect_line(HOST_CHECKPOINT_COMMAND, b"cannot start agent")
                 self.assertEqual(checkpoint.read_bytes(), cancelled)
-                self.assertEqual(db.execute(requests).fetchall(), original)
+                self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
             self.assertEqual(calls, expected_calls)
 
 

@@ -507,7 +507,7 @@ pub(crate) fn dispatch(
                 .unwrap_or(SYSCALL_ERROR)
         }
         SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT => scheduler
-            .local_checkpoint_status()
+            .checkpoint_status()
             .map_or(SYSCALL_ERROR, |status| {
                 write_status(frame, status.registers())
             }),

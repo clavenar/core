@@ -2869,6 +2869,21 @@ The QEMU regression drops the MCP reply after receiving the call. It checks
 the read-only and open-goal guards, cancels on the writable boot and compares
 the broker row after reboot. [Run the QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
 
+#### Inspect a recovered host checkpoint
+
+Run `agent status` at `clsh>` with no goal open. On a writable boot with a
+pending record, it prints `checkpoint=host-pending journal_writes=available`.
+The guest journal can show `host-pending` even when the broker has recorded a
+receipt. `agent resume` flushes the completed record. Run `goal close`, then
+`agent status` to see `host-completed`.
+A flushed cancellation reports `host-cancelled`.
+
+The same view works on boots with the bridge offline. A read-only image
+reports `journal_writes=unavailable`. The QEMU checks compare the image bytes
+after status queries and verify that the resumed reply comes from the
+original broker receipt for a single MCP call.
+[Run the host checkpoint status test](../README.md#test-the-guest-only-shell-in-qemu)
+
 ### Run Ollama and both MCP searches in one goal
 
 Start local-only Ollama with `qwen2.5:0.5b` and the MCP fixture in host

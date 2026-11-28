@@ -28,12 +28,12 @@ and resume the reply step after reboot. A completed reply stays readable
 on the checkpoint image. The shell can cancel a recovered paused local
 checkpoint with `goal cancel --checkpoint` and use the same writable journal
 for a fresh search. With no open goal, `agent status` shows the saved local
-state, write availability and egress policy when stored.
+or host checkpoint state, write availability and the egress policy when stored.
 The pinned host MCP search can recover its broker receipt using the same
 checkpoint image and SQLite journal across boots. The shell can cancel a
 recovered pending host checkpoint with `goal cancel --checkpoint`. Any
 outstanding reservation stays tied to the original request in the broker.
-[Resume a local search checkpoint](docs/qemu-walkthroughs.md#resume-a-local-search-checkpoint) · [Reuse a cancelled local journal](docs/qemu-walkthroughs.md#reuse-a-cancelled-local-journal) · [Recover a host MCP search checkpoint](docs/qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint) · [Cancel a recovered host checkpoint](docs/qemu-walkthroughs.md#cancel-a-recovered-host-checkpoint)
+[Resume a local search checkpoint](docs/qemu-walkthroughs.md#resume-a-local-search-checkpoint) · [Reuse a cancelled local journal](docs/qemu-walkthroughs.md#reuse-a-cancelled-local-journal) · [Recover a host MCP search checkpoint](docs/qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint) · [Inspect a recovered host checkpoint](docs/qemu-walkthroughs.md#inspect-a-recovered-host-checkpoint) · [Cancel a recovered host checkpoint](docs/qemu-walkthroughs.md#cancel-a-recovered-host-checkpoint)
 
 ## Build and run the RV64 kernel
 
@@ -133,16 +133,20 @@ queries and verify the paused, completed and cancelled states.
 The reuse tests verify generations 3 and 4 after cancellation and reject
 a pause without its preceding cancellation. A rejected reuse write leaves
 the cancelled journal intact and a writable reboot permits a retry.
+The recovered host status test queries the pending and completed guest
+records on writable and read-only boots and compares the image bytes after
+each status check. It resumes with the original receipt from one MCP call
+and reads the saved reply with the broker offline.
 The recovered host cancellation test drops one MCP reply after dispatch.
-It verifies that cancellation survives reboot and the broker journal
-retains the original `in_flight` reservation for the single call.
+It verifies the cancelled status after reboot and confirms that the broker
+journal retains the original `in_flight` reservation for the single call.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. Run the recovered
+The cases live in `tests/test_qemu_guest_only.py`. Run the recovered host
 checkpoint status case by name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_recovered_local_checkpoint_status
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_recovered_host_checkpoint_status
 ```
 
 ### Native networking in QEMU

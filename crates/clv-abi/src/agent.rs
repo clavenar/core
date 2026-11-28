@@ -350,23 +350,26 @@ impl CheckpointResumeError {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
-pub enum LocalCheckpointState {
+pub enum CheckpointState {
     Paused = 0,
     Completed = 1,
     Cancelled = 2,
     Consumed = 3,
+    HostPending = 4,
+    HostCompleted = 5,
+    HostCancelled = 6,
 }
 
-/// Metadata for a validated local checkpoint journal record.
+/// Metadata for a validated checkpoint journal record.
 #[derive(Clone, Copy)]
-pub struct LocalCheckpointStatus {
-    pub state: LocalCheckpointState,
-    /// The egress policy stored by paused and completed records.
+pub struct CheckpointStatus {
+    pub state: CheckpointState,
+    /// The egress policy stored by local paused and completed records.
     pub guest_only: Option<bool>,
     pub writable: bool,
 }
 
-impl LocalCheckpointStatus {
+impl CheckpointStatus {
     pub const fn registers(self) -> (usize, usize, usize) {
         let policy = match self.guest_only {
             Some(false) => 0,
@@ -378,10 +381,13 @@ impl LocalCheckpointStatus {
 
     pub const fn from_registers(state: usize, policy: usize, writable: usize) -> Option<Self> {
         let state = match state {
-            0 => LocalCheckpointState::Paused,
-            1 => LocalCheckpointState::Completed,
-            2 => LocalCheckpointState::Cancelled,
-            3 => LocalCheckpointState::Consumed,
+            0 => CheckpointState::Paused,
+            1 => CheckpointState::Completed,
+            2 => CheckpointState::Cancelled,
+            3 => CheckpointState::Consumed,
+            4 => CheckpointState::HostPending,
+            5 => CheckpointState::HostCompleted,
+            6 => CheckpointState::HostCancelled,
             _ => return None,
         };
         let guest_only = match policy {

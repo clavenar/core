@@ -6,10 +6,10 @@ use clv_abi::agent::{
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
-    CheckpointResumeError, ControlResult, DefinitionId, DefinitionPin, FIND_GREETING_V1,
-    FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6,
-    FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation, FileToolInvocation, LocalCheckpointState,
-    LocalCheckpointStatus, PlanIntent, ResumeReceipt,
+    CheckpointResumeError, CheckpointState, CheckpointStatus, ControlResult, DefinitionId,
+    DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4,
+    FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation,
+    FileToolInvocation, PlanIntent, ResumeReceipt,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
@@ -286,8 +286,8 @@ pub fn status(agent: usize) -> Option<AgentStatus> {
     AgentStatus::from_registers(state, child, value, goal)
 }
 
-/// Reads local checkpoint metadata when the shell has no open goal.
-pub fn local_checkpoint_status() -> Option<LocalCheckpointStatus> {
+/// Reads checkpoint metadata when the shell has no open goal.
+pub fn checkpoint_status() -> Option<CheckpointStatus> {
     let (state, policy, writable, _) = ecall(
         SYS_AGENT_STATUS,
         CURRENT_AGENT,
@@ -296,7 +296,7 @@ pub fn local_checkpoint_status() -> Option<LocalCheckpointStatus> {
         0,
         0,
     );
-    LocalCheckpointStatus::from_registers(state, policy, writable)
+    CheckpointStatus::from_registers(state, policy, writable)
 }
 
 /// Reads an agent's original launch state and its optional definition pin together.
