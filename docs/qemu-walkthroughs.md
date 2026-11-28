@@ -2410,6 +2410,9 @@ requests. Before closing the goal, run `goal audit --egress` to see
 `recv --show-protected hello` prints `host plan denied by guest-only egress
 policy`.
 
+The QEMU regression runs the denied and ordinary goals in one boot and
+checks the broker journal after each. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 Repeat the commands in the **same QEMU boot**. With one host unit
 available, the broker declines the next request before dispatch.
 `recv hello` prints `host plan budget exhausted`, the delegation history

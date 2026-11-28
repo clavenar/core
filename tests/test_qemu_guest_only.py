@@ -1,11 +1,14 @@
-"""Exercise guest-only shell and publication boundaries on the default RV64 kernel."""
+"""Exercise guest-only boundaries on the default RV64 kernel."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 import os
 from pathlib import Path
 import re
 from select import select
+from signal import SIGKILL
+import sqlite3
 from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 import unittest
@@ -14,6 +17,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
 KERNEL = ROOT / "target" / TARGET / "release" / "clavenar-kernel"
+HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 SHELL_TIMEOUT = 12
 
@@ -22,27 +26,35 @@ PROTECTED_TEXT = b"Hello from the guest-only check"
 
 
 class QemuShell:
-    def __init__(self, journal=None, *, read_only=False):
+    def __init__(self, journal=None, *, read_only=False, host_journal=None):
         self.pending = bytearray()
-        args = [
-            "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
-            "-bios", "default", "-display", "none", "-monitor", "none",
-            "-serial", "stdio", "-nic", "none", "-kernel", KERNEL,
-        ]
-        if journal is not None:
-            filename = str(journal).replace(",", ",,")
-            mode = "on" if read_only else "off"
-            args.extend([
-                "-global", "virtio-mmio.force-legacy=off",
-                "-drive", f"file={filename},format=raw,if=none,id=journal,readonly={mode}",
-                "-device", "virtio-blk-device,drive=journal",
-            ])
+        self.with_broker = host_journal is not None
+        if self.with_broker:
+            args = [
+                sys.executable, "-B", HOST_BRIDGE, "--mode", "search",
+                "--budget-units", "2", "--journal", host_journal,
+            ]
+        else:
+            args = [
+                "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
+                "-bios", "default", "-display", "none", "-monitor", "none",
+                "-serial", "stdio", "-nic", "none", "-kernel", KERNEL,
+            ]
+            if journal is not None:
+                filename = str(journal).replace(",", ",,")
+                mode = "on" if read_only else "off"
+                args.extend([
+                    "-global", "virtio-mmio.force-legacy=off",
+                    "-drive", f"file={filename},format=raw,if=none,id=journal,readonly={mode}",
+                    "-device", "virtio-blk-device,drive=journal",
+                ])
         self.guest = Popen(
             args,
             cwd=ROOT,
             stdin=PIPE,
             stdout=PIPE,
             stderr=STDOUT,
+            start_new_session=True,
         )
 
     def read_prompt(self, action):
@@ -67,13 +79,16 @@ class QemuShell:
         return self.read_prompt(repr(command))
 
     def close(self):
+        # Ctrl+a, x lets the broker finish and reap its QEMU process.
+        exit_input = b"\x01x" if self.with_broker else None
         try:
-            self.guest.terminate()
-            try:
-                self.guest.wait(timeout=5)
-            except TimeoutExpired:
-                self.guest.kill()
-                self.guest.wait(timeout=5)
+            if not self.with_broker:
+                self.guest.terminate()
+            self.guest.communicate(input=exit_input, timeout=5)
+        except TimeoutExpired:
+            with suppress(ProcessLookupError):
+                os.killpg(self.guest.pid, SIGKILL)
+            self.guest.communicate(timeout=5)
         finally:
             self.guest.stdin.close()
             self.guest.stdout.close()
@@ -97,8 +112,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         )
 
     @contextmanager
-    def boot_shell(self, journal=None, *, read_only=False):
-        with closing(QemuShell(journal, read_only=read_only)) as self.shell:
+    def boot_shell(self, journal=None, *, read_only=False, host_journal=None):
+        with closing(QemuShell(journal, read_only=read_only, host_journal=host_journal)) as self.shell:
             boot = self.shell.read_prompt("boot")
             self.assertIn(b"Clavenar kernel booted", boot)
             self.assertIn(b"Sv39 paging enabled", boot)
@@ -108,6 +123,12 @@ class GuestOnlyShellTest(unittest.TestCase):
         output = self.shell.command(command)
         self.assertIn(line, output.splitlines(), f"{command!r} returned {output!r}")
         return output
+
+    def launch_agent(self, arguments):
+        output = self.shell.command(f"agent run hello {arguments}")
+        child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", output)
+        self.assertIsNotNone(child, output)
+        return child[1]
 
     def write_protected_file(self):
         prefix = f"write --guest-only {PROTECTED_PATH} "
@@ -184,16 +205,14 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_line("goal grant-file --stage-rename /draft.txt", b"cannot grant file")
         self.expect_line("goal stage-rename /draft.txt shell.txt", b"cannot stage rename")
         self.expect_line("goal grant-file /draft.txt", b"file granted")
-        launched = self.shell.command("agent run hello --stage-rename agent.txt")
-        child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launched)
-        self.assertIsNotNone(child, launched)
+        child = self.launch_agent("--stage-rename agent.txt")
         self.expect_protected_wait()
 
         audit = self.shell.command("goal audit --renames")
         rows = [line for line in audit.splitlines() if line.startswith(b"name=")]
         self.assertCountEqual(rows, [
             b"name=<unavailable> denied=guest-only caller=shell",
-            b"name=<unavailable> denied=guest-only caller=agent caller_child=" + child[1],
+            b"name=<unavailable> denied=guest-only caller=agent caller_child=" + child,
         ], audit)
         self.expect_line("goal diff", b"no staged changes")
         self.expect_line("goal commit", b"goal commit requires a passing goal diff after completion")
@@ -241,6 +260,39 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
                 self.expect_line("cat /final.txt", b"keep")
                 self.expect_line("cat /draft.txt", b"cannot open path")
+
+    def launch_host_plan(self, *, guest_only=False):
+        policy = " --egress guest-only" if guest_only else ""
+        created = self.shell.command(
+            "goal create --children 2 --allow-tool text.search@1"
+            f" --read-bytes 18 --reply-bytes 1042{policy}"
+        )
+        self.assertIn(b"goal created 0x", created)
+        self.expect_line("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
+        return self.launch_agent("--mock find-greeting@5")
+
+    def test_guest_only_host_plan_denial(self):
+        with TemporaryDirectory(prefix="clavenar-host-plan-") as directory:
+            journal = Path(directory) / "bridge.sqlite3"
+            with self.boot_shell(host_journal=journal) as boot:
+                self.assertIn(b"host bridge ready", boot.splitlines())
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    select_requests = "SELECT state, max_units, used_units FROM requests"
+                    child = self.launch_host_plan(guest_only=True)
+                    self.expect_protected_wait()
+                    self.expect_line(
+                        "goal audit --egress",
+                        b"operation=host-plan denied=guest-only caller=agent caller_child=" + child,
+                    )
+                    self.expect_line("recv --show-protected hello", b"host plan denied by guest-only egress policy")
+                    self.expect_line("goal close", b"goal closed")
+                    self.assertEqual(db.execute(select_requests).fetchall(), [])
+
+                    self.launch_host_plan()
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("recv hello", b"Hello from RamFS")
+                    self.expect_line("goal close", b"goal closed")
+                    self.assertEqual(db.execute(select_requests).fetchall(), [("settled", 2, 1)])
 
 
 if __name__ == "__main__":
