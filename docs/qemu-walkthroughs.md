@@ -2107,7 +2107,14 @@ On a read-only boot started with `boot_checkpoint on`, cancellation reports
 `checkpoint journal writes unavailable`. The journal still recovers as
 paused on the next writable boot. The QEMU suite checks both attachment modes
 and rejection while another goal is open.
-[Run the checkpoint cancellation case](../README.md#test-the-guest-only-shell-in-qemu)
+
+The storage fault tests use `blkdebug` and writeback caching with temporary
+journals. Both errors report `checkpoint cancellation unconfirmed` and
+keep the saved reply private. A rejected write preserves the paused journal
+byte for byte and a retry succeeds after reboot. In the flush-error fixture,
+the completed write remains readable. The next boot validates the terminal
+record and reports `agent checkpoint cancelled`.
+[Run the checkpoint cancellation tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 ### Invoke a registered file tool over stdio
 

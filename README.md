@@ -118,13 +118,18 @@ checkpoint reply reads are unavailable after a writable reboot. It compares
 the journal byte for byte after those requests. The recovered cancellation
 case checks rejection on a read-only boot and while a goal is open, then
 cancels on a writable boot and verifies the terminal record after reboot.
+The storage fault cases inject write and flush errors during cancellation.
+The rejected write preserves the paused journal for a retry. The flush-error
+fixture recovers cancellation from the terminal record that remains readable.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. Run the recovered
-checkpoint cancellation case by name.
+The cases live in `tests/test_qemu_guest_only.py`. Run the cancellation
+storage fault cases by name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_cancel_recovered_guest_only_checkpoint
+python3 -B tests/test_qemu_guest_only.py -v \
+  GuestOnlyShellTest.test_recovered_checkpoint_cancellation_write_error \
+  GuestOnlyShellTest.test_recovered_checkpoint_cancellation_flush_error
 ```
 
 ### Native networking in QEMU
