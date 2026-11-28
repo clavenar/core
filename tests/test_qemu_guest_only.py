@@ -26,6 +26,7 @@ SHELL_TIMEOUT = 12
 PROTECTED_PATH = "/notes.txt"
 PROTECTED_TEXT = b"Hello from the guest-only check"
 HELLO_TEXT = b"Hello from RamFS"
+HELLO_GREETING = b"Hello from user mode"
 
 
 class QemuShell:
@@ -148,11 +149,13 @@ class GuestOnlyShellTest(unittest.TestCase):
         rows = [line for line in output.splitlines() if line.startswith(b"operation=")]
         self.assertEqual(rows, expected_rows, output)
 
-    def launch_agent(self, arguments):
-        output = self.shell.command(f"agent run hello {arguments}")
+    def agent_child_handle(self, output):
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", output)
         self.assertIsNotNone(child, output)
         return child[1]
+
+    def launch_agent(self, arguments):
+        return self.agent_child_handle(self.shell.command(f"agent run hello {arguments}"))
 
     def write_protected_file(self):
         prefix = f"write --guest-only {PROTECTED_PATH} "
@@ -166,6 +169,11 @@ class GuestOnlyShellTest(unittest.TestCase):
     def expect_protected_wait(self):
         output = self.expect_line("wait hello", b"hello exited (detail protected). Use wait --show-protected.")
         self.assertNotIn(b"hello exited 0x", output, "Plain wait printed protected exit details")
+        return output
+
+    def expect_protected_exit_report(self, command, child):
+        output = self.expect_line(command, b"Failed child=" + child + b" exit=<protected>")
+        self.assertNotIn(b"exit=0x", output, f"{command!r} printed protected exit details")
 
     def expect_wait_once(self, status):
         self.expect_line("wait --show-protected hello", f"hello exited 0x{status:016x}".encode("ascii"))
@@ -237,11 +245,30 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_nonzero_wait_after_goal_close(self):
         with self.boot_shell():
-            self.assertIn(b"goal created 0x", self.shell.command("goal create --egress guest-only --reply-bytes 11"))
-            launched = self.shell.command("goal run hello")
-            self.assertIn(b"goal child=0x", launched)
-            self.expect_protected_wait()
+            created = self.shell.command("goal create --reply-bytes 11")
+            self.assertIn(b"goal created 0x", created)
+            launched = self.shell.command("agent run hello")
+            self.agent_child_handle(launched)
+            waited = self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.assertIn(HELLO_GREETING, (launched + waited).splitlines())
+            self.expect_line("recv hello", b"hello ready")
             self.expect_line("goal close", b"goal closed")
+
+            created = self.shell.command("goal create --egress guest-only --reply-bytes 11")
+            self.assertIn(b"goal created 0x", created)
+            monitor = self.shell.command("goal observe --on-finish echo")
+            self.assertIn(b"goal monitor=0x", monitor)
+            launched = self.shell.command("agent run hello")
+            child = self.agent_child_handle(launched)
+            output = launched + self.expect_protected_wait()
+            self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
+            self.assertNotIn(b"task 1 user exit status=", output, "UART log printed the protected exit status")
+
+            for command in ("goal status", "agent status", "goal observe echo"):
+                self.expect_protected_exit_report(command, child)
+            self.expect_line("recv --show-protected hello", b"hello ready")
+            self.expect_line("goal close", b"goal closed")
+            self.expect_protected_exit_report("goal observe --collect", child)
             self.expect_protected_wait()
             # hello exits with status 1 when the guest-only policy denies its serial write.
             self.expect_wait_once(1)

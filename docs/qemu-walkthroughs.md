@@ -2229,6 +2229,10 @@ print `hello ready` when collected. After closing the guest-only goal, the
 first explicit wait reports `hello exited 0x0000000000000001` for the failed
 serial write. The second explicit wait reports `no pending launch`.
 
+The QEMU suite checks both UART outcomes and matches the protected exit
+reports to the same child. It collects the deferred observer after closing
+the guest-only goal. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 ### Block guest-only rename publication
 
 The QEMU test suite automates this check and verifies recovery of an ordinary
