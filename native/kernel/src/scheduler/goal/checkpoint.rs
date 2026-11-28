@@ -2,7 +2,7 @@ mod host;
 
 use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, CheckpointReply, CheckpointResumeError, DefinitionPin,
-    EncodedDefinitionPin, FIND_GREETING_V2,
+    EncodedDefinitionPin, FIND_GREETING_V2, LocalCheckpointState, LocalCheckpointStatus,
 };
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::{CheckpointId, SearchReceipt};
@@ -503,6 +503,30 @@ impl Scheduler {
             return Err(WritesUnavailable);
         }
         journal.save(CheckpointRecord::Cancelled).ok_or(Unconfirmed)
+    }
+
+    pub(crate) fn local_checkpoint_status(&self) -> Option<LocalCheckpointStatus> {
+        use LocalCheckpointState::{Cancelled, Completed, Consumed, Paused};
+
+        if !self.is_shell() || self.goal.is_some() {
+            return None;
+        }
+        let journal = self.checkpoint_disk.as_ref()?;
+        if journal.operation.is_some() {
+            return None;
+        }
+        let (state, guest_only) = match journal.record.as_ref()? {
+            CheckpointRecord::Paused(saved) => (Paused, Some(saved.guest_only)),
+            CheckpointRecord::Completed(saved) => (Completed, Some(saved.guest_only)),
+            CheckpointRecord::Cancelled => (Cancelled, None),
+            CheckpointRecord::Consumed => (Consumed, None),
+            CheckpointRecord::Host(..) => return None,
+        };
+        Some(LocalCheckpointStatus {
+            state,
+            guest_only,
+            writable: journal.disk.is_writable(),
+        })
     }
 
     pub(crate) fn checkpoint_reply(&self) -> Option<(CheckpointReply<'_>, bool)> {

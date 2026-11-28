@@ -31,6 +31,8 @@ pub const RECV_SHOW_PROTECTED: usize = 2;
 pub const RECV_PROTECTED: usize = usize::MAX - 1;
 /// A zero agent handle on a delegation call selects the calling task's live agent.
 pub const CURRENT_AGENT: usize = 0;
+/// Selects local checkpoint status in a1 of SYS_AGENT_STATUS with a0 set to zero.
+pub const AGENT_STATUS_CHECKPOINT: usize = 1;
 
 pub const DELEGATION_HEADER_BYTES: usize = 16;
 pub const DELEGATION_REQUEST_MAX_BYTES: usize = DELEGATION_HEADER_BYTES + MESSAGE_MAX_BYTES;
@@ -343,6 +345,61 @@ impl CheckpointResumeError {
             2 => Self::OutcomeUnknown,
             _ => Self::Unavailable,
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum LocalCheckpointState {
+    Paused = 0,
+    Completed = 1,
+    Cancelled = 2,
+    Consumed = 3,
+}
+
+/// Metadata for a validated local checkpoint journal record.
+#[derive(Clone, Copy)]
+pub struct LocalCheckpointStatus {
+    pub state: LocalCheckpointState,
+    /// The egress policy stored by paused and completed records.
+    pub guest_only: Option<bool>,
+    pub writable: bool,
+}
+
+impl LocalCheckpointStatus {
+    pub const fn registers(self) -> (usize, usize, usize) {
+        let policy = match self.guest_only {
+            Some(false) => 0,
+            Some(true) => 1,
+            None => 2,
+        };
+        (self.state as usize, policy, self.writable as usize)
+    }
+
+    pub const fn from_registers(state: usize, policy: usize, writable: usize) -> Option<Self> {
+        let state = match state {
+            0 => LocalCheckpointState::Paused,
+            1 => LocalCheckpointState::Completed,
+            2 => LocalCheckpointState::Cancelled,
+            3 => LocalCheckpointState::Consumed,
+            _ => return None,
+        };
+        let guest_only = match policy {
+            0 => Some(false),
+            1 => Some(true),
+            2 => None,
+            _ => return None,
+        };
+        let writable = match writable {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        Some(Self {
+            state,
+            guest_only,
+            writable,
+        })
     }
 }
 

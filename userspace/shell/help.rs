@@ -152,7 +152,7 @@ entries! {
             "Launch grep to search the granted file",
     },
     AgentActions {
-        "agent status" => "Show agent state and handles",
+        "agent status" => "Show agent state or a saved local checkpoint",
         "agent suspend" => "Pause the agent",
         "agent resume [--via echo]" => "Resume an agent or a recovered checkpoint",
     },

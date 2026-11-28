@@ -1,15 +1,15 @@
+use clv_abi::agent::{
+    AGENT_STATUS_CHECKPOINT, EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT,
+    RECV_SHOW_PROTECTED, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST,
+    RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_SUSPENDED, encode_rename_pair,
+};
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
     CheckpointResumeError, ControlResult, DefinitionId, DefinitionPin, FIND_GREETING_V1,
     FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6,
-    FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation, FileToolInvocation, PlanIntent,
-    ResumeReceipt,
-};
-use clv_abi::agent::{
-    EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT, RECV_SHOW_PROTECTED,
-    RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED,
-    encode_rename_pair,
+    FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation, FileToolInvocation, LocalCheckpointState,
+    LocalCheckpointStatus, PlanIntent, ResumeReceipt,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
@@ -284,6 +284,19 @@ pub fn delegate_from_current(request: &FileDelegation<'_>) -> Option<usize> {
 pub fn status(agent: usize) -> Option<AgentStatus> {
     let (state, child, value, goal) = ecall(SYS_AGENT_STATUS, agent, 0, 0, 0, 0);
     AgentStatus::from_registers(state, child, value, goal)
+}
+
+/// Reads local checkpoint metadata when the shell has no open goal.
+pub fn local_checkpoint_status() -> Option<LocalCheckpointStatus> {
+    let (state, policy, writable, _) = ecall(
+        SYS_AGENT_STATUS,
+        CURRENT_AGENT,
+        AGENT_STATUS_CHECKPOINT,
+        0,
+        0,
+        0,
+    );
+    LocalCheckpointStatus::from_registers(state, policy, writable)
 }
 
 /// Reads an agent's original launch state and its optional definition pin together.

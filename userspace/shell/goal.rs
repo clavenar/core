@@ -594,6 +594,7 @@ pub(super) fn agent_command(
                 print_handles(b"agent=", launch.agent, b" child=", launch.child);
             }
         }
+        (Subcommand::Status, b"") if current.is_none() => print_checkpoint_status(),
         (Subcommand::Status, b"") => print_agent_status(agent_handle),
         (Subcommand::Resume, args) if split_word(args) == (b"--via", b"echo") => match agent_handle
         {
@@ -646,6 +647,31 @@ pub(super) fn agent_command(
 
 fn print_handles(label: &[u8], handle: usize, related_label: &[u8], related: usize) {
     print_line(&[label, &hex(handle), related_label, &hex(related)]);
+}
+
+fn print_checkpoint_status() {
+    use agent::LocalCheckpointState::{Cancelled, Completed, Consumed, Paused};
+
+    let Some(status) = agent::local_checkpoint_status() else {
+        return print(b"no current agent\r\n");
+    };
+    let state: &[u8] = match status.state {
+        Paused => b"paused",
+        Completed => b"completed",
+        Cancelled => b"cancelled",
+        Consumed => b"consumed",
+    };
+    let policy: &[u8] = match status.guest_only {
+        Some(true) => b" egress=guest-only",
+        Some(false) => b" egress=grant-controlled",
+        None => b"",
+    };
+    let writes: &[u8] = if status.writable {
+        b"available"
+    } else {
+        b"unavailable"
+    };
+    print_line(&[b"checkpoint=", state, policy, b" journal_writes=", writes]);
 }
 
 fn print_agent_status(agent_handle: Option<usize>) {

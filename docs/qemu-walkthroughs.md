@@ -2122,6 +2122,23 @@ reply reads are unavailable. The test compares the damaged image byte for
 byte after those requests and boots the intact image to verify cancellation.
 [Run the checkpoint cancellation tests](../README.md#test-the-guest-only-shell-in-qemu)
 
+#### Inspect a local checkpoint
+
+Run `agent status` when the shell has no open goal to inspect a saved
+local checkpoint. A writable, paused guest-only journal reports
+`checkpoint=paused egress=guest-only journal_writes=available`.
+A read-only attachment shows `journal_writes=unavailable`. Completed
+records show `checkpoint=completed` and the stored policy. Cancelled and
+legacy consumed records show their terminal state and write availability.
+
+After an unconfirmed cancellation, the status shows the last validated state
+and `journal_writes=unavailable` until reboot.
+
+The QEMU suite compares the journal byte for byte after status queries
+on writable and read-only boots. The damaged record case reports
+`no current agent` after invalid-slot rejection.
+[Run the checkpoint status test](../README.md#test-the-guest-only-shell-in-qemu)
+
 ### Invoke a registered file tool over stdio
 
 `find-greeting@3` invokes the same `text.search@1` tool with two pipes.

@@ -1,10 +1,10 @@
 mod network;
 
 use clv_abi::agent::{
-    AgentLaunch, AgentLaunchError, CURRENT_AGENT, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED,
-    RECV_SHOW_PROTECTED, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST,
-    RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_SUSPENDED, decode_rename_pair,
+    AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, NO_DEFINITION,
+    RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RUN_CHECKPOINT, RUN_HTTPS_PROBE,
+    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
+    RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EncodedReadDenialSnapshot, GOAL_AUDIT_EGRESS, PublicationAuditView,
@@ -506,6 +506,11 @@ pub(crate) fn dispatch(
                 .delegate(fs, a0, target, a2, argument)
                 .unwrap_or(SYSCALL_ERROR)
         }
+        SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT => scheduler
+            .local_checkpoint_status()
+            .map_or(SYSCALL_ERROR, |status| {
+                write_status(frame, status.registers())
+            }),
         SYS_AGENT_STATUS | SYS_AGENT_STATUS_WITH_DEFINITION => {
             scheduler
                 .agent_status(a0)

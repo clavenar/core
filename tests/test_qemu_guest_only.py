@@ -562,17 +562,39 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_line("goal close", b"goal closed")
         self.expect_line("agent resume", b"no current agent")
 
+    def expect_checkpoint_status(self, status):
+        output = self.expect_line("agent status", status)
+        self.assertNotIn(HELLO_TEXT, output)
+
+    def test_recovered_local_checkpoint_status(self):
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_paused_checkpoint(journal)
+            paused = journal.read_bytes()
+
+            for read_only, writes in ((False, b"available"), (True, b"unavailable")):
+                with self.subTest(read_only=read_only):
+                    with self.boot_shell(journal, read_only=read_only) as boot:
+                        self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                        self.expect_checkpoint_status(
+                            b"checkpoint=paused egress=guest-only journal_writes=" + writes,
+                        )
+                        self.expect_line("goal status", b"no current goal")
+                    self.assertEqual(journal.read_bytes(), paused, "The status query changed the journal")
+
     def test_guest_only_checkpoint_recovery(self):
         with self.local_checkpoint_journal() as journal:
             self.prepare_paused_checkpoint(journal)
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
                 self.resume_guest_only_checkpoint()
+            completed = journal.read_bytes()
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertIn(b"agent checkpoint completed", boot.splitlines())
+                self.expect_checkpoint_status(b"checkpoint=completed egress=guest-only journal_writes=unavailable")
                 self.expect_protected_checkpoint_reply()
                 self.expect_line("agent resume", b"no current agent")
                 self.expect_line("goal status", b"no current goal")
+            self.assertEqual(journal.read_bytes(), completed, "The read-only queries changed the journal")
 
     def expect_checkpoint_unavailable(self):
         resumed = self.expect_line("agent resume", b"no current agent")
@@ -616,6 +638,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
                 self.expect_line("goal cancel", b"no current goal")
                 self.assertIn(b"goal created 0x", self.shell.command("goal create"))
+                self.expect_line("agent status", b"no current agent")
                 self.expect_line(
                     "goal cancel --checkpoint", b"close the current goal before cancelling a checkpoint",
                 )
@@ -628,6 +651,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(journal, read_only=False) as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=available")
                 self.expect_checkpoint_unavailable()
                 self.expect_line("goal cancel --checkpoint", b"no paused local checkpoint")
             self.assertEqual(journal.read_bytes(), cancelled, "Cancelled checkpoint requests changed the journal")
@@ -645,6 +669,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             )
             self.assertNotIn(b"agent checkpoint cancelled", output.splitlines())
             self.assertNotIn(HELLO_TEXT, output)
+            self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable")
             self.expect_checkpoint_unavailable()
 
     def test_recovered_checkpoint_cancellation_write_error(self):
@@ -699,6 +724,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(damaged_journal, read_only=False) as boot:
                 self.assertIn(b"agent checkpoint journal invalid slots", boot.splitlines())
                 self.assertNotIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                status = self.expect_line("agent status", b"no current agent")
+                self.assertNotIn(b"checkpoint=", status)
                 self.expect_checkpoint_unavailable()
             self.assertEqual(damaged_journal.read_bytes(), damaged, "Recovery changed the damaged journal")
 

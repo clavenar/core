@@ -26,7 +26,8 @@ Use `wait --show-protected hello` to collect an exit status or fault cause.
 A checkpoint can save the result of the local `find-greeting@2` search
 and resume the reply step after reboot. A completed reply stays readable
 on the checkpoint image. The shell can cancel a recovered paused local
-checkpoint with `goal cancel --checkpoint`.
+checkpoint with `goal cancel --checkpoint`. With no open goal, `agent status`
+shows the saved local state, write availability and egress policy when stored.
 The pinned host MCP search can recover its broker receipt using the same
 checkpoint image and SQLite journal across boots.
 [Resume a local search checkpoint](docs/qemu-walkthroughs.md#resume-a-local-search-checkpoint) · [Recover a host MCP search checkpoint](docs/qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint)
@@ -124,13 +125,15 @@ fixture recovers cancellation from the terminal record that remains readable.
 A damaged terminal checksum blocks recovery even with a valid paused slot.
 The test compares the damaged image after a writable boot and checks that
 the intact journal recovers as cancelled.
+The checkpoint status tests compare the journal after writable and read-only
+queries and verify the paused, completed and cancelled states.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. Run the damaged
-cancellation record case by name.
+The cases live in `tests/test_qemu_guest_only.py`. Run the recovered
+checkpoint status case by name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_damaged_checkpoint_cancellation_record
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_recovered_local_checkpoint_status
 ```
 
 ### Native networking in QEMU
