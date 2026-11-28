@@ -446,6 +446,13 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /final.txt", b"keep")
                 self.expect_line("cat /draft.txt", b"cannot open path")
 
+    @contextmanager
+    def local_checkpoint_journal(self):
+        with TemporaryDirectory(prefix="clavenar-checkpoint-") as directory:
+            journal = Path(directory) / "checkpoint.img"
+            journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+            yield journal
+
     def save_guest_only_checkpoint(self):
         created = self.shell.command(
             "goal create --egress guest-only --children 2 --allow-tool text.search@1"
@@ -489,10 +496,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_line("agent resume", b"no current agent")
 
     def test_guest_only_checkpoint_recovery(self):
-        with TemporaryDirectory(prefix="clavenar-checkpoint-") as directory:
-            journal = Path(directory) / "checkpoint.img"
-            journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
-
+        with self.local_checkpoint_journal() as journal:
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
                 self.save_guest_only_checkpoint()
@@ -504,6 +508,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_protected_checkpoint_reply()
                 self.expect_line("agent resume", b"no current agent")
                 self.expect_line("goal status", b"no current goal")
+
+    def test_guest_only_checkpoint_cancellation(self):
+        with self.local_checkpoint_journal() as journal:
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                self.save_guest_only_checkpoint()
+                self.expect_line("goal cancel", b"goal cancelled")
+                self.expect_line("wait hello", b"hello cancelled")
+                self.expect_line("goal budget", b"available=18 reserved=0 spent=18")
+                reply = self.expect_line("recv --show-protected hello", b"no message")
+                self.assertNotIn(HELLO_TEXT, reply)
+                self.expect_line("goal close", b"goal closed")
+
+            cancelled = journal.read_bytes()
+            # Give resume a writable journal, as in the successful recovery case.
+            with self.boot_shell(journal, read_only=False) as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_line("agent resume", b"no current agent")
+                self.expect_line("goal status", b"no current goal")
+                for command in ("recv --checkpoint hello", "recv --show-protected --checkpoint hello"):
+                    reply = self.expect_line(command, b"no completed checkpoint reply")
+                    self.assertNotIn(HELLO_TEXT, reply)
+            self.assertEqual(journal.read_bytes(), cancelled, "Cancelled checkpoint requests changed the journal")
 
     def launch_host_plan(self, *, guest_only=False):
         policy = " --egress guest-only" if guest_only else ""

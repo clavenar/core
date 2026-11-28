@@ -2056,7 +2056,8 @@ charges. For a guest-only checkpoint, each display uses
 `recv --show-protected --checkpoint hello`. `agent resume` reports
 `no current agent`. Prepare a fresh checkpoint image to run the search again.
 
-The QEMU suite automates the guest-only resume and read-only recovery checks.
+The QEMU suite automates guest-only resume, read-only reply recovery and
+cancellation across reboot.
 [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 Sector 0 contains `CLVCHK01` followed by zeros. Slots 1 and 2 use the
@@ -2079,6 +2080,12 @@ After a crash in that interval, boot with the same image and use
 `--show-protected` before `--checkpoint` for a guest-only reply. In the
 boot that saved a paused checkpoint, `agent resume` can finish directly
 and `goal cancel` can record cancellation and discard the reply.
+
+The guest-only cancellation case checks `hello cancelled` and
+`available=18 reserved=0 spent=18`, then boots the same journal writable.
+It expects `agent checkpoint cancelled` and checks that resume and both
+checkpoint reply reads are unavailable. The test compares the journal
+before and after those requests.
 
 ### Invoke a registered file tool over stdio
 

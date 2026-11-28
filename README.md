@@ -104,15 +104,18 @@ for zero requests and compares the image byte for byte after repeated denials.
 It verifies the four-entry egress audit and its reset when a new goal opens.
 Both ordinary controls reach the broker's zero-call budget check, and the
 ordinary checkpoint launch writes a pending record. The local checkpoint
-test checks reply protection and byte charges after resume and verifies that
-a completed checkpoint cannot resume again.
+recovery test checks reply protection and byte charges after resume and
+verifies that completion prevents a second resume. The cancellation test
+checks the released reply reservation and verifies that resume and both
+checkpoint reply reads are unavailable after a writable reboot. It compares
+the journal byte for byte after those requests.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. To run only the UART-input
-case, use its test name.
+The cases live in `tests/test_qemu_guest_only.py`. Run the checkpoint
+cancellation case by name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_shell_only_uart_input
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_checkpoint_cancellation
 ```
 
 ### Native networking in QEMU
