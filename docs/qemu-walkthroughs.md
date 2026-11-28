@@ -2358,6 +2358,10 @@ The audit reports `read_bytes=27`. After goal close, plain `recv hello`
 reports `protected reply pending`. The first explicit receive prints
 `Hello from my guest again`. The second reports `no message`.
 
+The QEMU rename test automates the overwrite and publication denials. It
+checks the protected text before reboot and verifies that the protected
+file and destination are absent after reboot. [Run the guest-only QEMU tests](../README.md#test-the-guest-only-shell-in-qemu)
+
 For the storage check, prepare a fresh writable journal at the Linux prompt.
 Copy it with `cp "$durable_disk" "$durable_disk.before"` before running
 `boot_durable off`. Enter the following at `clsh>`. [Journal setup](#persist-a-reviewed-rename)

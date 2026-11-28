@@ -151,6 +151,10 @@ class GuestOnlyShellTest(unittest.TestCase):
         output = self.expect_line(prefix + PROTECTED_TEXT.decode("ascii"), prefix.encode("ascii"))
         self.assertNotIn(PROTECTED_TEXT, output, "The write echoed protected text")
 
+    def expect_protected_cat_notice(self):
+        output = self.expect_line(f"cat {PROTECTED_PATH}", b"protected file. Use cat --show-protected.")
+        self.assertNotIn(PROTECTED_TEXT, output, "Plain cat printed protected text")
+
     def expect_protected_wait(self):
         output = self.expect_line("wait hello", b"hello exited (detail protected). Use wait --show-protected.")
         self.assertNotIn(b"hello exited 0x", output, "Plain wait printed protected exit details")
@@ -162,13 +166,9 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_guest_only_file_display(self):
         with self.boot_shell():
             self.write_protected_file()
-            command = f"cat {PROTECTED_PATH}"
-            notice = b"protected file. Use cat --show-protected."
-            output = self.expect_line(command, notice)
-            self.assertNotIn(PROTECTED_TEXT, output, "Plain cat printed protected text")
+            self.expect_protected_cat_notice()
             self.expect_line(f"cat --show-protected {PROTECTED_PATH}", PROTECTED_TEXT)
-            output = self.expect_line(command, notice)
-            self.assertNotIn(PROTECTED_TEXT, output, "Plain cat printed protected text after opt-in")
+            self.expect_protected_cat_notice()
 
     def test_reply_and_wait_after_goal_close(self):
         with self.boot_shell():
@@ -238,6 +238,26 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertNotIn(b"agent.txt", entries)
         self.expect_line("cat /draft.txt", b"keep")
 
+    def assert_protected_rename_denied(self):
+        self.write_protected_file()
+        self.expect_line(f"write {PROTECTED_PATH} ordinary replacement", b"cannot open path")
+        self.expect_protected_cat_notice()
+        self.expect_line(f"cat --show-protected {PROTECTED_PATH}", PROTECTED_TEXT)
+
+        self.expect_line(f"goal create --durable --preserve-file {PROTECTED_PATH}", b"cannot create durable goal")
+        self.expect_line("goal status", b"no current goal")
+        created = self.shell.command("goal create --durable")
+        self.assertIn(b"goal created 0x", created)
+        self.expect_line(f"goal grant-file --stage-rename {PROTECTED_PATH}", b"cannot grant file")
+        self.expect_line(f"goal stage-rename {PROTECTED_PATH} published.txt", b"cannot stage rename")
+        self.expect_line("goal audit --renames", b'name="published.txt" denied=invalid-source caller=shell')
+        self.expect_line("goal diff", b"no staged changes")
+        self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+        self.expect_line("goal close", b"goal closed")
+        self.expect_line("cat /published.txt", b"cannot open path")
+        self.expect_protected_cat_notice()
+        self.expect_line(f"cat --show-protected {PROTECTED_PATH}", PROTECTED_TEXT)
+
     def commit_durable_rename(self):
         self.shell.command("write /draft.txt keep")
         created = self.shell.command("goal create --durable --preserve-file /draft.txt --reply-bytes 0")
@@ -267,10 +287,13 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
                 self.assert_guest_only_rename_denied()
-            self.assertEqual(journal.read_bytes(), initial, "Guest-only rename modified the journal")
+                self.assert_protected_rename_denied()
+            self.assertEqual(journal.read_bytes(), initial, "A denied rename modified the journal")
 
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.expect_line(f"cat --show-protected {PROTECTED_PATH}", b"cannot open path")
+                self.expect_line("cat /published.txt", b"cannot open path")
                 receipt = self.commit_durable_rename()
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
