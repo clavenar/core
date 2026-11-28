@@ -246,6 +246,13 @@ into `target/tls-probe`. The build takes the DER-encoded CA certificate from
 python3 platforms/qemu-riscv64-virt/network_fixture.py tls
 ```
 
+In one boot, the fixture tries HTTPS GET, MCP initialization, tool discovery,
+and a tool call in separate guest-only goals. Each goal has a matching grant
+and a 32,768-byte transmit allowance. The fixture checks the audit operation
+and calling child, the protected failure reply, zero frames on the host link,
+and `https_tx_sent=0 https_tx_remaining=32768`. It then verifies an ordinary
+HTTPS GET on the same link.
+
 The fixture checks the DNS question at `192.0.2.1`, the TCP connection at
 `192.0.2.3` and the decrypted GET. It splits the response across TLS records.
 On success, `recv hello` prints `Hello from native HTTPS` and

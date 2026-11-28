@@ -117,6 +117,9 @@ The HTTPS probe uses a separate 32-byte seed from VirtIO RNG for TLS. `netd`
 uses the RTC-backed Unix clock to check certificate validity dates.
 [Entropy walkthrough](docs/qemu-walkthroughs.md#seed-tcp-with-virtio-rng) · [Clock walkthrough](docs/qemu-walkthroughs.md#check-the-guest-unix-clock)
 
+The `tls` walkthrough tests guest-only denial for all four native HTTPS
+operations and verifies an ordinary GET on the same link. [Run the TLS fixture](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp)
+
 ### Configure a native network profile
 
 The builder selects static IPv4 settings and the primary HTTPS peer

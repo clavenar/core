@@ -810,6 +810,28 @@ def check_https_authority(host, guest, log, *, grant):
         raise RuntimeError("An ungranted or expired goal sent network traffic")
 
 
+def check_guest_only_https(host, guest, log, *, operation, profile=default_https, tx_limit=None):
+    log_start = len(log)
+    allowance = start_https_goal(
+        guest, log, operation=operation, peer=profile.selection, tx_limit=tx_limit, guest_only=True,
+    )
+    launch = re.search(rb"^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", log[log_start:], re.MULTILINE)
+    if launch is None:
+        raise RuntimeError(f"Could not identify the caller of the denied {operation} request")
+    expected_denial = (
+        f"operation={operation} denied=guest-only caller=agent caller_child=".encode() + launch[1]
+    )
+    label = b"HTTPS probe" if operation == "https-probe" else operation.replace("mcp-", "MCP ").encode()
+    budget = finish_https_goal(
+        guest, label + b" denied by guest-only egress policy",
+        allowance=allowance, expected_denial=expected_denial,
+    )
+    require_transmit_balance(budget, 0, tx_limit)
+    if select([host], [], [], 0.1)[0]:
+        raise RuntimeError(f"The denied guest-only {operation} sent network traffic")
+    return budget
+
+
 def relay_mcp(server, request, *, method, case, profile=default_https, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if len(head) > 1024 or len(body) > 1024:
@@ -916,26 +938,19 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    profile=default_https, cached=False, tx_limit=None):
+    if case == "guest-only":
+        return check_guest_only_https(host, guest, log, operation=operation, profile=profile, tx_limit=tx_limit)
+
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
         allowance={"short-budget": 13, "max-result": 64}.get(case), peer=profile.selection,
-        tx_limit=tx_limit, guest_only=case == "guest-only",
+        tx_limit=tx_limit,
     )
     label = operation.replace("mcp-", "MCP ").encode()
-    expected_denial = None
     held_reply = None
     exit_status = 1
     if case == "missing-grant":
         reply, spent = label + b" grant required", 1
-    elif case == "guest-only":
-        reply, spent = label + b" denied by guest-only egress policy", 1
-        launches = re.findall(rb"^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", log, re.MULTILINE)
-        if not launches:
-            raise RuntimeError("Could not identify the caller of the denied request")
-        expected_denial = (
-            f"operation={operation} denied=guest-only caller=agent caller_child=".encode()
-            + launches[-1]
-        )
     else:
         resolve_tls_peer(host, profile=profile, cached=cached)
         context = tls_context(credentials, profile)
@@ -991,10 +1006,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             spent, exit_status = allowance, 0
         else:
             reply, spent = label + b" invalid response", 1
-    budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
-                               expected_denial=expected_denial)
-    if case == "guest-only":
-        require_transmit_balance(budget, 0, tx_limit)
+    budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status)
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -1225,7 +1237,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None):
                  verify=partial(check_tls_peer, credentials=credentials, case="rejected"))
             print(f"Host verified TLS rejected the {label} before HTTP", flush=True)
 
-        for case in ("complete", "malformed", "truncated", "stalled", "wrong-body"):
+        def check_guest_only_then_get(host, guest, log):
+            for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
+                check_guest_only_https(host, guest, log, operation=operation, tx_limit=32768)
+                print(f"Host verified guest-only {operation} sent zero frames", flush=True)
+            check_tls_peer(host, guest, log, credentials=valid, case="complete")
+
+        boot(image, extra_args=system_rng + rtc(now), verify=check_guest_only_then_get)
+        print("Host verified HTTPS response case complete", flush=True)
+
+        for case in ("malformed", "truncated", "stalled", "wrong-body"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)
