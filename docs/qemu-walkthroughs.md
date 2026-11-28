@@ -2313,7 +2313,7 @@ the file text silently, including pasted text and backspace edits. The
 256-byte line limit includes the command and path. The shell rejects an
 overlong line before opening the file and restores normal echo at the next
 prompt.
-[Build and boot](../README.md#build-and-run-the-rv64-kernel)
+[Build and boot](../README.md#build-and-run-the-rv64-kernel) · [Run the QEMU shell checks](../README.md#test-the-guest-only-shell-in-qemu)
 
 ```text
 write --guest-only /notes.txt Hello from my guest

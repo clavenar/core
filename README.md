@@ -59,6 +59,27 @@ command reference. Press `Ctrl+a`, then `x`, to quit QEMU.
 
 [Boot with a read-only VirtIO block image](docs/qemu-walkthroughs.md#probe-a-virtio-block-device) · [Recover a marker after reboot](docs/qemu-walkthroughs.md#recover-a-virtio-block-marker-after-reboot) · [Recover a previous journal record](docs/qemu-walkthroughs.md#recover-a-previous-journal-record)
 
+### Test the guest-only shell in QEMU
+
+With Python 3 and the build and boot prerequisites above, run this from the
+`core` repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -v
+```
+
+The tests build the default RV64 release image and boot a fresh QEMU guest
+for each case. They check silent protected file entry, explicit file display,
+local MCP replies and exit statuses after goal close, and ordinary reads and
+waits. A failed shell assertion reports the command and its console output.
+
+The cases live in `tests/test_qemu_guest_only.py`. To run the file display
+case on its own, use the test's name.
+
+```sh
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_file_display
+```
+
 ### Native networking in QEMU
 
 The quickstart boots with `-nic none`. The network walkthroughs attach a
