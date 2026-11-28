@@ -74,6 +74,11 @@ replies and exit statuses after goal close, and ordinary reads and waits.
 The serial-output test checks the ordinary UART greeting and verifies that
 guest-only goal status, agent status and both observer reports show
 `exit=<protected>` for the same child. Explicit wait collects the status once.
+The UART-input test builds a shell and a console-read probe in
+`target/qemu-uart-input-test`. Each probe starts with a byte pending. The
+test checks denial for standalone and guest-only children and verifies that
+the shell receives each marker in full. The default image exercises
+`ask --stdio echo` as the launch-pipe control.
 The fault test uses the `qemu-fault-test` feature to build a breakpoint image
 in `target/qemu-fault-test`. It checks trap register visibility in ordinary
 and guest-only goals, including the deferred report after close.
@@ -103,11 +108,11 @@ test checks reply protection and byte charges after resume and verifies that
 a completed checkpoint cannot resume again.
 A failed shell assertion reports the command and its console output.
 
-The cases live in `tests/test_qemu_guest_only.py`. To run only the
-stream case, use its test name.
+The cases live in `tests/test_qemu_guest_only.py`. To run only the UART-input
+case, use its test name.
 
 ```sh
-python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_guest_only_shell_stream_denial
+python3 -B tests/test_qemu_guest_only.py -v GuestOnlyShellTest.test_shell_only_uart_input
 ```
 
 ### Native networking in QEMU

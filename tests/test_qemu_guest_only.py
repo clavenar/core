@@ -1,4 +1,4 @@
-"""Exercise guest-only boundaries on the default RV64 kernel."""
+"""Exercise guest-only boundaries on the RV64 kernel and its test images."""
 
 from contextlib import closing, contextmanager, suppress
 import os
@@ -223,13 +223,13 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("askat hello / hello.txt", HELLO_TEXT)
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
 
-    def expect_shell_fixture_pass(self, feature, success_line, *, wait_for_boot_hello=False):
+    def expect_shell_fixture_pass(self, feature, success_line, *, inputs=()):
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
         with closing(QemuShell(kernel=kernel)) as shell:
             output = b""
-            if wait_for_boot_hello:
-                output = shell.read_until(b"task 1 user exit status=0x0000000000000000\r\n", "boot greeting")
-                shell.send(b"\n")
+            for ready, data in inputs:
+                output += shell.read_until(ready, feature)
+                shell.send(data)
             output += shell.read_until(b"all tasks exited\r\n", feature)
             self.assertIn(b"Clavenar kernel booted", output)
             self.assertIn(b"Sv39 paging enabled", output)
@@ -242,8 +242,25 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_guest_only_shell_stream_denial(self):
         self.expect_shell_fixture_pass(
-            "qemu-guest-only-stream-test", b"guest-only stream test passed", wait_for_boot_hello=True,
+            "qemu-guest-only-stream-test",
+            b"guest-only stream test passed",
+            inputs=((b"task 1 user exit status=0x0000000000000000\r\n", b"\n"),),
         )
+
+    def test_shell_only_uart_input(self):
+        self.expect_shell_fixture_pass(
+            "qemu-uart-input-test",
+            b"UART input test passed",
+            inputs=(
+                (b"UART test ready for standalone input\r\n", b"S1\n"),
+                (b"UART test ready for guest-only input\r\n", b"G2\n"),
+            ),
+        )
+        with self.boot_shell():
+            payload = "0123456789abcdefghijklmnopqrstuvwxyz"
+            output = self.expect_line(f"ask --stdio echo {payload}", payload.encode("ascii"))
+            self.assertNotIn(b"stdio exchange failed", output)
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
 
     def test_reply_and_wait_after_goal_close(self):
         with self.boot_shell():

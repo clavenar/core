@@ -1538,6 +1538,11 @@ The input is longer than a pipe's 32-byte capacity. The shell prints all of
 it in order, and `wait echo` reports exit status 0. Run `ask --stdio echo`
 with no text to check that closing empty stdin also lets the child exit.
 
+The QEMU suite checks the pipe round trip in the default image. Its UART
+fixture starts standalone and guest-only probes with a queued byte. The
+boot shell receives each full marker after the probe's read is denied.
+[Run the UART-input test](../README.md#test-the-guest-only-shell-in-qemu)
+
 ### Search a granted file with grep
 
 `grep -F <pattern> <path>` runs the native search program on one read-only

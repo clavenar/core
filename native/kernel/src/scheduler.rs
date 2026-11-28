@@ -548,6 +548,11 @@ impl Scheduler {
             },
             _ => LaunchPipes::default(),
         };
+        #[cfg(feature = "qemu-uart-input-test")]
+        if launch.program == Program::Echo {
+            // Wait for a queued byte before making the console-read probe runnable.
+            crate::drivers::uart::wait_for_test_input();
+        }
         Some(self.install_child(launch, task_fs, request, pipes, initial_state))
     }
 

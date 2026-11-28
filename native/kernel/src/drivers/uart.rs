@@ -26,15 +26,24 @@ pub(crate) fn write_byte(byte: u8) {
 }
 
 pub(crate) fn read_byte() -> Option<u8> {
-    let line_status = without_provenance::<u8>(BASE + LINE_STATUS);
+    if !input_ready() {
+        return None;
+    }
     let receive = without_provenance::<u8>(BASE);
 
-    // SAFETY: QEMU virt maps these byte-wide UART registers. Reading the
-    // receive register consumes one byte when data is ready.
-    unsafe {
-        if line_status.read_volatile() & RX_READY == 0 {
-            return None;
-        }
-        Some(receive.read_volatile())
+    // SAFETY: QEMU virt maps this byte-wide register. A byte is ready to read.
+    Some(unsafe { receive.read_volatile() })
+}
+
+fn input_ready() -> bool {
+    let line_status = without_provenance::<u8>(BASE + LINE_STATUS);
+    // SAFETY: QEMU virt maps this byte-wide status register separately from receive data.
+    unsafe { line_status.read_volatile() & RX_READY != 0 }
+}
+
+#[cfg(feature = "qemu-uart-input-test")]
+pub(crate) fn wait_for_test_input() {
+    while !input_ready() {
+        core::hint::spin_loop();
     }
 }

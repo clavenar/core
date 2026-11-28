@@ -56,11 +56,17 @@ fn main() {
             "hello" if cfg!(feature = "qemu-fault-test") => {
                 root.join("tests/fixtures/fault_hello.rs")
             }
+            "echo" if cfg!(feature = "qemu-uart-input-test") => {
+                root.join("tests/fixtures/uart_input_probe.rs")
+            }
             "shell" if cfg!(feature = "qemu-retained-handle-test") => {
                 root.join("tests/fixtures/retained_handle_shell.rs")
             }
             "shell" if cfg!(feature = "qemu-guest-only-stream-test") => {
                 root.join("tests/fixtures/guest_only_stream_shell.rs")
+            }
+            "shell" if cfg!(feature = "qemu-uart-input-test") => {
+                root.join("tests/fixtures/uart_input_shell.rs")
             }
             _ => program.join("main.rs"),
         };
