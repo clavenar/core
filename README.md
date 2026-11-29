@@ -127,7 +127,9 @@ fresh goal and collection of a queued live alert.
 [Egress denial watch](docs/qemu-walkthroughs.md#watch-for-an-egress-denial) · [Egress denial replay](docs/qemu-walkthroughs.md#replay-an-egress-denial-rule)
 The closed-goal replay cases use `--last-closed` with read, reply and egress
 rules. They check exact totals after closing, replay while another goal is
-open, and replacement after the next successful close.
+open, and replacement after the next successful close. Saved audit checks
+compare the read, reply, egress and reflex rows across close. The dry-run
+and alert-only watches have empty saved reflex audits.
 [Replay after closing](docs/qemu-walkthroughs.md#replay-denials-after-closing-a-goal)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.

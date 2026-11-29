@@ -1422,7 +1422,7 @@ python3 -B -m unittest discover -s tests -k reply_budget -v
 ### Replay denials after closing a goal
 
 At `clsh>`, run `echo` with a nine-byte reply reservation, then close the
-goal and replay the refusal. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+goal to inspect and replay the refusal. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
 
 ```text
 goal create --reply-bytes 9
@@ -1430,6 +1430,7 @@ goal run --reply-bytes 9 echo
 wait echo
 recv echo
 goal close
+goal audit --last-closed --replies
 goal observe --replay-reply-budget --last-closed
 goal create --reply-bytes 9
 goal observe --replay-reply-budget
@@ -1438,13 +1439,16 @@ goal close
 goal observe --replay-reply-budget --last-closed
 ```
 
-The first closed-goal query identifies the original goal and reports
-`matches=1` and `result=would-trigger`. While the second goal is open, replay
+The saved reply audit shows one denied charge. The first replay query
+identifies the original goal and reports `matches=1` and
+`result=would-trigger`. While the second goal is open, replay
 shows its zero denials and `--last-closed` still selects the first goal.
 After the second close, `--last-closed` shows the second goal's zero denials.
 
 Use `--last-closed` with read-budget, read-scope, reply-budget or egress
-replay. The QEMU suite checks the same 32 matches and 28 overwritten rows
+replay. The flag also selects the saved `--reads`, `--replies`, `--egress`
+or `--reflexes` view on `goal audit`. The QEMU suite checks the same 32
+matches and 28 overwritten rows
 before and after a read-budget goal closes. It verifies that a busy close
 leaves the previous snapshot available and that a successful close replaces
 it. The scope, reply and egress fixtures check the saved rows and totals.
@@ -2192,6 +2196,7 @@ goal observe --collect
 goal observe --collect
 goal audit --reflexes
 goal close
+goal audit --last-closed --reflexes
 ```
 
 The events report `grep exited` and `goal monitor exited`. When the monitor
@@ -2201,17 +2206,17 @@ rename derived from a revoked grant. `hello` resumes with its old descriptor,
 reports `cannot read requested file`, and the audit shows `read_bytes=0`.
 The shell still reads `/hello.txt` directly. Collection reports the helper
 denial with `action=revoke-file`. The next collection reports `no goal
-monitor to collect`. Both reflex audit queries show the same row with the
-monitor and first denied child handles, `requested=128`, the helper denial,
+monitor to collect`. All three reflex audit queries show the same row with
+the monitor and first denied child handles, `requested=128`, the helper denial,
 `action=revoke-file`, `revoked_descriptors` and `rename_discarded=no`.
 The descriptor count includes `hello`'s issued descriptor and includes
 `grep`'s if it was live when the action ran.
 
 For the alert-only case, use `goal observe --on-read-budget-denial echo`.
 The resumed `hello` reads 18 bytes and collection reports the helper denial.
-The reflex audit reports `entries=0 overwritten=0`. Disarming a pending
-watch also releases its authority to revoke files and produces no action
-record.
+The active and saved reflex audits report `entries=0 overwritten=0` for
+alert-only and dry-run watches. Disarming a pending watch releases its
+authority to revoke files.
 
 ### Preview file revocation for a read-budget denial
 

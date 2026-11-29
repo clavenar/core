@@ -217,8 +217,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIn(line, output.splitlines(), f"{command!r} returned {output!r}")
         return output
 
-    def expect_egress_audit(self, expected_rows, *, overwritten):
-        output = self.shell.command("goal audit --egress")
+    def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
+        command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"
+        output = self.shell.command(command)
         counts = f"entries={len(expected_rows)} overwritten={overwritten}".encode("ascii")
         self.assertRegex(output, rb"(?m)^goal=0x[0-9a-f]{16} " + counts + rb"\r?$")
         rows = [line for line in output.splitlines() if line.startswith(b"operation=")]
@@ -507,8 +508,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIsNotNone(goal, output)
         return goal[1]
 
-    def expect_read_audit(self, goal, expected_rows, *, overwritten=0, read_bytes=0):
-        output = self.expect_line("goal audit --reads", b"read_bytes=%d" % read_bytes)
+    def expect_read_audit(self, goal, expected_rows, *, overwritten=0, read_bytes=0, last_closed=False):
+        command = "goal audit --last-closed --reads" if last_closed else "goal audit --reads"
+        output = self.expect_line(command, b"read_bytes=%d" % read_bytes)
         counts = b"entries=%d overwritten=%d" % (len(expected_rows), overwritten)
         self.assertIn(b"goal=" + goal + b" " + counts, output.splitlines(), output)
         rows = [line for line in output.splitlines() if line.startswith(b"child=")]
@@ -758,6 +760,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal observe --collect", b"no goal monitor to collect")
             self.expect_line("goal close", b"goal closed")
 
+            closed = self.expect_line("goal audit --replies --last-closed", b"goal=%s entries=4 overwritten=1" % goal)
+            self.assertEqual(
+                [line for line in closed.splitlines() if line.startswith(b"child=")],
+                [line for line in audit.splitlines() if line.startswith(b"child=")],
+            )
             output = self.expect_line(
                 "goal observe --replay-reply-budget --last-closed --after-denials 5",
                 summary % (goal, 5, b"would-trigger"),
@@ -1047,9 +1054,10 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
 
-    def expect_reflex_audit(self, goal, entries):
+    def expect_reflex_audit(self, goal, entries, *, last_closed=False):
         header = b"goal=%s entries=%d overwritten=0" % (goal, entries)
-        output = self.expect_line("goal audit --reflexes", header)
+        command = "goal audit --last-closed --reflexes" if last_closed else "goal audit --reflexes"
+        output = self.expect_line(command, header)
         rows = [line for line in output.splitlines() if line.startswith(b"monitor=")]
         self.assertEqual(len(rows), entries, output)
         return rows
@@ -1060,6 +1068,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         reason = b" denied=insufficient-read-bytes limit=helper"
         for action in ("revoke", "preview", "notify"):
             with self.subTest(action=action), self.boot_shell():
+                self.expect_line("goal audit --last-closed --reflexes", b"no closed goal to audit")
                 revokes = action == "revoke"
                 goal, child, monitor = self.start_read_budget_watch(
                     limits, revoke_file=action != "notify", dry_run=action == "preview", limit="helper",
@@ -1098,9 +1107,13 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal observe --collect", b"no goal monitor to collect")
                 self.assertEqual(self.expect_reflex_audit(goal, len(reflexes)), reflexes)
                 self.expect_line("goal close", b"goal closed")
+                self.assertEqual(self.expect_reflex_audit(goal, len(reflexes), last_closed=True), reflexes)
+                self.expect_read_audit(goal, rows, read_bytes=0 if revokes else 18, last_closed=True)
                 fresh = self.create_goal("--children 1")
                 self.expect_reflex_audit(fresh, 0)
+                self.assertEqual(self.expect_reflex_audit(goal, len(reflexes), last_closed=True), reflexes)
                 self.expect_line("goal close", b"goal closed")
+                self.expect_reflex_audit(fresh, 0, last_closed=True)
 
     def assert_revocation_preview(self, output, alert):
         alerts = [line for line in output.splitlines() if line.startswith(b"read-denial alert ")]
@@ -2065,6 +2078,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 tool_denial = b"operation=host-tool denied=guest-only caller=agent caller_child=" + child
                 self.expect_egress_audit([checkpoint_denial, tool_denial], overwritten=0)
                 self.expect_line("goal close", b"goal closed")
+                closed = self.expect_egress_audit([checkpoint_denial, tool_denial], overwritten=0, last_closed=True)
+                self.assertIn(b"goal=%s entries=2 overwritten=0" % goal, closed.splitlines(), closed)
                 output = self.expect_line(
                     "goal observe --replay-egress --last-closed --operation host-tool --after-denials 2",
                     b"egress-denial replay goal=%s trigger=egress operation=host-tool"

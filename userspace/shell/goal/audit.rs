@@ -10,7 +10,7 @@ use clv_abi::goal::DenialAction;
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
-use super::{DIGITS, amount, decimal, hex, hex_digest, print, print_line};
+use super::{DIGITS, amount, decimal, hex, hex_digest, print, print_line, split_word};
 
 enum View {
     Delegations,
@@ -22,19 +22,29 @@ enum View {
     Publication,
 }
 
-pub(super) fn show(handle: Option<usize>, option: &[u8]) {
-    let view = match option {
-        b"" => View::Delegations,
-        b"--egress" => View::Egress,
-        b"--reflexes" => View::Reflexes,
-        b"--replies" => View::Replies,
-        b"--reads" => View::Reads,
-        b"--renames" => View::Renames,
-        b"--publication" => View::Publication,
+pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, arguments: &[u8]) {
+    let (option, last_closed) = match split_word(arguments) {
+        (b"--last-closed", option) | (option, b"--last-closed") => (option, true),
+        (option, b"") => (option, false),
         _ => return Entry::Audit.usage(),
     };
+    let view = match (option, last_closed) {
+        (b"", false) => View::Delegations,
+        (b"--egress", _) => View::Egress,
+        (b"--reflexes", _) => View::Reflexes,
+        (b"--replies", _) => View::Replies,
+        (b"--reads", _) => View::Reads,
+        (b"--renames", false) => View::Renames,
+        (b"--publication", false) => View::Publication,
+        _ => return Entry::Audit.usage(),
+    };
+    let handle = if last_closed { closed_handle } else { handle };
     let Some(handle) = handle else {
-        return print(b"no current goal\r\n");
+        return print(if last_closed {
+            b"no closed goal to audit\r\n"
+        } else {
+            b"no current goal\r\n"
+        });
     };
     if show_rows(handle, view).is_none() {
         print(b"cannot read goal audit\r\n");

@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.50,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.51,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -532,7 +532,7 @@ agent's reply-byte allowance.
 | 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
-| 36 `goal_close` | `a0` goal handle | 0 on release with a [saved denial audit](#replay-after-goal-close), 1 while running |
+| 36 `goal_close` | `a0` goal handle | 0 on release with a [saved audit snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. Checkpoint cancellation errors return a reason in `a2`. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1` and write availability in `a2`. |
@@ -1477,11 +1477,12 @@ and caller when available.
 
 ### Reflex action audit
 
-Call 50 with view 2 reads `goal audit --reflexes` for the open goal. The
-kernel records one row when it accepts a budget watch's revocation alert
-and applies the action. The four most recent rows are retained in execution
-order. The overwritten count records how many earlier rows were evicted.
-The owner can read the same history before and after collecting the alert.
+Call 50 with view 2 reads `goal audit --reflexes` for an open goal or
+`goal audit --last-closed --reflexes` for the saved goal. The kernel records
+one row when it accepts a budget watch's revocation alert and applies the
+action. The four most recent rows are retained in execution order. The
+overwritten count records how many earlier rows were evicted. The owner can
+read the same history before and after collecting the alert and after close.
 
 Each entry is eight little-endian RV64 words. The first is the monitor
 launch handle. The next five are the [read-denial alert](#read-denial-watch)
@@ -1559,15 +1560,16 @@ against the denial total and reports the first retained match when available.
 
 ### Replay after goal close
 
-On a successful call 36, the kernel keeps the read, reply and egress audit
-histories and their totals in one read-only snapshot. Calls 50 with view 1,
-51 and 55 accept the snapshot's original goal handle from the boot shell.
+On a successful call 36, the kernel keeps the read, reply, egress and
+reflex action histories in one read-only snapshot. Calls 50 with views 1
+and 2, 51 and 55 accept the snapshot's original goal handle from the boot shell.
 The retained rows, overwritten counts and selected totals come from the
 same snapshot. Each successful close replaces the saved snapshot. The
 snapshot lives for the boot shell's session.
 
-`--last-closed` on a `goal observe --replay-*` command selects the saved
-goal handle, including while another goal is open.
+`--last-closed` selects the saved handle, including while another goal is
+open. Use it on a `goal observe --replay-*` command or on `goal audit` with
+`--reads`, `--replies`, `--egress` or `--reflexes`.
 [Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal)
 
 ### Rename staging audit

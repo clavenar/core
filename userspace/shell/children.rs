@@ -93,6 +93,10 @@ impl Children {
         self.last_closed_replay = Some(goal.replay_target());
     }
 
+    pub(super) fn last_closed_goal(&self) -> Option<ReplayTarget> {
+        self.last_closed_replay
+    }
+
     fn collect_reply(&mut self, program: Program, handle: usize) {
         self.handles[program as usize] = handle;
         print_reply(handle, false);

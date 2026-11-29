@@ -62,7 +62,7 @@ pub const SYS_GOAL_GRANT_FILE: usize = 46;
 pub const SYS_AGENT_DELEGATE: usize = 47;
 pub const SYS_GOAL_GRANT_DELEGABLE_FILE: usize = 48;
 pub const SYS_AGENT_DELEGATE_WITH_FILE: usize = 49;
-/// The egress view also accepts the boot shell's most recently closed goal handle.
+/// The egress and reflex views also accept the boot shell's most recently closed goal handle.
 pub const SYS_GOAL_AUDIT: usize = 50;
 /// Returns the retained-row count, overwritten count and denial total in `a0`–`a2`.
 /// Accepts the boot shell's most recently closed goal handle.

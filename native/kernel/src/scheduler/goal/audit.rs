@@ -223,7 +223,14 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        self.shell_goal(handle)?.reflex_audit.read(copy)
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.reflex_audit)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.reflex_audit)
+            })?;
+        history.read(copy)
     }
 
     pub(crate) fn goal_reply_audit(

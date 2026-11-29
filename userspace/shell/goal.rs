@@ -85,7 +85,11 @@ pub(super) fn command(
         (Subcommand::Cancel, b"--checkpoint") => cancel_recovered_checkpoint(),
         (Subcommand::Run, arguments) => children.run_in_goal(handle, arguments),
         (Subcommand::Observe, arguments) => children.observe_goal(current.as_ref(), arguments),
-        (Subcommand::Audit, option) => audit::show(handle, option),
+        (Subcommand::Audit, arguments) => audit::show(
+            handle,
+            children.last_closed_goal().map(|goal| goal.handle),
+            arguments,
+        ),
         (Subcommand::Budget, b"") => with_current(current, |goal| show_budget(goal.handle)),
         (Subcommand::Status, b"") => with_current(current, |goal| show_status(goal.handle)),
         (Subcommand::Close, b"") => match handle.and_then(goal::close) {

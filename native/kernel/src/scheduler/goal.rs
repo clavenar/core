@@ -137,6 +137,7 @@ pub(super) struct ClosedGoalAudit {
     reads: ReadHistory,
     reply_audit: ReplyHistory,
     egress_audit: EgressHistory,
+    reflex_audit: AuditHistory<EncodedReflexRecord>,
 }
 
 impl Goal {
@@ -881,6 +882,7 @@ impl Scheduler {
                 reads: core::mem::take(&mut goal.reads.history),
                 reply_audit: core::mem::take(&mut goal.reply_audit),
                 egress_audit: core::mem::take(&mut goal.egress_audit),
+                reflex_audit: core::mem::take(&mut goal.reflex_audit),
             });
         }
         self.goal = None;
