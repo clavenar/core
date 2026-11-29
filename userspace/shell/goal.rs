@@ -5,7 +5,7 @@ use super::color;
 use super::command::{GoalFlag, Subcommand};
 use clv::goal::{
     self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DiscardResult,
-    FileRecipient, GoalDeadline, GoalObservation, GoalStatus, PublicationError,
+    FileRecipient, GoalDeadline, GoalObservation, GoalStatus, PublicationError, ReadDenialAction,
     RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
@@ -544,25 +544,34 @@ pub(super) fn print_publication_observation(bytes: &[u8]) {
 
 #[inline(never)]
 pub(super) fn print_read_denial_alert(handle: usize, bytes: &[u8]) {
-    let (Some(alert), Some(suppressed)) = (
+    let (Some(alert), Some(outcome)) = (
         ReadDenialAlert::decode(bytes),
-        goal::take_read_denial_suppressed(handle),
+        goal::take_read_denial_outcome(handle),
     ) else {
         return print(b"read-denial alert unavailable\r\n");
     };
     let event = alert.first;
-    print_line(&[
-        b"read-denial alert goal=",
-        &hex(event.goal),
-        b" child=",
-        &hex(event.child),
-        b" requested=",
-        decimal(event.requested, &mut [0; DIGITS]),
-        audit::read_denial_label(event.reason),
-        b" suppressed=",
-        decimal(suppressed, &mut [0; DIGITS]),
-        audit::read_denial_action_label(alert.action),
-    ]);
+    let mut line = ConsoleLine::new();
+    line.write(b"read-denial alert goal=");
+    line.write(&hex(event.goal));
+    line.write(b" child=");
+    line.write(&hex(event.child));
+    line.write(b" requested=");
+    line.write(decimal(event.requested, &mut [0; DIGITS]));
+    line.write(audit::read_denial_label(event.reason));
+    line.write(b" suppressed=");
+    line.write(decimal(outcome.suppressed, &mut [0; DIGITS]));
+    line.write(audit::read_denial_action_label(alert.action));
+    if alert.action == ReadDenialAction::PreviewRevokeFile {
+        line.write(b" would_revoke_descriptors=");
+        line.write(decimal(outcome.would_revoke_descriptors, &mut [0; DIGITS]));
+        line.write(if outcome.would_discard_rename {
+            b" would_discard_rename=yes"
+        } else {
+            b" would_discard_rename=no"
+        });
+    }
+    line.finish(&[]);
 }
 
 pub(super) fn print_resume_receipt(bytes: &[u8]) {

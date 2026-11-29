@@ -212,7 +212,13 @@ pub(crate) fn dispatch(
             RESTART_FINISH_MONITOR if a1 == 0 && a3 == 0 => scheduler.restart_finish_monitor(a0),
             RESTART_READ_WATCH if a1 == 0 && a3 == 0 => scheduler.restart_read_denial_watch(a0),
             DISARM_READ_WATCH if a1 == 0 => scheduler.disarm_read_denial_watch(a0, fs),
-            TAKE_READ_WATCH_SUPPRESSED if a1 == 0 => scheduler.take_read_denial_suppressed(a0),
+            TAKE_READ_WATCH_SUPPRESSED if a1 == 0 => {
+                scheduler.take_read_denial_outcome(a0).map(|outcome| {
+                    frame.registers[REG_A1] = outcome.would_revoke_descriptors;
+                    frame.registers[REG_A2] = usize::from(outcome.would_discard_rename);
+                    outcome.suppressed
+                })
+            }
             WAIT_READ_WATCH_UPDATE
                 if a1 >= size_of::<EncodedReadDenialSnapshot>() && stack.contains(a0, a1) =>
             {

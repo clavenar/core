@@ -163,6 +163,7 @@ impl Children {
                 };
                 let mut threshold = None;
                 let mut action = ReadDenialAction::Notify;
+                let mut dry_run = false;
                 let mut restart_once = false;
                 while !options.is_empty() {
                     let (flag, rest) = split_word(options);
@@ -184,6 +185,7 @@ impl Children {
                         {
                             action = ReadDenialAction::RevokeFile;
                         }
+                        b"--dry-run" if kind.is_read_budget_watch() && !dry_run => dry_run = true,
                         b"--limit" if kind == GoalMonitorKind::ReadBudgetDenial => {
                             let (limit, rest) = split_word(options);
                             kind = match limit {
@@ -196,6 +198,12 @@ impl Children {
                         b"--restart-once" if !restart_once => restart_once = true,
                         _ => return Entry::GoalObserve.usage(),
                     }
+                }
+                if dry_run {
+                    if action != ReadDenialAction::RevokeFile {
+                        return print(b"--dry-run requires --revoke-file\r\n");
+                    }
+                    action = ReadDenialAction::PreviewRevokeFile;
                 }
                 Some((kind, threshold.unwrap_or(1), action, restart_once))
             }

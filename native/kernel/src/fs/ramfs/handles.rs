@@ -44,6 +44,10 @@ struct Handle {
 }
 
 impl Handle {
+    fn is_goal_file(&self, goal: usize) -> bool {
+        matches!(self.access, Access::GoalFile { goal: source, .. } if source == goal)
+    }
+
     fn allocate(
         fs: &mut RamFs,
         access: Access,
@@ -438,12 +442,18 @@ impl TaskFs {
         Some(0)
     }
 
+    pub(crate) fn goal_file_descriptor_count(&self, goal: usize) -> usize {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|handle| handle.is_goal_file(goal))
+            .count()
+    }
+
     pub(crate) fn revoke_goal_file(&mut self, fs: &mut RamFs, goal: usize) -> usize {
         let mut revoked = 0;
         for slot in &mut self.slots {
-            if let Some(handle) = slot.take_if(|handle| {
-                matches!(handle.access, Access::GoalFile { goal: source, .. } if source == goal)
-            }) {
+            if let Some(handle) = slot.take_if(|handle| handle.is_goal_file(goal)) {
                 fs.release(handle.node);
                 revoked += 1;
             }

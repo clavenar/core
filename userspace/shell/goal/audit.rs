@@ -372,6 +372,7 @@ pub(super) fn read_denial_action_label(action: ReadDenialAction) -> &'static [u8
     match action {
         ReadDenialAction::Notify => b"",
         ReadDenialAction::RevokeFile => b" action=revoke-file",
+        ReadDenialAction::PreviewRevokeFile => b" action=revoke-file mode=dry-run",
     }
 }
 

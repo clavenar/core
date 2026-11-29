@@ -36,6 +36,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
   - [Select a read-budget limit for a watch](#select-a-read-budget-limit-for-a-watch)
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
+  - [Preview file revocation for a read-budget denial](#preview-file-revocation-for-a-read-budget-denial)
   - [Collect a reflex alert after a monitor fault](#collect-a-reflex-alert-after-a-monitor-fault)
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
@@ -1989,6 +1990,42 @@ The reflex audit reports `entries=0 overwritten=0`. Disarming a pending
 watch also releases its authority to revoke files and produces no action
 record.
 
+### Preview file revocation for a read-budget denial
+
+Add `--dry-run` to `--revoke-file` to see which effects the action would
+have had. Enter these commands at a fresh `clsh>` prompt. The helper's
+17-byte allowance is one byte short of the file size.
+
+```text
+goal create --children 2 --allow-helper grep --read-bytes 18 --helper-read-bytes 17
+goal grant-file --delegate-to grep /hello.txt
+goal observe --on-read-budget-denial echo --limit helper --revoke-file --dry-run
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+event
+event
+goal audit --reflexes
+agent resume
+wait hello
+recv hello
+goal audit --reads
+goal observe --collect
+goal audit --reflexes
+goal close
+```
+
+The events report `grep exited` and `goal monitor exited`. `recv hello`
+prints `Hello from RamFS` and the read audit shows `read_bytes=18`. The
+alert includes `action=revoke-file mode=dry-run`, a positive
+`would_revoke_descriptors` count and `would_discard_rename=no`. The saved
+count includes `hello`'s descriptor even though the agent has exited by
+collection. Both reflex audit queries show `entries=0 overwritten=0`.
+
+Repeat with `--dry-run` removed to apply the revocation. The read audit
+then shows `read_bytes=0` and the reflex audit has one applied action row.
+
 ### Collect a reflex alert after a monitor fault
 
 Run the breakpoint regression from the Core repository root.
@@ -2012,7 +2049,8 @@ watch after collecting the result.
 Add `--restart-once` to a scope or budget watch to allow one replacement
 when `goal observe --collect` receives a fault before the alert send.
 The replacement keeps the original first denial, count, threshold and
-action. Collection reports the faulted and replacement launch handles.
+action, including dry-run mode for a revocation preview. Collection reports
+the faulted and replacement launch handles.
 
 Run the watch regressions from the Core repository root.
 
@@ -2024,7 +2062,8 @@ The fixture first faults a threshold-one budget watch armed with
 `--limit helper --revoke-file --restart-once`. The recovery case records
 a second helper denial while the retry is pending. The replacement samples
 both denials, reports the first helper with `suppressed=1` and applies one
-revocation.
+revocation. With `--dry-run` it reports the preview, the resumed agent
+reads 18 bytes and the reflex audit is empty.
 The second-fault case leaves the watch with one denial so the replacement
 faults too. Collection reports its trap cause and the reflex audit is
 empty. The tests also revoke pending retries by disarm, goal cancellation,

@@ -3,7 +3,7 @@ use clv_abi::audit::{
 };
 use clv_abi::goal::{
     GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, ReadDenialAction,
-    ReadDenialWatchRequest,
+    ReadDenialOutcome, ReadDenialWatchRequest,
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
@@ -12,6 +12,8 @@ use crate::fs::ramfs::{RamFs, TaskFs};
 use crate::ipc::{Message, MessageKind};
 use crate::programs::{GOAL_MONITOR_TASK_INDEX, SHELL_TASK_INDEX};
 use crate::scheduler::{LaunchGrant, Scheduler, TaskState, WaitResult};
+
+use super::GoalFileRevocation;
 
 #[derive(Clone, Copy)]
 pub(in crate::scheduler) enum MonitorReport {
@@ -23,7 +25,7 @@ pub(in crate::scheduler) enum MonitorReport {
 enum ReadDenialWatchState {
     Armed { restart_once: bool },
     RetryPending { faulted_launch: usize },
-    Alerted,
+    Alerted { preview: Option<GoalFileRevocation> },
 }
 
 pub(in crate::scheduler) struct ReadDenialWatch {
@@ -329,25 +331,32 @@ impl Scheduler {
             .expect("alert has an active monitor launch");
         launch.grant = None;
         let monitor = launch.handle;
+        // The accepted alert and its action or preview share the same trap.
+        let preview = match alert.action {
+            ReadDenialAction::Notify => None,
+            ReadDenialAction::PreviewRevokeFile => {
+                Some(self.preview_current_goal_file_revocation())
+            }
+            ReadDenialAction::RevokeFile => {
+                let revocation = self.revoke_current_goal_files(fs);
+                let record = ReflexRecord {
+                    monitor,
+                    alert,
+                    revoked_descriptors: revocation.revoked_descriptors,
+                    rename_discarded: revocation.rename_discarded,
+                };
+                let goal = self
+                    .goal
+                    .as_mut()
+                    .expect("alert is bound to the current goal");
+                goal.reflex_audit.record(record.encode());
+                None
+            }
+        };
         self.read_denial_watch
             .as_mut()
             .expect("alert has an armed watch")
-            .state = ReadDenialWatchState::Alerted;
-        // The alert, action and audit entry commit in the same trap.
-        if alert.action == ReadDenialAction::RevokeFile {
-            let revocation = self.revoke_current_goal_files(fs);
-            let record = ReflexRecord {
-                monitor,
-                alert,
-                revoked_descriptors: revocation.revoked_descriptors,
-                rename_discarded: revocation.rename_discarded,
-            };
-            let goal = self
-                .goal
-                .as_mut()
-                .expect("alert is bound to the current goal");
-            goal.reflex_audit.record(record.encode());
-        }
+            .state = ReadDenialWatchState::Alerted { preview };
         Some(count)
     }
 
@@ -405,7 +414,7 @@ impl Scheduler {
         .then_some(0)
     }
 
-    pub(crate) fn take_read_denial_suppressed(&mut self, handle: usize) -> Option<usize> {
+    pub(crate) fn take_read_denial_outcome(&mut self, handle: usize) -> Option<ReadDenialOutcome> {
         let task = &self.tasks[GOAL_MONITOR_TASK_INDEX];
         let launch = task.launch.as_ref()?;
         if self.current != SHELL_TASK_INDEX
@@ -413,12 +422,19 @@ impl Scheduler {
             || task.state != TaskState::Stopped
             || launch.reply.is_some()
             || launch.completion.is_some()
-            || self.read_denial_watch.as_ref()?.state != ReadDenialWatchState::Alerted
         {
             return None;
         }
-        self.read_denial_watch
-            .take()
-            .map(|watch| watch.denials.saturating_sub(1) as usize)
+        let watch = self.read_denial_watch.as_ref()?;
+        let ReadDenialWatchState::Alerted { preview } = watch.state else {
+            return None;
+        };
+        let outcome = ReadDenialOutcome {
+            suppressed: watch.denials.saturating_sub(1) as usize,
+            would_revoke_descriptors: preview.map_or(0, |result| result.revoked_descriptors),
+            would_discard_rename: preview.is_some_and(|result| result.rename_discarded),
+        };
+        self.read_denial_watch = None;
+        Some(outcome)
     }
 }

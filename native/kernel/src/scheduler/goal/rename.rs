@@ -168,11 +168,14 @@ impl Goal {
         });
     }
 
-    pub(super) fn discard_granted_rename(&mut self, fs: &mut RamFs) -> bool {
-        let from_grant = self
-            .rename
+    pub(super) fn has_granted_rename(&self) -> bool {
+        self.rename
             .as_ref()
-            .is_some_and(|rename| rename.from_file_grant);
+            .is_some_and(|rename| rename.from_file_grant)
+    }
+
+    pub(super) fn discard_granted_rename(&mut self, fs: &mut RamFs) -> bool {
+        let from_grant = self.has_granted_rename();
         if from_grant {
             self.discard_rename(fs, Some(PublicationOutcome::DiscardedByRevoke));
         }

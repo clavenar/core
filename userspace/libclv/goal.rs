@@ -13,8 +13,8 @@ pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient,
     GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError, ReadDenialAction,
-    ReadLimits, RenameBatchDiff, RenameOptions, RenameReviewReceipt, ReviewToken,
-    TimedRenameReview, TimedReviewToken,
+    ReadDenialOutcome, ReadLimits, RenameBatchDiff, RenameOptions, RenameReviewReceipt,
+    ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
     DISARM_READ_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
@@ -676,6 +676,27 @@ pub fn take_read_denial_suppressed(handle: usize) -> Option<usize> {
         0,
         TAKE_READ_WATCH_SUPPRESSED,
     ))
+}
+
+/// Ends the watch and retrieves any preview captured when the alert was sent.
+pub fn take_read_denial_outcome(handle: usize) -> Option<ReadDenialOutcome> {
+    let (suppressed, descriptors, rename, _) = ecall(
+        SYS_GOAL_MONITOR,
+        handle,
+        0,
+        TAKE_READ_WATCH_SUPPRESSED,
+        0,
+        0,
+    );
+    Some(ReadDenialOutcome {
+        suppressed: syscall_result(suppressed)?,
+        would_revoke_descriptors: descriptors,
+        would_discard_rename: match rename {
+            0 => false,
+            1 => true,
+            _ => return None,
+        },
+    })
 }
 
 /// Waits for an authenticated count newer than the monitor's last sample.

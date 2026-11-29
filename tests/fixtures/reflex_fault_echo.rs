@@ -23,6 +23,10 @@ extern "C" fn _start() -> ! {
     let Some(request) = ReadDenialWatchRequest::decode(bytes) else {
         clv::exit(1);
     };
+    let revocation = matches!(
+        request.action,
+        ReadDenialAction::RevokeFile | ReadDenialAction::PreviewRevokeFile
+    );
     for _ in 0..request.threshold {
         let Some(snapshot) = clv::goal::wait_read_denial_snapshot() else {
             clv::exit(1);
@@ -31,10 +35,7 @@ extern "C" fn _start() -> ! {
             continue;
         }
         // At threshold 1, a second recorded denial lets the replacement send.
-        if request.action == ReadDenialAction::RevokeFile
-            && request.threshold == 1
-            && snapshot.denials == 1
-        {
+        if revocation && request.threshold == 1 && snapshot.denials == 1 {
             breakpoint();
         }
         let alert = ReadDenialAlert {
@@ -46,7 +47,7 @@ extern "C" fn _start() -> ! {
             ReplyKind::ReadDenialAlert,
             alert.as_flattened()
         ));
-        if request.action == ReadDenialAction::RevokeFile && request.threshold > 1 {
+        if revocation && request.threshold > 1 {
             breakpoint();
         }
         clv::exit(0);

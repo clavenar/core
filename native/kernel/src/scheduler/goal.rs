@@ -96,6 +96,7 @@ impl Member {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct GoalFileRevocation {
     revoked_descriptors: usize,
     rename_discarded: bool,
@@ -467,6 +468,21 @@ impl Scheduler {
     pub(crate) fn revoke_goal_file(&mut self, handle: usize, fs: &mut RamFs) -> Option<bool> {
         self.shell_goal(handle)?;
         Some(self.revoke_current_goal_files(fs).rename_discarded)
+    }
+
+    fn preview_current_goal_file_revocation(&self) -> GoalFileRevocation {
+        let goal = self
+            .goal
+            .as_ref()
+            .expect("preview requires the current goal");
+        GoalFileRevocation {
+            revoked_descriptors: self
+                .tasks
+                .iter()
+                .map(|task| task.fs.goal_file_descriptor_count(goal.handle))
+                .sum(),
+            rename_discarded: goal.has_granted_rename(),
+        }
     }
 
     /// The caller has checked the current goal and its own authority to revoke the files.

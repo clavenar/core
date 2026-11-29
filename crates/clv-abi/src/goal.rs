@@ -838,6 +838,7 @@ pub const MAX_READ_DENIAL_THRESHOLD: usize = 16;
 pub enum ReadDenialAction {
     Notify = 0,
     RevokeFile = 1,
+    PreviewRevokeFile = 2,
 }
 
 impl ReadDenialAction {
@@ -845,6 +846,7 @@ impl ReadDenialAction {
         match value {
             0 => Some(Self::Notify),
             1 => Some(Self::RevokeFile),
+            2 => Some(Self::PreviewRevokeFile),
             _ => None,
         }
     }
@@ -868,7 +870,7 @@ impl ReadDenialWatchRequest {
     ) -> Option<Self> {
         if !selector.is_read_denial_watch()
             || !(1..=MAX_READ_DENIAL_THRESHOLD).contains(&threshold)
-            || (action == ReadDenialAction::RevokeFile && !selector.is_read_budget_watch())
+            || (action != ReadDenialAction::Notify && !selector.is_read_budget_watch())
         {
             return None;
         }
@@ -903,6 +905,13 @@ impl ReadDenialWatchRequest {
 pub const DISARM_READ_WATCH: usize = 1;
 pub const TAKE_READ_WATCH_SUPPRESSED: usize = 2;
 pub const WAIT_READ_WATCH_UPDATE: usize = 3;
+
+/// Call 71 operation 2 results. The preview fields are zero for other watch actions.
+pub struct ReadDenialOutcome {
+    pub suppressed: usize,
+    pub would_revoke_descriptors: usize,
+    pub would_discard_rename: bool,
+}
 
 /// Call 71 operation for a replacement finish monitor on a terminal goal.
 pub const RESTART_FINISH_MONITOR: usize = 4;
