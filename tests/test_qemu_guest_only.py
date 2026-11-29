@@ -736,6 +736,61 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
 
+    def test_read_budget_denial_watch_fault_at_alert_send(self):
+        feature = "qemu-reflex-fault-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        collect = "goal observe --collect"
+        denied = b"cannot read requested file"
+        reason = b" denied=insufficient-read-bytes limit=helper"
+        for sent, threshold in ((False, 1), (True, 2)):
+            with self.subTest(sent=sent), self.boot_shell(kernel=kernel):
+                limits = f"--children {threshold + 1} --read-bytes 18 --helper-read-bytes 17"
+                goal, child, monitor = self.start_read_budget_watch(limits, threshold=threshold, revoke_file=True)
+                first = self.delegate_search(2, denied)
+                helpers = [first]
+                if threshold == 2:
+                    self.expect_line(collect, b"pending")
+                    self.expect_line("event", b"grep exited")
+                    helpers.append(self.delegate_search(2, denied))
+
+                output = self.shell.command("event") + self.shell.command("event")
+                events = (b"grep exited", b"goal monitor faulted")
+                self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+
+                reflexes = self.expect_reflex_audit(goal, int(sent))
+                if sent:
+                    row = b"monitor=%s child=%s requested=128" % (monitor, first)
+                    row += reason + b" action=revoke-file revoked_descriptors="
+                    self.assertRegex(reflexes[0], rb"^" + re.escape(row) + rb"[12] rename_discarded=no$")
+
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("wait hello", b"hello exited 0x%016x" % int(sent))
+                self.expect_line("recv hello", denied if sent else HELLO_TEXT)
+                rows = [
+                    b"child=" + helper + b" requested=128 bytes=18 remaining_before=17" + reason
+                    for helper in helpers
+                ]
+                if not sent:
+                    rows.append(b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read")
+                self.expect_read_audit(goal, rows, read_bytes=0 if sent else 18)
+
+                fault = b"goal monitor=%s faulted scause=0x0000000000000003" % monitor
+                output = self.expect_line(collect, fault)
+                alerts = [line for line in output.splitlines() if line.startswith(b"read-denial alert ")]
+                alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, first)
+                alert += reason + b" suppressed=1 action=revoke-file"
+                self.assertEqual(alerts, [alert] if sent else [], output)
+                self.expect_line(collect, b"no goal monitor to collect")
+                self.assertEqual(self.expect_reflex_audit(goal, len(reflexes)), reflexes)
+                self.expect_line("goal close", b"goal closed")
+
+                self.create_goal("--children 1")
+                output = self.shell.command("goal observe --on-read-budget-denial echo")
+                self.assertIn(b"goal monitor=0x", output)
+                self.expect_line(collect, b"pending")
+                self.expect_line("goal observe --disarm", b"read-denial watch disarmed")
+                self.expect_line("goal close", b"goal closed")
+
     def test_read_denial_watch_filters_by_trigger(self):
         cases = (
             ("--on-read-denial", "--read-bytes 1",

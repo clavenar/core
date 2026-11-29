@@ -260,20 +260,28 @@ impl Children {
             };
             monitor.collected = true;
             let reply = clv::receive_reply(monitor.handle, &mut buffer);
+            let read_denial_watch = monitor.reply_kind == ReplyKind::ReadDenialAlert;
             let fault = match status {
-                ChildStatus::Faulted(cause) if monitor.restart.is_some() => Some(cause),
+                ChildStatus::Faulted(cause) if read_denial_watch || monitor.restart.is_some() => {
+                    Some(cause)
+                }
                 _ => None,
             };
             if let Some(ChildReply::Received { kind, bytes, .. }) = reply
                 && kind == monitor.reply_kind
                 && (matches!(status, ChildStatus::Exited(0)) || fault.is_some())
             {
-                return display_reply(monitor.handle, kind, bytes);
+                display_reply(monitor.handle, kind, bytes);
+                // A read-denial alert already committed in the kernel. Report the later fault too.
+                if !read_denial_watch || fault.is_none() {
+                    return;
+                }
             }
-            if let Some(cause) = fault
-                && let Some(restart) = &mut monitor.restart
-            {
-                if matches!(reply, Some(ChildReply::Empty)) && !restart.attempted {
+            if let Some(cause) = fault {
+                if let Some(restart) = &mut monitor.restart
+                    && matches!(reply, Some(ChildReply::Empty))
+                    && !restart.attempted
+                {
                     restart.attempted = true;
                     if let Some(replacement) = clv::goal::restart_finish_monitor(restart.goal) {
                         print_line(&[

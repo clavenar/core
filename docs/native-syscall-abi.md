@@ -877,8 +877,11 @@ as well. After the owner receives the alert and exit status, operation 2
 returns the number of denials following the first. Operations 1 and 2
 take the monitor launch handle in `a0` and zero in `a1`. Taking the count
 ends the watch. A completed alert and its count remain collectable after
-closing the goal.
-[Read-scope walkthrough](qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [File revocation walkthrough](qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial)
+closing the goal or a subsequent monitor fault. When a read-denial monitor
+faults, `goal observe --collect` prints any accepted alert and reports the
+monitor launch handle and trap cause. Collecting the result consumes the
+reply and completion so the owner can arm a fresh watch.
+[Read-scope walkthrough](qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [File revocation walkthrough](qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Monitor fault walkthrough](qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault)
 
 ### Delegating one agent resume
 

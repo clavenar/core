@@ -35,6 +35,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
   - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
+  - [Collect a reflex alert after a monitor fault](#collect-a-reflex-alert-after-a-monitor-fault)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
@@ -1952,6 +1953,24 @@ The resumed `hello` reads 18 bytes and collection reports the helper denial.
 The reflex audit reports `entries=0 overwritten=0`. Disarming a pending
 watch also releases its authority to revoke files and produces no action
 record.
+
+### Collect a reflex alert after a monitor fault
+
+Run the breakpoint regression from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k fault_at_alert_send -v
+```
+
+The test builds `target/qemu-reflex-fault-test` with a replacement `echo`.
+At threshold one, it faults just before sending the alert. The shell
+reports `faulted scause=0x0000000000000003`, the reflex audit is empty, and
+the resumed agent reads 18 bytes. At threshold two, `echo` faults as soon
+as the kernel accepts the alert. The resumed agent receives zero bytes,
+the reflex audit has one row, and collection prints that alert with
+`suppressed=1 action=revoke-file` and the same trap cause. The action row
+is identical after collection. In each case the shell can arm a fresh
+watch after collecting the result.
 
 ### Share a RamFS read budget
 

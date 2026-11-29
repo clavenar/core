@@ -1,0 +1,63 @@
+#![no_std]
+#![no_main]
+
+use clv::LaunchRequest;
+use clv_abi::audit::ReadDenialAlert;
+use clv_abi::goal::{ReadDenialAction, ReadDenialWatchRequest};
+use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
+use core::{arch::asm, panic::PanicInfo};
+
+// SAFETY: The kernel enters this unique symbol with an aligned user stack.
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+extern "C" fn _start() -> ! {
+    let mut buffer = [0; MESSAGE_MAX_BYTES];
+    let Some(LaunchRequest::Received {
+        kind: RequestKind::WatchReadDenials,
+        bytes,
+        ..
+    }) = clv::receive_request(&mut buffer)
+    else {
+        clv::exit(1);
+    };
+    let Some(request) = ReadDenialWatchRequest::decode(bytes) else {
+        clv::exit(1);
+    };
+    for _ in 0..request.threshold {
+        let Some(snapshot) = clv::goal::wait_read_denial_snapshot() else {
+            clv::exit(1);
+        };
+        if snapshot.denials < u32::from(request.threshold) {
+            continue;
+        }
+        // Threshold 1 faults before the send. Larger thresholds fault after it.
+        if request.action == ReadDenialAction::RevokeFile && request.threshold == 1 {
+            breakpoint();
+        }
+        let alert = ReadDenialAlert {
+            first: snapshot.first,
+            action: request.action,
+        }
+        .encode();
+        assert!(clv::send_reply(
+            ReplyKind::ReadDenialAlert,
+            alert.as_flattened()
+        ));
+        if request.action == ReadDenialAction::RevokeFile {
+            breakpoint();
+        }
+        clv::exit(0);
+    }
+    clv::exit(1)
+}
+
+fn breakpoint() -> ! {
+    // SAFETY: This test deliberately takes a breakpoint trap in user mode.
+    unsafe { asm!("ebreak", options(nomem, nostack)) };
+    clv::exit(1)
+}
+
+#[panic_handler]
+fn panic(_: &PanicInfo<'_>) -> ! {
+    clv::exit(1)
+}
