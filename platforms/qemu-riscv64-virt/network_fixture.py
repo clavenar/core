@@ -1199,6 +1199,44 @@ def check_netd_https_hang(host, guest, log, *, credentials):
     check_netd_offline(host, guest, log, restarts=1)
 
 
+def check_netd_claim_timeout(host, guest, log, *, credentials):
+    stalled = b"netd test stalled before claim\r\n"
+    timed_out = b"netd HTTPS claim timed out\r\n"
+    restarted = b"netd restarted\r\n"
+    tx_limit = 32768
+    if stalled not in log:
+        log.extend(wait_for_serial(guest, stalled))
+
+    start_https_goal(guest, log, timeout_ms=600, tx_limit=tx_limit)
+    budget = finish_https_goal(guest, b"no message", spent=0, exit_status=None, log=log)
+    require_transmit_balance(budget, 0, tx_limit)
+
+    start_https_goal(guest, log, tx_limit=tx_limit)
+    if select([host], [], [], 0.1)[0]:
+        raise RuntimeError("An unclaimed HTTPS goal sent a frame")
+    cancel_https_goal(guest, log)
+    budget = finish_https_goal(guest, b"no message", spent=0, exit_status=None, log=log)
+    require_transmit_balance(budget, 0, tx_limit)
+    if timed_out in log or b"netd restart pending\r\n" in log:
+        raise RuntimeError("A cancelled queued request used the restart allowance")
+
+    start_https_goal(guest, log, tx_limit=tx_limit)
+    log.extend(check_shell(guest))
+    if timed_out in log:
+        raise RuntimeError("The shell read completed only after the claim timeout")
+    log.extend(wait_for_serial(guest, restarted, timeout=7))
+    if log.count(timed_out) != 1:
+        raise RuntimeError("Expected recovery after the unclaimed HTTPS request timed out")
+    budget = finish_https_goal(guest, b"HTTPS probe timed out", log=log)
+    require_transmit_balance(budget, 0, tx_limit)
+    if select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The queued HTTPS request sent traffic during recovery")
+
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-offline", cached=True)
+    check_netd_offline(host, guest, log, restarts=1)
+
+
 def check_netd_device_reset(host, guest, log, *, credentials):
     reset_requested = b"virtio net device requested reset\r\n"
     pending = b"netd restart pending\r\n"
@@ -1396,7 +1434,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   ca=ca if profile_path is None else None), image)
             if restart:
                 cases = ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
-                         "device-reset", "device-reset-syscall", "startup-delay", "startup-timeout")
+                         "device-reset", "device-reset-syscall", "startup-delay", "startup-timeout",
+                         "claim-timeout")
                 for case in cases:
                     test_image = files / f"clavenar-kernel-{case}"
                     copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case=case), test_image)
@@ -1427,6 +1466,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                      verify=partial(check_netd_startup, credentials=valid, release=release))
                 outcome = "served HTTPS after acknowledgement" if release else "went offline after two deadlines"
                 print(f"Host verified clsh responds while netd starts and networking {outcome}", flush=True)
+            boot(netd_test_images["claim-timeout"], extra_args=system_rng + rtc(now),
+                 verify=partial(check_netd_claim_timeout, credentials=valid))
+            print("Host verified queued HTTPS cancellation and recovery after an unclaimed request", flush=True)
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_https_hang, credentials=valid))
             print("Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
                   flush=True)

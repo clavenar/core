@@ -299,6 +299,15 @@ authorized request. Another boot withholds the acknowledgement on both
 launches. Each misses its 500 ms startup deadline. The second timeout
 leaves networking offline with the shell usable.
 
+One boot stalls `netd` after its readiness acknowledgement and before it
+claims HTTPS. A shorter goal deadline and an explicit cancellation each
+drop the queued request and preserve the restart allowance. The shell
+reads `/hello.txt` while a later request waits. At the five-second deadline,
+the kernel logs `netd HTTPS claim timed out` and restarts the service.
+The original goal reports `HTTPS probe timed out` with zero transmit
+charges. A fresh authorized request succeeds after recovery. A later
+fault leaves networking offline.
+
 One boot makes `netd` spin after the peer receives the first HTTPS GET.
 `clsh` reads `/hello.txt` while the service is hung. The goal gets
 `HTTPS probe timed out` and keeps its transmit charges. The fixture closes

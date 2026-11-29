@@ -149,6 +149,15 @@ extern "C" fn _start(
         clv::exit(1);
     }
     clv::print(b"netd ready\r\n");
+    #[cfg(feature = "qemu-netd-restart-test")]
+    if option_env!("CLV_QEMU_NETD_TEST") == Some("claim-timeout")
+        && packed_mac as u64 & net::NETD_RESTARTED == 0
+    {
+        clv::print(b"netd test stalled before claim\r\n");
+        loop {
+            core::hint::spin_loop();
+        }
+    }
     // An expired deadline supplies the probe's initial clock on a silent link.
     #[cfg(feature = "http-probe")]
     let mut deadline = probe.as_ref().map(|_| Instant::ZERO);

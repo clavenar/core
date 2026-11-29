@@ -3,10 +3,10 @@ mod goal;
 mod pipe;
 
 use self::definition::AgentBinding;
-pub(crate) use self::goal::DelegationTarget;
 use self::goal::{
     CheckpointJournal, CheckpointLaunch, Goal, HttpsState, MonitorReport, ReadDenialWatch,
 };
+pub(crate) use self::goal::{DelegationTarget, HttpsServiceTimeout};
 use self::pipe::LaunchPipes;
 use clv_abi::agent::{AgentLaunch, AgentLaunchError};
 use clv_abi::audit::DelegationDenial;

@@ -11,6 +11,11 @@ const PEER_ADDRESSES: [Option<[u8; 4]>; 2] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-addresses.rs"));
 const HTTPS_CLEANUP_GRACE_NS: u64 = 250_000_000;
 
+pub(crate) enum HttpsServiceTimeout {
+    Claim,
+    Cleanup,
+}
+
 pub(super) fn peer_address(peer: HttpsPeer) -> Option<[u8; 4]> {
     PEER_ADDRESSES[peer as usize]
 }
@@ -135,7 +140,6 @@ impl Scheduler {
         }
         let (status, length) = match exchange.phase {
             Phase::Finished { status, length } => (status, length),
-            Phase::Queued if monotonic_nanos() >= exchange.deadline => (HttpsStatus::TimedOut, 0),
             _ => return Some((0, None)),
         };
         let copied = if exchange.kind == HttpsRequest::McpCall && status == HttpsStatus::Complete {
@@ -164,10 +168,7 @@ impl Scheduler {
             .as_mut()
             .filter(|exchange| exchange.phase == Phase::Queued)?;
         if monotonic_nanos() >= exchange.deadline {
-            exchange.phase = Phase::Finished {
-                status: HttpsStatus::TimedOut,
-                length: 0,
-            };
+            // Leave the expired request queued for the timer to resolve and recover netd.
             return None;
         }
         exchange.phase = Phase::Running;
@@ -202,27 +203,25 @@ impl Scheduler {
             })
     }
 
-    /// Returns true once netd has missed its cleanup deadline.
-    pub(crate) fn poll_https_deadline(&mut self) -> bool {
+    /// Resolves expired requests and reports missed service deadlines.
+    pub(crate) fn poll_https_deadline(&mut self) -> Option<HttpsServiceTimeout> {
         let now = monotonic_nanos();
         if let Some(cleanup) = &self.https.cleanup {
-            return now >= cleanup.deadline();
+            return (now >= cleanup.deadline()).then_some(HttpsServiceTimeout::Cleanup);
         }
-        let Some(exchange) = self.https.exchange.as_mut() else {
-            return false;
-        };
+        let exchange = self.https.exchange.as_mut()?;
         if now < exchange.deadline {
-            return false;
+            return None;
         }
         let phase = exchange.phase;
         let status = match phase {
             Phase::Queued | Phase::Running => HttpsStatus::TimedOut,
             Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
-            Phase::Finished { .. } => return false,
+            Phase::Finished { .. } => return None,
         };
         exchange.phase = Phase::Finished { status, length: 0 };
         if phase == Phase::Queued {
-            return false;
+            return Some(HttpsServiceTimeout::Claim);
         }
         let cleanup = HttpsCleanup {
             request: exchange.id,
@@ -232,7 +231,7 @@ impl Scheduler {
         let overdue = now >= cleanup.deadline();
         self.https.cleanup = Some(cleanup);
         self.wake_netd(true, true);
-        overdue
+        overdue.then_some(HttpsServiceTimeout::Cleanup)
     }
 
     pub(crate) fn https_deadline(&self, request: usize) -> Option<u64> {

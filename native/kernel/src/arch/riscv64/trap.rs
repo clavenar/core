@@ -12,7 +12,7 @@ use crate::fs::ramfs::RamFs;
 use crate::memory::sv39::AddressSpace;
 use crate::memory::usercopy::SSTATUS_SUM;
 use crate::programs::{NETD_TASK_INDEX, TASK_COUNT};
-use crate::scheduler::Scheduler;
+use crate::scheduler::{HttpsServiceTimeout, Scheduler};
 use crate::syscall;
 
 global_asm!(
@@ -231,12 +231,17 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
         let startup_expired = scheduler
             .netd_startup_deadline()
             .is_some_and(|deadline| timer::monotonic_nanos() >= deadline);
-        let stopped_netd = if startup_expired {
-            uart::write(b"netd startup timed out\r\n");
-            network.recover_netd(scheduler, fs);
-            true
-        } else if scheduler.poll_https_deadline() {
-            uart::write(b"netd HTTPS cleanup timed out\r\n");
+        let service_timeout: Option<&[u8]> = if startup_expired {
+            Some(b"netd startup timed out\r\n")
+        } else {
+            match scheduler.poll_https_deadline() {
+                Some(HttpsServiceTimeout::Claim) => Some(b"netd HTTPS claim timed out\r\n"),
+                Some(HttpsServiceTimeout::Cleanup) => Some(b"netd HTTPS cleanup timed out\r\n"),
+                None => None,
+            }
+        };
+        let stopped_netd = if let Some(message) = service_timeout {
+            uart::write(message);
             network.recover_netd(scheduler, fs);
             true
         } else {

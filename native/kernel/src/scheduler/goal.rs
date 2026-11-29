@@ -10,6 +10,7 @@ mod rename;
 use self::audit::{AuditHistory, PublicationHistory};
 use self::budget::ReplyReservation;
 pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
+pub(crate) use self::https::HttpsServiceTimeout;
 pub(super) use self::https::HttpsState;
 pub(super) use self::monitor::{MonitorReport, ReadDenialWatch};
 use self::reads::GoalReads;

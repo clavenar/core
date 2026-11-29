@@ -461,7 +461,12 @@ out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted and 10 guest-only egress denied.
 Since 0.1.49, the kernel records a timeout at the exchange deadline even
 if `netd` has yet to complete it. An earlier goal deadline still cancels
-the goal. An expired or cancelled exchange that `netd` started gives the
+the goal. Since 0.1.51, a request that stays queued to its five-second
+deadline reports timeout and triggers bounded `netd` recovery. Operation 5
+refuses an expired claim. Cancelling a still-queued request before its
+deadline drops it and preserves the restart allowance.
+
+An expired or cancelled exchange that `netd` started gives the
 service 250 ms to discard its DNS and TCP state. A matching completion
 call acknowledges cleanup and returns the recorded failure status. For
 a cancelled launch, it returns -1. The kernel discards any result bytes
@@ -472,7 +477,8 @@ cleanup deadline, the kernel uses the shared bounded restart path.
 The kernel stages up to 64 result bytes from a successful MCP call. An invalid
 poll buffer leaves the result available for the submitting agent to retry.
 
-When `netd` stops, a queued or running exchange reports unavailable.
+Stopping `netd` preserves any recorded terminal result. An exchange still
+queued or running reports unavailable.
 Its grant was consumed at admission, and accepted frame bytes remain
 charged to its goal. The restarted service takes newly authorized requests.
 
