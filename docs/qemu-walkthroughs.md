@@ -106,14 +106,14 @@ read/execute pages of one ELF. Each task receives its ID in `a0` and has
 its own Sv39 root and read/write, non-executable stack. `netd` has a 16 KiB
 stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
 `tls-probe`. The other tasks have 4 KiB each.
-The stack starts at `0x00402000` for one- and two-page images and immediately
-after the image for larger programs. The initial stack pointer is at the
-top of the stack. Nonempty syscall buffers must fit within the calling
-task's stack. The kernel, UART and attached VirtIO MMIO mappings are
-shared in supervisor mode. The boot pool has room for five full-size images,
-seven task stacks and the page tables. It holds 114 frames in the standard
-build, 116 with `http-probe` and 162 with `tls-probe`. The pool, kernel,
-128 KiB supervisor stack and 4 KiB guard page fit within one aligned 2 MiB
+An unmapped 4 KiB guard page sits between the last mapped user image page
+and the stack. The initial stack pointer is at the top of the mapped stack.
+Nonempty syscall buffers must fit within that mapped range. The kernel, UART
+and attached VirtIO MMIO mappings are shared in supervisor mode. The boot
+pool has room for five full-size images, seven task stacks and the page
+tables. It holds 114 frames in the standard build, 116 with `http-probe`
+and 162 with `tls-probe`. The pool, kernel, 128 KiB supervisor stack and
+its 4 KiB guard page fit within one aligned 2 MiB
 physical region. The stack accommodates the scheduler and task array during
 unoptimized boot. Once Sv39 is active, the shared supervisor page table
 leaves the guard page immediately below the stack unmapped.
@@ -136,6 +136,19 @@ checks that the scheduler is still uninitialized, prints the guard address
 and attempts a read there. The test checks that
 `fatal trap` reports load page fault `scause=0x000000000000000d` and that
 `stval` equals the guard address.
+
+### Verify a user stack guard
+
+Run the user guard check from the Core repository root. [QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu)
+
+```sh
+python3 -B -m unittest discover -s tests -k user_stack_guard_fault -v
+```
+
+The test starts a two-page `echo` fixture. It checks that a console write
+using a guard-page buffer returns a syscall error. A direct read then
+raises a user load page fault at `0x00402000`. The shell collects the
+fault with `wait echo` and reads `/hello.txt`.
 
 ### Exchange an Ethernet frame over VirtIO-net
 

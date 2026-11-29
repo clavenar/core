@@ -68,6 +68,9 @@ fn main() {
             "echo" if cfg!(feature = "qemu-uart-input-test") => {
                 root.join("tests/fixtures/uart_input_probe.rs")
             }
+            "echo" if cfg!(feature = "qemu-user-stack-guard-test") => {
+                root.join("tests/fixtures/user_stack_guard_echo.rs")
+            }
             "shell" if cfg!(feature = "qemu-retained-handle-test") => {
                 root.join("tests/fixtures/retained_handle_shell.rs")
             }

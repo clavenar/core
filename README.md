@@ -97,6 +97,8 @@ in `target/qemu-fault-test`. It checks trap register visibility in ordinary
 and guest-only goals, including the deferred report after close.
 The supervisor stack guard test checks a load page fault at the guard address
 after paging starts and before the scheduler is initialized. [Guard check](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard)
+The user stack guard test checks syscall buffer rejection and a child load
+page fault. The shell reads RamFS after collecting the fault. [User guard check](docs/qemu-walkthroughs.md#verify-a-user-stack-guard)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit

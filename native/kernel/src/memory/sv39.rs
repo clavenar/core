@@ -5,7 +5,7 @@ use super::frame::{FRAME_SIZE, Frame, FrameAllocator};
 use super::user_image::{MAX_USER_IMAGE_PAGES, USER_TEXT_BASE};
 use super::usercopy::UserStack;
 
-// Preserve the original stack address for one- and two-page programs.
+// Leave room for a one-page image and its guard below the first possible stack.
 const MIN_USER_STACK_BASE: usize = USER_TEXT_BASE + 2 * FRAME_SIZE;
 
 const PAGE_SHIFT: usize = 12;
@@ -118,7 +118,8 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
                 let virtual_address = USER_TEXT_BASE + index * FRAME_SIZE;
                 entries[vpn_index(virtual_address, 0)] =
                     pte(address, VALID | ACCESSED | READ | EXECUTE | USER);
-                stack_base = stack_base.max(virtual_address + FRAME_SIZE);
+                // The page after the last mapped image page is the stack guard.
+                stack_base = stack_base.max(virtual_address + 2 * FRAME_SIZE);
             }
         }
         for (index, frame) in stack_frames.iter().enumerate() {

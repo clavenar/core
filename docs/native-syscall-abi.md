@@ -1767,6 +1767,11 @@ The kernel removes the faulting task from the schedule and prints
 `fault switch` if another task is runnable. Once the last task stops, the
 kernel prints `all tasks exited` and idles.
 
+Each user stack has an unmapped 4 KiB guard immediately below it. A direct
+read there takes a user load page fault and records the guard address in
+`stval`. Nonempty syscall buffers must fit within the mapped stack.
+[User guard check](qemu-walkthroughs.md#verify-a-user-stack-guard)
+
 Supervisor faults and unexpected interrupts print `fatal trap` and stop
 execution. Once Sv39 is active, an access to the unmapped 4 KiB page below
 the supervisor stack faults through this path, with the access address in

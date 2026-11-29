@@ -373,6 +373,19 @@ class GuestOnlyShellTest(unittest.TestCase):
             fault = shell.read_until(b"\r\n", "supervisor stack guard fault registers")
             self.assertRegex(fault, rb"^0x000000000000000d sepc=0x[0-9a-f]{16} stval=" + guard[1] + rb"$")
 
+    def test_user_stack_guard_fault(self):
+        feature = "qemu-user-stack-guard-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            launched = self.shell.command("run echo")
+            waited = self.expect_line("wait echo", b"echo fault scause=0x000000000000000d")
+            self.assertRegex(
+                launched + waited,
+                rb"(?m)^task 3 fault scause=0x000000000000000d sepc=0x[0-9a-f]{16}"
+                rb" stval=0x0000000000402000\r?$",
+            )
+            self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def test_shell_only_uart_input(self):
         self.expect_shell_fixture_pass(
             "qemu-uart-input-test",
