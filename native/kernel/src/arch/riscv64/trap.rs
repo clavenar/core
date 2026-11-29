@@ -1,11 +1,12 @@
 use clv_abi::TaskCompletion;
 use core::arch::{asm, global_asm};
+use core::ops::ControlFlow;
 use core::task::Poll;
 
 use super::{idle, timer};
 use crate::console::{write_hex, write_task};
 use crate::drivers::uart;
-use crate::drivers::virtio::net::{self, Nic};
+use crate::drivers::virtio::net::{self, Nic, NicStartup};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::fs::ramfs::RamFs;
 use crate::memory::sv39::AddressSpace;
@@ -67,19 +68,30 @@ struct Network {
     pending_restart: Option<NetdRestart>,
 }
 
-struct NetdRestart {
-    nic: Nic,
-    entropy: Rng,
+enum NetdRestart {
+    StartingNic { startup: NicStartup, entropy: Rng },
+    ReadingEntropy { nic: Nic, entropy: Rng },
+}
+
+impl NetdRestart {
+    fn deadline(&self) -> Option<u64> {
+        match self {
+            Self::StartingNic { startup, .. } => Some(startup.deadline()),
+            Self::ReadingEntropy { entropy, .. } => entropy.seed_deadline(),
+        }
+    }
 }
 
 impl Network {
     fn begin_restart(&mut self) {
-        // Consume the restart allowance and quiesce old NIC DMA before sampling.
-        if let Some(mut entropy) = self.restart_entropy.take()
-            && let Some(nic) = self.nic.take().and_then(Nic::restart)
+        // Consume the restart allowance and remove the NIC from request admission.
+        if let Some(entropy) = self.restart_entropy.take()
+            && let Some(nic) = self.nic.take()
         {
-            entropy.begin_net_seeds();
-            self.pending_restart = Some(NetdRestart { nic, entropy });
+            self.pending_restart = Some(NetdRestart::StartingNic {
+                startup: nic.begin_restart(),
+                entropy,
+            });
             uart::write(b"netd restart pending\r\n");
             return;
         }
@@ -88,24 +100,41 @@ impl Network {
     }
 
     fn poll_restart(&mut self, scheduler: &mut Scheduler) -> bool {
-        let Some(restart) = self.pending_restart.as_mut() else {
+        let Some(restart) = self.pending_restart.take() else {
             return false;
         };
-        let Poll::Ready(seeds) = restart.entropy.poll_net_seeds() else {
-            return false;
+        self.pending_restart = match restart {
+            NetdRestart::StartingNic {
+                startup,
+                mut entropy,
+            } => match startup.poll() {
+                ControlFlow::Continue(startup) => {
+                    Some(NetdRestart::StartingNic { startup, entropy })
+                }
+                ControlFlow::Break(Some(nic)) => {
+                    entropy.begin_net_seeds();
+                    Some(NetdRestart::ReadingEntropy { nic, entropy })
+                }
+                ControlFlow::Break(None) => None,
+            },
+            NetdRestart::ReadingEntropy { nic, mut entropy } => match entropy.poll_net_seeds() {
+                Poll::Pending => Some(NetdRestart::ReadingEntropy { nic, entropy }),
+                Poll::Ready(Some(seeds)) => {
+                    scheduler.start_netd(nic.mac(), seeds, true);
+                    self.nic = Some(nic);
+                    uart::write(b"netd restarted\r\n");
+                    return true;
+                }
+                Poll::Ready(None) => {
+                    nic.shutdown();
+                    None
+                }
+            },
         };
-        let NetdRestart { nic, .. } = self.pending_restart.take().expect("polled restart");
-        let mac = nic.mac();
-        self.nic = Some(nic);
-        if let Some(seeds) = seeds {
-            scheduler.start_netd(mac, seeds, true);
-            uart::write(b"netd restarted\r\n");
-            true
-        } else {
-            net::shutdown(&mut self.nic);
+        if self.pending_restart.is_none() {
             uart::write(b"netd restart unavailable\r\n");
-            false
         }
+        false
     }
 }
 
@@ -310,14 +339,14 @@ fn switch_task(scheduler: &Scheduler, previous: usize, reason: SwitchReason) {
 }
 
 fn arm_timer(scheduler: &Scheduler, network: &Network) {
-    let seed_deadline = network
+    let restart_deadline = network
         .pending_restart
         .as_ref()
-        .and_then(|restart| restart.entropy.seed_deadline());
+        .and_then(NetdRestart::deadline);
     let deadline = scheduler
         .netd_deadline()
         .into_iter()
-        .chain(seed_deadline)
+        .chain(restart_deadline)
         .min();
     if !timer::arm(deadline) {
         uart::write(b"SBI timer setup failed\r\n");

@@ -1,4 +1,6 @@
 use clv_abi::net::{ETHERNET_HEADER_BYTES, MAX_FRAME_BYTES};
+use core::ops::ControlFlow;
+use core::task::Poll;
 
 use super::mmio::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
@@ -55,6 +57,99 @@ pub(crate) struct Nic {
     transmit_deadline: u64,
 }
 
+pub(crate) struct NicStartup {
+    phase: StartupPhase,
+    deadline: u64,
+    #[cfg(feature = "qemu-netd-restart-test")]
+    reset_ack_after: u64,
+}
+
+enum StartupPhase {
+    Reset(Device),
+    Configure(Nic),
+    Cleanup(Device),
+}
+
+impl NicStartup {
+    fn new(device: Device) -> Self {
+        device.request_reset();
+        Self {
+            phase: StartupPhase::Reset(device),
+            deadline: deadline(),
+            #[cfg(feature = "qemu-netd-restart-test")]
+            reset_ack_after: 0,
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> u64 {
+        self.deadline
+    }
+
+    pub(crate) fn poll(mut self) -> ControlFlow<Option<Nic>, Self> {
+        let now = monotonic_nanos();
+        let expired = now >= self.deadline;
+        self.phase = match self.phase {
+            StartupPhase::Reset(device) => {
+                if expired {
+                    NetError::ResetTimeout.report();
+                    return ControlFlow::Break(None);
+                }
+                let acknowledged = device.reset_acknowledged();
+                #[cfg(feature = "qemu-netd-restart-test")]
+                let acknowledged = acknowledged && now >= self.reset_ack_after;
+                if !acknowledged {
+                    StartupPhase::Reset(device)
+                } else {
+                    // SAFETY: The acknowledged reset returned both resident queues.
+                    let nic = Nic {
+                        device,
+                        receive: unsafe { Queue::new(&raw mut RECEIVE, RECEIVE_QUEUE) },
+                        transmit: unsafe { Queue::new(&raw mut TRANSMIT, TRANSMIT_QUEUE) },
+                        mac: [0; 6],
+                        transmit_deadline: 0,
+                    };
+                    self.deadline = deadline();
+                    if nic.device.negotiate(MAC_FEATURE) == Some(MAC_FEATURE) {
+                        StartupPhase::Configure(nic)
+                    } else {
+                        StartupPhase::cleanup(nic.device, NetError::Device)
+                    }
+                }
+            }
+            StartupPhase::Configure(mut nic) => match nic.poll_configuration(expired) {
+                Poll::Pending => StartupPhase::Configure(nic),
+                Poll::Ready(Err(error)) => {
+                    self.deadline = deadline();
+                    StartupPhase::cleanup(nic.device, error)
+                }
+                Poll::Ready(Ok(())) => {
+                    report_mac(nic.mac);
+                    return ControlFlow::Break(Some(nic));
+                }
+            },
+            StartupPhase::Cleanup(device) => {
+                if device.reset_acknowledged() {
+                    return ControlFlow::Break(None);
+                }
+                if expired {
+                    NetError::ResetTimeout.report();
+                    return ControlFlow::Break(None);
+                }
+                StartupPhase::Cleanup(device)
+            }
+        };
+        ControlFlow::Continue(self)
+    }
+}
+
+impl StartupPhase {
+    fn cleanup(device: Device, error: NetError) -> Self {
+        error.report();
+        device.request_reset();
+        Self::Cleanup(device)
+    }
+}
+
 impl Nic {
     /// # Safety
     /// Call once on the QEMU RV64 virt boot hart with the transport windows
@@ -62,35 +157,29 @@ impl Nic {
     pub(crate) unsafe fn attach() -> Option<Self> {
         // SAFETY: The caller guarantees access to the transport windows.
         let device = unsafe { Device::discover(NETWORK_DEVICE) }?;
-        Self::initialize(device)
-    }
-
-    pub(crate) fn restart(self) -> Option<Self> {
-        Self::initialize(self.device)
-    }
-
-    fn initialize(device: Device) -> Option<Self> {
-        if !device.reset(deadline()) {
-            NetError::ResetTimeout.report();
-            return None;
-        }
-        // SAFETY: This instance owns the device and reset returned both queues.
-        let mut nic = Self {
-            device,
-            receive: unsafe { Queue::new(&raw mut RECEIVE, RECEIVE_QUEUE) },
-            transmit: unsafe { Queue::new(&raw mut TRANSMIT, TRANSMIT_QUEUE) },
-            mac: [0; 6],
-            transmit_deadline: 0,
-        };
-        if let Err(error) = nic.start() {
-            error.report();
-            if !nic.device.reset(deadline()) {
-                NetError::ResetTimeout.report();
+        let mut startup = NicStartup::new(device);
+        loop {
+            match startup.poll() {
+                ControlFlow::Break(nic) => return nic,
+                ControlFlow::Continue(pending) => startup = pending,
             }
-            return None;
+            core::hint::spin_loop();
         }
-        report_mac(nic.mac);
-        Some(nic)
+    }
+
+    pub(crate) fn begin_restart(self) -> NicStartup {
+        let startup = NicStartup::new(self.device);
+        // QEMU acknowledges reset immediately. Hold its observation in the fixture image.
+        #[cfg(feature = "qemu-netd-restart-test")]
+        let startup = NicStartup {
+            reset_ack_after: match option_env!("CLV_QEMU_NETD_RESET") {
+                Some("delay") => monotonic_nanos().saturating_add(400_000_000),
+                Some("timeout") => u64::MAX,
+                _ => 0,
+            },
+            ..startup
+        };
+        startup
     }
 
     pub(crate) fn base(&self) -> usize {
@@ -101,22 +190,29 @@ impl Nic {
         self.mac
     }
 
-    fn start(&mut self) -> Result<(), NetError> {
-        if self.device.negotiate(MAC_FEATURE) != Some(MAC_FEATURE) {
-            return Err(NetError::Device);
+    pub(crate) fn shutdown(self) {
+        // Keep the DMA buffers reserved while reset takes effect.
+        self.device.request_reset();
+    }
+
+    fn poll_configuration(&mut self, expired: bool) -> Poll<Result<(), NetError>> {
+        if expired {
+            return Poll::Ready(Err(NetError::ConfigTimeout));
         }
         // SAFETY: Negotiating VIRTIO_NET_F_MAC exposes the six MAC bytes at offset zero.
-        self.mac =
-            unsafe { self.device.config_bytes(0, deadline()) }.ok_or(NetError::ConfigTimeout)?;
+        let Some(mac) = (unsafe { self.device.try_config_bytes(0) }) else {
+            return Poll::Pending;
+        };
+        self.mac = mac;
         if !self.receive.configure(&self.device) || !self.transmit.configure(&self.device) {
-            return Err(NetError::Device);
+            return Poll::Ready(Err(NetError::Device));
         }
         self.receive.offer_receive()?;
         if !self.device.start() {
-            return Err(NetError::Device);
+            return Poll::Ready(Err(NetError::Device));
         }
         self.receive.notify(&self.device);
-        Ok(())
+        Poll::Ready(Ok(()))
     }
 
     pub(crate) fn transmit_ready(&mut self) -> Result<bool, NetError> {
@@ -196,8 +292,7 @@ pub(crate) fn retire(interface: &mut Option<Nic>, error: NetError) {
 
 pub(crate) fn shutdown(interface: &mut Option<Nic>) {
     if let Some(nic) = interface.take() {
-        // Keep the DMA buffers reserved while reset takes effect.
-        nic.device.request_reset();
+        nic.shutdown();
     }
 }
 

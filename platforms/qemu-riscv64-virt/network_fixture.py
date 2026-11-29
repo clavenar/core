@@ -321,7 +321,7 @@ def check_shell(guest):
     return log
 
 
-def build_kernel(target, *, feature=None, ca=None, profile=None):
+def build_kernel(target, *, feature=None, ca=None, profile=None, test_reset=None):
     command = ["cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
                "--target", target_triple, "--target-dir", target, "--release"]
     if feature:
@@ -330,10 +330,13 @@ def build_kernel(target, *, feature=None, ca=None, profile=None):
                     "-C", "link-arg=--no-relax"])
     env = os.environ.copy()
     env.pop("CLV_NET_PROFILE", None)
+    env.pop("CLV_QEMU_NETD_RESET", None)
     if profile is not None:
         env["CLV_NET_PROFILE"] = str(profile)
     if ca is not None:
         env["CLV_TLS_CA_DER"] = str(ca)
+    if test_reset is not None:
+        env["CLV_QEMU_NETD_RESET"] = test_reset
     run(command, cwd=core_root, env=env, check=True)
     return core_root / target / target_triple / "release/clavenar-kernel"
 
@@ -1102,6 +1105,38 @@ def check_netd_clean_exit(host, guest, log, *, credentials):
     check_netd_offline(host, guest, log, restarts=0)
 
 
+def check_netd_reset_wait(host, guest, log, *, credentials, times_out):
+    pending = b"netd restart pending\r\n"
+    ready = b"virtio net ready mac="
+    timeout = b"virtio net reset timed out\r\n"
+    unavailable = b"netd restart unavailable\r\n"
+
+    def check_shell_while_resetting(guest, trace):
+        if pending not in trace:
+            trace.extend(wait_for_serial(guest, pending))
+        trace.extend(check_shell(guest))
+        if ready in trace or timeout in trace or unavailable in trace:
+            raise RuntimeError("The shell read completed only after the NIC reset wait ended")
+
+    recovery_start = len(log)
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-waiting",
+                                   on_stop=check_shell_while_resetting)
+    check_netd_offline(host, guest, log, restarts=0)
+    if times_out:
+        if unavailable not in log[recovery_start:]:
+            log.extend(wait_for_serial(guest, unavailable))
+        recovery = log[recovery_start:]
+        if timeout not in recovery or ready in recovery or b"virtio rng ready" in recovery:
+            raise RuntimeError("Expected the reset deadline to end recovery before NIC and RNG setup")
+        check_netd_offline(host, guest, log, restarts=0)
+        return
+
+    if ready in log[recovery_start:]:
+        raise RuntimeError("The HTTPS denial completed only after the NIC reset wait ended")
+    log.extend(wait_for_serial(guest, b"netd restarted\r\n"))
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+
+
 def check_netd_entropy_wait(host, guest, log, *, credentials, requested, release):
     restarted = b"netd restarted\r\n"
     unavailable = b"netd restart unavailable\r\n"
@@ -1222,11 +1257,17 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
         image = files / "clavenar-kernel"
+        reset_images = {}
         with (target / ".fixture.lock").open("a") as lock:
             flock(lock, LOCK_EX)
             feature = "qemu-netd-restart-test" if restart else "tls-probe"
             copyfile(build_kernel(target, feature=feature, profile=profile_path,
                                   ca=ca if profile_path is None else None), image)
+            if restart:
+                for mode in ("delay", "timeout"):
+                    reset_image = files / f"clavenar-kernel-reset-{mode}"
+                    copyfile(build_kernel(target, feature=feature, ca=ca, test_reset=mode), reset_image)
+                    reset_images[mode] = reset_image
 
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
         system_rng = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
@@ -1243,6 +1284,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
                 print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
                       flush=True)
+            for mode, reset_image in reset_images.items():
+                boot(reset_image, extra_args=system_rng + rtc(now),
+                     verify=partial(check_netd_reset_wait, credentials=valid, times_out=mode == "timeout"))
+                outcome = "restarted after acknowledgement" if mode == "delay" else "went offline at the deadline"
+                print(f"Host verified clsh responds during NIC reset and netd {outcome}", flush=True)
             for completes in (True, False):
                 requested = Event()
                 release = Event() if completes else None

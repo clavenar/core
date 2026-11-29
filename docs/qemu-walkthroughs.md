@@ -274,7 +274,7 @@ With the HTTPS fixture prerequisites, run this at the Linux prompt in `core`.
 python3 platforms/qemu-riscv64-virt/network_fixture.py netd-restart
 ```
 
-The fixture builds a test image in `target/qemu-netd-restart-test` and
+The fixture builds test images in `target/qemu-netd-restart-test` and
 supplies separate transport and TLS samples for each start. Two boots
 stop the service after the authenticated peer receives the HTTPS GET,
 first with a user breakpoint and then with exit status 1.
@@ -288,7 +288,15 @@ In a separate boot, exit status 0 also leaves networking offline. The
 next HTTPS goal has zero transmitted bytes, and `clsh` can still read
 `/hello.txt`.
 
-A restart logs `netd restart pending` while the timer collects entropy.
+A restart logs `netd restart pending` before the timer polls NIC reset,
+reads a stable MAC configuration and collects entropy. Two fixture images
+delay or withhold observation of QEMU's NIC reset acknowledgement. Both
+verify that `cat /hello.txt` works while reset is pending. In the delayed
+case, an HTTPS goal reports unavailable with zero transmitted bytes during
+reset and a fresh authorized request succeeds after restart. In the timeout
+case, the driver reports `virtio net reset timed out` at the 500 ms deadline
+and keeps the NIC offline without rebuilding its queues.
+
 The held-seed case runs `cat /hello.txt` while the entropy device is
 waiting. A new HTTPS goal reports unavailable with zero transmitted bytes.
 The fixture releases the seed, sees `netd restarted` and sends a fresh
@@ -296,9 +304,10 @@ authorized request. A separate boot holds the transport seed past the
 500 ms deadline, checks `netd restart unavailable` and reads the file
 again with networking offline.
 
-A restart requires a fresh transport seed from VirtIO RNG. The TLS build
-also reads a fresh cryptographic sample for HTTPS. A failed NIC reset or a
-missing transport seed leaves networking offline for the rest of the boot.
+A restart requires an acknowledged NIC reset, a stable MAC configuration and
+a fresh transport seed from VirtIO RNG. The TLS build also reads a fresh
+cryptographic sample for HTTPS. A failed NIC setup or a missing transport
+seed leaves networking offline for the rest of the boot.
 
 ### Initialize MCP over native HTTPS
 
