@@ -387,8 +387,16 @@ pub fn reply_audit_rows(
     goal: usize,
     records: &mut [EncodedReplyRecord; AUDIT_CAPACITY],
 ) -> Option<(&[EncodedReplyRecord], usize)> {
-    let (rows, overwritten, _) = audit_rows(SYS_GOAL_REPLY_AUDIT, goal, 0, records)?;
+    let (rows, overwritten, _) = reply_audit_rows_with_total(goal, records)?;
     Some((rows, overwritten))
+}
+
+/// Reads retained reply decisions and the goal's total denied charges.
+pub fn reply_audit_rows_with_total(
+    goal: usize,
+    records: &mut [EncodedReplyRecord; AUDIT_CAPACITY],
+) -> Option<(&[EncodedReplyRecord], usize, usize)> {
+    audit_rows(SYS_GOAL_REPLY_AUDIT, goal, 0, records)
 }
 
 /// Reads shell and agent rename staging decisions in attempt order.

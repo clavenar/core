@@ -7,7 +7,7 @@ mod monitor;
 mod reads;
 mod rename;
 
-use self::audit::{AuditHistory, EgressHistory, PublicationHistory};
+use self::audit::{AuditHistory, EgressHistory, PublicationHistory, ReplyHistory};
 use self::budget::ReplyReservation;
 pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
 pub(crate) use self::https::HttpsServiceTimeout;
@@ -21,8 +21,8 @@ use clv_abi::agent::{
 };
 use clv_abi::audit::{
     DenialDetail, DenialEvent, DenialReason, EgressOperation, EncodedRecordWithTool,
-    EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord, PublicationObservation,
-    PublicationOutcome, ReplyRecord,
+    EncodedReflexRecord, EncodedRenameRecord, PublicationObservation, PublicationOutcome,
+    ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -127,7 +127,7 @@ pub(super) struct Goal {
     delegation_audit: AuditHistory<EncodedRecordWithTool>,
     egress_audit: EgressHistory,
     reflex_audit: AuditHistory<EncodedReflexRecord>,
-    reply_audit: AuditHistory<EncodedReplyRecord>,
+    reply_audit: ReplyHistory,
     rename_audit: AuditHistory<EncodedRenameRecord>,
     publication_audit: PublicationHistory,
 }
@@ -168,7 +168,7 @@ impl Goal {
             delegation_audit: AuditHistory::default(),
             egress_audit: EgressHistory::default(),
             reflex_audit: AuditHistory::default(),
-            reply_audit: AuditHistory::default(),
+            reply_audit: ReplyHistory::default(),
             rename_audit: AuditHistory::default(),
             publication_audit: PublicationHistory::default(),
         }
@@ -308,7 +308,7 @@ impl Goal {
             remaining_before,
             sent: charged.is_some(),
         };
-        self.reply_audit.record(record.encode());
+        self.reply_audit.record(record);
         charged.ok_or_else(|| DenialEvent {
             goal: self.handle,
             detail: DenialDetail::ByteRequest {

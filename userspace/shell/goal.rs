@@ -640,11 +640,11 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
 fn replay_reply_denials(handle: usize, threshold: usize) {
     let unavailable = b"cannot read reply audit for replay\r\n";
     let mut records = [Default::default(); AUDIT_CAPACITY];
-    let Some((rows, overwritten)) = goal::reply_audit_rows(handle, &mut records) else {
+    let Some((rows, overwritten, total)) = goal::reply_audit_rows_with_total(handle, &mut records)
+    else {
         return print(unavailable);
     };
     let mut first = None;
-    let mut count = 0;
     for row in rows {
         let Some(record) = ReplyRecord::decode(row) else {
             return print(unavailable);
@@ -655,14 +655,13 @@ fn replay_reply_denials(handle: usize, threshold: usize) {
                 requested: record.bytes,
                 reason: DenialReason::ReplyBudget,
             });
-            count += 1;
         }
     }
     print_denial_replay(
         handle,
         GoalMonitorKind::ReplyBudgetDenial,
         threshold,
-        count..=count.saturating_add(overwritten),
+        total..=total,
         overwritten,
         first,
     );

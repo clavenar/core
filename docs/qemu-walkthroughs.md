@@ -1403,13 +1403,16 @@ Both queries report `matches=2 overwritten=0` and identify the denied
 `result=below-threshold`. The budget shows `available=22 reserved=0 spent=10`.
 
 Replay counts denied IPC and stdout charges. The default threshold is one,
-and `--after-denials` accepts 1–16. When the four-entry audit has rolled
-over, replay reports `inconclusive` if the overwritten rows could make up
-the shortfall. Any queued live alert is still available through
-`goal observe --collect`.
+and `--after-denials` accepts 1–16. The threshold uses the goal's denial
+total, including overwritten audit rows. Any queued live alert is still
+available through `goal observe --collect`.
 
-The QEMU checks verify both charge paths and a five-denial fixture with one
-overwritten row. Run them from the Core repository root.
+The five-denial fixture reports `matches=5 overwritten=1`, `would-trigger`
+at threshold five and `below-threshold` at six. It identifies the first
+retained denial and verifies zero matches in a fresh goal. A second run
+overwrites one successful reply and one refusal and reports `matches=5
+overwritten=2`. Run the IPC, stdout and rollover checks from the Core
+repository root.
 
 ```sh
 python3 -B -m unittest discover -s tests -k reply_budget -v

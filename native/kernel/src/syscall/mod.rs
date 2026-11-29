@@ -322,10 +322,13 @@ pub(crate) fn dispatch(
             };
             write_audit_result(frame, snapshot)
         }
-        SYS_GOAL_REPLY_AUDIT => write_audit_result(
-            frame,
-            scheduler.goal_reply_audit(a0, |bytes| stack.copy_to_user(bytes, a1, a2)),
-        ),
+        SYS_GOAL_REPLY_AUDIT => scheduler
+            .goal_reply_audit(a0, |bytes| stack.copy_to_user(bytes, a1, a2))
+            .map_or(SYSCALL_ERROR, |(count, overwritten, denials)| {
+                frame.registers[REG_A1] = overwritten;
+                frame.registers[REG_A2] = denials;
+                count
+            }),
         SYS_GOAL_RENAME_AUDIT => write_audit_result(
             frame,
             scheduler.goal_rename_audit(a0, |bytes| stack.copy_to_user(bytes, a1, a2)),

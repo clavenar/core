@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.47,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.48,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -547,7 +547,7 @@ agent's reply-byte allowance.
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
 | 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions). View 1 takes an operation code in `a4` (0 for all operations). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
-| 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), with overwritten reply entry count in `a1`, or -1 on failure |
+| 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), overwritten count in `a1` and total denied charges in `a2`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
@@ -1504,11 +1504,11 @@ before the send, and flags. For a sent reply, the flags are 0 for a finite
 allowance or 1 for an unlimited allowance (remaining word zero). A value of
 2 means the reservation was too small. A valid zero-byte send gets an entry.
 
-`goal observe --replay-reply-budget` uses call 51 to read the open goal's
-retained reply decisions. It counts rows flagged 2 and reports the first
-retained match. The matching rows can include IPC and stdout denials. The
-shell reports `inconclusive` when the retained count falls short and the
-overwritten rows could make up the difference. [Reply-budget replay](qemu-walkthroughs.md#replay-a-reply-budget-rule)
+The total in `a2` counts the open goal's denied IPC and stdout charges,
+including decisions overwritten in the audit. The count saturates at the
+largest unsigned RV64 value. `goal observe --replay-reply-budget` evaluates
+its threshold against this total and reports the first retained row flagged
+2 when available. [Reply-budget replay](qemu-walkthroughs.md#replay-a-reply-budget-rule)
 
 ### Read audit
 

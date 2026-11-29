@@ -63,6 +63,7 @@ pub const SYS_AGENT_DELEGATE: usize = 47;
 pub const SYS_GOAL_GRANT_DELEGABLE_FILE: usize = 48;
 pub const SYS_AGENT_DELEGATE_WITH_FILE: usize = 49;
 pub const SYS_GOAL_AUDIT: usize = 50;
+/// Returns the retained-row count, overwritten count and denial total in `a0`–`a2`.
 pub const SYS_GOAL_REPLY_AUDIT: usize = 51;
 pub const SYS_GOAL_GRANT_FILE_TO: usize = 52;
 pub const SYS_SPAWN_WITH_FILE_ARG: usize = 53;

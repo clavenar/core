@@ -744,9 +744,9 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("recv echo", b"no message")
             audit = self.expect_line("goal audit --replies", b"goal=%s entries=4 overwritten=1" % goal)
 
-            summary = b"reply-budget replay goal=%s trigger=reply-budget matches=4 threshold=%d overwritten=1 result=%s"
+            summary = b"reply-budget replay goal=%s trigger=reply-budget matches=5 threshold=%d overwritten=1 result=%s"
             first = b"first retained match child=%s requested=2 denied=insufficient-reply-bytes" % child[1]
-            cases = ((4, b"would-trigger"), (5, b"inconclusive"), (6, b"below-threshold"))
+            cases = ((5, b"would-trigger"), (6, b"below-threshold"))
             for threshold, result in cases:
                 command = f"goal observe --replay-reply-budget --after-denials {threshold}"
                 output = self.expect_line(command, summary % (goal, threshold, result))
@@ -756,6 +756,30 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal budget", b"available=0 reserved=0 spent=0")
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_line("goal close", b"goal closed")
+
+            goal = self.create_goal("--children 2 --reply-bytes 11")
+            output = self.expect_line(
+                "goal observe --replay-reply-budget",
+                b"reply-budget replay goal=%s trigger=reply-budget"
+                b" matches=0 threshold=1 overwritten=0 result=below-threshold" % goal,
+            )
+            self.assertNotIn(b"first retained match ", output)
+
+            self.agent_child_handle(self.shell.command("agent run --suspended --reply-bytes 0 echo"))
+            self.assertIn(b"goal child=", self.shell.command("goal run --reply-bytes 11 hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", b"hello ready")
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("recv echo", b"no message")
+            self.expect_line("goal audit --replies", b"goal=%s entries=4 overwritten=2" % goal)
+            self.expect_line(
+                "goal observe --replay-reply-budget --after-denials 6",
+                b"reply-budget replay goal=%s trigger=reply-budget"
+                b" matches=5 threshold=6 overwritten=2 result=below-threshold" % goal,
+            )
+            self.expect_line("goal budget", b"available=0 reserved=0 spent=11")
             self.expect_line("goal close", b"goal closed")
 
     def test_reply_budget_denial_watch_restarts_after_fault(self):

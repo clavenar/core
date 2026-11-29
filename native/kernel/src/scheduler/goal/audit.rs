@@ -1,7 +1,7 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedEgressRecord, EncodedPublicationRecord, PublicationAuditView, PublicationOutcome,
-    PublicationReviewer,
+    EncodedEgressRecord, EncodedPublicationRecord, EncodedReplyRecord, PublicationAuditView,
+    PublicationOutcome, PublicationReviewer, ReplyRecord,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
 
@@ -67,6 +67,26 @@ impl EgressHistory {
             None => count.saturating_add(overwritten),
         };
         Some((count, overwritten, total))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReplyHistory {
+    rows: AuditHistory<EncodedReplyRecord>,
+    denials: usize,
+}
+
+impl ReplyHistory {
+    pub(super) fn record(&mut self, record: ReplyRecord) {
+        if !record.sent {
+            self.denials = self.denials.saturating_add(1);
+        }
+        self.rows.record(record.encode());
+    }
+
+    fn read(&self, copy: impl FnOnce(&[u8]) -> bool) -> Option<(usize, usize, usize)> {
+        let (count, overwritten) = self.rows.read(copy)?;
+        Some((count, overwritten, self.denials))
     }
 }
 
@@ -203,7 +223,7 @@ impl Scheduler {
         &self,
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<(usize, usize)> {
+    ) -> Option<(usize, usize, usize)> {
         self.shell_goal(handle)?.reply_audit.read(copy)
     }
 

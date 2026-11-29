@@ -111,8 +111,9 @@ inspection, revocation and timeout of pending retries.
 The reply-budget watch tests cover refused IPC replies and stdout charges,
 one-time collection after goal close, and a replacement after a fault.
 Reply-budget replay counts denied charges and preserves queued alerts. The
-fixture in `target/qemu-reply-denial-test` checks the inconclusive result after
-five denials roll over the four-entry audit.
+fixture in `target/qemu-reply-denial-test` checks the exact total after five
+denials roll over the four-entry audit, and checks that a fresh goal starts
+at zero.
 [Reply-budget watch](docs/qemu-walkthroughs.md#watch-for-a-reply-budget-denial) · [Reply-budget replay](docs/qemu-walkthroughs.md#replay-a-reply-budget-rule)
 [Read-scope walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [Budget selector](docs/qemu-walkthroughs.md#select-a-read-budget-limit-for-a-watch) · [Read-budget replay](docs/qemu-walkthroughs.md#replay-a-read-budget-rule) · [Read-scope replay](docs/qemu-walkthroughs.md#replay-a-read-scope-rule) · [File revocation walkthrough](docs/qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Dry-run walkthrough](docs/qemu-walkthroughs.md#preview-file-revocation-for-a-read-budget-denial) · [Watch status](docs/qemu-walkthroughs.md#inspect-a-read-denial-watch) · [Watch timeout](docs/qemu-walkthroughs.md#expire-a-read-denial-watch) · [Reflex monitor fault check](docs/qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault) · [Read watch restart](docs/qemu-walkthroughs.md#restart-a-faulted-read-denial-watch)
 The egress watch cases match a denied serial write to its calling member
