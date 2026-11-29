@@ -7,8 +7,8 @@ use clv_abi::agent::{
     RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, decode_rename_pair,
 };
 use clv_abi::audit::{
-    DelegationDenial, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES,
-    PublicationAuditView, ReadAuditView,
+    DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS,
+    GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
 use clv_abi::budget::HTTPS_TX_BUDGET;
@@ -305,7 +305,18 @@ pub(crate) fn dispatch(
             let copy = |bytes: &[u8]| stack.copy_to_user(bytes, a1, a2);
             let snapshot = match a3 {
                 0 => scheduler.goal_delegation_audit(a0, copy),
-                GOAL_AUDIT_EGRESS => scheduler.goal_egress_audit(a0, copy),
+                GOAL_AUDIT_EGRESS => {
+                    let operation = match frame.registers[REG_A4] {
+                        0 => Some(None),
+                        code => EgressOperation::from_code(code as u64).map(Some),
+                    };
+                    operation
+                        .and_then(|operation| scheduler.goal_egress_audit(a0, operation, copy))
+                        .map(|(count, overwritten, total)| {
+                            frame.registers[REG_A2] = total;
+                            (count, overwritten)
+                        })
+                }
                 GOAL_AUDIT_REFLEXES => scheduler.goal_reflex_audit(a0, copy),
                 _ => None,
             };

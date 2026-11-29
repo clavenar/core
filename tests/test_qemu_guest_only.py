@@ -1894,15 +1894,20 @@ class GuestOnlyShellTest(unittest.TestCase):
                     retained = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
                     self.assertEqual(retained, [b"first retained match " + checkpoint_denial], output)
                 summary = (
-                    b"egress-denial replay goal=%s trigger=egress operation=host-tool"
-                    b" matches=1 threshold=%d overwritten=3 result=%s"
+                    b"egress-denial replay goal=%s trigger=egress operation=%s"
+                    b" matches=%d threshold=%d overwritten=3 result=%s"
                 )
-                cases = ((1, b"would-trigger"), (2, b"inconclusive"), (5, b"below-threshold"))
-                for threshold, result in cases:
-                    command = f"goal observe --replay-egress --operation host-tool --after-denials {threshold}"
-                    output = self.expect_line(command, summary % (goal, threshold, result))
+                cases = (
+                    ("host-tool", 1, 1, b"would-trigger", tool_denial),
+                    ("host-tool", 1, 2, b"below-threshold", tool_denial),
+                    ("host-checkpoint", 6, 6, b"would-trigger", checkpoint_denial),
+                    ("host-checkpoint", 6, 7, b"below-threshold", checkpoint_denial),
+                )
+                for operation, matches, threshold, result, first in cases:
+                    command = f"goal observe --replay-egress --operation {operation} --after-denials {threshold}"
+                    output = self.expect_line(command, summary % (goal, operation.encode(), matches, threshold, result))
                     retained = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
-                    self.assertEqual(retained, [b"first retained match " + tool_denial], output)
+                    self.assertEqual(retained, [b"first retained match " + first], output)
                 self.assertEqual(self.shell.command("goal audit --egress"), audit)
                 self.expect_line("goal observe --collect", b"no goal monitor to collect")
                 self.assertEqual(checkpoint.read_bytes(), initial, "Guest-only launch modified the checkpoint")
@@ -1912,9 +1917,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                 goal = self.create_host_search_goal()
                 self.expect_egress_audit([], overwritten=0)
                 output = self.expect_line(
-                    "goal observe --replay-egress",
-                    b"egress-denial replay goal=%s trigger=egress matches=0 threshold=1 overwritten=0 result=below-threshold"
-                    % goal,
+                    "goal observe --replay-egress --operation host-checkpoint",
+                    b"egress-denial replay goal=%s trigger=egress operation=host-checkpoint"
+                    b" matches=0 threshold=1 overwritten=0 result=below-threshold" % goal,
                 )
                 self.assertNotIn(b"first retained match ", output)
                 self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")

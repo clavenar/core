@@ -3026,9 +3026,10 @@ matches.
 makes six denied checkpoint requests followed by an agent's denied host-tool
 request. Unfiltered replay counts all seven denials with three overwritten
 rows. It returns `would-trigger` at seven and `below-threshold` at eight.
-With `--operation host-tool`, the same history has one retained match.
-The filtered replay reports `inconclusive` at threshold two because an
-overwritten row could have matched. A separate check replays two denials
+With `--operation host-tool --after-denials 2`, replay reports `matches=1`
+and `below-threshold`. With `--operation host-checkpoint --after-denials 6`,
+it reports `matches=6` and `would-trigger` with three checkpoint rows still
+retained. The next goal starts at zero. A separate check replays two denials
 and then collects the queued live alert.
 
 ```sh

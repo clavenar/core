@@ -12,10 +12,11 @@ use clv::goal::{
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressRecord,
-    PublicationObservation, ReadDecision, ReplyRecord,
+    AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressOperation,
+    EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
+use core::ops::RangeInclusive;
 pub(super) use options::{GoalCommand, GoalOptions};
 
 use super::{
@@ -580,8 +581,8 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
     let handle = current.handle;
     match selector {
         GoalMonitorKind::ReplyBudgetDenial => return replay_reply_denials(handle, threshold),
-        GoalMonitorKind::EgressDenial(_) => {
-            return replay_egress_denials(handle, selector, threshold);
+        GoalMonitorKind::EgressDenial(operation) => {
+            return replay_egress_denials(handle, operation, threshold);
         }
         _ => {}
     }
@@ -626,7 +627,14 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
             count += 1;
         }
     }
-    print_denial_replay(handle, selector, threshold, count, overwritten, first);
+    print_denial_replay(
+        handle,
+        selector,
+        threshold,
+        count..=count.saturating_add(overwritten),
+        overwritten,
+        first,
+    );
 }
 
 fn replay_reply_denials(handle: usize, threshold: usize) {
@@ -654,20 +662,22 @@ fn replay_reply_denials(handle: usize, threshold: usize) {
         handle,
         GoalMonitorKind::ReplyBudgetDenial,
         threshold,
-        count,
+        count..=count.saturating_add(overwritten),
         overwritten,
         first,
     );
 }
 
-fn replay_egress_denials(handle: usize, selector: GoalMonitorKind, threshold: usize) {
+fn replay_egress_denials(handle: usize, operation: Option<EgressOperation>, threshold: usize) {
     let unavailable = b"cannot read egress audit for replay\r\n";
     let mut records = [Default::default(); AUDIT_CAPACITY];
-    let Some((rows, overwritten)) = goal::egress_audit_rows(handle, &mut records) else {
+    let Some((rows, overwritten, total)) =
+        goal::egress_audit_rows_with_total(handle, operation, &mut records)
+    else {
         return print(unavailable);
     };
+    let selector = GoalMonitorKind::EgressDenial(operation);
     let mut first = None;
-    let mut count = 0;
     for row in rows {
         let Some(record) = EgressRecord::decode(row) else {
             return print(unavailable);
@@ -678,17 +688,23 @@ fn replay_egress_denials(handle: usize, selector: GoalMonitorKind, threshold: us
         };
         if selector.matches_event(event) {
             first.get_or_insert(event.detail);
-            count += 1;
         }
     }
-    print_denial_replay(handle, selector, threshold, count, overwritten, first);
+    print_denial_replay(
+        handle,
+        selector,
+        threshold,
+        total..=total,
+        overwritten,
+        first,
+    );
 }
 
 fn print_denial_replay(
     handle: usize,
     selector: GoalMonitorKind,
     threshold: usize,
-    retained_matches: usize,
+    match_counts: RangeInclusive<usize>,
     overwritten: usize,
     first: Option<DenialDetail>,
 ) {
@@ -701,16 +717,10 @@ fn print_denial_replay(
         GoalMonitorKind::EgressDenial(_) => b"egress-denial replay goal=",
         _ => b"read-budget replay goal=",
     };
-    let possible_matches = retained_matches.saturating_add(overwritten);
-    let matches = if selector == GoalMonitorKind::EgressDenial(None) {
-        // The unfiltered egress rule also matches every overwritten row.
-        possible_matches
-    } else {
-        retained_matches
-    };
+    let matches = *match_counts.start();
     let result: &[u8] = if matches >= threshold {
         b"would-trigger"
-    } else if possible_matches >= threshold {
+    } else if *match_counts.end() >= threshold {
         b"inconclusive"
     } else {
         b"below-threshold"

@@ -1,6 +1,7 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedPublicationRecord, PublicationAuditView, PublicationOutcome, PublicationReviewer,
+    EncodedEgressRecord, EncodedPublicationRecord, PublicationAuditView, PublicationOutcome,
+    PublicationReviewer,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
 
@@ -39,6 +40,33 @@ impl<const WORDS: usize, const CAPACITY: usize> AuditHistory<[[u8; 8]; WORDS], C
     pub(super) fn read(&self, copy: impl FnOnce(&[u8]) -> bool) -> Option<(usize, usize)> {
         let bytes = self.entries[..self.len].as_flattened().as_flattened();
         copy(bytes).then_some((self.len, self.overwritten))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct EgressHistory {
+    rows: AuditHistory<EncodedEgressRecord>,
+    totals: [usize; EgressOperation::COUNT],
+}
+
+impl EgressHistory {
+    fn record(&mut self, record: EgressRecord) {
+        let total = &mut self.totals[record.operation.index()];
+        *total = total.saturating_add(1);
+        self.rows.record(record.encode());
+    }
+
+    fn read(
+        &self,
+        operation: Option<EgressOperation>,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize, usize)> {
+        let (count, overwritten) = self.rows.read(copy)?;
+        let total = match operation {
+            Some(operation) => self.totals[operation.index()],
+            None => count.saturating_add(overwritten),
+        };
+        Some((count, overwritten, total))
     }
 }
 
@@ -130,7 +158,7 @@ impl Scheduler {
             operation,
             denial: EgressDenial::GuestOnly,
         };
-        goal.egress_audit.record(record.encode());
+        goal.egress_audit.record(record);
         let event = DenialEvent {
             goal: goal.handle,
             detail: DenialDetail::Egress(record),
@@ -157,9 +185,10 @@ impl Scheduler {
     pub(crate) fn goal_egress_audit(
         &self,
         handle: usize,
+        operation: Option<EgressOperation>,
         copy: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<(usize, usize)> {
-        self.shell_goal(handle)?.egress_audit.read(copy)
+    ) -> Option<(usize, usize, usize)> {
+        self.shell_goal(handle)?.egress_audit.read(operation, copy)
     }
 
     pub(crate) fn goal_reflex_audit(

@@ -7,7 +7,7 @@ mod monitor;
 mod reads;
 mod rename;
 
-use self::audit::{AuditHistory, PublicationHistory};
+use self::audit::{AuditHistory, EgressHistory, PublicationHistory};
 use self::budget::ReplyReservation;
 pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
 pub(crate) use self::https::HttpsServiceTimeout;
@@ -20,9 +20,9 @@ use clv_abi::agent::{
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ResumeReceipt,
 };
 use clv_abi::audit::{
-    DenialDetail, DenialEvent, DenialReason, EgressOperation, EncodedEgressRecord,
-    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord,
-    PublicationObservation, PublicationOutcome, ReplyRecord,
+    DenialDetail, DenialEvent, DenialReason, EgressOperation, EncodedRecordWithTool,
+    EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord, PublicationObservation,
+    PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -125,7 +125,7 @@ pub(super) struct Goal {
     rename: Option<PendingRenames>,
     publication_report: Option<PublicationObservation>,
     delegation_audit: AuditHistory<EncodedRecordWithTool>,
-    egress_audit: AuditHistory<EncodedEgressRecord>,
+    egress_audit: EgressHistory,
     reflex_audit: AuditHistory<EncodedReflexRecord>,
     reply_audit: AuditHistory<EncodedReplyRecord>,
     rename_audit: AuditHistory<EncodedRenameRecord>,
@@ -166,7 +166,7 @@ impl Goal {
             rename: None,
             publication_report: None,
             delegation_audit: AuditHistory::default(),
-            egress_audit: AuditHistory::default(),
+            egress_audit: EgressHistory::default(),
             reflex_audit: AuditHistory::default(),
             reply_audit: AuditHistory::default(),
             rename_audit: AuditHistory::default(),

@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.46,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.47,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -546,7 +546,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions) | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions). View 1 takes an operation code in `a4` (0 for all operations). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), with overwritten reply entry count in `a1`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -1444,6 +1444,12 @@ before the kernel reads the caller's buffer. The host-backed checkpoint
 record identifies the shell and is recorded before child creation or
 writing a pending checkpoint.
 
+For view 1, `a4` selects all operations (0) or one operation from the table
+below. The kernel returns the corresponding denial total for the open goal
+in `a2`. Totals include overwritten rows and saturate at the largest
+unsigned RV64 value. Each snapshot returns the last four rows across all
+operations and their shared overwritten count in `a1`.
+
 Each entry contains three little-endian RV64 words. The first word is the
 caller's original child launch handle, or zero for the shell. The second
 holds the operation code below. The third holds denial code 1, displayed
@@ -1463,11 +1469,10 @@ denials display `caller=member` and the calling child's launch handle in
 | 7 | Host-backed checkpoint launch (`host-checkpoint`) | 14 |
 | 8 | Direct UART write (`console-write`) | 15 |
 
-`goal observe --replay-egress` reads one snapshot from call 50, view 1.
-An unfiltered replay counts both retained and overwritten denials.
-`--operation NAME` counts the retained denials for that operation and
-reports `inconclusive` if the overwritten rows could make up a shortfall.
-The shell reports the operation and caller of the first retained match.
+`goal observe --replay-egress` evaluates the threshold against the total in
+`a2` from one call 50 snapshot. `--operation NAME` selects the corresponding
+operation total. The shell displays the first retained matching operation
+and caller when available.
 [Egress denial replay](qemu-walkthroughs.md#replay-an-egress-denial-rule)
 
 ### Reflex action audit

@@ -1,10 +1,11 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
-    DenialSnapshot, EncodedDenialSnapshot, EncodedEgressRecord, EncodedPublicationObservation,
-    EncodedPublicationRecord, EncodedReadDecision, EncodedReadRecordWithLimit,
-    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord,
-    GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES, PublicationAuditView, PublicationObservation,
-    PublicationReviewer, ReadAuditView, ReadRecord, ReadRecordWithLimit, ReplyRecord,
+    DenialSnapshot, EgressOperation, EncodedDenialSnapshot, EncodedEgressRecord,
+    EncodedPublicationObservation, EncodedPublicationRecord, EncodedReadDecision,
+    EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
+    EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES, PublicationAuditView,
+    PublicationObservation, PublicationReviewer, ReadAuditView, ReadRecord, ReadRecordWithLimit,
+    ReplyRecord,
 };
 use clv_abi::budget::HTTPS_TX_BUDGET;
 pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -349,8 +350,23 @@ pub fn egress_audit_rows(
     goal: usize,
     records: &mut [EncodedEgressRecord; AUDIT_CAPACITY],
 ) -> Option<(&[EncodedEgressRecord], usize)> {
-    let (rows, overwritten, _) = audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_EGRESS, records)?;
+    let (rows, overwritten, _) = egress_audit_rows_with_total(goal, None, records)?;
     Some((rows, overwritten))
+}
+
+/// Reads retained egress rows with the total denials for one operation or for all operations.
+pub fn egress_audit_rows_with_total(
+    goal: usize,
+    operation: Option<EgressOperation>,
+    records: &mut [EncodedEgressRecord; AUDIT_CAPACITY],
+) -> Option<(&[EncodedEgressRecord], usize, usize)> {
+    audit_rows_with_selector(
+        SYS_GOAL_AUDIT,
+        goal,
+        GOAL_AUDIT_EGRESS,
+        operation.map_or(0, |operation| operation as usize),
+        records,
+    )
 }
 
 /// Reads applied reflex actions in execution order.
@@ -541,13 +557,23 @@ fn audit_rows<Record>(
     view: usize,
     records: &mut [Record; AUDIT_CAPACITY],
 ) -> Option<(&[Record], usize, usize)> {
+    audit_rows_with_selector(number, goal, view, 0, records)
+}
+
+fn audit_rows_with_selector<Record>(
+    number: usize,
+    goal: usize,
+    view: usize,
+    selector: usize,
+    records: &mut [Record; AUDIT_CAPACITY],
+) -> Option<(&[Record], usize, usize)> {
     let (count, overwritten, total, _) = ecall(
         number,
         goal,
         records.as_mut_ptr().expose_provenance(),
         core::mem::size_of_val(records),
         view,
-        0,
+        selector,
     );
     Some((records.get(..count)?, overwritten, total))
 }

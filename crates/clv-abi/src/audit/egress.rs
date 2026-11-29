@@ -33,15 +33,21 @@ impl EgressOperation {
         (Self::ConsoleWrite, b"console-write"),
     ];
 
-    pub(crate) const fn from_code(code: u64) -> Option<Self> {
-        if code == 0 || code > Self::OPERATIONS.len() as u64 {
+    pub const COUNT: usize = Self::OPERATIONS.len();
+
+    pub const fn from_code(code: u64) -> Option<Self> {
+        if code == 0 || code > Self::COUNT as u64 {
             return None;
         }
         Some(Self::OPERATIONS[code as usize - 1].0)
     }
 
+    pub const fn index(self) -> usize {
+        self as usize - 1
+    }
+
     pub const fn name(self) -> &'static [u8] {
-        Self::OPERATIONS[self as usize - 1].1
+        Self::OPERATIONS[self.index()].1
     }
 
     pub fn named(name: &[u8]) -> Option<Self> {

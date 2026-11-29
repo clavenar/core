@@ -120,8 +120,9 @@ and collect one alert for two denials from the shell and agent. The latter
 case verifies zero broker requests and an identical checkpoint image.
 Egress watches and replay can select one operation. The filtered watch
 stays pending through a denied checkpoint and alerts on a denied host-tool
-request. Replay verifies the exact unfiltered total after audit rollover,
-the inconclusive filtered result and collection of a queued live alert.
+request. Replay checks exact threshold results for the full history and for
+a selected operation after audit rollover. It also checks zero matches in a
+fresh goal and collection of a queued live alert.
 [Egress denial watch](docs/qemu-walkthroughs.md#watch-for-an-egress-denial) · [Egress denial replay](docs/qemu-walkthroughs.md#replay-an-egress-denial-rule)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
