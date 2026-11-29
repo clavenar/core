@@ -12,7 +12,7 @@ use clv::goal::{
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{
-    AUDIT_CAPACITY, PublicationObservation, ReadDenialAlert, ReadDenialReason, ReadRecordWithLimit,
+    AUDIT_CAPACITY, PublicationObservation, ReadDecision, ReadDenialAlert, ReadDenialReason,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -26,10 +26,11 @@ use super::{
 };
 
 pub(super) struct CurrentGoal {
-    handle: usize,
+    pub(super) handle: usize,
     agent: Option<usize>,
     review: Option<ReviewToken>,
     require_rename_review: bool,
+    has_read_scope: bool,
 }
 
 const SUPERVISOR_REVIEW_REQUIRED: &[u8] =
@@ -67,7 +68,7 @@ pub(super) fn command(
         (Subcommand::Cancel, b"") => with_current(current, cancel),
         (Subcommand::Cancel, b"--checkpoint") => cancel_recovered_checkpoint(),
         (Subcommand::Run, arguments) => children.run_in_goal(handle, arguments),
-        (Subcommand::Observe, arguments) => children.observe_goal(handle, arguments),
+        (Subcommand::Observe, arguments) => children.observe_goal(current.as_ref(), arguments),
         (Subcommand::Audit, option) => audit::show(handle, option),
         (Subcommand::Budget, b"") => with_current(current, |goal| show_budget(goal.handle)),
         (Subcommand::Status, b"") => with_current(current, |goal| show_status(goal.handle)),
@@ -347,6 +348,7 @@ fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {
                 agent: None,
                 review: None,
                 require_rename_review: options.require_rename_review || options.durable,
+                has_read_scope: options.read_under.is_some(),
             });
             print_handle(b"goal created ", handle);
         }
@@ -556,24 +558,50 @@ fn read_denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]
 }
 
 #[inline(never)]
-pub(super) fn replay_read_budget(handle: usize, selector: GoalMonitorKind, threshold: usize) {
+pub(super) fn replay_read_denials(
+    current: &CurrentGoal,
+    selector: GoalMonitorKind,
+    threshold: usize,
+) {
+    let handle = current.handle;
+    let scope = selector == GoalMonitorKind::ReadDenial;
+    let unavailable: &[u8] = if scope {
+        b"cannot read scope audit for replay\r\n"
+    } else {
+        b"cannot read budget audit for replay\r\n"
+    };
+    let Some(label) = read_denial_selector_label(selector) else {
+        return print(unavailable);
+    };
     let mut records = [Default::default(); AUDIT_CAPACITY];
-    let (Some(label), Some((rows, overwritten, _))) = (
-        read_denial_selector_label(selector),
-        goal::read_audit_rows_with_limit(handle, &mut records),
-    ) else {
-        return print(b"cannot read budget audit for replay\r\n");
+    let snapshot = match selector {
+        GoalMonitorKind::ReadDenial if current.has_read_scope => {
+            goal::read_decision_rows(handle, &mut records)
+        }
+        // The combined audit falls back to the budget history without a scope.
+        GoalMonitorKind::ReadDenial => Some((&[][..], 0, 0)),
+        _ => goal::read_audit_rows_with_limit(handle, &mut records),
+    };
+    let Some((rows, overwritten, _)) = snapshot else {
+        return print(unavailable);
     };
     let mut first = None;
     let mut count = 0;
     for row in rows {
-        let Some(entry) = ReadRecordWithLimit::decode(row) else {
-            return print(b"cannot read budget audit for replay\r\n");
+        let (child, requested, reason) = match ReadDecision::decode(row) {
+            Some(ReadDecision::OutsideScope { child, requested }) => {
+                (child, requested, ReadDenialReason::OutsideScope)
+            }
+            Some(ReadDecision::Budget(entry)) if !entry.read.delivered => (
+                entry.read.child,
+                entry.read.requested,
+                ReadDenialReason::Budget(entry.limit),
+            ),
+            Some(ReadDecision::Budget(_)) => continue,
+            None => return print(unavailable),
         };
-        if !entry.read.delivered
-            && selector.matches_read_denial(ReadDenialReason::Budget(entry.limit))
-        {
-            first.get_or_insert(entry);
+        if selector.matches_read_denial(reason) {
+            first.get_or_insert((child, requested, reason));
             count += 1;
         }
     }
@@ -586,7 +614,11 @@ pub(super) fn replay_read_budget(handle: usize, selector: GoalMonitorKind, thres
         b"below-threshold"
     };
     let mut line = ConsoleLine::new();
-    line.write(b"read-budget replay goal=");
+    line.write(if scope {
+        b"read-scope replay goal="
+    } else {
+        b"read-budget replay goal="
+    });
     line.write(&hex(handle));
     line.write(label);
     line.write(b" matches=");
@@ -596,13 +628,13 @@ pub(super) fn replay_read_budget(handle: usize, selector: GoalMonitorKind, thres
     line.write(b" overwritten=");
     line.write(decimal(overwritten, &mut [0; DIGITS]));
     line.finish(&[b" result=", result]);
-    if let Some(first) = first {
+    if let Some((child, requested, reason)) = first {
         print_line(&[
             b"first retained match child=",
-            &hex(first.read.child),
+            &hex(child),
             b" requested=",
-            decimal(first.read.requested, &mut [0; DIGITS]),
-            audit::read_denial_label(ReadDenialReason::Budget(first.limit)),
+            decimal(requested, &mut [0; DIGITS]),
+            audit::read_denial_label(reason),
         ]);
     }
 }
@@ -720,6 +752,8 @@ pub(super) fn agent_command(
                 agent: Some(launch.agent),
                 review: None,
                 require_rename_review: false,
+                // Resumed checkpoints carry the read budget without a directory scope.
+                has_read_scope: false,
             });
             print(b"agent checkpoint resumed\r\n");
             print_handles(b"agent=", launch.agent, b" child=", launch.child);

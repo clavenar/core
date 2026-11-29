@@ -36,6 +36,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
   - [Select a read-budget limit for a watch](#select-a-read-budget-limit-for-a-watch)
   - [Replay a read-budget rule](#replay-a-read-budget-rule)
+  - [Replay a read-scope rule](#replay-a-read-scope-rule)
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
   - [Preview file revocation for a read-budget denial](#preview-file-revocation-for-a-read-budget-denial)
   - [Inspect a read-denial watch](#inspect-a-read-denial-watch)
@@ -1991,6 +1992,46 @@ and an inconclusive result at threshold five.
 
 ```sh
 python3 -B -m unittest discover -s tests -k read_budget_replay -v
+```
+
+### Replay a read-scope rule
+
+At a fresh `clsh>` prompt, make a helper read under `/work` exceed its
+budget. Then unlink the file while `hello` still holds its descriptor. The
+resumed agent's read produces an `outside-read-scope` decision.
+
+```text
+mkdir /work
+write /work/input.txt RamFS
+goal create --children 2 --allow-helper grep --read-under /work --read-bytes 0
+goal grant-file --delegate-to grep /work/input.txt
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+rm /work/input.txt
+agent resume
+wait hello
+recv hello
+goal audit --reads
+goal observe --replay-read-scope
+goal observe --replay-read-scope --after-denials 2
+goal audit --reflexes
+goal close
+```
+
+The combined read audit shows both denials. Scope replay reports `matches=1`
+and identifies `hello` with `requested=64` on the `first retained match`
+line. The result is `would-trigger` at the default threshold of one and
+`below-threshold` at two. The reflex audit is empty.
+
+Scope replay uses the combined audit for `--read-under` goals. At threshold
+five, the burst test finds four matches and 28 overwritten rows and reports
+`result=inconclusive`. A goal without `--read-under` reports zero scope
+matches and zero overwritten scope rows even if its budget audit rolled over.
+
+```sh
+python3 -B -m unittest discover -s tests -k read_scope_replay -v
 ```
 
 ### Revoke file access on a read-budget denial

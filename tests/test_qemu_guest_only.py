@@ -767,6 +767,69 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
 
+    def test_read_scope_replay_filters_mixed_denials(self):
+        with self.boot_shell():
+            replay = "goal observe --replay-read-scope"
+            self.expect_line(replay, b"no current goal")
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/input.txt RamFS")
+            goal = self.create_goal("--children 2 --allow-helper grep --read-under /work --read-bytes 0")
+            self.expect_line("goal grant-file --delegate-to grep /work/input.txt", b"file granted")
+            child = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            denied = b"cannot read requested file"
+            helper = self.delegate_search(2, denied)
+
+            # The agent's retained descriptor now identifies a file outside the permitted tree.
+            self.shell.command("rm /work/input.txt")
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+            self.expect_line("recv hello", denied)
+            self.expect_read_audit(goal, [
+                b"child=" + helper + b" requested=128 bytes=7 remaining_before=0 denied=insufficient-read-bytes limit=goal",
+                b"child=" + child + b" requested=64 bytes=0 denied=outside-read-scope",
+            ])
+            self.expect_reflex_audit(goal, 0)
+
+            summary = b"read-scope replay goal=%s trigger=read-scope matches=1 threshold=%d overwritten=0 result=%s"
+            first = b"first retained match child=%s requested=64 denied=outside-read-scope" % child
+            for options, threshold, result in (("", 1, b"would-trigger"), (" --after-denials 2", 2, b"below-threshold")):
+                output = self.expect_line(replay + options, summary % (goal, threshold, result))
+                matches = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
+                self.assertEqual(matches, [first], output)
+
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("goal observe --status", b"no read-denial watch")
+            self.expect_line("goal close", b"goal closed")
+
+    def test_read_scope_replay_accounts_for_overwritten_decisions(self):
+        feature = "qemu-read-denial-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            replay = "goal observe --replay-read-scope --after-denials 5"
+            self.shell.command("mkdir /work")
+            goal = self.create_goal("--children 1 --read-under /work")
+            self.expect_line("goal grant-file /hello.txt", b"file granted")
+            child = self.agent_child_handle(self.shell.command("agent run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_read_scope_denials(goal, child, range(29, 33), overwritten=28)
+            summary = b"read-scope replay goal=%s trigger=read-scope matches=4 threshold=5 overwritten=28 result=inconclusive"
+            output = self.expect_line(replay, summary % goal)
+            first = b"first retained match child=%s requested=29 denied=outside-read-scope" % child
+            self.assertIn(first, output.splitlines(), output)
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("goal close", b"goal closed")
+
+            goal = self.create_goal("--children 1 --read-bytes 0")
+            self.expect_line("goal grant-file /hello.txt", b"file granted")
+            self.agent_child_handle(self.shell.command("agent run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("goal audit --reads", b"goal=%s entries=4 overwritten=28" % goal)
+            summary = b"read-scope replay goal=%s trigger=read-scope matches=0 threshold=5 overwritten=0 result=below-threshold"
+            output = self.expect_line(replay, summary % goal)
+            self.assertNotIn(b"first retained match ", output)
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("goal close", b"goal closed")
+
     def expect_reflex_audit(self, goal, entries):
         header = b"goal=%s entries=%d overwritten=0" % (goal, entries)
         output = self.expect_line("goal audit --reflexes", header)

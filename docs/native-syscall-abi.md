@@ -1498,10 +1498,12 @@ requested capacity, zero, zero, flag 4 and zero. This records the request
 without disclosing the file's length.
 
 `goal observe --replay-read-budget` uses selector 0 to copy one snapshot.
-The shell evaluates its rule against budget denials in the retained rows.
-It counts matching denials and reports the first retained match. If the
-retained count is below threshold and the overwritten rows could make up
-the difference, the result is `inconclusive`. [Replay walkthrough](qemu-walkthroughs.md#replay-a-read-budget-rule)
+`goal observe --replay-read-scope` uses selector 1 for a goal configured
+with `--read-under`. A goal without a directory scope has an empty scope
+history for replay. The shell counts matching denials and reports the
+first retained match. If the retained count is below threshold and the
+overwritten rows could make up the difference, the result is `inconclusive`.
+[Budget replay](qemu-walkthroughs.md#replay-a-read-budget-rule) · [Scope replay](qemu-walkthroughs.md#replay-a-read-scope-rule)
 
 ### Rename staging audit
 

@@ -12,7 +12,9 @@ use clv_abi::{
 use super::{
     command::GoalFlag,
     files::OpenHandle,
-    goal::{GoalCommand, GoalOptions, print_read_denial_watch_status, replay_read_budget},
+    goal::{
+        CurrentGoal, GoalCommand, GoalOptions, print_read_denial_watch_status, replay_read_denials,
+    },
     help::Entry,
     hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
 };
@@ -134,7 +136,7 @@ impl Children {
 
     // Keep monitor option parsing off the shell command loop's stack frame.
     #[inline(never)]
-    pub(super) fn observe_goal(&mut self, goal: Option<usize>, arguments: &[u8]) {
+    pub(super) fn observe_goal(&mut self, goal: Option<&CurrentGoal>, arguments: &[u8]) {
         let monitor = match split_word(arguments) {
             (b"--collect", b"") => return self.collect_goal_monitor(),
             (b"--status", b"") => return self.read_denial_watch_status(),
@@ -164,10 +166,11 @@ impl Children {
             (
                 trigger @ (b"--on-read-denial"
                 | b"--on-read-budget-denial"
+                | b"--replay-read-scope"
                 | b"--replay-read-budget"),
                 arguments,
             ) => {
-                let replay = trigger == b"--replay-read-budget";
+                let replay = matches!(trigger, b"--replay-read-scope" | b"--replay-read-budget");
                 let mut options = if replay {
                     arguments
                 } else {
@@ -176,7 +179,7 @@ impl Children {
                     };
                     options
                 };
-                let mut kind = if trigger == b"--on-read-denial" {
+                let mut kind = if matches!(trigger, b"--on-read-denial" | b"--replay-read-scope") {
                     GoalMonitorKind::ReadDenial
                 } else {
                     GoalMonitorKind::ReadBudgetDenial
@@ -237,7 +240,7 @@ impl Children {
                     let Some(goal) = goal else {
                         return print(b"no current goal\r\n");
                     };
-                    return replay_read_budget(goal, kind, threshold);
+                    return replay_read_denials(goal, kind, threshold);
                 }
                 if dry_run {
                     if action != ReadDenialAction::RevokeFile {
@@ -250,7 +253,7 @@ impl Children {
             (b"echo", b"") => None,
             _ => return Entry::GoalObserve.usage(),
         };
-        let Some(goal) = goal else {
+        let Some(goal) = goal.map(|goal| goal.handle) else {
             return print(b"no current goal\r\n");
         };
         if let Some((monitor, threshold, action, options)) = monitor {
