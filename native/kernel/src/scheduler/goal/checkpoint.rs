@@ -13,7 +13,7 @@ use clv_abi::goal::{
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{LaunchParent, NO_CHILD_HANDLE, Program, ReplyKind, TaskCompletion};
 
-use super::{Goal, GoalReads, MemberRole, ReplyReservation};
+use super::{CpuUsage, Goal, GoalReads, MemberRole, ReplyReservation};
 use crate::console::write_hex;
 use crate::drivers::uart;
 use crate::drivers::virtio::block::{
@@ -38,7 +38,41 @@ const PIN_BYTES: usize = size_of::<EncodedDefinitionPin>();
 const BUDGET_BYTES: usize = 5 * size_of::<u64>();
 const REPLY_BYTES: usize = HELLO_FILE_CONTENTS.len();
 const PLAN_REPLY_BUDGET: usize = 2 * REPLY_BYTES;
-const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES;
+const CPU_BUDGET_BYTES: usize = 4 * size_of::<u64>();
+const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES + CPU_BUDGET_BYTES;
+
+#[derive(Clone, Copy, Default)]
+struct CheckpointCpu {
+    goal: CpuUsage,
+    helpers: CpuUsage,
+}
+
+impl CheckpointCpu {
+    fn encode(self) -> [[u8; 8]; 4] {
+        let [goal_limit, goal_used] = self.goal.checkpoint_words();
+        let [helper_limit, helper_used] = self.helpers.checkpoint_words();
+        [goal_limit, goal_used, helper_limit, helper_used].map(u64::to_le_bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() {
+            return Some(Self::default());
+        }
+        let ([goal_limit, goal_used, helper_limit, helper_used], []) = bytes.as_chunks::<8>()
+        else {
+            return None;
+        };
+        let goal_used = u64::from_le_bytes(*goal_used);
+        let helper_used = u64::from_le_bytes(*helper_used);
+        if helper_used > goal_used {
+            return None;
+        }
+        Some(Self {
+            goal: CpuUsage::from_checkpoint(u64::from_le_bytes(*goal_limit), goal_used)?,
+            helpers: CpuUsage::from_checkpoint(u64::from_le_bytes(*helper_limit), helper_used)?,
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 struct GreetingCheckpoint {
@@ -50,6 +84,7 @@ struct GreetingCheckpoint {
     reply_spent: usize,
     reply_reserved: usize,
     reply: [u8; REPLY_BYTES],
+    cpu: CheckpointCpu,
 }
 
 impl GreetingCheckpoint {
@@ -68,6 +103,10 @@ impl GreetingCheckpoint {
             reply_spent: budget.spent,
             reply_reserved: budget.reserved?,
             reply: message.bytes(false).try_into().ok()?,
+            cpu: CheckpointCpu {
+                goal: goal.cpu,
+                helpers: goal.helper_cpu,
+            },
         };
         (checkpoint.valid() && checkpoint.valid_paused()).then_some(checkpoint)
     }
@@ -100,7 +139,7 @@ impl GreetingCheckpoint {
         let mut bytes = [0; RESULT_RECORD_BYTES];
         bytes[0] = tag | if self.guest_only { GUEST_ONLY } else { 0 };
         bytes[1..1 + PIN_BYTES].copy_from_slice(&self.definition);
-        let (budget, reply) = bytes[1 + PIN_BYTES..].split_at_mut(BUDGET_BYTES);
+        let (budget, rest) = bytes[1 + PIN_BYTES..].split_at_mut(BUDGET_BYTES);
         let (fields, _) = budget.as_chunks_mut::<8>();
         for (field, value) in fields.iter_mut().zip([
             self.read_limit,
@@ -111,13 +150,16 @@ impl GreetingCheckpoint {
         ]) {
             field.copy_from_slice(&(value as u64).to_le_bytes());
         }
+        let (reply, cpu) = rest.split_at_mut(REPLY_BYTES);
         reply.copy_from_slice(&self.reply);
+        cpu.copy_from_slice(self.cpu.encode().as_flattened());
         bytes
     }
 
     fn decode(bytes: &[u8], guest_only: bool) -> Option<Self> {
         let (definition, rest) = bytes.split_first_chunk::<PIN_BYTES>()?;
-        let (budget, reply) = rest.split_at_checked(BUDGET_BYTES)?;
+        let (budget, rest) = rest.split_at_checked(BUDGET_BYTES)?;
+        let (reply, cpu) = rest.split_first_chunk::<REPLY_BYTES>()?;
         let (
             [
                 read_limit,
@@ -140,7 +182,8 @@ impl GreetingCheckpoint {
             reply_limit: count(reply_limit)?,
             reply_spent: count(reply_spent)?,
             reply_reserved: count(reply_reserved)?,
-            reply: reply.try_into().ok()?,
+            reply: *reply,
+            cpu: CheckpointCpu::decode(cpu)?,
         };
         checkpoint.valid().then_some(checkpoint)
     }
@@ -268,6 +311,7 @@ struct RecoveredGoal {
     read_limit: usize,
     reply_limit: usize,
     reply_reserved: usize,
+    cpu: CheckpointCpu,
 }
 
 pub(in crate::scheduler) enum CheckpointLaunch {
@@ -419,12 +463,13 @@ impl Scheduler {
         if !journal.can_start()
             || goal.status() != GoalStatus::Ready
             || goal.deadline != GoalDeadline::Unlimited
-            || goal.cpu.remaining_ns().is_some()
-            || goal.helper_cpu.remaining_ns().is_some()
         {
             return Err(Unavailable);
         }
         if let Some(operation) = journal.operation {
+            if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
+                return Err(Unavailable);
+            }
             if goal.guest_only {
                 self.record_guest_only_egress(None, EgressOperation::HostCheckpoint);
                 return Err(EgressDenied);
@@ -657,6 +702,7 @@ impl Scheduler {
                     read_limit: 0,
                     reply_limit: pending.reply_limit,
                     reply_reserved: pending.reply_reserved,
+                    cpu: CheckpointCpu::default(),
                 },
                 CheckpointRecord::Host(pending, Some(receipt)),
             )
@@ -669,6 +715,7 @@ impl Scheduler {
                     read_limit: saved.read_limit,
                     reply_limit: saved.reply_limit,
                     reply_reserved: saved.reply_reserved,
+                    cpu: saved.cpu,
                 },
                 CheckpointRecord::Completed(saved.completed()),
             )
@@ -729,6 +776,8 @@ impl Scheduler {
             reads,
             rename_policy,
         );
+        goal.cpu = recovered.cpu.goal;
+        goal.helper_cpu = recovered.cpu.helpers;
         let slot = launch.slot;
         let child = launch.handle;
         let spent_before_reply = saved.reply_spent.checked_sub(saved.bytes.len())?;

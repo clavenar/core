@@ -24,10 +24,11 @@ Use `wait --show-protected hello` to collect an exit status or fault cause.
 [Guest-only walkthrough](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Serial output](docs/qemu-walkthroughs.md#restrict-direct-serial-output) · [Rename publication](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Create a guest-only file](docs/qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
 A checkpoint can save the result of the local `find-greeting@2` search
-and resume the reply step after reboot. A completed reply stays readable
-on the checkpoint image. The shell can cancel a recovered paused local
-checkpoint with `goal cancel --checkpoint` and use the same writable journal
-for a fresh search. With no open goal, `agent status` shows the saved local
+with both CPU balances and resume the reply step after reboot. A completed
+reply stays readable on the checkpoint image. The shell can cancel a
+recovered paused local checkpoint with `goal cancel --checkpoint` and use
+the same writable journal for a fresh search. With no open goal,
+`agent status` shows the saved local
 or host checkpoint state, write availability and the egress policy when stored.
 The pinned host MCP search can recover its broker receipt using the same
 checkpoint image and SQLite journal across boots. The shell can cancel a
@@ -106,8 +107,8 @@ The goal CPU test checks that a busy child and a delegated helper add time
 to the same `goal budget` total. It also checks suspended and pipe-blocked
 members, a standalone launch, and a fresh goal. [Goal CPU time](docs/qemu-walkthroughs.md#inspect-goal-cpu-time)
 The cap tests check that a busy helper exhausts the whole-goal allowance, that
-all live members are cancelled and that a capped goal leaves the checkpoint
-journal intact. [Limit goal CPU time](docs/qemu-walkthroughs.md#limit-goal-cpu-time)
+all live members are cancelled and that staged changes are discarded.
+[Limit goal CPU time](docs/qemu-walkthroughs.md#limit-goal-cpu-time)
 The helper cap tests check cumulative charges across helper launches, a
 timer cutoff, audited refusal of later delegation and continued agent
 execution. [Limit CPU time for delegated helpers](docs/qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
@@ -187,9 +188,12 @@ It verifies the four-entry egress audit and its reset when a new goal opens.
 Both ordinary controls reach the broker's zero-call budget check, and the
 ordinary checkpoint launch writes a pending record. The local checkpoint
 recovery test checks reply protection and byte charges after resume and
-verifies that completion prevents a second resume. The cancellation test
-checks the released reply reservation and verifies that resume and both
-checkpoint reply reads are unavailable after a writable reboot. It compares
+verifies that completion prevents a second resume. The CPU recovery tests
+check both limits and exact usage after reboot, legacy records and
+exhaustion before pause. [Compare CPU balances after checkpoint recovery](docs/qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
+The cancellation test checks the released reply reservation and verifies
+that resume and both checkpoint reply reads are unavailable after a writable
+reboot. It compares
 the journal byte for byte after those requests. The recovered cancellation
 case checks rejection on a read-only boot and while a goal is open, then
 cancels on a writable boot and verifies the terminal record after reboot.

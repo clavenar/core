@@ -54,6 +54,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
+  - [Compare CPU balances after checkpoint recovery](#compare-cpu-balances-after-checkpoint-recovery)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
   - [Run a model-backed plan](#run-a-model-backed-plan)
   - [Search a host MCP fixture](#search-a-host-mcp-fixture)
@@ -2804,7 +2805,7 @@ Both reads print `Hello from RamFS`. The checkpoint read also reports
 delegations and zero new read audit entries. It still reports
 `read_bytes=18`, and its reply budget shows `available=0 reserved=0 spent=36`.
 The original search was already charged for its reply, and this resume
-charged for forwarding the result.
+charged for forwarding the result. Both CPU balances match the saved pause.
 
 To exercise egress recovery, include `--egress guest-only` in the initial
 `goal create` on a fresh checkpoint image. Run `goal status` after
@@ -2840,11 +2841,15 @@ Sector 0 contains `CLVCHK01` followed by zeros. Slots 1 and 2 use the
 Slot 2 holds even-numbered terminal generations. The paused payload starts
 with byte 1 and the 34-byte definition pin. Five little-endian 64-bit words
 follow in order for the read limit, read bytes spent, reply limit, reply
-bytes spent and remaining reply reservation. The last 18 bytes hold the saved
-`Matches` reply. The completion payload uses the same
+bytes spent and remaining reply reservation. The next 18 bytes hold the saved
+`Matches` reply. Kernel 0.1.86 appends four little-endian 64-bit nanosecond
+words for the total CPU limit and usage, then the helper CPU limit and
+usage. A zero limit means unlimited. The completion payload uses the same
 layout with byte 3, the final reply charge and a zero reply reservation.
-Guest-only checkpoints use 0x81 and 0x83 for these two tags and require
-kernel 0.1.6 or later to recover. A single byte 4 records cancellation.
+Guest-only checkpoints use 0x81 and 0x83 for these two tags. The 125-byte
+payload requires kernel 0.1.86 or later. Legacy 93-byte payloads recover
+with unlimited CPU allowances and zero recorded usage. A single byte 4
+records cancellation.
 The legacy single-byte 2 marker still reports `agent checkpoint consumed`.
 An invalid nonblank slot blocks recovery because it may have held a
 terminal record. Kernel 0.1.40 or later recovers generations above 2 by
@@ -2864,6 +2869,30 @@ The guest-only cancellation case checks `hello cancelled` and
 It expects `agent checkpoint cancelled` and checks that resume and both
 checkpoint reply reads are unavailable. The test compares the journal
 before and after those requests.
+
+#### Compare CPU balances after checkpoint recovery
+
+Start with a fresh local checkpoint image. Use this goal creation command
+in the local search walkthrough.
+
+```text
+goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36 --cpu-ms 100 --helper-cpu-ms 20
+```
+
+Compare the goal and helper CPU lines from `goal budget` at the saved pause
+and after `agent resume` on the next boot. Used, limit and remaining time
+match in both views.
+
+Run the focused QEMU tests from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k local_checkpoint_cpu -v
+```
+
+The tests compare the exact saved counters across the record transition,
+open a legacy record and reject invalid counters. They also exhaust each
+CPU allowance before the pause and verify that a reboot has no pending
+checkpoint or saved result.
 
 #### Cancel a recovered local checkpoint
 

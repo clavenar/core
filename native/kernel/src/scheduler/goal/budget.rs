@@ -2,6 +2,7 @@ use clv_abi::budget::{CpuTimeBudget, ReplyBudget};
 
 const NANOS_PER_MILLISECOND: u64 = 1_000_000;
 
+#[derive(Clone, Copy, Default)]
 pub(super) struct CpuUsage {
     used_ns: u64,
     limit_ns: Option<u64>,
@@ -34,6 +35,21 @@ impl CpuUsage {
                 .limit_ns
                 .map(|limit| (limit / NANOS_PER_MILLISECOND) as usize),
         }
+    }
+
+    pub(super) fn checkpoint_words(self) -> [u64; 2] {
+        [self.limit_ns.unwrap_or(0), self.used_ns]
+    }
+
+    pub(super) fn from_checkpoint(limit_ns: u64, used_ns: u64) -> Option<Self> {
+        // A search that reached either finite allowance cannot save a result.
+        if limit_ns != 0 && (limit_ns % NANOS_PER_MILLISECOND != 0 || used_ns >= limit_ns) {
+            return None;
+        }
+        Some(Self {
+            used_ns,
+            limit_ns: (limit_ns != 0).then_some(limit_ns),
+        })
     }
 }
 

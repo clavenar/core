@@ -1290,17 +1290,18 @@ Invalid arguments fail before admission or reservation.
 ### Local search checkpoint
 
 With bits 3 and 6 set, call 56 admits `find-greeting@2` to a ready,
-untimed goal with unlimited CPU allowances, two child slots and a
-writable `CLVCHK01` journal.
+untimed goal with two child slots and a writable `CLVCHK01` journal.
 The journal must be empty or hold a validated cancellation with room
 for the next pause and terminal generations.
 The goal needs finite read and reply budgets with at least 18 read bytes
 and 36 bytes reserved for the agent. Its file grant must pin the built-in
 `/hello.txt` to `grep` with the argument `Hello`, and goal policy must allow
 `text.search@1`. Normal helper authorization and charging apply to the search.
+Either CPU allowance can be finite. Exhaustion before the pause aborts
+the save.
 
 When the helper exits successfully, the kernel saves its `Matches` reply
-and the actual budget counts, then suspends the parent before forwarding.
+with its read, reply and CPU balances, then suspends the parent before forwarding.
 An owner waiting for the child can issue another command when the child
 parks. The owner resumes the checkpoint. Call 41 with the live agent
 handle saves the completed reply and final budget counts before it queues
@@ -1312,12 +1313,22 @@ After reboot the shell can use call 41 with `a0` set to zero and no open
 goal. The kernel validates the saved definition pin and the reply reservation,
 flushes the completion record, and completes the reply step under fresh
 handles. On success `a0`, `a1` and `a2` contain the agent, child and goal handles
-respectively. The new goal carries forward the recorded read and reply
-spending and the guest-only policy, then charges for forwarding the saved
-result. The continuation has reply authority and fresh audit histories.
+respectively. The new goal carries forward recorded read and reply
+spending, both CPU balances and the guest-only policy. The kernel charges
+reply bytes for forwarding the saved result. Forwarding uses zero
+user-mode CPU time. The continuation has reply authority and fresh audit
+histories.
 Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
 and 0x83 represent the corresponding guest-only records. A failed or
 unconfirmed write leaves the reply private in the running guest.
+
+Local result payloads carry a 32-byte CPU suffix after the legacy 93-byte
+payload. It contains four little-endian 64-bit nanosecond fields in order.
+The first pair is the goal limit and used time. The second pair is the
+helper limit and used time. Zero limits mean unlimited. A finite limit
+reflects a whole number of milliseconds and exceeds the recorded usage.
+Helper usage cannot exceed total usage. The legacy 93-byte payload decodes
+with unlimited CPU allowances and zero recorded usage.
 
 With no open goal, the boot shell can query the saved checkpoint using
 call 39 with `a0=0` and `a1=AGENT_STATUS_CHECKPOINT` (1). The read-only
@@ -1804,9 +1815,9 @@ have their ordinary cancellation wait results.
 milliseconds for both scopes. The shell can query both balances until it
 closes the goal. The finish monitor can still report CPU exhaustion after
 close.
-Every new execution starts at zero, including a goal recreated from a
-checkpoint. Checkpoint launches require unlimited goal and helper CPU
-allowances because the journal does not carry CPU budgets. [Limit goal CPU time](qemu-walkthroughs.md#limit-goal-cpu-time) · [Limit CPU time for delegated helpers](qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
+Fresh goals start at zero. Local checkpoint recovery restores both CPU
+balances at nanosecond precision. Host checkpoint admission requires
+unlimited goal and helper CPU allowances. [Limit goal CPU time](qemu-walkthroughs.md#limit-goal-cpu-time) · [Limit CPU time for delegated helpers](qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers) · [Compare CPU balances after checkpoint recovery](qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
 
 ## Traps and exit
 
