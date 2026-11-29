@@ -106,8 +106,9 @@ entries! {
         "goal observe --on-publication echo" => "Monitor the publication or discard of a rename",
         "goal observe --on-read-denial echo [--after-denials N]" =>
             "Alert after N out-of-scope reads (default 1, max 16)",
-        "goal observe --on-read-budget-denial echo [--after-denials N]" =>
+        "goal observe --on-read-budget-denial echo [--after-denials N] [--revoke-file]" =>
             "Alert after N goal or helper read-budget denials (default 1, max 16)",
+        "  --revoke-file" => "Revoke the goal's file grants at the alert threshold",
         "goal observe --disarm" => "Disarm the pending read-denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",
     },

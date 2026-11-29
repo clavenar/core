@@ -34,6 +34,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Delegation and read limits](#delegation-and-read-limits)
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
   - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
+  - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
@@ -1905,6 +1906,44 @@ reads the remaining 18 goal bytes, giving `read_bytes=36` in the audit.
 
 The two triggers use the same monitor slot. Each counts its selected
 denial type.
+
+### Revoke file access on a read-budget denial
+
+Arm a one-denial budget watch with `--revoke-file`. The 17-byte helper
+limit denies `grep`'s read of the 18-byte file while `hello` is suspended.
+
+```text
+goal create --children 2 --allow-helper grep --read-bytes 18 --helper-read-bytes 17
+goal grant-file --delegate-to grep /hello.txt
+goal observe --on-read-budget-denial echo --revoke-file
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+event
+event
+agent resume
+wait hello
+recv hello
+goal audit --reads
+cat /hello.txt
+goal observe --collect
+goal observe --collect
+goal close
+```
+
+The events report `grep exited` and `goal monitor exited`. When the monitor
+exits, it has queued its alert and applied the same revocation as
+`goal revoke-file`. This covers issued goal descriptors and any staged
+rename derived from a revoked grant. `hello` resumes with its old descriptor,
+reports `cannot read requested file`, and the audit shows `read_bytes=0`.
+The shell still reads `/hello.txt` directly. Collection reports the helper
+denial with `action=revoke-file`. The next collection reports `no goal
+monitor to collect`.
+
+For the alert-only case, use `goal observe --on-read-budget-denial echo`.
+The resumed `hello` reads 18 bytes and collection reports the helper denial.
+Disarming a pending watch also releases its authority to revoke files.
 
 ### Share a RamFS read budget
 

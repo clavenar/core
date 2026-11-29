@@ -458,7 +458,16 @@ impl Scheduler {
 
     pub(crate) fn revoke_goal_file(&mut self, handle: usize, fs: &mut RamFs) -> Option<bool> {
         self.shell_goal(handle)?;
-        let goal = self.goal.as_mut()?;
+        Some(self.revoke_current_goal_files(fs))
+    }
+
+    /// The caller has checked the current goal and its own authority to revoke the files.
+    fn revoke_current_goal_files(&mut self, fs: &mut RamFs) -> bool {
+        let goal = self
+            .goal
+            .as_mut()
+            .expect("revocation requires the current goal");
+        let handle = goal.handle;
         goal.release_files(fs);
         let rename_discarded = goal.discard_granted_rename(fs);
         // A full goal has released its pins. Issued handles still carry the goal ID.
@@ -468,7 +477,7 @@ impl Scheduler {
         if rename_discarded {
             self.wake_goal_monitor();
         }
-        Some(rename_discarded)
+        rename_discarded
     }
 
     fn agent_member(&self, handle: usize) -> Option<(&Goal, &Member, AgentBinding)> {

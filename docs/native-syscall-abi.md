@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.36,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.37,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -259,7 +259,7 @@ queued reply.
 | 11 `HostPlanFailed` | 1 byte | Reason the agent could not obtain an approved host plan. |
 | 12 `HostToolFailed` | 1 byte | Reason the agent could not obtain a host tool result. |
 | 13 `PublicationObserved` | 64 bytes | Kernel publication snapshot requested by the monitor through call 68. Call 26 rejects this tag. |
-| 14 `ReadDenialAlert` | 32 bytes | First [read denial](#read-denial-watch) matching the bound `echo` monitor's trigger. Call 26 requires the exact kernel-supplied event. |
+| 14 `ReadDenialAlert` | 40 bytes | First [read denial](#read-denial-watch) matching the bound `echo` monitor's trigger, followed by the applied action code. Call 26 requires the exact kernel-supplied event and the armed action. |
 | 15 `HttpsFailed` | 1 byte | Failure status for the [goal-authorized HTTPS probe](#goal-authorized-https). |
 | 16 `McpInitFailed` | 1 byte | Failure status for [native MCP initialization](#goal-authorized-https). |
 | 17 `McpListFailed` | 1 byte | Failure status for [native MCP tool discovery](#goal-authorized-https). |
@@ -566,7 +566,7 @@ agent's reply-byte allowance.
 | 68 `goal_observe` | `a0` observer's stack destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
 | 70 `agent_resume_granted` | None | 0 after resuming the bound child and queuing its receipt, or -1 on failure |
-| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 read-budget denial). Triggers 2 and 3 take the threshold in `a3` (0 for the default of 1). Operations 1–3 apply to the [read-denial watch](#read-denial-watch). Restart (4) takes the original goal in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
+| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 read-budget denial). Triggers 2 and 3 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants for trigger 3). Operations 1–3 apply to the [read-denial watch](#read-denial-watch). Restart (4) takes the original goal in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3) | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of renames in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
@@ -832,7 +832,9 @@ The frozen report stays collectable after goal close.
 Trigger 2 arms `echo` for read-scope denials. Trigger 3 arms it for goal or
 helper read-budget denials. The shell arms either trigger on a ready or
 running goal. The kernel validates the threshold (1–16) and gives the
-monitor a one-byte `WatchReadDenials` request (kind 15) with that value.
+monitor a two-byte `WatchReadDenials` request (kind 15) holding the
+threshold and action in that order. The action is 0 for notification or 1
+for file-grant revocation. The shell can select action 1 on trigger 3.
 The watch counts decisions matching the selected trigger. The first match
 wakes the monitor. The watch retains that event and a saturating 32-bit
 denial count.
@@ -851,10 +853,16 @@ maximum of 16 samples.
 
 `echo` sends a `ReadDenialAlert` through call 26 once its sample reaches
 the threshold. The kernel checks the grant, the delivered count and the
-exact 32-byte first event before accepting the reply. A successful send
-consumes the grant. Before the threshold is reached, the owner's call 16
-returns -1 and call 27 returns an empty mailbox, allowing the owner to
-start more work. The shell displays `pending`.
+exact 32-byte first event followed by the action code as a little-endian
+RV64 word. A successful send consumes the grant. With action 1, the kernel
+revokes the watched goal's file grants in the same trap. This uses the
+rules of call 57 (`goal_revoke_file`), including closing issued descriptors
+and discarding any staged rename derived from the grant. The owner collects
+the alert after the action has taken effect.
+
+Before the threshold is reached, the owner's call 16 returns -1 and call
+27 returns an empty mailbox, allowing the owner to start more work. The
+shell displays `pending`.
 
 When the last goal member stops, the kernel revokes a watch whose denial
 count is below threshold. The owner can collect the cancelled status and
@@ -868,7 +876,7 @@ returns the number of denials following the first. Operations 1 and 2
 take the monitor launch handle in `a0` and zero in `a1`. Taking the count
 ends the watch. A completed alert and its count remain collectable after
 closing the goal.
-[Read-scope walkthrough](qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](qemu-walkthroughs.md#watch-for-a-read-budget-denial)
+[Read-scope walkthrough](qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [File revocation walkthrough](qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial)
 
 ### Delegating one agent resume
 

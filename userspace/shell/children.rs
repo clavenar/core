@@ -1,6 +1,6 @@
 use clv::{ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
 use clv_abi::bridge::BridgeFailure;
-use clv_abi::goal::{GoalMonitorKind, MAX_READ_DENIAL_THRESHOLD};
+use clv_abi::goal::{GoalMonitorKind, MAX_READ_DENIAL_THRESHOLD, ReadDenialAction};
 use clv_abi::{
     ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, OPEN_READ, PIPE_CAPACITY,
     PROGRAM_HELLO, PROGRAMS, Program, ReplyKind, RequestKind, WaitCompletion,
@@ -139,31 +139,54 @@ impl Children {
                     (b"echo", b"--restart-once") => true,
                     _ => return Entry::GoalObserve.usage(),
                 };
-                Some((GoalMonitorKind::Finish, 0, restart_once))
+                Some((
+                    GoalMonitorKind::Finish,
+                    0,
+                    ReadDenialAction::Notify,
+                    restart_once,
+                ))
             }
-            (b"--on-publication", b"echo") => Some((GoalMonitorKind::Publication, 0, false)),
+            (b"--on-publication", b"echo") => Some((
+                GoalMonitorKind::Publication,
+                0,
+                ReadDenialAction::Notify,
+                false,
+            )),
             (trigger @ (b"--on-read-denial" | b"--on-read-budget-denial"), arguments) => {
-                let (b"echo", options) = split_word(arguments) else {
+                let (b"echo", mut options) = split_word(arguments) else {
                     return Entry::GoalObserve.usage();
-                };
-                let threshold = match split_word(options) {
-                    (b"", b"") => 1,
-                    (b"--after-denials", digits) => {
-                        let Some(threshold) = number(digits)
-                            .filter(|value| (1..=MAX_READ_DENIAL_THRESHOLD).contains(value))
-                        else {
-                            return print(b"--after-denials must be between 1 and 16\r\n");
-                        };
-                        threshold
-                    }
-                    _ => return Entry::GoalObserve.usage(),
                 };
                 let kind = if trigger == b"--on-read-budget-denial" {
                     GoalMonitorKind::ReadBudgetDenial
                 } else {
                     GoalMonitorKind::ReadDenial
                 };
-                Some((kind, threshold, false))
+                let mut threshold = None;
+                let mut action = ReadDenialAction::Notify;
+                while !options.is_empty() {
+                    let (flag, rest) = split_word(options);
+                    options = rest;
+                    match flag {
+                        b"--after-denials" if threshold.is_none() => {
+                            let (digits, rest) = split_word(options);
+                            let Some(value) = number(digits)
+                                .filter(|value| (1..=MAX_READ_DENIAL_THRESHOLD).contains(value))
+                            else {
+                                return print(b"--after-denials must be between 1 and 16\r\n");
+                            };
+                            threshold = Some(value);
+                            options = rest;
+                        }
+                        b"--revoke-file"
+                            if kind == GoalMonitorKind::ReadBudgetDenial
+                                && action == ReadDenialAction::Notify =>
+                        {
+                            action = ReadDenialAction::RevokeFile;
+                        }
+                        _ => return Entry::GoalObserve.usage(),
+                    }
+                }
+                Some((kind, threshold.unwrap_or(1), action, false))
             }
             (b"echo", b"") => None,
             _ => return Entry::GoalObserve.usage(),
@@ -171,7 +194,7 @@ impl Children {
         let Some(goal) = goal else {
             return print(b"no current goal\r\n");
         };
-        if let Some((monitor, threshold, restart_once)) = monitor {
+        if let Some((monitor, threshold, action, restart_once)) = monitor {
             let (launch, reply_kind) = match monitor {
                 GoalMonitorKind::Finish => (
                     clv::goal::launch_finish_monitor(goal),
@@ -186,7 +209,7 @@ impl Children {
                     ReplyKind::ReadDenialAlert,
                 ),
                 GoalMonitorKind::ReadBudgetDenial => (
-                    clv::goal::launch_read_budget_denial_watch_after(goal, threshold),
+                    clv::goal::launch_read_budget_denial_watch_with_action(goal, threshold, action),
                     ReplyKind::ReadDenialAlert,
                 ),
             };

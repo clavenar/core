@@ -600,10 +600,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"read-denial alert ", self.expect_line(collect, no_monitor))
             self.expect_line("goal close", b"goal closed")
 
-    def start_read_budget_watch(self, options, *, threshold=None):
+    def start_read_budget_watch(self, options, *, threshold=None, revoke_file=False):
         goal = self.create_goal(f"--allow-helper grep {options}")
         self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
         arm = "goal observe --on-read-budget-denial echo"
+        if revoke_file:
+            arm += " --revoke-file"
         if threshold is not None:
             arm += f" --after-denials {threshold}"
         self.assertIn(b"goal monitor=0x", self.shell.command(arm))
@@ -661,6 +663,56 @@ class GuestOnlyShellTest(unittest.TestCase):
                 b"child=" + helper + b" requested=128 bytes=18 remaining_before=0" + reason,
                 b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read",
             ], read_bytes=36)
+            self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_revokes_file_before_collection(self):
+        limits = "--children 2 --read-bytes 18 --helper-read-bytes 17"
+        denied = b"cannot read requested file"
+        reason = b" denied=insufficient-read-bytes limit=helper"
+        for revoke_file in (True, False):
+            with self.subTest(revoke_file=revoke_file), self.boot_shell():
+                goal, child = self.start_read_budget_watch(limits, revoke_file=revoke_file)
+                helper = self.delegate_search(2, denied)
+                # Wait for the monitor to exit with its alert still in the mailbox.
+                output = self.shell.command("event") + self.shell.command("event")
+                events = (b"grep exited", b"goal monitor exited")
+                self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("wait hello", b"hello exited 0x%016x" % int(revoke_file))
+                self.expect_line("recv hello", denied if revoke_file else HELLO_TEXT)
+                rows = [b"child=" + helper + b" requested=128 bytes=18 remaining_before=17" + reason]
+                if not revoke_file:
+                    rows.append(b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read")
+                self.expect_read_audit(goal, rows, read_bytes=0 if revoke_file else 18)
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+                alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, helper)
+                action = b" action=revoke-file" if revoke_file else b""
+                self.expect_line("goal observe --collect", alert + reason + b" suppressed=0" + action)
+                self.expect_line("goal observe --collect", b"no goal monitor to collect")
+                self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_disarm_releases_revocation(self):
+        with self.boot_shell():
+            limits = "--children 3 --read-bytes 18 --helper-read-bytes 17"
+            goal, child = self.start_read_budget_watch(limits, threshold=2, revoke_file=True)
+            denied = b"cannot read requested file"
+            first = self.delegate_search(2, denied)
+            self.expect_line("goal observe --collect", b"pending")
+            self.expect_line("goal observe --disarm", b"read-denial watch disarmed")
+            second = self.delegate_search(2, denied)
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            reason = b" denied=insufficient-read-bytes limit=helper"
+            self.expect_read_audit(goal, [
+                b"child=" + first + b" requested=128 bytes=18 remaining_before=17" + reason,
+                b"child=" + second + b" requested=128 bytes=18 remaining_before=17" + reason,
+                b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read",
+            ], read_bytes=18)
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
             self.expect_line("goal close", b"goal closed")
 
     def test_read_denial_watch_filters_by_trigger(self):

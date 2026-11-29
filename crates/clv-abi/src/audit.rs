@@ -13,6 +13,7 @@ pub use publication::{
 pub use rename::{EncodedRenameRecord, RenameDenial, RenameRecord};
 
 use crate::agent::SHA256_BYTES;
+use crate::goal::ReadDenialAction;
 use crate::tool::ToolId;
 use crate::{LaunchParent, NO_CHILD_HANDLE};
 
@@ -420,6 +421,36 @@ impl ReadDenialEvent {
             child: child.try_into().ok()?,
             requested: requested.try_into().ok()?,
             reason,
+        })
+    }
+}
+
+pub type EncodedReadDenialAlert = [[u8; 8]; 5];
+
+/// First denial and the action applied when the kernel accepts this alert.
+pub struct ReadDenialAlert {
+    pub first: ReadDenialEvent,
+    pub action: ReadDenialAction,
+}
+
+impl ReadDenialAlert {
+    pub fn encode(self) -> EncodedReadDenialAlert {
+        let mut record = [[0; 8]; 5];
+        let [first @ .., action] = &mut record;
+        *first = self.first.encode();
+        *action = (self.action as u64).to_le_bytes();
+        record
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (words, []) = bytes.as_chunks::<8>() else {
+            return None;
+        };
+        let words: &EncodedReadDenialAlert = words.try_into().ok()?;
+        let [first @ .., action] = words;
+        Some(Self {
+            first: ReadDenialEvent::decode(first.as_flattened())?,
+            action: ReadDenialAction::from_register(u64::from_le_bytes(*action).try_into().ok()?)?,
         })
     }
 }

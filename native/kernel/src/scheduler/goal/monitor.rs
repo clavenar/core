@@ -1,8 +1,9 @@
 use clv_abi::audit::{
-    PublicationObservation, ReadDenialEvent, ReadDenialReason, ReadDenialSnapshot,
+    PublicationObservation, ReadDenialAlert, ReadDenialEvent, ReadDenialReason, ReadDenialSnapshot,
 };
 use clv_abi::goal::{
     GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, MAX_READ_DENIAL_THRESHOLD,
+    ReadDenialAction, ReadDenialWatchRequest,
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
@@ -22,6 +23,7 @@ pub(in crate::scheduler) struct ReadDenialWatch {
     goal: usize,
     kind: GoalMonitorKind,
     threshold: u32,
+    action: ReadDenialAction,
     first: Option<ReadDenialEvent>,
     denials: u32,
     last_sample: u32,
@@ -39,11 +41,15 @@ impl Scheduler {
         goal: usize,
         kind: GoalMonitorKind,
         threshold: usize,
+        action: ReadDenialAction,
     ) -> Option<usize> {
         let watched_goal = self.shell_goal(goal)?;
         let threshold = threshold.max(1);
         let read_denials = kind.is_read_denial_watch();
         if read_denials && (!watched_goal.is_active() || threshold > MAX_READ_DENIAL_THRESHOLD) {
+            return None;
+        }
+        if action == ReadDenialAction::RevokeFile && kind != GoalMonitorKind::ReadBudgetDenial {
             return None;
         }
         // The owner can collect across goal closure, in either reply/status order.
@@ -62,12 +68,16 @@ impl Scheduler {
                 Some(LaunchGrant::Monitor(kind)),
             )
             .ok()?;
-        let threshold_bytes = [threshold as u8];
+        let watch_request = ReadDenialWatchRequest {
+            threshold: threshold as u8,
+            action,
+        }
+        .encode();
         let (request_kind, payload): (RequestKind, &[u8]) = match kind {
             GoalMonitorKind::Finish => (RequestKind::ObserveGoal, &[]),
             GoalMonitorKind::Publication => (RequestKind::ObservePublication, &[]),
             GoalMonitorKind::ReadDenial | GoalMonitorKind::ReadBudgetDenial => {
-                (RequestKind::WatchReadDenials, &threshold_bytes)
+                (RequestKind::WatchReadDenials, &watch_request)
             }
         };
         let request = Message::new(
@@ -90,6 +100,7 @@ impl Scheduler {
             goal,
             kind,
             threshold: threshold as u32,
+            action,
             first: None,
             denials: 0,
             last_sample: 0,
@@ -108,7 +119,7 @@ impl Scheduler {
         {
             return None;
         }
-        self.launch_goal_monitor(goal, GoalMonitorKind::Finish, 0)
+        self.launch_goal_monitor(goal, GoalMonitorKind::Finish, 0, ReadDenialAction::Notify)
     }
 
     pub(in crate::scheduler) fn wake_goal_monitor(&mut self) {
@@ -245,6 +256,7 @@ impl Scheduler {
 
     pub(crate) fn send_read_denial_alert(
         &mut self,
+        fs: &mut RamFs,
         length: usize,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
@@ -252,11 +264,24 @@ impl Scheduler {
         if watch.last_sample < watch.threshold {
             return None;
         }
-        let event = watch.first?.encode();
+        let action = watch.action;
+        let alert = ReadDenialAlert {
+            first: watch.first?,
+            action,
+        }
+        .encode();
         let count = self.send_reply(Some(ReplyKind::ReadDenialAlert), length, |reply| {
-            copy(reply) && reply == event.as_flattened()
+            copy(reply) && reply == alert.as_flattened()
         })?;
-        self.tasks[self.current].launch.as_mut()?.grant = None;
+        self.tasks[self.current]
+            .launch
+            .as_mut()
+            .expect("alert has an active monitor launch")
+            .grant = None;
+        // The authenticated alert and its action commit in the same trap.
+        if action == ReadDenialAction::RevokeFile {
+            self.revoke_current_goal_files(fs);
+        }
         Some(count)
     }
 

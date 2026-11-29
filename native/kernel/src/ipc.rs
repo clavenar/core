@@ -4,8 +4,10 @@ use clv_abi::agent::{
     DELEGATION_HEADER_BYTES, DELEGATION_REQUEST_MAX_BYTES, EncodedResumeReceipt,
     LAUNCH_REQUEST_MAX_BYTES,
 };
-use clv_abi::audit::{EncodedPublicationObservation, EncodedReadDenialEvent};
-use clv_abi::goal::{EncodedGoalObservation, EncodedRenameReviewReceipt};
+use clv_abi::audit::{EncodedPublicationObservation, EncodedReadDenialAlert};
+use clv_abi::goal::{
+    EncodedGoalObservation, EncodedReadDenialWatchRequest, EncodedRenameReviewReceipt,
+};
 use clv_abi::{
     FILE_REPLY_ERROR, FILE_REPLY_OK, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind, RequestKind,
 };
@@ -51,9 +53,11 @@ impl MessageKind {
                 | RequestKind::McpList
                 | RequestKind::McpCall,
             ) => length == 0,
-            Self::Request(RequestKind::WatchReadDenials) => length == 1,
+            Self::Request(RequestKind::WatchReadDenials) => {
+                length == size_of::<EncodedReadDenialWatchRequest>()
+            }
             Self::Reply(ReplyKind::ReadDenialAlert) => {
-                length == size_of::<EncodedReadDenialEvent>()
+                length == size_of::<EncodedReadDenialAlert>()
             }
             Self::Reply(ReplyKind::GoalObservation) => {
                 length == size_of::<EncodedGoalObservation>()

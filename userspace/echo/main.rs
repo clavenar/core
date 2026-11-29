@@ -2,7 +2,8 @@
 #![no_main]
 
 use clv::{LaunchRequest, pipe};
-use clv_abi::goal::MAX_READ_DENIAL_THRESHOLD;
+use clv_abi::audit::ReadDenialAlert;
+use clv_abi::goal::ReadDenialWatchRequest;
 use clv_abi::{MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PIPE_CAPACITY, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
 
@@ -58,17 +59,16 @@ extern "C" fn _start(_task: usize, _file: usize, grant_kind: usize, io: usize) -
 }
 
 fn watch_read_denials(bytes: &[u8]) -> Option<()> {
-    let &[threshold] = bytes else {
-        return None;
-    };
-    if !(1..=MAX_READ_DENIAL_THRESHOLD).contains(&usize::from(threshold)) {
-        return None;
-    }
-    for _ in 0..threshold {
+    let request = ReadDenialWatchRequest::decode(bytes)?;
+    for _ in 0..request.threshold {
         let snapshot = clv::goal::wait_read_denial_snapshot()?;
-        if snapshot.denials >= u32::from(threshold) {
-            let event = snapshot.first.encode();
-            return clv::send_reply(ReplyKind::ReadDenialAlert, event.as_flattened()).then_some(());
+        if snapshot.denials >= u32::from(request.threshold) {
+            let alert = ReadDenialAlert {
+                first: snapshot.first,
+                action: request.action,
+            }
+            .encode();
+            return clv::send_reply(ReplyKind::ReadDenialAlert, alert.as_flattened()).then_some(());
         }
     }
     None

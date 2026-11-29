@@ -804,6 +804,50 @@ impl GoalMonitorKind {
 
 pub const MAX_READ_DENIAL_THRESHOLD: usize = 16;
 
+/// Action delegated to an armed read-denial monitor by the goal owner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ReadDenialAction {
+    Notify = 0,
+    RevokeFile = 1,
+}
+
+impl ReadDenialAction {
+    pub const fn from_register(value: usize) -> Option<Self> {
+        match value {
+            0 => Some(Self::Notify),
+            1 => Some(Self::RevokeFile),
+            _ => None,
+        }
+    }
+}
+
+pub type EncodedReadDenialWatchRequest = [u8; 2];
+
+pub struct ReadDenialWatchRequest {
+    pub threshold: u8,
+    pub action: ReadDenialAction,
+}
+
+impl ReadDenialWatchRequest {
+    pub fn encode(self) -> EncodedReadDenialWatchRequest {
+        [self.threshold, self.action as u8]
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let &[threshold, action] = bytes else {
+            return None;
+        };
+        if !(1..=MAX_READ_DENIAL_THRESHOLD).contains(&usize::from(threshold)) {
+            return None;
+        }
+        Some(Self {
+            threshold,
+            action: ReadDenialAction::from_register(usize::from(action))?,
+        })
+    }
+}
+
 /// Call 71 operations for a read-denial monitor.
 pub const DISARM_READ_WATCH: usize = 1;
 pub const TAKE_READ_WATCH_SUPPRESSED: usize = 2;
