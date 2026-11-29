@@ -112,6 +112,8 @@ entries! {
         "  --revoke-file" => "Revoke the goal's file grants at the alert threshold",
         "  --dry-run" => "Preview descriptor closures and staged rename discard (requires --revoke-file)",
         "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",
+        "goal observe --replay-read-budget [--limit goal|helper] [--after-denials N]" =>
+            "Evaluate a threshold against retained read-budget denials",
         "goal observe --status" => "Show the current read-denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending read-denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",

@@ -712,6 +712,61 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line(collect, b"no goal monitor to collect")
                 self.expect_line("goal close", b"goal closed")
 
+    def test_read_budget_replay_filters_retained_denials(self):
+        with self.boot_shell():
+            replay = "goal observe --replay-read-budget"
+            self.expect_line(replay, b"no current goal")
+            goal = self.create_goal("--children 3 --allow-helper grep --read-bytes 20 --helper-read-bytes 18")
+            self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
+            child = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            self.delegate_search(0, HELLO_TEXT)
+            denied = b"cannot read requested file"
+            helper = self.delegate_search(2, denied)
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+            self.expect_line("recv hello", denied)
+            audit = self.expect_line("goal audit --reads", b"read_bytes=18")
+            self.assertIn(b"goal=%s entries=4 overwritten=0" % goal, audit.splitlines(), audit)
+            self.expect_reflex_audit(goal, 0)
+
+            goal_match = b"first retained match child=%s requested=64 denied=insufficient-read-bytes limit=goal" % child
+            helper_match = b"first retained match child=%s requested=128 denied=insufficient-read-bytes limit=helper" % helper
+            cases = (
+                ("--limit goal", b"limit=goal matches=1 threshold=1 overwritten=0 result=would-trigger", goal_match),
+                ("--limit helper", b"limit=helper matches=1 threshold=1 overwritten=0 result=would-trigger", helper_match),
+                ("--after-denials 2", b"limit=any matches=2 threshold=2 overwritten=0 result=would-trigger", helper_match),
+                ("--limit helper --after-denials 2", b"limit=helper matches=1 threshold=2 overwritten=0 result=below-threshold", helper_match),
+            )
+            for options, summary, first in cases:
+                output = self.expect_line(f"{replay} {options}", b"read-budget replay goal=%s %s" % (goal, summary))
+                matches = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
+                self.assertEqual(matches, [first], output)
+
+            self.assertEqual(self.shell.command("goal audit --reads"), audit)
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("goal observe --status", b"no read-denial watch")
+            self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_replay_accounts_for_overwritten_decisions(self):
+        feature = "qemu-read-denial-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            goal = self.create_goal("--children 1 --read-bytes 0")
+            self.expect_line("goal grant-file /hello.txt", b"file granted")
+            child = self.agent_child_handle(self.shell.command("agent run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_reflex_audit(goal, 0)
+
+            for threshold, result in ((4, b"would-trigger"), (5, b"inconclusive")):
+                command = f"goal observe --replay-read-budget --after-denials {threshold}"
+                summary = b"read-budget replay goal=%s limit=any matches=4 threshold=%d overwritten=28 result=%s"
+                output = self.expect_line(command, summary % (goal, threshold, result))
+                first = b"first retained match child=%s requested=29 denied=insufficient-read-bytes limit=goal" % child
+                self.assertIn(first, output.splitlines(), output)
+
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("goal close", b"goal closed")
+
     def expect_reflex_audit(self, goal, entries):
         header = b"goal=%s entries=%d overwritten=0" % (goal, entries)
         output = self.expect_line("goal audit --reflexes", header)

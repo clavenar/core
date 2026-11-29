@@ -11,7 +11,9 @@ use clv::goal::{
 };
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
-use clv_abi::audit::{PublicationObservation, ReadDenialAlert};
+use clv_abi::audit::{
+    AUDIT_CAPACITY, PublicationObservation, ReadDenialAlert, ReadDenialReason, ReadRecordWithLimit,
+};
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
 
@@ -543,6 +545,68 @@ pub(super) fn print_publication_observation(bytes: &[u8]) {
     line.finish(&[]);
 }
 
+fn read_denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
+    Some(match selector {
+        GoalMonitorKind::ReadDenial => b" trigger=read-scope",
+        GoalMonitorKind::ReadBudgetDenial => b" limit=any",
+        GoalMonitorKind::GoalReadBudgetDenial => b" limit=goal",
+        GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
+        GoalMonitorKind::Finish | GoalMonitorKind::Publication => return None,
+    })
+}
+
+#[inline(never)]
+pub(super) fn replay_read_budget(handle: usize, selector: GoalMonitorKind, threshold: usize) {
+    let mut records = [Default::default(); AUDIT_CAPACITY];
+    let (Some(label), Some((rows, overwritten, _))) = (
+        read_denial_selector_label(selector),
+        goal::read_audit_rows_with_limit(handle, &mut records),
+    ) else {
+        return print(b"cannot read budget audit for replay\r\n");
+    };
+    let mut first = None;
+    let mut count = 0;
+    for row in rows {
+        let Some(entry) = ReadRecordWithLimit::decode(row) else {
+            return print(b"cannot read budget audit for replay\r\n");
+        };
+        if !entry.read.delivered
+            && selector.matches_read_denial(ReadDenialReason::Budget(entry.limit))
+        {
+            first.get_or_insert(entry);
+            count += 1;
+        }
+    }
+    let result: &[u8] = if count >= threshold {
+        b"would-trigger"
+    } else if count.saturating_add(overwritten) >= threshold {
+        // Each overwritten decision could have contributed one more match.
+        b"inconclusive"
+    } else {
+        b"below-threshold"
+    };
+    let mut line = ConsoleLine::new();
+    line.write(b"read-budget replay goal=");
+    line.write(&hex(handle));
+    line.write(label);
+    line.write(b" matches=");
+    line.write(decimal(count, &mut [0; DIGITS]));
+    line.write(b" threshold=");
+    line.write(decimal(threshold, &mut [0; DIGITS]));
+    line.write(b" overwritten=");
+    line.write(decimal(overwritten, &mut [0; DIGITS]));
+    line.finish(&[b" result=", result]);
+    if let Some(first) = first {
+        print_line(&[
+            b"first retained match child=",
+            &hex(first.read.child),
+            b" requested=",
+            decimal(first.read.requested, &mut [0; DIGITS]),
+            audit::read_denial_label(ReadDenialReason::Budget(first.limit)),
+        ]);
+    }
+}
+
 #[inline(never)]
 pub(super) fn print_read_denial_watch_status(status: ReadDenialWatchStatus) {
     let phase: &[u8] = match status.phase {
@@ -551,14 +615,8 @@ pub(super) fn print_read_denial_watch_status(status: ReadDenialWatchStatus) {
         ReadDenialWatchPhase::AlertQueued => b"alert-queued",
         ReadDenialWatchPhase::Expired => b"expired",
     };
-    let selector: &[u8] = match status.rule.selector {
-        GoalMonitorKind::ReadDenial => b" trigger=read-scope",
-        GoalMonitorKind::ReadBudgetDenial => b" limit=any",
-        GoalMonitorKind::GoalReadBudgetDenial => b" limit=goal",
-        GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
-        GoalMonitorKind::Finish | GoalMonitorKind::Publication => {
-            return print(b"no read-denial watch\r\n");
-        }
+    let Some(selector) = read_denial_selector_label(status.rule.selector) else {
+        return print(b"no read-denial watch\r\n");
     };
     let action = match status.rule.action {
         ReadDenialAction::Notify => b" action=notify",

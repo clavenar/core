@@ -1497,6 +1497,12 @@ For a directory-scope denial the words are the caller's child launch handle,
 requested capacity, zero, zero, flag 4 and zero. This records the request
 without disclosing the file's length.
 
+`goal observe --replay-read-budget` uses selector 0 to copy one snapshot.
+The shell evaluates its rule against budget denials in the retained rows.
+It counts matching denials and reports the first retained match. If the
+retained count is below threshold and the overwritten rows could make up
+the difference, the result is `inconclusive`. [Replay walkthrough](qemu-walkthroughs.md#replay-a-read-budget-rule)
+
 ### Rename staging audit
 
 Call 65 lets the owner read the staging decisions from calls 61 and 64.

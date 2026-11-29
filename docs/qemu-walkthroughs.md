@@ -35,6 +35,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
   - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
   - [Select a read-budget limit for a watch](#select-a-read-budget-limit-for-a-watch)
+  - [Replay a read-budget rule](#replay-a-read-budget-rule)
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
   - [Preview file revocation for a read-budget denial](#preview-file-revocation-for-a-read-budget-denial)
   - [Inspect a read-denial watch](#inspect-a-read-denial-watch)
@@ -1945,6 +1946,52 @@ For the helper case, use `--limit helper` and skip the collection after
 `limit=helper` and `suppressed=0`. To count both limits, arm the watch with
 `--after-denials 2` without a limit selector. That run reports the first
 `grep` denial with `suppressed=1`.
+
+### Replay a read-budget rule
+
+Keep the goal open after its children finish to try different selectors and
+thresholds on its recorded decisions. At `clsh>`, run a helper read that
+spends 18 bytes, a helper denial at the remaining helper allowance, and an
+agent denial at the remaining goal allowance.
+
+```text
+goal create --children 3 --allow-helper grep --read-bytes 20 --helper-read-bytes 18
+goal grant-file --delegate-to grep /hello.txt
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+agent resume
+wait hello
+recv hello
+goal audit --reads
+goal observe --replay-read-budget --limit goal
+goal observe --replay-read-budget --limit helper
+goal observe --replay-read-budget --limit helper --after-denials 2
+goal observe --replay-read-budget --after-denials 2
+goal audit --reflexes
+goal close
+```
+
+Each explicit selector reports one match. With `--after-denials 2`, the
+helper selector reports `result=below-threshold` and the combined selector
+reports `result=would-trigger`. The `first retained match` line identifies
+the matching child and requested bytes. The reflex audit is empty.
+
+Replay copies up to four recent budget decisions, including successful
+reads, and counts the matching denials among them. The default threshold is 1,
+and `--after-denials` accepts 1–16. If the retained matches meet the
+threshold, replay reports `would-trigger`. If the overwritten rows could
+make up a shortfall, it reports `inconclusive`. Otherwise it reports
+`below-threshold`. The burst test verifies `matches=4 overwritten=28`
+and an inconclusive result at threshold five.
+
+```sh
+python3 -B -m unittest discover -s tests -k read_budget_replay -v
+```
 
 ### Revoke file access on a read-budget denial
 

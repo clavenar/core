@@ -12,7 +12,7 @@ use clv_abi::{
 use super::{
     command::GoalFlag,
     files::OpenHandle,
-    goal::{GoalCommand, GoalOptions, print_read_denial_watch_status},
+    goal::{GoalCommand, GoalOptions, print_read_denial_watch_status, replay_read_budget},
     help::Entry,
     hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
 };
@@ -132,6 +132,8 @@ impl Children {
         }
     }
 
+    // Keep monitor option parsing off the shell command loop's stack frame.
+    #[inline(never)]
     pub(super) fn observe_goal(&mut self, goal: Option<usize>, arguments: &[u8]) {
         let monitor = match split_word(arguments) {
             (b"--collect", b"") => return self.collect_goal_monitor(),
@@ -159,14 +161,25 @@ impl Children {
                 ReadDenialAction::Notify,
                 GoalMonitorOptions::default(),
             )),
-            (trigger @ (b"--on-read-denial" | b"--on-read-budget-denial"), arguments) => {
-                let (b"echo", mut options) = split_word(arguments) else {
-                    return Entry::GoalObserve.usage();
-                };
-                let mut kind = if trigger == b"--on-read-budget-denial" {
-                    GoalMonitorKind::ReadBudgetDenial
+            (
+                trigger @ (b"--on-read-denial"
+                | b"--on-read-budget-denial"
+                | b"--replay-read-budget"),
+                arguments,
+            ) => {
+                let replay = trigger == b"--replay-read-budget";
+                let mut options = if replay {
+                    arguments
                 } else {
+                    let (b"echo", options) = split_word(arguments) else {
+                        return Entry::GoalObserve.usage();
+                    };
+                    options
+                };
+                let mut kind = if trigger == b"--on-read-denial" {
                     GoalMonitorKind::ReadDenial
+                } else {
+                    GoalMonitorKind::ReadBudgetDenial
                 };
                 let mut threshold = None;
                 let mut action = ReadDenialAction::Notify;
@@ -186,13 +199,6 @@ impl Children {
                             threshold = Some(value);
                             options = rest;
                         }
-                        b"--revoke-file"
-                            if kind.is_read_budget_watch()
-                                && action == ReadDenialAction::Notify =>
-                        {
-                            action = ReadDenialAction::RevokeFile;
-                        }
-                        b"--dry-run" if kind.is_read_budget_watch() && !dry_run => dry_run = true,
                         b"--limit" if kind == GoalMonitorKind::ReadBudgetDenial => {
                             let (limit, rest) = split_word(options);
                             kind = match limit {
@@ -202,6 +208,14 @@ impl Children {
                             };
                             options = rest;
                         }
+                        _ if replay => return Entry::GoalObserve.usage(),
+                        b"--revoke-file"
+                            if kind.is_read_budget_watch()
+                                && action == ReadDenialAction::Notify =>
+                        {
+                            action = ReadDenialAction::RevokeFile;
+                        }
+                        b"--dry-run" if kind.is_read_budget_watch() && !dry_run => dry_run = true,
                         b"--restart-once" if !monitor_options.restart_once => {
                             monitor_options.restart_once = true;
                         }
@@ -218,13 +232,20 @@ impl Children {
                         _ => return Entry::GoalObserve.usage(),
                     }
                 }
+                let threshold = threshold.unwrap_or(1);
+                if replay {
+                    let Some(goal) = goal else {
+                        return print(b"no current goal\r\n");
+                    };
+                    return replay_read_budget(goal, kind, threshold);
+                }
                 if dry_run {
                     if action != ReadDenialAction::RevokeFile {
                         return print(b"--dry-run requires --revoke-file\r\n");
                     }
                     action = ReadDenialAction::PreviewRevokeFile;
                 }
-                Some((kind, threshold.unwrap_or(1), action, monitor_options))
+                Some((kind, threshold, action, monitor_options))
             }
             (b"echo", b"") => None,
             _ => return Entry::GoalObserve.usage(),
