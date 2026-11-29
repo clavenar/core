@@ -95,7 +95,8 @@ bytes beyond the file data. Boot reports each program's validated entry
 address. If loading fails, it prints
 `User ELF load failed` with the program name and idles.
 
-The kernel activates paging, prints `Sv39 paging enabled`, and starts `hello`
+The kernel activates the initial `hello` task's Sv39 root and prints
+`Sv39 paging enabled` before constructing the scheduler. It starts `hello`
 as task 1 and the shell as task 2. Task 3 runs ordinary `echo` launches,
 including agents and helpers. Task 4 runs `grep`. Task 5 runs `echo` for
 immediate goal observations, delegated resumes and rename reviews. Task 6
@@ -131,7 +132,8 @@ python3 -B -m unittest discover -s tests -k supervisor_stack_guard_fault -v
 ```
 
 The test boots the `qemu-stack-guard-test` image. After Sv39 setup, the fixture
-prints the guard address and attempts a read there. The test checks that
+checks that the scheduler is still uninitialized, prints the guard address
+and attempts a read there. The test checks that
 `fatal trap` reports load page fault `scause=0x000000000000000d` and that
 `stval` equals the guard address.
 

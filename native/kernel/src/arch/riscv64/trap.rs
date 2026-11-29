@@ -11,7 +11,7 @@ use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::fs::ramfs::RamFs;
 use crate::memory::sv39::AddressSpace;
 use crate::memory::usercopy::SSTATUS_SUM;
-use crate::programs::{NETD_TASK_INDEX, TASK_COUNT};
+use crate::programs::{INITIAL_TASK_INDEX, NETD_TASK_INDEX, TASK_COUNT};
 use crate::scheduler::{HttpsServiceTimeout, Scheduler};
 use crate::syscall;
 
@@ -176,16 +176,8 @@ pub(crate) unsafe fn start(
     unix_time_offset: i64,
     after_paging: impl FnOnce(&mut Scheduler, &mut RamFs),
 ) -> ! {
-    let state = &raw mut KERNEL_STATE;
-    // SAFETY: No user task has run, and only this hart accesses the state.
-    let state = unsafe { &mut *state };
-    state.network.nic = nic;
-    state.network.restart_entropy = entropy;
-    let scheduler =
-        state
-            .scheduler
-            .insert(Scheduler::new(tasks, supervisor_status(), unix_time_offset));
-    let space = scheduler.address_space();
+    // Activate the stack guard before constructing the scheduler.
+    let (space, _) = tasks[INITIAL_TASK_INDEX];
     uart::write(b"boot frame=");
     write_hex(space.root_address());
     uart::write(b"\r\n");
@@ -194,8 +186,24 @@ pub(crate) unsafe fn start(
         idle();
     }
     uart::write(b"Sv39 paging enabled\r\n");
+
+    let state = &raw mut KERNEL_STATE;
+    // SAFETY: No user task has run, and only this hart accesses the state.
+    let state = unsafe { &mut *state };
     #[cfg(feature = "qemu-stack-guard-test")]
-    probe_supervisor_stack_guard();
+    {
+        assert!(
+            state.scheduler.is_none(),
+            "guard probe must run before scheduler initialization",
+        );
+        probe_supervisor_stack_guard();
+    }
+    state.network.nic = nic;
+    state.network.restart_entropy = entropy;
+    let scheduler =
+        state
+            .scheduler
+            .insert(Scheduler::new(tasks, supervisor_status(), unix_time_offset));
     after_paging(scheduler, &mut state.ramfs);
     if let Some(nic) = &state.network.nic {
         scheduler.start_netd(nic.mac(), net_seeds, false);

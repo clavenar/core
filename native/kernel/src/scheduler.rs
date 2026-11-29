@@ -28,8 +28,8 @@ use crate::ipc::pipe::Pipe;
 use crate::ipc::{Message, MessageKind};
 use crate::memory::sv39::AddressSpace;
 use crate::programs::{
-    ECHO_REPORT_TASK_INDEX, GOAL_MONITOR_TASK_INDEX, NETD_TASK_INDEX, SHELL_TASK_INDEX, TASK_COUNT,
-    task_index,
+    ECHO_REPORT_TASK_INDEX, GOAL_MONITOR_TASK_INDEX, INITIAL_TASK_INDEX, NETD_TASK_INDEX,
+    SHELL_TASK_INDEX, TASK_COUNT, task_index,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,7 +197,7 @@ impl Task {
             } else {
                 TaskFs::empty()
             },
-            state: if index == SHELL_TASK_INDEX || index == task_index(Program::Hello) {
+            state: if index == SHELL_TASK_INDEX || index == INITIAL_TASK_INDEX {
                 TaskState::Runnable
             } else {
                 TaskState::Stopped
@@ -266,7 +266,7 @@ impl Scheduler {
             denial_watch: None,
             next_handle: 1,
             next_event_sequence: 0,
-            current: task_index(Program::Hello),
+            current: INITIAL_TASK_INDEX,
         }
     }
 

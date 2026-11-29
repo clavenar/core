@@ -15,6 +15,7 @@ pub(crate) fn file_tool(id: ToolId) -> Option<(Program, &'static [u8; SHA256_BYT
         .map(|(tool, digest)| (tool.program, digest))
 }
 
+pub(crate) const INITIAL_TASK_INDEX: usize = task_index(Program::Hello);
 pub(crate) const SHELL_TASK_INDEX: usize = 1;
 const COMMAND_IMAGE_COUNT: usize = PROGRAMS.len() + 1;
 const NETD_IMAGE_INDEX: usize = COMMAND_IMAGE_COUNT;

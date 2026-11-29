@@ -95,8 +95,8 @@ the shell receives each marker in full. The default image exercises
 The fault test uses the `qemu-fault-test` feature to build a breakpoint image
 in `target/qemu-fault-test`. It checks trap register visibility in ordinary
 and guest-only goals, including the deferred report after close.
-The supervisor stack guard test checks that a read below the stack raises a
-load page fault after paging is active. [Guard check](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard)
+The supervisor stack guard test checks a load page fault at the guard address
+after paging starts and before the scheduler is initialized. [Guard check](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit
