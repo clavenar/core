@@ -275,15 +275,18 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py netd-restart
 ```
 
 The fixture builds a test image in `target/qemu-netd-restart-test` and
-supplies separate transport and TLS samples for each start. It injects a
-user breakpoint after the authenticated peer receives the HTTPS GET.
+supplies separate transport and TLS samples for each start. Two boots
+stop the service after the authenticated peer receives the HTTPS GET,
+first with a user breakpoint and then with exit status 1.
 
 Expect `netd restarted` and `HTTPS probe unavailable` for the interrupted
 goal. The fixture matches that goal's transmit balance against the frames
 seen on the link and checks that the request is sent once. A fresh goal
-with an HTTPS grant receives `Hello from native HTTPS` after startup.
-A second fault reports `netd restart unavailable`. The next HTTPS goal
-has zero transmitted bytes, and `clsh` can still read `/hello.txt`.
+with an HTTPS grant receives `Hello from native HTTPS` after restart.
+A subsequent fault in either boot reports `netd restart unavailable`.
+In a separate boot, exit status 0 also leaves networking offline. The
+next HTTPS goal has zero transmitted bytes, and `clsh` can still read
+`/hello.txt`.
 
 A restart requires a fresh transport seed from VirtIO RNG. The TLS build
 also reads a fresh cryptographic sample for HTTPS. A failed NIC reset or a

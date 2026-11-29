@@ -388,6 +388,9 @@ Since 0.1.43, bit 49 of `a1` marks a restart. The boot-time HTTP probe
 uses this flag to run once. The restart reads fresh entropy and rebuilds
 the VirtIO-net queues after an acknowledged reset. The kernel retains
 the MMIO and DMA mappings in supervisor memory.
+Since 0.1.44, a user-mode fault and a nonzero exit with an attached NIC
+share one restart attempt per boot. A clean exit or a retired NIC leaves
+networking offline.
 
 | Operation in `a0` | Stack buffer in `a1` | Size in `a2` | Deadline in `a3` | Result in `a0` | Result in `a1` |
 | --- | --- | --- | --- | --- | --- |
@@ -442,7 +445,7 @@ if an otherwise live request completes after its deadline.
 The kernel stages up to 64 result bytes from a successful MCP call. An invalid
 poll buffer leaves the result available for the submitting agent to retry.
 
-When `netd` faults, a queued or running exchange reports unavailable.
+When `netd` stops, a queued or running exchange reports unavailable.
 Its grant was consumed at admission, and accepted frame bytes remain
 charged to its goal. The restarted service takes newly authorized requests.
 

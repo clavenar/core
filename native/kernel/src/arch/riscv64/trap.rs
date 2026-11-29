@@ -171,9 +171,6 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     match syscall::dispatch(scheduler, fs, &mut state.nic, frame) {
         syscall::Outcome::Resume => {}
         syscall::Outcome::Exit(status) => {
-            if scheduler.is_netd() {
-                net::shutdown(&mut state.nic);
-            }
             if !scheduler.has_active_pipe_reader() {
                 write_task(current);
                 uart::write(b" user exit");
@@ -184,6 +181,13 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
                 uart::write(b"\r\n");
             }
             scheduler.stop_current(fs, TaskCompletion::Exited(status));
+            if scheduler.is_netd() {
+                if status != 0 && state.nic.is_some() {
+                    restart_netd(scheduler, &mut state.nic, state.netd_restart.take());
+                } else {
+                    net::shutdown(&mut state.nic);
+                }
+            }
             resume_after_stop(scheduler, frame, SwitchReason::Exit);
         }
         syscall::Outcome::Wait => {
@@ -194,7 +198,7 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
 }
 
 fn restart_netd(scheduler: &mut Scheduler, nic: &mut Option<Nic>, entropy: Option<Rng>) {
-    // The fault consumes the retained entropy device handle for this boot.
+    // Restart consumes the retained entropy device handle for this boot.
     // Reinitialize the NIC before sampling so old DMA is quiesced first.
     if let Some(mut entropy) = entropy
         && let Some(interface) = nic.take().and_then(Nic::restart)

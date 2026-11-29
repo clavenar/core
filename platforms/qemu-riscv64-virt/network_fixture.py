@@ -714,24 +714,36 @@ class TlsPeer:
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
                    tx_limit=None):
-    expected = {
-        "complete": b"netd HTTPS probe received Hello from native HTTPS",
-        "malformed": b"netd HTTPS probe invalid response",
-        "truncated": b"netd HTTPS probe truncated response",
-        "stalled": b"netd HTTPS probe timed out",
-        "wrong-body": b"netd HTTPS probe unexpected body",
-        "rejected": b"netd TLS probe certificate rejected",
-        "cancelled": b"netd HTTPS probe cancelled",
-        "netd-restarted": b"netd restarted\r\n",
-        "netd-offline": b"netd restart unavailable\r\n",
-    }[case]
+    fault = b" fault scause=0x0000000000000003"
+    fault_body = b"Clavenar netd restart test\n"
+    restarted = b"netd restarted\r\n"
+    clean_exit = b" user exit status=0x0000000000000000\r\n"
+    termination = {
+        "netd-restarted": (fault_body, fault, restarted),
+        "netd-offline": (fault_body, fault, b"netd restart unavailable\r\n"),
+        "netd-failed-exit": (
+            b"Clavenar netd exit 1 test\n", b" user exit status=0x0000000000000001\r\n", restarted,
+        ),
+        "netd-clean-exit": (b"Clavenar netd exit 0 test\n", clean_exit, clean_exit),
+    }.get(case)
+    if termination is None:
+        body = b"Hello from native HTTPS\n"
+        expected = {
+            "complete": b"netd HTTPS probe received Hello from native HTTPS",
+            "malformed": b"netd HTTPS probe invalid response",
+            "truncated": b"netd HTTPS probe truncated response",
+            "stalled": b"netd HTTPS probe timed out",
+            "wrong-body": b"netd HTTPS probe unexpected body",
+            "rejected": b"netd TLS probe certificate rejected",
+            "cancelled": b"netd HTTPS probe cancelled",
+        }[case]
+    else:
+        body, marker, expected = termination
     expected_request = (
         "GET /probe HTTP/1.1\r\n"
         f"Host: {profile.hostname}:{profile.port}\r\n"
         "Connection: close\r\n\r\n"
     ).encode("ascii")
-    fault_netd = case in ("netd-restarted", "netd-offline")
-    body = b"Clavenar netd restart test\n" if fault_netd else b"Hello from native HTTPS\n"
     chunks = (
         b"HTTP/1.1 200 OK\r\nContent-Len",
         f"gth: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body[:5],
@@ -772,8 +784,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         raise RuntimeError(f"Unexpected decrypted request bytes {peer.request!r}")
     if case == "complete":
         peer.require_shutdown()
-    if fault_netd and b" fault scause=0x0000000000000003" not in log:
-        raise RuntimeError("The restart test did not fault in user mode")
+    if termination is not None:
+        if marker not in log:
+            raise RuntimeError(f"The service did not stop as expected for {case}")
+        return finish_https_goal(guest, b"HTTPS probe unavailable")
 
     if case == "cancelled":
         finish_https_goal(guest, b"no message", spent=0, exit_status=None)
@@ -787,8 +801,6 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "complete": b"Hello from native HTTPS",
         "stalled": b"HTTPS probe timed out",
         "rejected": b"HTTPS probe TLS failed",
-        "netd-restarted": b"HTTPS probe unavailable",
-        "netd-offline": b"HTTPS probe unavailable",
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
     return finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1)
@@ -1049,25 +1061,37 @@ def require_transmit_balance(output, sent, tx_limit):
         raise RuntimeError(f"Goal transmit balance differs from link traffic: expected {expected!r}")
 
 
-def check_netd_restart(host, guest, log, *, credentials):
+def check_netd_interrupted_request(host, guest, log, *, credentials, case, cached=False):
     tx_limit = 32768
-    for case in ("netd-restarted", "netd-offline"):
-        link = CountingLink(host)
-        trace = bytearray()
-        budget = check_tls_peer(link, guest, trace, credentials=credentials, case=case,
-                                cached=case == "netd-offline", tx_limit=tx_limit)
-        log.extend(trace)
-        require_transmit_balance(budget, link.guest_bytes, tx_limit)
-        if not link.guest_bytes or select([host], [], [], 0.1)[0]:
-            raise RuntimeError("Unexpected traffic after the interrupted HTTPS request")
-        if case == "netd-restarted":
-            check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+    link = CountingLink(host)
+    trace = bytearray()
+    budget = check_tls_peer(link, guest, trace, credentials=credentials, case=case,
+                            cached=cached, tx_limit=tx_limit)
+    log.extend(trace)
+    require_transmit_balance(budget, link.guest_bytes, tx_limit)
+    if not link.guest_bytes or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("Unexpected traffic after the interrupted HTTPS request")
 
+
+def check_netd_offline(host, guest, log, *, restarts):
+    tx_limit = 32768
     start_https_goal(guest, log, tx_limit=tx_limit)
     budget = finish_https_goal(guest, b"HTTPS probe unavailable")
     require_transmit_balance(budget, 0, tx_limit)
-    if select([host], [], [], 0.1)[0] or log.count(b"netd restarted\r\n") != 1:
-        raise RuntimeError("Expected networking to stay offline after the second fault")
+    if select([host], [], [], 0.1)[0] or log.count(b"netd restarted\r\n") != restarts:
+        raise RuntimeError("Expected networking to stay offline")
+
+
+def check_netd_restart(host, guest, log, *, credentials, first_stop):
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case=first_stop)
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-offline", cached=True)
+    check_netd_offline(host, guest, log, restarts=1)
+
+
+def check_netd_clean_exit(host, guest, log, *, credentials):
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-clean-exit")
+    check_netd_offline(host, guest, log, restarts=0)
 
 
 def check_https_transmit_limit(host, guest, log, *, credentials, profile):
@@ -1178,10 +1202,13 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         if restart:
             # The entropy backend expects an independent transport and TLS sample for each start.
             chunks = (bytes(range(8)), bytes(range(32)), bytes(range(8, 16)), bytes(range(32, 64)))
-            boot_with_entropy(image, chunks, 40, extra_args=rtc(now),
-                              verify=partial(check_netd_restart, credentials=valid))
-            print("Host verified one netd restart, HTTPS accounting and a fresh authorized request", flush=True)
-            print("Host verified networking stays offline after a second netd fault", flush=True)
+            for first_stop, reason in (("netd-restarted", "a fault"), ("netd-failed-exit", "exit status 1")):
+                boot_with_entropy(image, chunks, 40, extra_args=rtc(now),
+                                  verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
+                print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
+                      flush=True)
+            boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
+            print("Host verified networking stays offline after a clean netd exit", flush=True)
             return
 
         if secondary is not None:
