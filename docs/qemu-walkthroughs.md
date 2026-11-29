@@ -111,13 +111,29 @@ top of the stack. Nonempty syscall buffers must fit within the calling
 task's stack. The kernel, UART and attached VirtIO MMIO mappings are
 shared in supervisor mode. The boot pool has room for five full-size images,
 seven task stacks and the page tables. It holds 114 frames in the standard
-build, 116 with `http-probe` and 162 with `tls-probe`. The pool, kernel and
-128 KiB supervisor stack fit within one aligned 2 MiB physical region. The
-stack accommodates the scheduler and task array during unoptimized boot.
+build, 116 with `http-probe` and 162 with `tls-probe`. The pool, kernel,
+128 KiB supervisor stack and 4 KiB guard page fit within one aligned 2 MiB
+physical region. The stack accommodates the scheduler and task array during
+unoptimized boot. Once Sv39 is active, the shared supervisor page table
+leaves the guard page immediately below the stack unmapped.
 
 OpenSBI timer interrupts drive round-robin scheduling. A `timer switch` line
 shows which task was interrupted and which task will run next. The kernel
 starts a fresh quantum when the timer fires or a stopped task is replaced.
+
+### Verify the supervisor stack guard
+
+Run the guard check from the Core repository root with the QEMU test
+prerequisites installed. [QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu)
+
+```sh
+python3 -B -m unittest discover -s tests -k supervisor_stack_guard_fault -v
+```
+
+The test boots the `qemu-stack-guard-test` image. After Sv39 setup, the fixture
+prints the guard address and attempts a read there. The test checks that
+`fatal trap` reports load page fault `scause=0x000000000000000d` and that
+`stval` equals the guard address.
 
 ### Exchange an Ethernet frame over VirtIO-net
 

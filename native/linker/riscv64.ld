@@ -36,7 +36,12 @@ SECTIONS
         *(.bss .bss.* .sbss .sbss.* COMMON)
     } :data
 
-    .stack ALIGN(16) (NOLOAD) : {
+    .stack_guard ALIGN(0x1000) (NOLOAD) : {
+        __stack_guard = .;
+        . += 4K;
+    } :data
+
+    .stack ALIGN(0x1000) (NOLOAD) : {
         /* Unoptimized boot builds the scheduler and task array on this stack. */
         . += 128K;
         __stack_top = .;
@@ -47,6 +52,7 @@ SECTIONS
     } :data
 
     __kernel_end = .;
+    ASSERT(__stack_guard + 4K == ADDR(.stack), "guard page must be directly below the supervisor stack")
     ASSERT((__text_start & 0x1fffff) == 0 && __kernel_end - __text_start <= 0x200000,
            "boot kernel must fit in one aligned 2 MiB region")
 }

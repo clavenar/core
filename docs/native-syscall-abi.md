@@ -1768,4 +1768,6 @@ The kernel removes the faulting task from the schedule and prints
 kernel prints `all tasks exited` and idles.
 
 Supervisor faults and unexpected interrupts print `fatal trap` and stop
-execution.
+execution. Once Sv39 is active, an access to the unmapped 4 KiB page below
+the supervisor stack faults through this path, with the access address in
+`stval`. [Guard check](qemu-walkthroughs.md#verify-the-supervisor-stack-guard)

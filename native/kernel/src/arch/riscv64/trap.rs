@@ -194,6 +194,8 @@ pub(crate) unsafe fn start(
         idle();
     }
     uart::write(b"Sv39 paging enabled\r\n");
+    #[cfg(feature = "qemu-stack-guard-test")]
+    probe_supervisor_stack_guard();
     after_paging(scheduler, &mut state.ramfs);
     if let Some(nic) = &state.network.nic {
         scheduler.start_netd(nic.mac(), net_seeds, false);
@@ -202,6 +204,25 @@ pub(crate) unsafe fn start(
     arm_timer(scheduler, &state.network);
     // SAFETY: The first task's code and stack are mapped in the active space.
     unsafe { enter_user(&first_frame) }
+}
+
+#[cfg(feature = "qemu-stack-guard-test")]
+fn probe_supervisor_stack_guard() {
+    let guard = crate::memory::sv39::supervisor_stack_guard_address();
+    uart::write(b"supervisor stack guard=");
+    write_hex(guard);
+    uart::write(b"\r\n");
+    // SAFETY: This QEMU fixture attempts one read of the reserved guard with paging active.
+    // An unmapped page takes the fatal supervisor trap using the mapped stack top.
+    unsafe {
+        asm!(
+            "lbu {byte}, 0({guard})",
+            guard = in(reg) guard,
+            byte = lateout(reg) _,
+            options(nostack, readonly),
+        );
+    }
+    panic!("supervisor stack guard permitted a read");
 }
 
 // SAFETY: The trap stub uses this unique symbol with the RISC-V C ABI.

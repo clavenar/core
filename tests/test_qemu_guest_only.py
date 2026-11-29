@@ -362,6 +362,17 @@ class GuestOnlyShellTest(unittest.TestCase):
             inputs=((b"task 1 user exit status=0x0000000000000000\r\n", b"\n"),),
         )
 
+    def test_supervisor_stack_guard_fault(self):
+        feature = "qemu-stack-guard-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with closing(QemuShell(kernel=kernel)) as shell:
+            output = shell.read_until(b"fatal trap scause=", "supervisor stack guard access")
+            self.assertIn(b"Sv39 paging enabled", output)
+            guard = re.search(rb"(?m)^supervisor stack guard=(0x[0-9a-f]{16})\r?$", output)
+            self.assertIsNotNone(guard, output)
+            fault = shell.read_until(b"\r\n", "supervisor stack guard fault registers")
+            self.assertRegex(fault, rb"^0x000000000000000d sepc=0x[0-9a-f]{16} stval=" + guard[1] + rb"$")
+
     def test_shell_only_uart_input(self):
         self.expect_shell_fixture_pass(
             "qemu-uart-input-test",

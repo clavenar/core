@@ -26,7 +26,12 @@ unsafe extern "C" {
     static __text_start: u8;
     static __rodata_start: u8;
     static __writable_start: u8;
+    static __stack_guard: u8;
     static __kernel_end: u8;
+}
+
+pub(crate) fn supervisor_stack_guard_address() -> usize {
+    (&raw const __stack_guard).addr()
 }
 
 pub(crate) struct BootMappings<const PROGRAMS: usize> {
@@ -52,13 +57,15 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         let text = (&raw const __text_start).addr();
         let rodata = (&raw const __rodata_start).addr();
         let writable = (&raw const __writable_start).addr();
+        let guard = supervisor_stack_guard_address();
         let end = (&raw const __kernel_end).addr();
         let user_code =
             user_code.map(|pages| pages.map(|frame| frame.map(Frame::physical_address)));
 
         map_range(kernel_leaves, text, rodata, READ | EXECUTE);
         map_range(kernel_leaves, rodata, writable, READ);
-        map_range(kernel_leaves, writable, end, READ | WRITE | DIRTY);
+        map_range(kernel_leaves, writable, guard, READ | WRITE | DIRTY);
+        map_range(kernel_leaves, guard + FRAME_SIZE, end, READ | WRITE | DIRTY);
         // Remove user image frames from the writable identity map before activation.
         for &code in user_code.iter().flatten().flatten() {
             kernel_leaves.words_mut()[vpn_index(code, 0)] = 0;
