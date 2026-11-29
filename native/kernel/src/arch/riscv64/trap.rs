@@ -127,7 +127,6 @@ impl Network {
                 Poll::Ready(Some(seeds)) => {
                     scheduler.start_netd(nic.mac(), seeds, true);
                     self.nic = Some(nic);
-                    uart::write(b"netd restarted\r\n");
                     return true;
                 }
                 Poll::Ready(None) => {
@@ -186,9 +185,6 @@ pub(crate) unsafe fn start(
         state
             .scheduler
             .insert(Scheduler::new(tasks, supervisor_status(), unix_time_offset));
-    if let Some(nic) = &state.network.nic {
-        scheduler.start_netd(nic.mac(), net_seeds, false);
-    }
     let space = scheduler.address_space();
     uart::write(b"boot frame=");
     write_hex(space.root_address());
@@ -199,6 +195,9 @@ pub(crate) unsafe fn start(
     }
     uart::write(b"Sv39 paging enabled\r\n");
     after_paging(scheduler, &mut state.ramfs);
+    if let Some(nic) = &state.network.nic {
+        scheduler.start_netd(nic.mac(), net_seeds, false);
+    }
     let first_frame = *scheduler.current_frame();
     arm_timer(scheduler, &state.network);
     // SAFETY: The first task's code and stack are mapped in the active space.
@@ -229,7 +228,14 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     }
     if scause == timer::INTERRUPT_CAUSE {
         network.poll_restart(scheduler);
-        let stopped_netd = if scheduler.poll_https_deadline() {
+        let startup_expired = scheduler
+            .netd_startup_deadline()
+            .is_some_and(|deadline| timer::monotonic_nanos() >= deadline);
+        let stopped_netd = if startup_expired {
+            uart::write(b"netd startup timed out\r\n");
+            network.recover_netd(scheduler, fs);
+            true
+        } else if scheduler.poll_https_deadline() {
             uart::write(b"netd HTTPS cleanup timed out\r\n");
             network.recover_netd(scheduler, fs);
             true
@@ -382,6 +388,7 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
     let deadline = scheduler
         .netd_deadline()
         .into_iter()
+        .chain(scheduler.netd_startup_deadline())
         .chain(scheduler.https_service_deadline())
         .chain(restart_deadline)
         .min();

@@ -176,15 +176,18 @@ The `tls` walkthrough tests guest-only denial for all four native HTTPS
 operations and verifies an ordinary GET on the same link. [Run the TLS fixture](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp)
 
 User-mode faults, nonzero exits, transmit timeouts, VirtIO-net reset requests
-and missed HTTPS cleanup deadlines share one `netd` restart attempt per boot.
+and missed startup or HTTPS cleanup deadlines share one `netd` restart
+attempt per boot. The service has 500 ms after launch to acknowledge its
+initialized interface and sockets. The kernel admits HTTPS and reports a
+successful restart after that acknowledgement.
 The kernel reports an HTTPS timeout at the exchange deadline and gives
 `netd` 250 ms to clean up its DNS and TCP state. The goal keeps its transmit
 charges. A healthy `netd` can serve the next request after acknowledging cleanup.
 Restart uses an attached VirtIO-net device and fresh entropy.
 The timer advances the NIC reset, MAC configuration and entropy read while
-`clsh` runs. The QEMU fixture verifies shell reads during reset and entropy
-waits and a fresh HTTPS request after restart. Networking stays offline
-after a recovery timeout, a later fault or a clean exit.
+`clsh` runs. The QEMU fixture verifies shell reads during reset, entropy
+and startup waits and a fresh HTTPS request after restart. Networking
+stays offline after a recovery timeout, a later fault or a clean exit.
 [Restart walkthrough](docs/qemu-walkthroughs.md#restart-netd-after-a-fault)
 
 ### Configure a native network profile

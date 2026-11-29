@@ -6,11 +6,16 @@ pub use clv_abi::net::{
 
 use clv_abi::SYS_NET_FRAME;
 use clv_abi::net::{
-    COMPLETE_HTTPS_PROBE, FrameOperation, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME,
-    SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
+    ACK_NETD_READY, COMPLETE_HTTPS_PROBE, FrameOperation, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE,
+    READ_UNIX_TIME, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
 };
 
 use super::{ecall, syscall, syscall_result};
+
+/// Acknowledges startup after the network interface and sockets are ready.
+pub fn acknowledge_ready() -> bool {
+    syscall(SYS_NET_FRAME, ACK_NETD_READY, 0, 0) == 0
+}
 
 /// Waits for an Ethernet frame or an optional absolute guest monotonic deadline.
 /// The result includes current guest monotonic nanoseconds. An empty slice

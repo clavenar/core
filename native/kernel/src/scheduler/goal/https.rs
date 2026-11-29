@@ -3,7 +3,7 @@ use clv_abi::budget::HttpsTxBudget;
 use clv_abi::goal::GoalDeadline;
 use clv_abi::net::{HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus};
 
-use super::super::{Scheduler, TaskState};
+use super::super::Scheduler;
 use crate::arch::monotonic_nanos;
 use crate::programs::NETD_TASK_INDEX;
 
@@ -63,6 +63,7 @@ impl Scheduler {
     ) -> Result<usize, HttpsStatus> {
         let (_, member, _) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
         let launch = member.handle;
+        let service_ready = self.netd_ready();
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
         if goal.guest_only {
             goal.record_guest_only_egress(Some(launch), kind.into());
@@ -88,7 +89,7 @@ impl Scheduler {
         };
         if !network_available
             || !cfg!(feature = "tls-probe")
-            || self.tasks[NETD_TASK_INDEX].state == TaskState::Stopped
+            || !service_ready
             || self.https.exchange.is_some()
             || self.https.cleanup.is_some()
         {

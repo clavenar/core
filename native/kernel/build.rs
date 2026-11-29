@@ -128,6 +128,9 @@ fn build_netd(
     profile: network_profile::BuildProfile,
 ) {
     println!("cargo:rerun-if-changed={}", source.display());
+    if cfg!(feature = "qemu-netd-restart-test") {
+        println!("cargo:rerun-if-env-changed=CLV_QEMU_NETD_TEST");
+    }
     let target = env::var("TARGET").unwrap();
     // The nested Cargo build needs its own target directory and build lock.
     let target_dir = output.join("netd-target");

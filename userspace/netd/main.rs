@@ -139,6 +139,15 @@ extern "C" fn _start(
         #[cfg(feature = "tls-probe")]
         resolving_dns: false,
     };
+    #[cfg(feature = "qemu-netd-restart-test")]
+    wait_for_fixture_readiness(
+        mac,
+        packed_mac as u64 & net::NETD_RESTARTED != 0,
+        &mut network.buffer,
+    );
+    if !net::acknowledge_ready() {
+        clv::exit(1);
+    }
     clv::print(b"netd ready\r\n");
     // An expired deadline supplies the probe's initial clock on a silent link.
     #[cfg(feature = "http-probe")]
@@ -170,6 +179,32 @@ extern "C" fn _start(
             deadline = probe.deadline();
         }
         network.flush();
+    }
+}
+
+#[cfg(feature = "qemu-netd-restart-test")]
+fn wait_for_fixture_readiness(
+    mac: [u8; 6],
+    restarted: bool,
+    buffer: &mut [u8; net::MAX_FRAME_BYTES],
+) {
+    let hold = match option_env!("CLV_QEMU_NETD_TEST") {
+        Some("startup-delay") => restarted,
+        Some("startup-timeout") => true,
+        _ => false,
+    };
+    if !hold {
+        return;
+    }
+    let release = probe_frame(mac, PROBE_PEER, b"CLVREADY");
+    clv::print(b"netd test awaiting readiness\r\n");
+    loop {
+        let Some((frame, _)) = net::receive(buffer, None, 0) else {
+            clv::exit(1);
+        };
+        if frame == release {
+            return;
+        }
     }
 }
 

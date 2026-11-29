@@ -290,6 +290,15 @@ In a separate boot, exit status 0 also leaves networking offline. The
 next HTTPS goal has zero transmitted bytes, and `clsh` can still read
 `/hello.txt`.
 
+The kernel admits new HTTPS work after `netd` acknowledges startup.
+One boot restarts the service and withholds its acknowledgement after
+interface and socket setup. The shell reads `/hello.txt`, and a new HTTPS
+goal reports unavailable with zero transmitted bytes. The fixture
+releases the acknowledgement, sees `netd restarted` and completes a fresh
+authorized request. Another boot withholds the acknowledgement on both
+launches. Each misses its 500 ms startup deadline. The second timeout
+leaves networking offline with the shell usable.
+
 One boot makes `netd` spin after the peer receives the first HTTPS GET.
 `clsh` reads `/hello.txt` while the service is hung. The goal gets
 `HTTPS probe timed out` and keeps its transmit charges. The fixture closes

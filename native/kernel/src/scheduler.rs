@@ -213,6 +213,14 @@ impl Task {
     }
 }
 
+const NETD_STARTUP_TIMEOUT_NS: u64 = 500_000_000;
+
+enum NetdState {
+    Stopped,
+    Starting { deadline: u64, restarted: bool },
+    Ready,
+}
+
 pub(crate) struct Scheduler {
     tasks: [Task; TASK_COUNT],
     initial_status: usize,
@@ -221,6 +229,7 @@ pub(crate) struct Scheduler {
     checkpoint_disk: Option<CheckpointJournal>,
     host_bridge: Option<HostBridge>,
     https: HttpsState,
+    netd_state: NetdState,
     netd_time_offset: i64,
     /// The dedicated monitor owns this snapshot from wakeup until its grant is used or revoked.
     monitor_report: Option<MonitorReport>,
@@ -248,6 +257,7 @@ impl Scheduler {
             checkpoint_disk: None,
             host_bridge: None,
             https: HttpsState::default(),
+            netd_state: NetdState::Stopped,
             netd_time_offset,
             monitor_report: None,
             read_denial_watch: None,
@@ -295,6 +305,10 @@ impl Scheduler {
         task.frame = frame;
         task.timer_fired = false;
         task.state = TaskState::Runnable;
+        self.netd_state = NetdState::Starting {
+            deadline: monotonic_nanos().saturating_add(NETD_STARTUP_TIMEOUT_NS),
+            restarted,
+        };
     }
 
     pub(crate) fn is_shell(&self) -> bool {
@@ -303,6 +317,32 @@ impl Scheduler {
 
     pub(crate) fn is_netd(&self) -> bool {
         self.current == NETD_TASK_INDEX
+    }
+
+    pub(crate) fn netd_startup_deadline(&self) -> Option<u64> {
+        match self.netd_state {
+            NetdState::Starting { deadline, .. } => Some(deadline),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn acknowledge_netd_ready(&mut self) -> Option<bool> {
+        let NetdState::Starting {
+            deadline,
+            restarted,
+        } = self.netd_state
+        else {
+            return None;
+        };
+        if monotonic_nanos() >= deadline {
+            return None;
+        }
+        self.netd_state = NetdState::Ready;
+        Some(restarted)
+    }
+
+    pub(crate) fn netd_ready(&self) -> bool {
+        matches!(self.netd_state, NetdState::Ready)
     }
 
     pub(crate) fn stop_netd(&mut self, fs: &mut RamFs) {
@@ -811,6 +851,9 @@ impl Scheduler {
     }
 
     fn stop_task(&mut self, index: usize, fs: &mut RamFs, completion: TaskCompletion) {
+        if index == NETD_TASK_INDEX {
+            self.netd_state = NetdState::Stopped;
+        }
         self.stop_https_task(index);
         if index == GOAL_MONITOR_TASK_INDEX {
             self.monitor_report = None;

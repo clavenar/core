@@ -1,14 +1,15 @@
 use clv_abi::SYSCALL_ERROR;
 use clv_abi::budget::HttpsTxBudget;
 use clv_abi::net::{
-    COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HttpsRequest, HttpsStatus,
-    MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME, SUBMIT_HTTPS_PROBE,
-    TAKE_HTTPS_PROBE,
+    ACK_NETD_READY, COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HttpsRequest,
+    HttpsStatus, MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME,
+    SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
 };
 
 use super::{REG_A0, REG_A1, REG_A2, REG_A3, REG_A4};
 use crate::arch::monotonic_nanos;
 use crate::arch::riscv64::trap::TrapFrame;
+use crate::drivers::uart;
 use crate::drivers::virtio::net::{BUFFER_BYTES, NetError, Nic};
 use crate::memory::usercopy::UserStack;
 use crate::scheduler::{Scheduler, WaitResult};
@@ -50,6 +51,15 @@ pub(super) fn dispatch(
         return Ok(WaitResult::Unavailable);
     }
     match operation {
+        ACK_NETD_READY => {
+            let Some(restarted) = interface.and_then(|_| scheduler.acknowledge_netd_ready()) else {
+                return Ok(WaitResult::Unavailable);
+            };
+            if restarted {
+                uart::write(b"netd restarted\r\n");
+            }
+            return Ok(WaitResult::Ready(0));
+        }
         READ_UNIX_TIME => {
             return Ok(scheduler
                 .netd_unix_time()

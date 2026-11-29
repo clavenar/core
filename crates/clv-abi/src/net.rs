@@ -8,6 +8,7 @@
 //! When bit 48 of a1 is set, a4 through a7 hold the cryptographic seed
 //! as four little-endian words in order.
 //! Bit 49 of a1 marks a service restart so boot-time probes run once.
+//! After initializing its interface and sockets, the service calls ACK_NETD_READY.
 
 pub const ETHERNET_HEADER_BYTES: usize = 14;
 pub const MAX_FRAME_BYTES: usize = ETHERNET_HEADER_BYTES + 1500;
@@ -23,6 +24,8 @@ pub const SUBMIT_HTTPS_PROBE: usize = 3;
 pub const POLL_HTTPS_PROBE: usize = 4;
 pub const TAKE_HTTPS_PROBE: usize = 5;
 pub const COMPLETE_HTTPS_PROBE: usize = 6;
+/// Acknowledge startup from the dedicated network service through SYS_NET_FRAME.
+pub const ACK_NETD_READY: usize = 7;
 pub const HTTPS_PROBE_IPV4: [u8; 4] = [192, 0, 2, 3];
 pub const HTTPS_PROBE_TIMEOUT_NS: u64 = 5_000_000_000;
 pub const HTTPS_PROBE_BODY: &[u8] = b"Hello from native HTTPS\n";

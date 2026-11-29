@@ -1142,6 +1142,34 @@ def check_netd_clean_exit(host, guest, log, *, credentials):
     check_netd_offline(host, guest, log, restarts=0)
 
 
+def check_netd_startup(host, guest, log, *, credentials, release):
+    awaiting = b"netd test awaiting readiness\r\n"
+    timeout = b"netd startup timed out\r\n"
+    restarted = b"netd restarted\r\n"
+    if release:
+        check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-waiting")
+    if awaiting not in log:
+        log.extend(wait_for_serial(guest, awaiting))
+    log.extend(check_shell(guest))
+    check_netd_offline(host, guest, log, restarts=0)
+    if timeout in log:
+        raise RuntimeError("The shell checks completed only after the startup deadline")
+
+    if release:
+        host.send(ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVREADY"))
+        log.extend(wait_for_serial(guest, restarted, timeout=2))
+        if timeout in log:
+            raise RuntimeError("Expected acknowledgement before the startup deadline")
+        check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+        return
+
+    log.extend(wait_for_serial(guest, b"netd restart unavailable\r\n", timeout=2))
+    if (log.count(awaiting) != 2 or log.count(timeout) != 2 or
+            log.count(b"netd restart pending\r\n") != 1 or b"netd ready\r\n" in log):
+        raise RuntimeError("Expected the initial and replacement startups to time out")
+    check_netd_offline(host, guest, log, restarts=0)
+
+
 def check_netd_https_hang(host, guest, log, *, credentials):
     cleanup_timeout = b"netd HTTPS cleanup timed out\r\n"
 
@@ -1368,7 +1396,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   ca=ca if profile_path is None else None), image)
             if restart:
                 cases = ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
-                         "device-reset", "device-reset-syscall")
+                         "device-reset", "device-reset-syscall", "startup-delay", "startup-timeout")
                 for case in cases:
                     test_image = files / f"clavenar-kernel-{case}"
                     copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case=case), test_image)
@@ -1393,6 +1421,12 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
                 print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
                       flush=True)
+            for case in ("startup-delay", "startup-timeout"):
+                release = case == "startup-delay"
+                boot(netd_test_images[case], extra_args=system_rng + rtc(now),
+                     verify=partial(check_netd_startup, credentials=valid, release=release))
+                outcome = "served HTTPS after acknowledgement" if release else "went offline after two deadlines"
+                print(f"Host verified clsh responds while netd starts and networking {outcome}", flush=True)
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_https_hang, credentials=valid))
             print("Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
                   flush=True)

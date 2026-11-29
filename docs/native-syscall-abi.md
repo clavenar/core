@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.34,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.35,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -393,20 +393,27 @@ share one restart attempt per boot. A clean exit or a retired NIC leaves
 networking offline.
 Since 0.1.45, the timer polls the entropy queue and its reset acknowledgements
 after rebuilding the NIC. Since 0.1.46, it also polls the NIC reset
-acknowledgement and retries unstable MAC configuration reads. HTTPS
-submissions report unavailable until `netd` starts with a fresh transport
-seed. If recovery fails, networking stays offline for the rest of the boot.
+acknowledgement and retries unstable MAC configuration reads. Recovery
+starts `netd` with a fresh transport seed. If recovery fails, networking
+stays offline for the rest of the boot.
 Since 0.1.47, a VirtIO-net transmit completion timeout shares the same
 restart attempt. Since 0.1.48, the `DEVICE_NEEDS_RESET` status bit also
 triggers bounded recovery. An interrupted HTTPS exchange reports
 unavailable or its recorded transmit-budget failure. The kernel retains
 charges for frames accepted by the queue.
+Since 0.1.50, operation 7 acknowledges startup after `netd` initializes
+its interface and sockets. Only the starting `netd` task with an attached
+NIC can acknowledge, and it has 500 ms after launch. HTTPS submissions
+return unavailable before grant consumption until startup completes.
+The kernel logs `netd restarted` when the replacement acknowledges.
+A missed startup deadline uses the shared restart allowance.
 
 | Operation in `a0` | Stack buffer in `a1` | Size in `a2` | Deadline in `a3` | Result in `a0` | Result in `a1` |
 | --- | --- | --- | --- | --- | --- |
 | 0 receive | Writable destination | 1,514-byte capacity | Absolute guest monotonic nanoseconds, or 0 to wait for a frame | Actual frame length, or 0 on deadline or retry | Current guest monotonic nanoseconds |
 | 1 transmit | Readable source | Frame length from 14 through 1,514 bytes | Unused | Length accepted into the transmit queue | Unspecified |
 | 2 read Unix time | Unused | Unused | Unused | Current Unix seconds, or -1 if the clock is unavailable | Unspecified |
+| 7 acknowledge startup | Unused | Unused | Unused | 0 on acceptance or -1 on rejection | Unspecified |
 
 Frame operations use Ethernet bytes without a VirtIO header or FCS. An empty
 receive queue or a busy transmitter parks the service until the timer observes
