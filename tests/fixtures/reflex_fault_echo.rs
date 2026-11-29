@@ -30,8 +30,11 @@ extern "C" fn _start() -> ! {
         if snapshot.denials < u32::from(request.threshold) {
             continue;
         }
-        // Threshold 1 faults before the send. Larger thresholds fault after it.
-        if request.action == ReadDenialAction::RevokeFile && request.threshold == 1 {
+        // At threshold 1, a second recorded denial lets the replacement send.
+        if request.action == ReadDenialAction::RevokeFile
+            && request.threshold == 1
+            && snapshot.denials == 1
+        {
             breakpoint();
         }
         let alert = ReadDenialAlert {
@@ -43,7 +46,7 @@ extern "C" fn _start() -> ! {
             ReplyKind::ReadDenialAlert,
             alert.as_flattened()
         ));
-        if request.action == ReadDenialAction::RevokeFile {
+        if request.action == ReadDenialAction::RevokeFile && request.threshold > 1 {
             breakpoint();
         }
         clv::exit(0);

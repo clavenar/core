@@ -856,11 +856,7 @@ impl Scheduler {
         }
         self.stop_https_task(index);
         if index == GOAL_MONITOR_TASK_INDEX {
-            self.monitor_report = None;
-            // A sent alert keeps its suppression count until the owner collects it.
-            if self.read_denial_watch_armed() {
-                self.read_denial_watch = None;
-            }
+            self.stop_goal_monitor(completion);
         }
         let shell_live = self.tasks[SHELL_TASK_INDEX].state != TaskState::Stopped;
         let task = &mut self.tasks[index];

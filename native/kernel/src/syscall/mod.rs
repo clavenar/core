@@ -15,8 +15,8 @@ use clv_abi::budget::HTTPS_TX_BUDGET;
 use clv_abi::goal::{
     CancelResult, DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GOAL_CANCEL_CHECKPOINT,
     GOAL_STATUS_GUEST_ONLY, GoalCreateRequest, GoalMonitorKind, RENAME_DIFF_HEADER_BYTES,
-    RESTART_FINISH_MONITOR, ReadDenialAction, ReviewToken, TAKE_READ_WATCH_SUPPRESSED,
-    WAIT_READ_WATCH_UPDATE,
+    RESTART_FINISH_MONITOR, RESTART_READ_WATCH, ReadDenialAction, ReviewToken,
+    TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -202,9 +202,15 @@ pub(crate) fn dispatch(
         SYS_GOAL_MONITOR => match a2 {
             0 => GoalMonitorKind::from_register(a1).and_then(|kind| {
                 let action = ReadDenialAction::from_register(frame.registers[REG_A4])?;
-                scheduler.launch_goal_monitor(a0, kind, a3, action)
+                let restart_once = match frame.registers[REG_A5] {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                scheduler.launch_goal_monitor(a0, kind, a3, action, restart_once)
             }),
             RESTART_FINISH_MONITOR if a1 == 0 && a3 == 0 => scheduler.restart_finish_monitor(a0),
+            RESTART_READ_WATCH if a1 == 0 && a3 == 0 => scheduler.restart_read_denial_watch(a0),
             DISARM_READ_WATCH if a1 == 0 => scheduler.disarm_read_denial_watch(a0, fs),
             TAKE_READ_WATCH_SUPPRESSED if a1 == 0 => scheduler.take_read_denial_suppressed(a0),
             WAIT_READ_WATCH_UPDATE

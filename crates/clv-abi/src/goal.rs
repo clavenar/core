@@ -856,6 +856,9 @@ pub const WAIT_READ_WATCH_UPDATE: usize = 3;
 /// Call 71 operation for a replacement finish monitor on a terminal goal.
 pub const RESTART_FINISH_MONITOR: usize = 4;
 
+/// Call 71 operation for the one replacement of a faulted read-denial watch.
+pub const RESTART_READ_WATCH: usize = 5;
+
 /// Call 35's four status words followed by call 43's four reply-budget words.
 pub type EncodedGoalObservation = [[u8; 8]; 8];
 

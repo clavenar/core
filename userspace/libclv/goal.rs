@@ -18,7 +18,7 @@ pub use clv_abi::goal::{
 };
 use clv_abi::goal::{
     DISARM_READ_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
-    RESTART_FINISH_MONITOR, TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
+    RESTART_FINISH_MONITOR, RESTART_READ_WATCH, TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
     decode_rename_batch,
 };
 use clv_abi::tool::ToolId;
@@ -33,7 +33,7 @@ use clv_abi::{
     SYS_GOAL_RUN_WITH_REPLY_BUDGET, SYS_GOAL_STAGE_RENAME, SYS_GOAL_STATUS,
 };
 
-use super::{ecall, syscall, syscall_result, with_stack_bytes};
+use super::{ecall, ecall6, syscall, syscall_result, with_stack_bytes};
 
 pub fn create() -> Option<usize> {
     create_with_options(1, None)
@@ -577,7 +577,13 @@ pub fn launch_observer(goal: usize, program: Program) -> Option<usize> {
 
 /// Starts an isolated echo monitor for one terminal snapshot of this goal.
 pub fn launch_finish_monitor(goal: usize) -> Option<usize> {
-    launch_monitor(goal, GoalMonitorKind::Finish, 0, ReadDenialAction::Notify)
+    launch_goal_monitor(
+        goal,
+        GoalMonitorKind::Finish,
+        0,
+        ReadDenialAction::Notify,
+        false,
+    )
 }
 
 /// Starts a replacement finish monitor while the original terminal goal remains eligible.
@@ -587,11 +593,12 @@ pub fn restart_finish_monitor(goal: usize) -> Option<usize> {
 
 /// Starts an isolated echo monitor for the disposition of a rename transaction.
 pub fn launch_publication_monitor(goal: usize) -> Option<usize> {
-    launch_monitor(
+    launch_goal_monitor(
         goal,
         GoalMonitorKind::Publication,
         0,
         ReadDenialAction::Notify,
+        false,
     )
 }
 
@@ -601,11 +608,12 @@ pub fn launch_read_denial_watch(goal: usize) -> Option<usize> {
 }
 
 pub fn launch_read_denial_watch_after(goal: usize, threshold: usize) -> Option<usize> {
-    launch_monitor(
+    launch_goal_monitor(
         goal,
         GoalMonitorKind::ReadDenial,
         threshold,
         ReadDenialAction::Notify,
+        false,
     )
 }
 
@@ -620,26 +628,40 @@ pub fn launch_read_budget_denial_watch_with_action(
     threshold: usize,
     action: ReadDenialAction,
 ) -> Option<usize> {
-    launch_monitor(goal, GoalMonitorKind::ReadBudgetDenial, threshold, action)
+    launch_goal_monitor(
+        goal,
+        GoalMonitorKind::ReadBudgetDenial,
+        threshold,
+        action,
+        false,
+    )
 }
 
-fn launch_monitor(
+/// Arms a goal monitor. Read-denial watches can allow one replacement after a fault.
+pub fn launch_goal_monitor(
     goal: usize,
     kind: GoalMonitorKind,
     threshold: usize,
     action: ReadDenialAction,
+    restart_once: bool,
 ) -> Option<usize> {
     syscall_result(
-        ecall(
+        ecall6(
             SYS_GOAL_MONITOR,
             goal,
             kind as usize,
             0,
             threshold,
             action as usize,
+            usize::from(restart_once),
         )
         .0,
     )
+}
+
+/// Replaces a faulted read-denial monitor after the owner consumes its status.
+pub fn restart_read_denial_watch(handle: usize) -> Option<usize> {
+    syscall_result(syscall(SYS_GOAL_MONITOR, handle, 0, RESTART_READ_WATCH))
 }
 
 pub fn disarm_read_denial_watch(handle: usize) -> bool {

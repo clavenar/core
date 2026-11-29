@@ -96,8 +96,8 @@ after close. They verify opt-in file revocation, the retained action audit
 before and after collection, and read access after disarm. The reader fixture in
 `target/qemu-read-denial-test` checks one alert across a 32-denial burst.
 The `target/qemu-reflex-fault-test` image checks collection after a
-breakpoint before or after `echo` sends an alert.
-[Read-scope walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [File revocation walkthrough](docs/qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Reflex monitor fault check](docs/qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault)
+breakpoint, the one-replacement limit, and revocation of pending retries.
+[Read-scope walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [File revocation walkthrough](docs/qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Reflex monitor fault check](docs/qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault) · [Read watch restart](docs/qemu-walkthroughs.md#restart-a-faulted-read-denial-watch)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.

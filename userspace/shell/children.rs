@@ -24,12 +24,12 @@ struct GoalMonitor {
     handle: usize,
     reply_kind: ReplyKind,
     collected: bool,
-    restart: Option<FinishMonitorRestart>,
+    restart: Option<MonitorRestart>,
 }
 
-struct FinishMonitorRestart {
-    goal: usize,
-    attempted: bool,
+enum MonitorRestart {
+    Finish { goal: usize, attempted: bool },
+    ReadDenial,
 }
 
 struct Helper<'a> {
@@ -163,6 +163,7 @@ impl Children {
                 };
                 let mut threshold = None;
                 let mut action = ReadDenialAction::Notify;
+                let mut restart_once = false;
                 while !options.is_empty() {
                     let (flag, rest) = split_word(options);
                     options = rest;
@@ -183,10 +184,11 @@ impl Children {
                         {
                             action = ReadDenialAction::RevokeFile;
                         }
+                        b"--restart-once" if !restart_once => restart_once = true,
                         _ => return Entry::GoalObserve.usage(),
                     }
                 }
-                Some((kind, threshold.unwrap_or(1), action, false))
+                Some((kind, threshold.unwrap_or(1), action, restart_once))
             }
             (b"echo", b"") => None,
             _ => return Entry::GoalObserve.usage(),
@@ -195,34 +197,34 @@ impl Children {
             return print(b"no current goal\r\n");
         };
         if let Some((monitor, threshold, action, restart_once)) = monitor {
-            let (launch, reply_kind) = match monitor {
-                GoalMonitorKind::Finish => (
-                    clv::goal::launch_finish_monitor(goal),
-                    ReplyKind::GoalObservation,
-                ),
-                GoalMonitorKind::Publication => (
-                    clv::goal::launch_publication_monitor(goal),
-                    ReplyKind::PublicationObserved,
-                ),
-                GoalMonitorKind::ReadDenial => (
-                    clv::goal::launch_read_denial_watch_after(goal, threshold),
-                    ReplyKind::ReadDenialAlert,
-                ),
-                GoalMonitorKind::ReadBudgetDenial => (
-                    clv::goal::launch_read_budget_denial_watch_with_action(goal, threshold, action),
-                    ReplyKind::ReadDenialAlert,
-                ),
+            let reply_kind = match monitor {
+                GoalMonitorKind::Finish => ReplyKind::GoalObservation,
+                GoalMonitorKind::Publication => ReplyKind::PublicationObserved,
+                GoalMonitorKind::ReadDenial | GoalMonitorKind::ReadBudgetDenial => {
+                    ReplyKind::ReadDenialAlert
+                }
             };
-            let Some(handle) = launch else {
+            let read_denial_watch = monitor.is_read_denial_watch();
+            let Some(handle) = clv::goal::launch_goal_monitor(
+                goal,
+                monitor,
+                threshold,
+                action,
+                restart_once && read_denial_watch,
+            ) else {
                 return print(b"cannot start goal monitor\r\n");
             };
             self.monitor = Some(GoalMonitor {
                 handle,
                 reply_kind,
                 collected: false,
-                restart: restart_once.then_some(FinishMonitorRestart {
-                    goal,
-                    attempted: false,
+                restart: restart_once.then_some(if read_denial_watch {
+                    MonitorRestart::ReadDenial
+                } else {
+                    MonitorRestart::Finish {
+                        goal,
+                        attempted: false,
+                    }
                 }),
             });
             return print_handle(b"goal monitor=", handle);
@@ -280,10 +282,18 @@ impl Children {
             if let Some(cause) = fault {
                 if let Some(restart) = &mut monitor.restart
                     && matches!(reply, Some(ChildReply::Empty))
-                    && !restart.attempted
                 {
-                    restart.attempted = true;
-                    if let Some(replacement) = clv::goal::restart_finish_monitor(restart.goal) {
+                    let replacement = match restart {
+                        MonitorRestart::ReadDenial => {
+                            clv::goal::restart_read_denial_watch(monitor.handle)
+                        }
+                        MonitorRestart::Finish { goal, attempted } if !*attempted => {
+                            *attempted = true;
+                            clv::goal::restart_finish_monitor(*goal)
+                        }
+                        MonitorRestart::Finish { .. } => None,
+                    };
+                    if let Some(replacement) = replacement {
                         print_line(&[
                             b"goal monitor=",
                             &hex(monitor.handle),

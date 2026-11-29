@@ -14,7 +14,7 @@ from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import monotonic
+from time import monotonic, sleep
 import unittest
 
 
@@ -600,7 +600,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"read-denial alert ", self.expect_line(collect, no_monitor))
             self.expect_line("goal close", b"goal closed")
 
-    def start_read_budget_watch(self, options, *, threshold=None, revoke_file=False):
+    def start_read_budget_watch(self, options, *, threshold=None, revoke_file=False, restart_once=False):
         goal = self.create_goal(f"--allow-helper grep {options}")
         self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
         arm = "goal observe --on-read-budget-denial echo"
@@ -608,6 +608,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             arm += " --revoke-file"
         if threshold is not None:
             arm += f" --after-denials {threshold}"
+        if restart_once:
+            arm += " --restart-once"
         output = self.shell.command(arm)
         monitor = re.search(rb"(?m)^goal monitor=(0x[0-9a-f]{16})\r?$", output)
         self.assertIsNotNone(monitor, output)
@@ -736,6 +738,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
 
+    def expect_read_watch_fault_events(self):
+        output = self.shell.command("event") + self.shell.command("event")
+        events = (b"grep exited", b"goal monitor faulted")
+        self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+
     def test_read_budget_denial_watch_fault_at_alert_send(self):
         feature = "qemu-reflex-fault-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
@@ -745,7 +752,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         for sent, threshold in ((False, 1), (True, 2)):
             with self.subTest(sent=sent), self.boot_shell(kernel=kernel):
                 limits = f"--children {threshold + 1} --read-bytes 18 --helper-read-bytes 17"
-                goal, child, monitor = self.start_read_budget_watch(limits, threshold=threshold, revoke_file=True)
+                goal, child, monitor = self.start_read_budget_watch(
+                    limits, threshold=threshold, revoke_file=True, restart_once=sent,
+                )
                 first = self.delegate_search(2, denied)
                 helpers = [first]
                 if threshold == 2:
@@ -753,9 +762,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("event", b"grep exited")
                     helpers.append(self.delegate_search(2, denied))
 
-                output = self.shell.command("event") + self.shell.command("event")
-                events = (b"grep exited", b"goal monitor faulted")
-                self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+                self.expect_read_watch_fault_events()
 
                 reflexes = self.expect_reflex_audit(goal, int(sent))
                 if sent:
@@ -776,6 +783,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
                 fault = b"goal monitor=%s faulted scause=0x0000000000000003" % monitor
                 output = self.expect_line(collect, fault)
+                self.assertNotIn(b" restarted as ", output)
                 alerts = [line for line in output.splitlines() if line.startswith(b"read-denial alert ")]
                 alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, first)
                 alert += reason + b" suppressed=1 action=revoke-file"
@@ -790,6 +798,91 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line(collect, b"pending")
                 self.expect_line("goal observe --disarm", b"read-denial watch disarmed")
                 self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_restarts_once_after_fault(self):
+        feature = "qemu-reflex-fault-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        collect = "goal observe --collect"
+        denied = b"cannot read requested file"
+        reason = b" denied=insufficient-read-bytes limit=helper"
+        for recovers in (True, False):
+            with self.subTest(recovers=recovers), self.boot_shell(kernel=kernel):
+                limits = "--children 3 --read-bytes 18 --helper-read-bytes 17"
+                goal, _, monitor = self.start_read_budget_watch(limits, revoke_file=True, restart_once=True)
+                first = self.delegate_search(2, denied)
+                self.expect_read_watch_fault_events()
+                self.expect_reflex_audit(goal, 0)
+                if recovers:
+                    self.delegate_search(2, denied)
+
+                output = self.shell.command(collect)
+                fault = b"goal monitor=%s faulted scause=0x0000000000000003" % monitor
+                restart = re.search(rb"(?m)^" + re.escape(fault) + rb" restarted as (0x[0-9a-f]{16})\r?$", output)
+                self.assertIsNotNone(restart, output)
+                replacement = restart[1]
+                self.assertNotEqual(replacement, monitor)
+                self.assertEqual(output.count(b" restarted as "), 1, output)
+
+                alerts = [line for line in output.splitlines() if line.startswith(b"read-denial alert ")]
+                alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, first)
+                alert += reason + b" suppressed=1 action=revoke-file"
+                self.assertEqual(alerts, [alert] if recovers else [], output)
+                reflexes = self.expect_reflex_audit(goal, int(recovers))
+                if recovers:
+                    row = b"monitor=%s child=%s requested=128" % (replacement, first)
+                    row += reason + b" action=revoke-file revoked_descriptors="
+                    self.assertRegex(reflexes[0], rb"^" + re.escape(row) + rb"[12] rename_discarded=no$")
+                else:
+                    second_fault = b"goal monitor=%s faulted scause=0x0000000000000003" % replacement
+                    self.assertIn(second_fault, output.splitlines(), output)
+
+                self.expect_line(collect, b"no goal monitor to collect")
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("wait hello", b"hello exited 0x%016x" % int(recovers))
+                self.expect_line("recv hello", denied if recovers else HELLO_TEXT)
+                self.expect_line("goal audit --reads", b"read_bytes=%d" % (0 if recovers else 18))
+                self.assertEqual(self.expect_reflex_audit(goal, len(reflexes)), reflexes)
+                self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_revokes_pending_restart(self):
+        feature = "qemu-reflex-fault-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        collect = "goal observe --collect"
+        no_monitor = b"no goal monitor to collect"
+        for revoke in ("disarm", "cancel", "expiry", "close"):
+            with self.subTest(revoke=revoke), self.boot_shell(kernel=kernel):
+                limits = "--children 2 --read-bytes 18 --helper-read-bytes 17"
+                if revoke == "expiry":
+                    limits += " --timeout-ms 1500"
+                goal, _, monitor = self.start_read_budget_watch(limits, revoke_file=True, restart_once=True)
+                self.delegate_search(2, b"cannot read requested file")
+                self.expect_read_watch_fault_events()
+                self.expect_reflex_audit(goal, 0)
+
+                if revoke == "disarm":
+                    self.expect_line("goal observe --disarm", b"read-denial watch disarmed")
+                if revoke in ("disarm", "close"):
+                    self.expect_line("agent resume", b"agent resumed")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("recv hello", HELLO_TEXT)
+                if revoke == "cancel":
+                    self.expect_line("goal cancel", b"goal cancelled")
+                if revoke == "expiry":
+                    deadline = monotonic() + 3
+                    while b"deadline=expired" not in self.shell.command("goal status").splitlines():
+                        self.assertLess(monotonic(), deadline)
+                        sleep(0.05)
+                if revoke == "close":
+                    self.expect_line("goal close", b"goal closed")
+
+                fault = b"goal monitor=%s faulted scause=0x0000000000000003" % monitor
+                output = self.expect_line(collect, no_monitor if revoke == "disarm" else fault)
+                self.assertNotIn(b" restarted as ", output)
+                self.assertNotIn(b"read-denial alert ", output)
+                self.expect_line(collect, no_monitor)
+                if revoke != "close":
+                    self.expect_reflex_audit(goal, 0)
+                    self.expect_line("goal close", b"goal closed")
 
     def test_read_denial_watch_filters_by_trigger(self):
         cases = (

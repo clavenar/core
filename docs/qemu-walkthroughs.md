@@ -36,6 +36,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
   - [Collect a reflex alert after a monitor fault](#collect-a-reflex-alert-after-a-monitor-fault)
+  - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
@@ -1971,6 +1972,29 @@ the reflex audit has one row, and collection prints that alert with
 `suppressed=1 action=revoke-file` and the same trap cause. The action row
 is identical after collection. In each case the shell can arm a fresh
 watch after collecting the result.
+
+### Restart a faulted read-denial watch
+
+Add `--restart-once` to a scope or budget watch to allow one replacement
+when `goal observe --collect` receives a fault before the alert send.
+The replacement keeps the original first denial, count, threshold and
+action. Collection reports the faulted and replacement launch handles.
+
+Run the watch regressions from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k denial_watch -v
+```
+
+The fixture first faults a threshold-one budget watch armed with
+`--revoke-file --restart-once`. The recovery case records a second helper
+denial while the retry is pending. The replacement samples both denials,
+reports the first helper with `suppressed=1` and applies one revocation.
+The second-fault case leaves the watch with one denial so the replacement
+faults too. Collection reports its trap cause and the reflex audit is
+empty. The tests also revoke pending retries by disarm, goal cancellation,
+expiry and goal close. A post-send fault with `--restart-once` reports the
+accepted alert and leaves one action row.
 
 ### Share a RamFS read budget
 
