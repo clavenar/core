@@ -3,7 +3,7 @@ use clv_abi::audit::{
     DenialDetail, DenialEvent, DenialReason, EncodedReadDecision, ReadAuditView, ReadDecision,
     ReadLimitScope, ReadRecord, ReadRecordWithLimit,
 };
-use clv_abi::goal::ReadLimits;
+use clv_abi::goal::{GoalMonitorKind, ReadLimits};
 
 use super::MemberRole;
 use super::audit::AuditHistory;
@@ -37,6 +37,8 @@ pub(super) struct GoalReads {
     goal_limit: Option<usize>,
     helper_remaining: Option<usize>,
     spent: usize,
+    scope_denials: usize,
+    budget_denials: [usize; 2],
     budget_audit: AuditHistory<EncodedReadDecision>,
     scope: Option<ReadScope>,
 }
@@ -52,6 +54,8 @@ impl GoalReads {
             goal_limit: limits.goal,
             helper_remaining: limits.helpers,
             spent: 0,
+            scope_denials: 0,
+            budget_denials: [0; 2],
             budget_audit: AuditHistory::default(),
             scope: directory.map(|directory| ReadScope {
                 directory,
@@ -80,6 +84,27 @@ impl GoalReads {
         self.scope
             .as_ref()
             .is_some_and(|scope| scope.directory == directory)
+    }
+
+    fn record_denial(&mut self, reason: DenialReason) {
+        let count = match reason {
+            DenialReason::OutsideScope => &mut self.scope_denials,
+            DenialReason::Budget(limit) => &mut self.budget_denials[limit as usize],
+            DenialReason::ReplyBudget => return,
+        };
+        *count = count.saturating_add(1);
+    }
+
+    fn denial_total(&self, selector: GoalMonitorKind) -> usize {
+        let [goal, helper] = self.budget_denials;
+        [
+            (DenialReason::OutsideScope, self.scope_denials),
+            (DenialReason::Budget(ReadLimitScope::Goal), goal),
+            (DenialReason::Budget(ReadLimitScope::Helper), helper),
+        ]
+        .into_iter()
+        .filter(|(reason, _)| selector.matches_read_denial(*reason))
+        .fold(0usize, |total, (_, count)| total.saturating_add(count))
     }
 
     fn deliver(
@@ -169,6 +194,7 @@ impl Scheduler {
                             }
                         }
                     };
+                    goal.reads.record_denial(reason);
                     denial = Some(DenialEvent {
                         goal: goal.handle,
                         detail: DenialDetail::ByteRequest {
@@ -198,14 +224,16 @@ impl Scheduler {
         &self,
         handle: usize,
         view: ReadAuditView,
+        selector: Option<GoalMonitorKind>,
         copy: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<(usize, usize, usize)> {
+    ) -> Option<(usize, usize, usize, usize)> {
         let reads = &self.shell_goal(handle)?.reads;
         let history = match (view, &reads.scope) {
             (ReadAuditView::Decisions, Some(scope)) => &scope.audit,
             (ReadAuditView::Budget, _) | (ReadAuditView::Decisions, None) => &reads.budget_audit,
         };
         let (count, overwritten) = history.read(copy)?;
-        Some((count, overwritten, reads.spent))
+        let denials = selector.map_or(0, |kind| reads.denial_total(kind));
+        Some((count, overwritten, reads.spent, denials))
     }
 }

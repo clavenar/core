@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.48,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.49,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -551,7 +551,7 @@ agent's reply-byte allowance.
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
-| 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) | Retained read entry count (0–4), overwritten count in `a1` and lifetime bytes delivered in `a2`, or -1 on failure |
+| 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) and `a4` selecting the read-denial total (0 or 2–5) | Retained read entry count (0–4), overwritten count in `a1`, lifetime bytes delivered in `a2` and selected denial total in `a3`, or -1 on failure |
 | 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic launch failure or 1 for a guest-only host checkpoint denial. |
 | 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, 0 otherwise. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
@@ -1512,10 +1512,11 @@ its threshold against this total and reports the first retained row flagged
 
 ### Read audit
 
-Call 55 reads decisions from RamFS call 6. The selector in `a3` chooses the
-history. Any other selector returns -1 before copying.
+Call 55 reads decisions from RamFS call 6. The view in `a3` chooses the
+retained history. View 1 uses the budget history for goals without a
+directory scope.
 
-| Selector | Retained decisions |
+| View | Retained decisions |
 | --- | --- |
 | 0 | Reads that reached the budget check |
 | 1 | Budget decisions and directory-scope denials, as shown by `goal audit --reads` |
@@ -1523,6 +1524,13 @@ history. Any other selector returns -1 before copying.
 Each history has its own last four entries and overwritten count. Both
 report the same lifetime bytes delivered in `a2`, which saturates at the
 largest RV64 unsigned value for unlimited goals.
+
+`a4` selects the goal's denial total returned in `a3`. The read-watch
+selector codes are 2 for directory-scope denials, 3 for all read-budget
+denials, 4 for goal-budget denials and 5 for helper-budget denials.
+With selector 0 the total is zero. The count includes overwritten
+decisions and saturates at the largest unsigned RV64 value. Invalid
+views or selectors fail before the kernel copies the history.
 
 Each 48-byte entry contains six little-endian RV64 words. For a budget
 decision they carry the original child launch handle, requested buffer
@@ -1542,12 +1550,11 @@ For a directory-scope denial the words are the caller's child launch handle,
 requested capacity, zero, zero, flag 4 and zero. This records the request
 without disclosing the file's length.
 
-`goal observe --replay-read-budget` uses selector 0 to copy one snapshot.
-`goal observe --replay-read-scope` uses selector 1 for a goal configured
-with `--read-under`. A goal without a directory scope has an empty scope
-history for replay. The shell counts matching denials and reports the
-first retained match. If the retained count is below threshold and the
-overwritten rows could make up the difference, the result is `inconclusive`.
+`goal observe --replay-read-budget` uses view 0 with the selected budget
+rule. `goal observe --replay-read-scope` uses view 1 and selector 2 for a
+goal configured with `--read-under`. A goal without a directory scope has
+an empty scope history for replay. The shell evaluates the threshold
+against the denial total and reports the first retained match when available.
 [Budget replay](qemu-walkthroughs.md#replay-a-read-budget-rule) · [Scope replay](qemu-walkthroughs.md#replay-a-read-scope-rule)
 
 ### Rename staging audit

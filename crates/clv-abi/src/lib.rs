@@ -68,6 +68,7 @@ pub const SYS_GOAL_REPLY_AUDIT: usize = 51;
 pub const SYS_GOAL_GRANT_FILE_TO: usize = 52;
 pub const SYS_SPAWN_WITH_FILE_ARG: usize = 53;
 pub const SYS_AGENT_DELEGATE_WITH_FILE_ARG: usize = 54;
+/// Takes the read view in `a3` and denial selector in `a4`. Returns the selected total in `a3`.
 pub const SYS_GOAL_READ_AUDIT: usize = 55;
 pub const SYS_AGENT_RUN_WITH_REQUEST: usize = 56;
 pub const SYS_GOAL_REVOKE_FILE: usize = 57;

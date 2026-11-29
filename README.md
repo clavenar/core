@@ -100,9 +100,9 @@ for collection, including after a goal closes.
 The timeout cases verify agent read access after a late helper denial and
 collection of an alert accepted before the deadline.
 Replay checks cover both budget selectors, the combined budget rule and
-scope denials in a mixed audit. They verify an inconclusive result when
-overwritten rows could meet the threshold and zero scope matches for a
-goal without `--read-under` whose budget audit rolled over.
+scope denials in a mixed audit. They verify exact totals after rollover,
+including zero helper denials in a goal-budget burst and zero scope matches
+for a goal without `--read-under` whose budget audit rolled over.
 The reader fixture in `target/qemu-read-denial-test` checks one alert across
 a 32-denial burst and supplies the overwritten replay history.
 The `target/qemu-reflex-fault-test` image checks collection after a

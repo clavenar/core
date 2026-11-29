@@ -934,12 +934,18 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
             self.expect_reflex_audit(goal, 0)
 
-            for threshold, result in ((4, b"would-trigger"), (5, b"inconclusive")):
-                command = f"goal observe --replay-read-budget --after-denials {threshold}"
-                summary = b"read-budget replay goal=%s limit=any matches=4 threshold=%d overwritten=28 result=%s"
-                output = self.expect_line(command, summary % (goal, threshold, result))
-                first = b"first retained match child=%s requested=29 denied=insufficient-read-bytes limit=goal" % child
-                self.assertIn(first, output.splitlines(), output)
+            replay = "goal observe --replay-read-budget --after-denials 5"
+            summary = b"read-budget replay goal=%s limit=%s matches=%d threshold=5 overwritten=28 result=%s"
+            first = b"first retained match child=%s requested=29 denied=insufficient-read-bytes limit=goal" % child
+            cases = (
+                ("", b"any", 32, b"would-trigger", [first]),
+                (" --limit goal", b"goal", 32, b"would-trigger", [first]),
+                (" --limit helper", b"helper", 0, b"below-threshold", []),
+            )
+            for options, limit, count, result, expected_matches in cases:
+                output = self.expect_line(replay + options, summary % (goal, limit, count, result))
+                matches = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
+                self.assertEqual(matches, expected_matches, output)
 
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
@@ -989,10 +995,15 @@ class GuestOnlyShellTest(unittest.TestCase):
             child = self.agent_child_handle(self.shell.command("agent run hello"))
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
             self.expect_read_scope_denials(goal, child, range(29, 33), overwritten=28)
-            summary = b"read-scope replay goal=%s trigger=read-scope matches=4 threshold=5 overwritten=28 result=inconclusive"
+            summary = b"read-scope replay goal=%s trigger=read-scope matches=32 threshold=5 overwritten=28 result=would-trigger"
             output = self.expect_line(replay, summary % goal)
             first = b"first retained match child=%s requested=29 denied=outside-read-scope" % child
             self.assertIn(first, output.splitlines(), output)
+            output = self.expect_line(
+                "goal observe --replay-read-budget --after-denials 5",
+                b"read-budget replay goal=%s limit=any matches=0 threshold=5 overwritten=0 result=below-threshold" % goal,
+            )
+            self.assertNotIn(b"first retained match ", output)
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
 

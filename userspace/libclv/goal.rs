@@ -360,13 +360,14 @@ pub fn egress_audit_rows_with_total(
     operation: Option<EgressOperation>,
     records: &mut [EncodedEgressRecord; AUDIT_CAPACITY],
 ) -> Option<(&[EncodedEgressRecord], usize, usize)> {
-    audit_rows_with_selector(
+    let (rows, overwritten, total, _) = audit_rows_with_selector(
         SYS_GOAL_AUDIT,
         goal,
         GOAL_AUDIT_EGRESS,
         operation.map_or(0, |operation| operation as usize),
         records,
-    )
+    )?;
+    Some((rows, overwritten, total))
 }
 
 /// Reads applied reflex actions in execution order.
@@ -538,6 +539,27 @@ pub fn read_decision_rows(
     )
 }
 
+/// Reads retained decisions and the exact denial count for a read watch selector.
+pub fn read_denial_rows_with_total(
+    goal: usize,
+    selector: GoalMonitorKind,
+    records: &mut [EncodedReadDecision; AUDIT_CAPACITY],
+) -> Option<(&[EncodedReadDecision], usize, usize)> {
+    let view = match selector {
+        GoalMonitorKind::ReadDenial => ReadAuditView::Decisions,
+        kind if kind.is_read_budget_watch() => ReadAuditView::Budget,
+        _ => return None,
+    };
+    let (rows, overwritten, _, denials) = audit_rows_with_selector(
+        SYS_GOAL_READ_AUDIT,
+        goal,
+        view as usize,
+        selector.register(),
+        records,
+    )?;
+    Some((rows, overwritten, denials))
+}
+
 fn snapshot<Record: Copy, const WORDS: usize>(
     number: usize,
     goal: usize,
@@ -565,7 +587,8 @@ fn audit_rows<Record>(
     view: usize,
     records: &mut [Record; AUDIT_CAPACITY],
 ) -> Option<(&[Record], usize, usize)> {
-    audit_rows_with_selector(number, goal, view, 0, records)
+    let (rows, overwritten, total, _) = audit_rows_with_selector(number, goal, view, 0, records)?;
+    Some((rows, overwritten, total))
 }
 
 fn audit_rows_with_selector<Record>(
@@ -574,8 +597,8 @@ fn audit_rows_with_selector<Record>(
     view: usize,
     selector: usize,
     records: &mut [Record; AUDIT_CAPACITY],
-) -> Option<(&[Record], usize, usize)> {
-    let (count, overwritten, total, _) = ecall(
+) -> Option<(&[Record], usize, usize, usize)> {
+    let (count, overwritten, value, extra) = ecall(
         number,
         goal,
         records.as_mut_ptr().expose_provenance(),
@@ -583,7 +606,7 @@ fn audit_rows_with_selector<Record>(
         view,
         selector,
     );
-    Some((records.get(..count)?, overwritten, total))
+    Some((records.get(..count)?, overwritten, value, extra))
 }
 
 /// Starts one ordinary child and returns its launch handle.

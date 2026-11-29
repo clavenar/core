@@ -349,11 +349,21 @@ pub(crate) fn dispatch(
         }
         SYS_GOAL_READ_AUDIT => ReadAuditView::from_register(a3)
             .and_then(|view| {
-                scheduler.goal_read_audit(a0, view, |bytes| stack.copy_to_user(bytes, a1, a2))
+                let selector = match frame.registers[REG_A4] {
+                    0 => None,
+                    code => Some(
+                        GoalMonitorKind::from_register(code)
+                            .filter(|kind| kind.is_read_denial_watch())?,
+                    ),
+                };
+                scheduler.goal_read_audit(a0, view, selector, |bytes| {
+                    stack.copy_to_user(bytes, a1, a2)
+                })
             })
-            .map_or(SYSCALL_ERROR, |(count, overwritten, spent)| {
+            .map_or(SYSCALL_ERROR, |(count, overwritten, spent, denials)| {
                 frame.registers[REG_A1] = overwritten;
                 frame.registers[REG_A2] = spent;
+                frame.registers[REG_A3] = denials;
                 count
             }),
         SYS_GOAL_GRANT_FILE | SYS_GOAL_GRANT_DELEGABLE_FILE | SYS_GOAL_GRANT_FILE_FOR_RENAME => {

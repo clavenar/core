@@ -16,7 +16,6 @@ use clv_abi::audit::{
     EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
-use core::ops::RangeInclusive;
 pub(super) use options::{GoalCommand, GoalOptions};
 
 use super::{
@@ -592,19 +591,16 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
         b"cannot read budget audit for replay\r\n"
     };
     let mut records = [Default::default(); AUDIT_CAPACITY];
-    let snapshot = match selector {
-        GoalMonitorKind::ReadDenial if current.has_read_scope => {
-            goal::read_decision_rows(handle, &mut records)
-        }
-        // The combined audit falls back to the budget history without a scope.
-        GoalMonitorKind::ReadDenial => Some((&[][..], 0, 0)),
-        _ => goal::read_audit_rows_with_limit(handle, &mut records),
+    let snapshot = if selector == GoalMonitorKind::ReadDenial && !current.has_read_scope {
+        // Without a scope the combined view would return the budget history.
+        Some((&[][..], 0, 0))
+    } else {
+        goal::read_denial_rows_with_total(handle, selector, &mut records)
     };
-    let Some((rows, overwritten, _)) = snapshot else {
+    let Some((rows, overwritten, total)) = snapshot else {
         return print(unavailable);
     };
     let mut first = None;
-    let mut count = 0;
     for row in rows {
         let (child, requested, reason) = match ReadDecision::decode(row) {
             Some(ReadDecision::OutsideScope { child, requested }) => {
@@ -618,23 +614,15 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
             Some(ReadDecision::Budget(_)) => continue,
             None => return print(unavailable),
         };
-        if selector.matches_denial(reason) {
+        if selector.matches_read_denial(reason) {
             first.get_or_insert(DenialDetail::ByteRequest {
                 child,
                 requested,
                 reason,
             });
-            count += 1;
         }
     }
-    print_denial_replay(
-        handle,
-        selector,
-        threshold,
-        count..=count.saturating_add(overwritten),
-        overwritten,
-        first,
-    );
+    print_denial_replay(handle, selector, threshold, total, overwritten, first);
 }
 
 fn replay_reply_denials(handle: usize, threshold: usize) {
@@ -661,7 +649,7 @@ fn replay_reply_denials(handle: usize, threshold: usize) {
         handle,
         GoalMonitorKind::ReplyBudgetDenial,
         threshold,
-        total..=total,
+        total,
         overwritten,
         first,
     );
@@ -689,21 +677,14 @@ fn replay_egress_denials(handle: usize, operation: Option<EgressOperation>, thre
             first.get_or_insert(event.detail);
         }
     }
-    print_denial_replay(
-        handle,
-        selector,
-        threshold,
-        total..=total,
-        overwritten,
-        first,
-    );
+    print_denial_replay(handle, selector, threshold, total, overwritten, first);
 }
 
 fn print_denial_replay(
     handle: usize,
     selector: GoalMonitorKind,
     threshold: usize,
-    match_counts: RangeInclusive<usize>,
+    matches: usize,
     overwritten: usize,
     first: Option<DenialDetail>,
 ) {
@@ -716,11 +697,8 @@ fn print_denial_replay(
         GoalMonitorKind::EgressDenial(_) => b"egress-denial replay goal=",
         _ => b"read-budget replay goal=",
     };
-    let matches = *match_counts.start();
     let result: &[u8] = if matches >= threshold {
         b"would-trigger"
-    } else if *match_counts.end() >= threshold {
-        b"inconclusive"
     } else {
         b"below-threshold"
     };

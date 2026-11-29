@@ -2084,13 +2084,11 @@ helper selector reports `result=below-threshold` and the combined selector
 reports `result=would-trigger`. The `first retained match` line identifies
 the matching child and requested bytes. The reflex audit is empty.
 
-Replay copies up to four recent budget decisions, including successful
-reads, and counts the matching denials among them. The default threshold is 1,
-and `--after-denials` accepts 1–16. If the retained matches meet the
-threshold, replay reports `would-trigger`. If the overwritten rows could
-make up a shortfall, it reports `inconclusive`. Otherwise it reports
-`below-threshold`. The burst test verifies `matches=4 overwritten=28`
-and an inconclusive result at threshold five.
+Replay evaluates the threshold against the goal's denial total for the
+selected rule. The default threshold is 1, and `--after-denials` accepts
+1–16. At threshold five, the burst test reports 32 matches and
+`would-trigger` for the goal and combined rules with 28 rows overwritten.
+The helper rule reports zero matches and `below-threshold` on the same goal.
 
 ```sh
 python3 -B -m unittest discover -s tests -k read_budget_replay -v
@@ -2128,9 +2126,10 @@ line. The result is `would-trigger` at the default threshold of one and
 `below-threshold` at two. The reflex audit is empty.
 
 Scope replay uses the combined audit for `--read-under` goals. At threshold
-five, the burst test finds four matches and 28 overwritten rows and reports
-`result=inconclusive`. A goal without `--read-under` reports zero scope
-matches and zero overwritten scope rows even if its budget audit rolled over.
+five, the burst test reports 32 matches, 28 overwritten rows and
+`result=would-trigger`. The budget rule reports zero denials in that run.
+A goal without `--read-under` reports zero scope matches and zero
+overwritten scope rows even if its budget audit rolled over.
 
 ```sh
 python3 -B -m unittest discover -s tests -k read_scope_replay -v
