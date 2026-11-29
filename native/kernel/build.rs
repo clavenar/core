@@ -71,6 +71,9 @@ fn main() {
             "echo" if cfg!(feature = "qemu-user-stack-guard-test") => {
                 root.join("tests/fixtures/user_stack_guard_echo.rs")
             }
+            "echo" | "grep" if cfg!(feature = "qemu-supervisor-memory-test") => {
+                root.join("tests/fixtures/supervisor_memory_probe.rs")
+            }
             "shell" if cfg!(feature = "qemu-retained-handle-test") => {
                 root.join("tests/fixtures/retained_handle_shell.rs")
             }

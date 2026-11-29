@@ -386,6 +386,35 @@ class GuestOnlyShellTest(unittest.TestCase):
             )
             self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    def test_user_access_to_supervisor_memory_faults(self):
+        feature = "qemu-supervisor-memory-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel) as boot:
+            marker = re.search(
+                rb"(?m)^supervisor test marker=(0x[0-9a-f]{16}) value=0x51a45a5a19c0ffee\r?$",
+                boot,
+            )
+            self.assertIsNotNone(marker, boot)
+
+            for program, task, cause in (("echo", 3, 13), ("grep", 4, 15)):
+                with self.subTest(program=program):
+                    launched = self.shell.command(f"run {program}")
+                    waited = self.expect_line(
+                        f"wait {program}", f"{program} fault scause=0x{cause:016x}".encode("ascii"),
+                    )
+                    self.assertRegex(
+                        launched + waited,
+                        rb"(?m)^task %d fault scause=0x%016x sepc=0x[0-9a-f]{16} stval=" % (task, cause)
+                        + marker[1] + rb"\r?$",
+                    )
+                    self.assertIn(marker[0].rstrip(b"\r"), (launched + waited).splitlines())
+
+            launched = self.shell.command("run hello")
+            waited = self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.assertIn(HELLO_GREETING, (launched + waited).splitlines())
+            self.expect_line("recv hello", b"hello ready")
+            self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def test_shell_only_uart_input(self):
         self.expect_shell_fixture_pass(
             "qemu-uart-input-test",

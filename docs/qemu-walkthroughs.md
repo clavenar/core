@@ -150,6 +150,21 @@ using a guard-page buffer returns a syscall error. A direct read then
 raises a user load page fault at `0x00402000`. The shell collects the
 fault with `wait echo` and reads `/hello.txt`.
 
+### Verify supervisor memory isolation
+
+Run the supervisor memory check from the Core repository root. [QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu)
+
+```sh
+python3 -B -m unittest discover -s tests -k user_access_to_supervisor_memory_faults -v
+```
+
+The `qemu-supervisor-memory-test` image initializes a marker in writable
+supervisor RAM after Sv39 setup. The `echo` and `grep` fixtures probe that
+marker in separate child launches. The kernel reports a user load page
+fault for `echo` and a user store page fault for `grep`, with the marker
+address in `stval` and its original value after each fault. The shell collects
+both faults with `wait`, runs `hello` and reads `/hello.txt` in the same boot.
+
 ### Exchange an Ethernet frame over VirtIO-net
 
 The kernel reads the MAC address from an attached modern VirtIO-net device,

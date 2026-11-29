@@ -15,6 +15,9 @@ use crate::programs::{INITIAL_TASK_INDEX, NETD_TASK_INDEX, TASK_COUNT};
 use crate::scheduler::{HttpsServiceTimeout, Scheduler};
 use crate::syscall;
 
+#[cfg(feature = "qemu-supervisor-memory-test")]
+pub(crate) mod supervisor_memory_test;
+
 global_asm!(
     include_str!("trap.S"),
     frame_size = const size_of::<TrapFrame>(),
@@ -198,6 +201,8 @@ pub(crate) unsafe fn start(
         );
         probe_supervisor_stack_guard();
     }
+    #[cfg(feature = "qemu-supervisor-memory-test")]
+    supervisor_memory_test::initialize();
     state.network.nic = nic;
     state.network.restart_entropy = entropy;
     let scheduler =
@@ -312,6 +317,8 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
             uart::write(b"\r\n");
         } else {
             write_trap_registers(scause, frame.sepc, stval);
+            #[cfg(feature = "qemu-supervisor-memory-test")]
+            supervisor_memory_test::report_if_marker_fault(stval);
         }
         scheduler.stop_current(fs, TaskCompletion::Faulted(scause));
         if scheduler.is_netd() {

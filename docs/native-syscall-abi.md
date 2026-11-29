@@ -1772,6 +1772,11 @@ read there takes a user load page fault and records the guard address in
 `stval`. Nonempty syscall buffers must fit within the mapped stack.
 [User guard check](qemu-walkthroughs.md#verify-a-user-stack-guard)
 
+User reads and writes to the mapped supervisor test marker take the same
+user fault path. The tests verify the load and store page fault causes and
+the original marker value after each access.
+[Supervisor memory check](qemu-walkthroughs.md#verify-supervisor-memory-isolation)
+
 Supervisor faults and unexpected interrupts print `fatal trap` and stop
 execution. Once Sv39 is active, an access to the unmapped 4 KiB page below
 the supervisor stack faults through this path, with the access address in

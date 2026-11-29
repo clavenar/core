@@ -647,6 +647,8 @@ impl Scheduler {
         } else if pipes.stdin.is_some() {
             frame.set_startup_args(0, 0, handle);
         }
+        #[cfg(feature = "qemu-supervisor-memory-test")]
+        crate::arch::riscv64::trap::supervisor_memory_test::configure_probe(slot, &mut frame);
         // SAFETY: This slot is stopped and its private stack frame is mapped
         // writable in the shared supervisor identity map.
         unsafe { task.address_space.clear_user_stack() };
