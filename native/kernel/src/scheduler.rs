@@ -4,7 +4,8 @@ mod pipe;
 
 use self::definition::AgentBinding;
 use self::goal::{
-    CheckpointJournal, CheckpointLaunch, DenialWatch, Goal, HttpsState, MonitorReport,
+    CheckpointJournal, CheckpointLaunch, ClosedGoalAudit, DenialWatch, Goal, HttpsState,
+    MonitorReport,
 };
 pub(crate) use self::goal::{DelegationTarget, HttpsServiceTimeout};
 use self::pipe::LaunchPipes;
@@ -225,6 +226,7 @@ pub(crate) struct Scheduler {
     tasks: [Task; TASK_COUNT],
     initial_status: usize,
     goal: Option<Goal>,
+    last_closed_audit: Option<ClosedGoalAudit>,
     durable_disk: Option<JournalDisk>,
     checkpoint_disk: Option<CheckpointJournal>,
     host_bridge: Option<HostBridge>,
@@ -253,6 +255,7 @@ impl Scheduler {
             }),
             initial_status: sstatus,
             goal: None,
+            last_closed_audit: None,
             durable_disk: None,
             checkpoint_disk: None,
             host_bridge: None,

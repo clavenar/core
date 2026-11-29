@@ -62,13 +62,16 @@ pub const SYS_GOAL_GRANT_FILE: usize = 46;
 pub const SYS_AGENT_DELEGATE: usize = 47;
 pub const SYS_GOAL_GRANT_DELEGABLE_FILE: usize = 48;
 pub const SYS_AGENT_DELEGATE_WITH_FILE: usize = 49;
+/// The egress view also accepts the boot shell's most recently closed goal handle.
 pub const SYS_GOAL_AUDIT: usize = 50;
 /// Returns the retained-row count, overwritten count and denial total in `a0`–`a2`.
+/// Accepts the boot shell's most recently closed goal handle.
 pub const SYS_GOAL_REPLY_AUDIT: usize = 51;
 pub const SYS_GOAL_GRANT_FILE_TO: usize = 52;
 pub const SYS_SPAWN_WITH_FILE_ARG: usize = 53;
 pub const SYS_AGENT_DELEGATE_WITH_FILE_ARG: usize = 54;
 /// Takes the read view in `a3` and denial selector in `a4`. Returns the selected total in `a3`.
+/// Accepts the boot shell's most recently closed goal handle.
 pub const SYS_GOAL_READ_AUDIT: usize = 55;
 pub const SYS_AGENT_RUN_WITH_REQUEST: usize = 56;
 pub const SYS_GOAL_REVOKE_FILE: usize = 57;

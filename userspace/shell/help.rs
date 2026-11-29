@@ -117,14 +117,15 @@ entries! {
             "Alert after N guest-only egress denials (default 1, max 16)",
         "  --operation NAME" => "Match one operation shown by goal audit --egress",
         "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",
-        "goal observe --replay-read-scope [--after-denials N]" =>
+        "goal observe --replay-read-scope [--last-closed] [--after-denials N]" =>
             "Evaluate a threshold against retained read-scope denials",
-        "goal observe --replay-read-budget [--limit goal|helper] [--after-denials N]" =>
+        "goal observe --replay-read-budget [--last-closed] [--limit goal|helper] [--after-denials N]" =>
             "Evaluate a threshold against retained read-budget denials",
-        "goal observe --replay-reply-budget [--after-denials N]" =>
+        "goal observe --replay-reply-budget [--last-closed] [--after-denials N]" =>
             "Evaluate a threshold against retained reply-budget denials",
-        "goal observe --replay-egress [--operation NAME] [--after-denials N]" =>
+        "goal observe --replay-egress [--last-closed] [--operation NAME] [--after-denials N]" =>
             "Evaluate a threshold against the goal's guest-only egress denials",
+        "  --last-closed" => "Replay the most recently closed goal",
         "goal observe --status" => "Show the current denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",

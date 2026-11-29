@@ -13,8 +13,8 @@ use super::{
     command::GoalFlag,
     files::OpenHandle,
     goal::{
-        CurrentGoal, GoalCommand, GoalOptions, denial_watch_label, print_denial_watch_status,
-        replay_denials,
+        CurrentGoal, GoalCommand, GoalOptions, ReplayTarget, denial_watch_label,
+        print_denial_watch_status, replay_denials,
     },
     help::Entry,
     hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
@@ -24,6 +24,7 @@ pub(super) struct Children {
     handles: [usize; PROGRAMS.len()],
     echo_report_handle: usize,
     monitor: Option<GoalMonitor>,
+    last_closed_replay: Option<ReplayTarget>,
 }
 
 struct GoalMonitor {
@@ -84,7 +85,12 @@ impl Children {
             handles: [NO_CHILD_HANDLE; PROGRAMS.len()],
             echo_report_handle: NO_CHILD_HANDLE,
             monitor: None,
+            last_closed_replay: None,
         }
+    }
+
+    pub(super) fn remember_closed_goal(&mut self, goal: &CurrentGoal) {
+        self.last_closed_replay = Some(goal.replay_target());
     }
 
     fn collect_reply(&mut self, program: Program, handle: usize) {
@@ -201,6 +207,7 @@ impl Children {
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;
+                let mut last_closed = false;
                 let mut action = DenialAction::Notify;
                 let mut dry_run = false;
                 let mut monitor_options = GoalMonitorOptions::default();
@@ -235,6 +242,7 @@ impl Children {
                             kind = GoalMonitorKind::EgressDenial(Some(operation));
                             options = rest;
                         }
+                        b"--last-closed" if replay && !last_closed => last_closed = true,
                         _ if replay => return Entry::GoalObserve.usage(),
                         b"--revoke-file"
                             if kind.is_read_budget_watch() && action == DenialAction::Notify =>
@@ -260,10 +268,19 @@ impl Children {
                 }
                 let threshold = threshold.unwrap_or(1);
                 if replay {
-                    let Some(goal) = goal else {
-                        return print(b"no current goal\r\n");
+                    let target = if last_closed {
+                        self.last_closed_replay
+                    } else {
+                        goal.map(CurrentGoal::replay_target)
                     };
-                    return replay_denials(goal, kind, threshold);
+                    let Some(target) = target else {
+                        return print(if last_closed {
+                            b"no closed goal to replay\r\n"
+                        } else {
+                            b"no current goal\r\n"
+                        });
+                    };
+                    return replay_denials(target, kind, threshold);
                 }
                 if dry_run {
                     if action != DenialAction::RevokeFile {

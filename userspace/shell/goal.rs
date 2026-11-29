@@ -34,6 +34,21 @@ pub(super) struct CurrentGoal {
     has_read_scope: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReplayTarget {
+    handle: usize,
+    has_read_scope: bool,
+}
+
+impl CurrentGoal {
+    pub(super) fn replay_target(&self) -> ReplayTarget {
+        ReplayTarget {
+            handle: self.handle,
+            has_read_scope: self.has_read_scope,
+        }
+    }
+}
+
 const SUPERVISOR_REVIEW_REQUIRED: &[u8] =
     b"supervisor review required (use goal diff --via echo)\r\n";
 
@@ -75,7 +90,9 @@ pub(super) fn command(
         (Subcommand::Status, b"") => with_current(current, |goal| show_status(goal.handle)),
         (Subcommand::Close, b"") => match handle.and_then(goal::close) {
             Some(CloseResult::Closed) => {
-                *current = None;
+                if let Some(goal) = current.take() {
+                    children.remember_closed_goal(&goal);
+                }
                 print(b"goal closed\r\n");
             }
             Some(CloseResult::Busy) => print(b"goal busy\r\n"),
@@ -576,8 +593,8 @@ pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
 }
 
 #[inline(never)]
-pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, threshold: usize) {
-    let handle = current.handle;
+pub(super) fn replay_denials(target: ReplayTarget, selector: GoalMonitorKind, threshold: usize) {
+    let handle = target.handle;
     match selector {
         GoalMonitorKind::ReplyBudgetDenial => return replay_reply_denials(handle, threshold),
         GoalMonitorKind::EgressDenial(operation) => {
@@ -591,7 +608,7 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
         b"cannot read budget audit for replay\r\n"
     };
     let mut records = [Default::default(); AUDIT_CAPACITY];
-    let snapshot = if selector == GoalMonitorKind::ReadDenial && !current.has_read_scope {
+    let snapshot = if selector == GoalMonitorKind::ReadDenial && !target.has_read_scope {
         // Without a scope the combined view would return the budget history.
         Some((&[][..], 0, 0))
     } else {

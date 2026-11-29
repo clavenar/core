@@ -26,6 +26,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Goals and file grants](#goals-and-file-grants)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
+  - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
@@ -1417,6 +1418,37 @@ repository root.
 ```sh
 python3 -B -m unittest discover -s tests -k reply_budget -v
 ```
+
+### Replay denials after closing a goal
+
+At `clsh>`, run `echo` with a nine-byte reply reservation, then close the
+goal and replay the refusal. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+
+```text
+goal create --reply-bytes 9
+goal run --reply-bytes 9 echo
+wait echo
+recv echo
+goal close
+goal observe --replay-reply-budget --last-closed
+goal create --reply-bytes 9
+goal observe --replay-reply-budget
+goal observe --replay-reply-budget --last-closed
+goal close
+goal observe --replay-reply-budget --last-closed
+```
+
+The first closed-goal query identifies the original goal and reports
+`matches=1` and `result=would-trigger`. While the second goal is open, replay
+shows its zero denials and `--last-closed` still selects the first goal.
+After the second close, `--last-closed` shows the second goal's zero denials.
+
+Use `--last-closed` with read-budget, read-scope, reply-budget or egress
+replay. The QEMU suite checks the same 32 matches and 28 overwritten rows
+before and after a read-budget goal closes. It verifies that a busy close
+leaves the previous snapshot available and that a successful close replaces
+it. The scope, reply and egress fixtures check the saved rows and totals.
+[QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 ### Inspect delegation and reply decisions
 

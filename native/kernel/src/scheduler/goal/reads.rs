@@ -10,82 +10,17 @@ use super::audit::AuditHistory;
 use crate::fs::ramfs::{DirectoryId, RamFs};
 use crate::scheduler::Scheduler;
 
-struct ReadScope {
-    directory: DirectoryId,
-    // Scope denials can evict rows here while the budget history retains them.
-    audit: AuditHistory<EncodedReadDecision>,
-}
-
-impl ReadScope {
-    fn permits(
-        &mut self,
-        fs: &RamFs,
-        parent: Option<DirectoryId>,
-        child: usize,
-        requested: usize,
-    ) -> bool {
-        if parent.is_some_and(|dir| self.directory.contains(fs, dir)) {
-            return true;
-        }
-        self.audit
-            .record(ReadDecision::OutsideScope { child, requested }.encode());
-        false
-    }
-}
-
-pub(super) struct GoalReads {
-    goal_limit: Option<usize>,
-    helper_remaining: Option<usize>,
+#[derive(Default)]
+pub(super) struct ReadHistory {
     spent: usize,
     scope_denials: usize,
     budget_denials: [usize; 2],
     budget_audit: AuditHistory<EncodedReadDecision>,
-    scope: Option<ReadScope>,
+    // Scope denials can evict rows here while the budget history retains them.
+    scoped_audit: Option<AuditHistory<EncodedReadDecision>>,
 }
 
-enum ReadDeliveryError {
-    Budget(ReadLimitScope),
-    CopyFailed,
-}
-
-impl GoalReads {
-    pub(super) fn new(limits: ReadLimits, directory: Option<DirectoryId>) -> Self {
-        Self {
-            goal_limit: limits.goal,
-            helper_remaining: limits.helpers,
-            spent: 0,
-            scope_denials: 0,
-            budget_denials: [0; 2],
-            budget_audit: AuditHistory::default(),
-            scope: directory.map(|directory| ReadScope {
-                directory,
-                audit: AuditHistory::default(),
-            }),
-        }
-    }
-
-    pub(super) fn checkpoint_counts(&self) -> Option<(usize, usize)> {
-        Some((self.goal_limit?, self.spent))
-    }
-
-    pub(super) fn restored(limit: usize, spent: usize) -> Self {
-        let mut reads = Self::new(
-            ReadLimits {
-                goal: Some(limit),
-                helpers: None,
-            },
-            None,
-        );
-        reads.spent = spent;
-        reads
-    }
-
-    pub(super) fn pins_directory(&self, directory: DirectoryId) -> bool {
-        self.scope
-            .as_ref()
-            .is_some_and(|scope| scope.directory == directory)
-    }
-
+impl ReadHistory {
     fn record_denial(&mut self, reason: DenialReason) {
         let count = match reason {
             DenialReason::OutsideScope => &mut self.scope_denials,
@@ -107,6 +42,88 @@ impl GoalReads {
         .fold(0usize, |total, (_, count)| total.saturating_add(count))
     }
 
+    fn read(
+        &self,
+        view: ReadAuditView,
+        selector: Option<GoalMonitorKind>,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let history = match (view, &self.scoped_audit) {
+            (ReadAuditView::Decisions, Some(history)) => history,
+            (ReadAuditView::Budget, _) | (ReadAuditView::Decisions, None) => &self.budget_audit,
+        };
+        let (count, overwritten) = history.read(copy)?;
+        let denials = selector.map_or(0, |kind| self.denial_total(kind));
+        Some((count, overwritten, self.spent, denials))
+    }
+}
+
+pub(super) struct GoalReads {
+    goal_limit: Option<usize>,
+    helper_remaining: Option<usize>,
+    scope: Option<DirectoryId>,
+    pub(super) history: ReadHistory,
+}
+
+enum ReadDeliveryError {
+    Budget(ReadLimitScope),
+    CopyFailed,
+}
+
+impl GoalReads {
+    pub(super) fn new(limits: ReadLimits, directory: Option<DirectoryId>) -> Self {
+        Self {
+            goal_limit: limits.goal,
+            helper_remaining: limits.helpers,
+            scope: directory,
+            history: ReadHistory {
+                scoped_audit: directory.map(|_| AuditHistory::default()),
+                ..ReadHistory::default()
+            },
+        }
+    }
+
+    pub(super) fn checkpoint_counts(&self) -> Option<(usize, usize)> {
+        Some((self.goal_limit?, self.history.spent))
+    }
+
+    pub(super) fn restored(limit: usize, spent: usize) -> Self {
+        let mut reads = Self::new(
+            ReadLimits {
+                goal: Some(limit),
+                helpers: None,
+            },
+            None,
+        );
+        reads.history.spent = spent;
+        reads
+    }
+
+    pub(super) fn pins_directory(&self, directory: DirectoryId) -> bool {
+        self.scope == Some(directory)
+    }
+
+    fn permits(
+        &mut self,
+        fs: &RamFs,
+        parent: Option<DirectoryId>,
+        child: usize,
+        requested: usize,
+    ) -> bool {
+        let Some(directory) = self.scope else {
+            return true;
+        };
+        if parent.is_some_and(|dir| directory.contains(fs, dir)) {
+            return true;
+        }
+        self.history
+            .scoped_audit
+            .as_mut()
+            .expect("a scoped goal has a combined read history")
+            .record(ReadDecision::OutsideScope { child, requested }.encode());
+        false
+    }
+
     fn deliver(
         &mut self,
         child: usize,
@@ -115,7 +132,7 @@ impl GoalReads {
         bytes: &[u8],
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Result<(), ReadDeliveryError> {
-        let goal_remaining = self.goal_limit.map(|limit| limit - self.spent);
+        let goal_remaining = self.goal_limit.map(|limit| limit - self.history.spent);
         let (limit, remaining_before) = match self.helper_remaining {
             Some(helper) if is_helper && goal_remaining.is_none_or(|goal| helper < goal) => {
                 (ReadLimitScope::Helper, Some(helper))
@@ -127,7 +144,7 @@ impl GoalReads {
                 return Err(ReadDeliveryError::CopyFailed);
             }
             // A finite goal can spend at most its limit. Unlimited totals saturate.
-            self.spent = self.spent.saturating_add(bytes.len());
+            self.history.spent = self.history.spent.saturating_add(bytes.len());
             if is_helper && let Some(remaining) = &mut self.helper_remaining {
                 *remaining -= bytes.len();
             }
@@ -146,9 +163,9 @@ impl GoalReads {
             limit,
         }
         .encode();
-        self.budget_audit.record(record);
-        if let Some(scope) = &mut self.scope {
-            scope.audit.record(record);
+        self.history.budget_audit.record(record);
+        if let Some(audit) = &mut self.history.scoped_audit {
+            audit.record(record);
         }
         delivery
     }
@@ -178,9 +195,7 @@ impl Scheduler {
                     if requires_guest_only && !goal.guest_only {
                         return Err(FileReadError::Unavailable);
                     }
-                    let reason = if let Some(scope) = &mut goal.reads.scope
-                        && !scope.permits(fs, parent, launch.handle, requested)
-                    {
+                    let reason = if !goal.reads.permits(fs, parent, launch.handle, requested) {
                         DenialReason::OutsideScope
                     } else {
                         match goal
@@ -194,7 +209,7 @@ impl Scheduler {
                             }
                         }
                     };
-                    goal.reads.record_denial(reason);
+                    goal.reads.history.record_denial(reason);
                     denial = Some(DenialEvent {
                         goal: goal.handle,
                         detail: DenialDetail::ByteRequest {
@@ -227,13 +242,13 @@ impl Scheduler {
         selector: Option<GoalMonitorKind>,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize, usize)> {
-        let reads = &self.shell_goal(handle)?.reads;
-        let history = match (view, &reads.scope) {
-            (ReadAuditView::Decisions, Some(scope)) => &scope.audit,
-            (ReadAuditView::Budget, _) | (ReadAuditView::Decisions, None) => &reads.budget_audit,
-        };
-        let (count, overwritten) = history.read(copy)?;
-        let denials = selector.map_or(0, |kind| reads.denial_total(kind));
-        Some((count, overwritten, reads.spent, denials))
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.reads.history)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.reads)
+            })?;
+        history.read(view, selector, copy)
     }
 }

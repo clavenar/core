@@ -758,6 +758,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal observe --collect", b"no goal monitor to collect")
             self.expect_line("goal close", b"goal closed")
 
+            output = self.expect_line(
+                "goal observe --replay-reply-budget --last-closed --after-denials 5",
+                summary % (goal, 5, b"would-trigger"),
+            )
+            self.assertIn(first, output.splitlines(), output)
+
             goal = self.create_goal("--children 2 --reply-bytes 11")
             output = self.expect_line(
                 "goal observe --replay-reply-budget",
@@ -935,6 +941,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_reflex_audit(goal, 0)
 
             replay = "goal observe --replay-read-budget --after-denials 5"
+            last_closed = replay + " --last-closed --limit goal"
+            self.expect_line(last_closed, b"no closed goal to replay")
             summary = b"read-budget replay goal=%s limit=%s matches=%d threshold=5 overwritten=28 result=%s"
             first = b"first retained match child=%s requested=29 denied=insufficient-read-bytes limit=goal" % child
             cases = (
@@ -949,6 +957,25 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
+
+            self.expect_line(replay, b"no current goal")
+            previous = summary % (goal, b"goal", 32, b"would-trigger")
+            output = self.expect_line(last_closed, previous)
+            self.assertIn(first, output.splitlines(), output)
+
+            fresh = self.create_goal("--children 1 --read-bytes 0")
+            empty = (
+                b"read-budget replay goal=%s limit=goal matches=0 threshold=5"
+                b" overwritten=0 result=below-threshold" % fresh
+            )
+            self.expect_line(replay + " --limit goal", empty)
+            self.expect_line(last_closed, previous)
+            self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            self.expect_line("goal close", b"goal busy")
+            self.expect_line(last_closed, previous)
+            self.expect_line("goal cancel", b"goal cancelled")
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line(last_closed, empty)
 
     def test_read_scope_replay_filters_mixed_denials(self):
         with self.boot_shell():
@@ -995,8 +1022,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             child = self.agent_child_handle(self.shell.command("agent run hello"))
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
             self.expect_read_scope_denials(goal, child, range(29, 33), overwritten=28)
-            summary = b"read-scope replay goal=%s trigger=read-scope matches=32 threshold=5 overwritten=28 result=would-trigger"
-            output = self.expect_line(replay, summary % goal)
+            summary = b"read-scope replay goal=%s trigger=read-scope matches=32 threshold=5 overwritten=28 result=would-trigger" % goal
+            output = self.expect_line(replay, summary)
             first = b"first retained match child=%s requested=29 denied=outside-read-scope" % child
             self.assertIn(first, output.splitlines(), output)
             output = self.expect_line(
@@ -1006,6 +1033,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"first retained match ", output)
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
+            output = self.expect_line(replay + " --last-closed", summary)
+            self.assertIn(first, output.splitlines(), output)
 
             goal = self.create_goal("--children 1 --read-bytes 0")
             self.expect_line("goal grant-file /hello.txt", b"file granted")
@@ -2035,13 +2064,13 @@ class GuestOnlyShellTest(unittest.TestCase):
                 checkpoint_denial = b"operation=host-checkpoint denied=guest-only caller=shell"
                 tool_denial = b"operation=host-tool denied=guest-only caller=agent caller_child=" + child
                 self.expect_egress_audit([checkpoint_denial, tool_denial], overwritten=0)
+                self.expect_line("goal close", b"goal closed")
                 output = self.expect_line(
-                    "goal observe --replay-egress --operation host-tool --after-denials 2",
+                    "goal observe --replay-egress --last-closed --operation host-tool --after-denials 2",
                     b"egress-denial replay goal=%s trigger=egress operation=host-tool"
                     b" matches=1 threshold=2 overwritten=0 result=below-threshold" % goal,
                 )
                 self.assertIn(b"first retained match " + tool_denial, output.splitlines(), output)
-                self.expect_line("goal close", b"goal closed")
                 self.expect_line("goal observe --status", status % (goal, b"alert-queued", 1))
                 alert = b"egress-denial alert goal=%s %s suppressed=0" % (goal, tool_denial)
                 self.expect_line("goal observe --collect", alert)

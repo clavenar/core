@@ -208,7 +208,14 @@ impl Scheduler {
         operation: Option<EgressOperation>,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
-        self.shell_goal(handle)?.egress_audit.read(operation, copy)
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.egress_audit)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.egress_audit)
+            })?;
+        history.read(operation, copy)
     }
 
     pub(crate) fn goal_reflex_audit(
@@ -224,7 +231,14 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
-        self.shell_goal(handle)?.reply_audit.read(copy)
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.reply_audit)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.reply_audit)
+            })?;
+        history.read(copy)
     }
 
     pub(crate) fn goal_rename_audit(

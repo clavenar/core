@@ -13,7 +13,7 @@ pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
 pub(crate) use self::https::HttpsServiceTimeout;
 pub(super) use self::https::HttpsState;
 pub(super) use self::monitor::{DenialWatch, MonitorReport};
-use self::reads::GoalReads;
+use self::reads::{GoalReads, ReadHistory};
 use self::rename::PendingRenames;
 use clv_abi::agent::{
     AgentStatus, CheckpointResumeError, ControlResult, DefinitionPin, EncodedDefinitionPin,
@@ -130,6 +130,13 @@ pub(super) struct Goal {
     reply_audit: ReplyHistory,
     rename_audit: AuditHistory<EncodedRenameRecord>,
     publication_audit: PublicationHistory,
+}
+
+pub(super) struct ClosedGoalAudit {
+    handle: usize,
+    reads: ReadHistory,
+    reply_audit: ReplyHistory,
+    egress_audit: EgressHistory,
 }
 
 impl Goal {
@@ -397,6 +404,15 @@ impl Scheduler {
             return None;
         }
         self.goal.as_ref().filter(|goal| goal.handle == handle)
+    }
+
+    fn shell_closed_goal_audit(&self, handle: usize) -> Option<&ClosedGoalAudit> {
+        if !self.is_shell() {
+            return None;
+        }
+        self.last_closed_audit
+            .as_ref()
+            .filter(|audit| audit.handle == handle)
     }
 
     pub(crate) fn goal_status(&self, handle: usize) -> Option<(GoalStatus, GoalDeadline)> {
@@ -771,7 +787,7 @@ impl Scheduler {
         ) {
             return Some(CloseResult::Busy);
         }
-        self.drop_goal(fs);
+        self.drop_goal(fs, true);
         Some(CloseResult::Closed)
     }
 
@@ -842,10 +858,11 @@ impl Scheduler {
         }
         self.denial_watch = None;
         let _ = self.cancel_running_children(fs, |_| true);
-        self.drop_goal(fs);
+        self.drop_goal(fs, false);
+        self.last_closed_audit = None;
     }
 
-    fn drop_goal(&mut self, fs: &mut RamFs) {
+    fn drop_goal(&mut self, fs: &mut RamFs, retain_audit: bool) {
         let Some(goal) = &mut self.goal else {
             return;
         };
@@ -854,6 +871,18 @@ impl Scheduler {
         goal.close_transaction(fs);
         self.revoke_denial_watch(fs);
         self.wake_goal_monitor();
+        if retain_audit {
+            let goal = self
+                .goal
+                .as_mut()
+                .expect("a closing goal remains present after cleanup");
+            self.last_closed_audit = Some(ClosedGoalAudit {
+                handle,
+                reads: core::mem::take(&mut goal.reads.history),
+                reply_audit: core::mem::take(&mut goal.reply_audit),
+                egress_audit: core::mem::take(&mut goal.egress_audit),
+            });
+        }
         self.goal = None;
         if self.tasks[GOAL_MONITOR_TASK_INDEX].state == TaskState::WaitingForGoal(handle) {
             self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
