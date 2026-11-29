@@ -1,5 +1,6 @@
 use clv_abi::TaskCompletion;
 use core::arch::{asm, global_asm};
+use core::task::Poll;
 
 use super::{idle, timer};
 use crate::console::{write_hex, write_task};
@@ -57,15 +58,65 @@ impl TrapFrame {
 struct KernelState {
     scheduler: Option<Scheduler>,
     ramfs: RamFs,
+    network: Network,
+}
+
+struct Network {
     nic: Option<Nic>,
-    netd_restart: Option<Rng>,
+    restart_entropy: Option<Rng>,
+    pending_restart: Option<NetdRestart>,
+}
+
+struct NetdRestart {
+    nic: Nic,
+    entropy: Rng,
+}
+
+impl Network {
+    fn begin_restart(&mut self) {
+        // Consume the restart allowance and quiesce old NIC DMA before sampling.
+        if let Some(mut entropy) = self.restart_entropy.take()
+            && let Some(nic) = self.nic.take().and_then(Nic::restart)
+        {
+            entropy.begin_net_seeds();
+            self.pending_restart = Some(NetdRestart { nic, entropy });
+            uart::write(b"netd restart pending\r\n");
+            return;
+        }
+        net::shutdown(&mut self.nic);
+        uart::write(b"netd restart unavailable\r\n");
+    }
+
+    fn poll_restart(&mut self, scheduler: &mut Scheduler) -> bool {
+        let Some(restart) = self.pending_restart.as_mut() else {
+            return false;
+        };
+        let Poll::Ready(seeds) = restart.entropy.poll_net_seeds() else {
+            return false;
+        };
+        let NetdRestart { nic, .. } = self.pending_restart.take().expect("polled restart");
+        let mac = nic.mac();
+        self.nic = Some(nic);
+        if let Some(seeds) = seeds {
+            scheduler.start_netd(mac, seeds, true);
+            uart::write(b"netd restarted\r\n");
+            true
+        } else {
+            net::shutdown(&mut self.nic);
+            uart::write(b"netd restart unavailable\r\n");
+            false
+        }
+    }
 }
 
 static mut KERNEL_STATE: KernelState = KernelState {
     scheduler: None,
     ramfs: RamFs::new(),
-    nic: None,
-    netd_restart: None,
+    network: Network {
+        nic: None,
+        restart_entropy: None,
+        pending_restart: None,
+    },
 };
 
 unsafe extern "C" {
@@ -95,13 +146,13 @@ pub(crate) unsafe fn start(
     let state = &raw mut KERNEL_STATE;
     // SAFETY: No user task has run, and only this hart accesses the state.
     let state = unsafe { &mut *state };
-    state.nic = nic;
-    state.netd_restart = entropy;
+    state.network.nic = nic;
+    state.network.restart_entropy = entropy;
     let scheduler =
         state
             .scheduler
             .insert(Scheduler::new(tasks, supervisor_status(), unix_time_offset));
-    if let Some(nic) = &state.nic {
+    if let Some(nic) = &state.network.nic {
         scheduler.start_netd(nic.mac(), net_seeds, false);
     }
     let space = scheduler.address_space();
@@ -115,7 +166,7 @@ pub(crate) unsafe fn start(
     uart::write(b"Sv39 paging enabled\r\n");
     after_paging(scheduler, &mut state.ramfs);
     let first_frame = *scheduler.current_frame();
-    arm_timer(scheduler);
+    arm_timer(scheduler, &state.network);
     // SAFETY: The first task's code and stack are mapped in the active space.
     unsafe { enter_user(&first_frame) }
 }
@@ -132,23 +183,25 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
         .as_mut()
         .expect("scheduler is initialized before user entry");
     let fs = &mut state.ramfs;
+    let network = &mut state.network;
     let current = scheduler.current_id();
     if scause & INTERRUPT_FLAG != 0 && scause != timer::INTERRUPT_CAUSE {
         supervisor_trap_fatal(scause, frame.sepc, stval);
     }
     if scheduler.expire_goal_if_due(fs) {
         // The frame belongs to a cancelled member. Skip its pending syscall or interrupted PC.
-        resume_after_stop(scheduler, frame, SwitchReason::Expiry);
+        resume_after_stop(scheduler, network, frame, SwitchReason::Expiry);
         return;
     }
     if scause == timer::INTERRUPT_CAUSE {
-        let (receive, transmit) = net::poll(&mut state.nic)
+        network.poll_restart(scheduler);
+        let (receive, transmit) = net::poll(&mut network.nic)
             .map_or((false, false), |ready| (ready.receive, ready.transmit));
         scheduler.wake_netd(receive, transmit);
         if scheduler.preempt(frame) {
             switch_task(scheduler, current, SwitchReason::Timer);
         }
-        arm_timer(scheduler);
+        arm_timer(scheduler, network);
         // The frame now contains the selected task's interrupted instruction.
         return;
     }
@@ -162,13 +215,13 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
         }
         scheduler.stop_current(fs, TaskCompletion::Faulted(scause));
         if scheduler.is_netd() {
-            restart_netd(scheduler, &mut state.nic, state.netd_restart.take());
+            network.begin_restart();
         }
-        resume_after_stop(scheduler, frame, SwitchReason::Fault);
+        resume_after_stop(scheduler, network, frame, SwitchReason::Fault);
         return;
     }
 
-    match syscall::dispatch(scheduler, fs, &mut state.nic, frame) {
+    match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {
         syscall::Outcome::Resume => {}
         syscall::Outcome::Exit(status) => {
             if !scheduler.has_active_pipe_reader() {
@@ -182,47 +235,42 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
             }
             scheduler.stop_current(fs, TaskCompletion::Exited(status));
             if scheduler.is_netd() {
-                if status != 0 && state.nic.is_some() {
-                    restart_netd(scheduler, &mut state.nic, state.netd_restart.take());
+                if status != 0 && network.nic.is_some() {
+                    network.begin_restart();
                 } else {
-                    net::shutdown(&mut state.nic);
+                    net::shutdown(&mut network.nic);
                 }
             }
-            resume_after_stop(scheduler, frame, SwitchReason::Exit);
+            resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
         }
         syscall::Outcome::Wait => {
             switch_task(scheduler, current, SwitchReason::Wait);
-            arm_timer(scheduler);
+            arm_timer(scheduler, network);
         }
     }
 }
 
-fn restart_netd(scheduler: &mut Scheduler, nic: &mut Option<Nic>, entropy: Option<Rng>) {
-    // Restart consumes the retained entropy device handle for this boot.
-    // Reinitialize the NIC before sampling so old DMA is quiesced first.
-    if let Some(mut entropy) = entropy
-        && let Some(interface) = nic.take().and_then(Nic::restart)
-    {
-        let mac = interface.mac();
-        *nic = Some(interface);
-        if let Some(seeds) = entropy.net_seeds() {
-            scheduler.start_netd(mac, seeds, true);
-            uart::write(b"netd restarted\r\n");
-            return;
-        }
-    }
-    net::shutdown(nic);
-    uart::write(b"netd restart unavailable\r\n");
-}
-
-fn resume_after_stop(scheduler: &mut Scheduler, frame: &mut TrapFrame, reason: SwitchReason) {
+fn resume_after_stop(
+    scheduler: &mut Scheduler,
+    network: &mut Network,
+    frame: &mut TrapFrame,
+    reason: SwitchReason,
+) {
     let previous = scheduler.current_id();
-    if !scheduler.switch(frame) {
-        uart::write(b"all tasks exited\r\n");
-        idle();
+    while !scheduler.switch(frame) {
+        if network.pending_restart.is_none() {
+            uart::write(b"all tasks exited\r\n");
+            idle();
+        }
+        // With no runnable user task, finish polling here before the timer is disarmed.
+        if network.poll_restart(scheduler) && scheduler.is_netd() {
+            *frame = *scheduler.current_frame();
+            break;
+        }
+        core::hint::spin_loop();
     }
     switch_task(scheduler, previous, reason);
-    arm_timer(scheduler);
+    arm_timer(scheduler, network);
 }
 
 enum SwitchReason {
@@ -261,8 +309,17 @@ fn switch_task(scheduler: &Scheduler, previous: usize, reason: SwitchReason) {
     uart::write(b"\r\n");
 }
 
-fn arm_timer(scheduler: &Scheduler) {
-    if !timer::arm(scheduler.netd_deadline()) {
+fn arm_timer(scheduler: &Scheduler, network: &Network) {
+    let seed_deadline = network
+        .pending_restart
+        .as_ref()
+        .and_then(|restart| restart.entropy.seed_deadline());
+    let deadline = scheduler
+        .netd_deadline()
+        .into_iter()
+        .chain(seed_deadline)
+        .min();
+    if !timer::arm(deadline) {
         uart::write(b"SBI timer setup failed\r\n");
         idle();
     }

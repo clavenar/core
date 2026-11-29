@@ -19,6 +19,7 @@ from struct import iter_unpack, pack, unpack
 from subprocess import PIPE, STDOUT, Popen, run
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep
 from typing import NamedTuple
 
@@ -390,13 +391,13 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
             guest.wait(timeout=5)
 
 
-def boot_with_entropy(image, chunks, quota, *, extra_args=(), verify=None):
+def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), verify=None, on_request=None):
     peer, source = socketpair(type=SOCK_STREAM)
     with peer, source, ThreadPoolExecutor(max_workers=1) as workers:
         peer.settimeout(7 if verify is not None else 2)
 
         def supply():
-            for chunk in chunks:
+            for index, chunk in enumerate(chunks):
                 request = bytearray()
                 while len(request) < 2:
                     data = peer.recv(2 - len(request))
@@ -405,14 +406,15 @@ def boot_with_entropy(image, chunks, quota, *, extra_args=(), verify=None):
                     request.extend(data)
                 if request != bytes([2, len(chunk)]):
                     raise RuntimeError(f"Unexpected entropy request {request.hex()}")
-                peer.sendall(chunk)
+                if on_request is None or on_request(index):
+                    peer.sendall(chunk)
 
         pending = workers.submit(supply)
         fd = source.fileno()
         args = (
             "-chardev", f"socket,id=rng-source,fd={fd}",
             "-object", "rng-egd,id=rng0,chardev=rng-source",
-            "-device", f"virtio-rng-device,rng=rng0,max-bytes={quota},period=40",
+            "-device", f"virtio-rng-device,rng=rng0,max-bytes={quota},period={period_ms}",
         )
         result = boot(image, http_case="complete" if verify is None else None,
                       extra_args=args + extra_args, extra_fds=(fd,), verify=verify)
@@ -540,7 +542,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     return allowance
 
 
-def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, expected_denial=None):
+def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, expected_denial=None,
+                      log=None):
     guest_only = expected_denial is not None
     status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
@@ -560,6 +563,8 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
             f"available={allowance - spent} reserved=0 spent={spent}".encode() not in budget or
             b"goal closed" not in closed):
         raise RuntimeError("Unexpected goal result, reply budget or close")
+    if log is not None:
+        log.extend(status + reply + budget + audit + closed)
     return budget
 
 
@@ -713,7 +718,7 @@ class TlsPeer:
 
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
-                   tx_limit=None):
+                   tx_limit=None, on_stop=None):
     fault = b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
@@ -721,6 +726,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     termination = {
         "netd-restarted": (fault_body, fault, restarted),
         "netd-offline": (fault_body, fault, b"netd restart unavailable\r\n"),
+        "netd-waiting": (fault_body, fault, fault),
         "netd-failed-exit": (
             b"Clavenar netd exit 1 test\n", b" user exit status=0x0000000000000001\r\n", restarted,
         ),
@@ -787,7 +793,9 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     if termination is not None:
         if marker not in log:
             raise RuntimeError(f"The service did not stop as expected for {case}")
-        return finish_https_goal(guest, b"HTTPS probe unavailable")
+        if on_stop is not None:
+            on_stop(guest, log)
+        return finish_https_goal(guest, b"HTTPS probe unavailable", log=log)
 
     if case == "cancelled":
         finish_https_goal(guest, b"no message", spent=0, exit_status=None)
@@ -1061,12 +1069,12 @@ def require_transmit_balance(output, sent, tx_limit):
         raise RuntimeError(f"Goal transmit balance differs from link traffic: expected {expected!r}")
 
 
-def check_netd_interrupted_request(host, guest, log, *, credentials, case, cached=False):
+def check_netd_interrupted_request(host, guest, log, *, credentials, case, cached=False, on_stop=None):
     tx_limit = 32768
     link = CountingLink(host)
     trace = bytearray()
     budget = check_tls_peer(link, guest, trace, credentials=credentials, case=case,
-                            cached=cached, tx_limit=tx_limit)
+                            cached=cached, tx_limit=tx_limit, on_stop=on_stop)
     log.extend(trace)
     require_transmit_balance(budget, link.guest_bytes, tx_limit)
     if not link.guest_bytes or select([host], [], [], 0.1)[0]:
@@ -1076,7 +1084,7 @@ def check_netd_interrupted_request(host, guest, log, *, credentials, case, cache
 def check_netd_offline(host, guest, log, *, restarts):
     tx_limit = 32768
     start_https_goal(guest, log, tx_limit=tx_limit)
-    budget = finish_https_goal(guest, b"HTTPS probe unavailable")
+    budget = finish_https_goal(guest, b"HTTPS probe unavailable", log=log)
     require_transmit_balance(budget, 0, tx_limit)
     if select([host], [], [], 0.1)[0] or log.count(b"netd restarted\r\n") != restarts:
         raise RuntimeError("Expected networking to stay offline")
@@ -1092,6 +1100,34 @@ def check_netd_restart(host, guest, log, *, credentials, first_stop):
 def check_netd_clean_exit(host, guest, log, *, credentials):
     check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-clean-exit")
     check_netd_offline(host, guest, log, restarts=0)
+
+
+def check_netd_entropy_wait(host, guest, log, *, credentials, requested, release):
+    restarted = b"netd restarted\r\n"
+    unavailable = b"netd restart unavailable\r\n"
+
+    def check_shell_while_pending(guest, trace):
+        if not requested.wait(timeout=2):
+            raise RuntimeError("The restart did not request transport entropy")
+        trace.extend(check_shell(guest))
+        if restarted in trace or unavailable in trace:
+            raise RuntimeError("The shell read completed only after the entropy wait ended")
+
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-waiting",
+                                   on_stop=check_shell_while_pending)
+    if release is None:
+        if unavailable not in log:
+            log.extend(wait_for_serial(guest, unavailable))
+        if b"virtio rng timed out\r\n" not in log:
+            raise RuntimeError("The missing restart seed did not time out")
+        check_netd_offline(host, guest, log, restarts=0)
+        return
+
+    # An authorized goal still sees an unavailable network while the seed is held.
+    check_netd_offline(host, guest, log, restarts=0)
+    release.set()
+    log.extend(wait_for_serial(guest, restarted))
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete")
 
 
 def check_https_transmit_limit(host, guest, log, *, credentials, profile):
@@ -1207,6 +1243,28 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
                 print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
                       flush=True)
+            for completes in (True, False):
+                requested = Event()
+                release = Event() if completes else None
+
+                def hold_restart_seed(index):
+                    if index != 2:
+                        return True
+                    requested.set()
+                    if release is None:
+                        return False
+                    if not release.wait(timeout=5):
+                        raise RuntimeError("The fixture did not release the restart seed")
+                    return True
+
+                # Supply both starts before the rate limiter can repeat a held backend request.
+                boot_with_entropy(image, chunks if completes else chunks[:3], 80, period_ms=2000,
+                                  extra_args=rtc(now),
+                                  verify=partial(check_netd_entropy_wait, credentials=valid,
+                                                 requested=requested, release=release),
+                                  on_request=hold_restart_seed)
+                outcome = "resumed after release" if completes else "went offline at the deadline"
+                print(f"Host verified clsh responds during entropy wait and netd {outcome}", flush=True)
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
             print("Host verified networking stays offline after a clean netd exit", flush=True)
             return

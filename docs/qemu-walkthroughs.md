@@ -288,6 +288,14 @@ In a separate boot, exit status 0 also leaves networking offline. The
 next HTTPS goal has zero transmitted bytes, and `clsh` can still read
 `/hello.txt`.
 
+A restart logs `netd restart pending` while the timer collects entropy.
+The held-seed case runs `cat /hello.txt` while the entropy device is
+waiting. A new HTTPS goal reports unavailable with zero transmitted bytes.
+The fixture releases the seed, sees `netd restarted` and sends a fresh
+authorized request. A separate boot holds the transport seed past the
+500 ms deadline, checks `netd restart unavailable` and reads the file
+again with networking offline.
+
 A restart requires a fresh transport seed from VirtIO RNG. The TLS build
 also reads a fresh cryptographic sample for HTTPS. A failed NIC reset or a
 missing transport seed leaves networking offline for the rest of the boot.

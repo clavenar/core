@@ -391,6 +391,10 @@ the MMIO and DMA mappings in supervisor memory.
 Since 0.1.44, a user-mode fault and a nonzero exit with an attached NIC
 share one restart attempt per boot. A clean exit or a retired NIC leaves
 networking offline.
+Since 0.1.45, the timer polls the entropy queue and its reset acknowledgements
+after rebuilding the NIC. HTTPS submissions report unavailable until
+`netd` starts with a fresh transport seed. If the transport read times out,
+networking stays offline for the rest of the boot.
 
 | Operation in `a0` | Stack buffer in `a1` | Size in `a2` | Deadline in `a3` | Result in `a0` | Result in `a1` |
 | --- | --- | --- | --- | --- | --- |

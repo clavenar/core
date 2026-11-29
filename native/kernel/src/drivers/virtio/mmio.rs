@@ -65,7 +65,7 @@ impl Device {
     pub(super) fn reset(&self, deadline: u64) -> bool {
         self.request_reset();
         loop {
-            if self.read(STATUS) == 0 {
+            if self.reset_acknowledged() {
                 return true;
             }
             if monotonic_nanos() >= deadline {
@@ -77,6 +77,10 @@ impl Device {
 
     pub(super) fn request_reset(&self) {
         self.write(STATUS, 0);
+    }
+
+    pub(super) fn reset_acknowledged(&self) -> bool {
+        self.read(STATUS) == 0
     }
 
     pub(super) fn negotiate(&self, supported_features: u32) -> Option<u32> {

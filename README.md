@@ -178,8 +178,9 @@ operations and verifies an ordinary GET on the same link. [Run the TLS fixture](
 User-mode faults and nonzero exits share one `netd` restart attempt per
 boot. Recovery uses an attached VirtIO-net device and fresh entropy. An
 interrupted HTTPS request reports failure and keeps its transmit charges.
-The QEMU fixture verifies recovery in a fresh authorized goal, an offline
-network after a later fault, and shutdown after a clean exit.
+The timer collects restart entropy while `clsh` runs. The QEMU fixture
+verifies shell reads during that wait, a fresh HTTPS request after restart,
+and an offline network after a seed timeout, a later fault or a clean exit.
 [Restart walkthrough](docs/qemu-walkthroughs.md#restart-netd-after-a-fault)
 
 ### Configure a native network profile

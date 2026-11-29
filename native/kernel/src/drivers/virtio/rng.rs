@@ -1,4 +1,5 @@
 use clv_abi::net::CRYPTO_SEED_BYTES;
+use core::task::Poll;
 
 use super::mmio::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
@@ -34,6 +35,7 @@ impl From<QueueError> for ProbeError {
 
 pub(crate) struct Rng {
     device: Device,
+    request: Option<SeedRequest>,
 }
 
 impl Rng {
@@ -43,7 +45,10 @@ impl Rng {
     pub(crate) unsafe fn discover() -> Option<Self> {
         // SAFETY: The caller supplies the virt transport mappings.
         let device = unsafe { Device::discover(ENTROPY_DEVICE) }?;
-        Some(Self { device })
+        Some(Self {
+            device,
+            request: None,
+        })
     }
 
     pub(crate) fn base(&self) -> usize {
@@ -51,8 +56,36 @@ impl Rng {
     }
 
     pub(crate) fn net_seeds(&mut self) -> Option<NetSeeds> {
-        let want_crypto = cfg!(any(feature = "http-probe", feature = "tls-probe"));
-        match self.sample(want_crypto) {
+        self.begin_net_seeds();
+        loop {
+            if let Poll::Ready(seeds) = self.poll_net_seeds() {
+                return seeds;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub(crate) fn begin_net_seeds(&mut self) {
+        assert!(self.request.is_none());
+        let deadline = monotonic_nanos().saturating_add(PROBE_TIMEOUT_NS);
+        self.device.request_reset();
+        self.request = Some(SeedRequest {
+            phase: SeedPhase::ResetBeforeRead,
+            deadline,
+        });
+    }
+
+    pub(crate) fn seed_deadline(&self) -> Option<u64> {
+        self.request.as_ref().map(|request| request.deadline)
+    }
+
+    pub(crate) fn poll_net_seeds(&mut self) -> Poll<Option<NetSeeds>> {
+        let request = self.request.as_mut().expect("seed read started");
+        let Poll::Ready(result) = request.poll(&self.device) else {
+            return Poll::Pending;
+        };
+        self.request = None;
+        Poll::Ready(match result {
             Ok(seeds) => {
                 uart::write(b"virtio rng ready\r\n");
                 Some(seeds)
@@ -66,77 +99,144 @@ impl Rng {
                 });
                 None
             }
-        }
-    }
-
-    fn sample(&mut self, want_crypto: bool) -> Result<NetSeeds, ProbeError> {
-        let deadline = monotonic_nanos().saturating_add(PROBE_TIMEOUT_NS);
-        if !self.device.reset(deadline) {
-            return Err(ProbeError::ResetTimeout);
-        }
-        // SAFETY: The acknowledged reset returned ownership of the queue storage.
-        let mut queue = unsafe { Queue::new(&raw mut ENTROPY, REQUEST_QUEUE) };
-        let seeds = read_seeds(&self.device, &mut queue, want_crypto, deadline);
-        if !self.device.reset(deadline) {
-            return Err(ProbeError::ResetTimeout);
-        }
-        // SAFETY: The acknowledged reset returned exclusive ownership of the storage.
-        unsafe { (&raw mut ENTROPY).write_volatile(QueueMemory::empty()) };
-        seeds
+        })
     }
 }
 
-fn read_seeds(
-    device: &Device,
-    queue: &mut Queue<CRYPTO_SEED_BYTES>,
-    want_crypto: bool,
+struct SeedRequest {
+    phase: SeedPhase,
     deadline: u64,
-) -> Result<NetSeeds, ProbeError> {
-    if device.negotiate(0).is_none() || !queue.configure(device) || !device.start() {
-        return Err(ProbeError::Device);
-    }
-    // Publish the first request after DRIVER_OK so starting the device and
-    // notifying it cannot both request entropy for the same descriptor.
-    let transport = u64::from_le_bytes(read_sample::<TRANSPORT_SEED_BYTES>(
-        device, queue, deadline,
-    )?);
-    let crypto = if want_crypto {
-        read_sample(device, queue, deadline).ok()
-    } else {
-        None
-    };
-    Ok(NetSeeds { transport, crypto })
 }
 
-fn read_sample<const N: usize>(
-    device: &Device,
-    queue: &mut Queue<CRYPTO_SEED_BYTES>,
-    deadline: u64,
-) -> Result<[u8; N], ProbeError> {
-    if monotonic_nanos() >= deadline {
-        return Err(ProbeError::Timeout);
-    }
-    queue.offer_receive_bytes(N)?;
-    queue.notify(device);
+enum SeedPhase {
+    ResetBeforeRead,
+    Read(SeedReader),
+    ResetAfterRead(Option<Result<NetSeeds, ProbeError>>),
+}
 
-    let mut seed = [0; N];
-    let mut bytes = [0; CRYPTO_SEED_BYTES];
-    let mut filled = 0;
-    while monotonic_nanos() < deadline {
+impl SeedRequest {
+    fn poll(&mut self, device: &Device) -> Poll<Result<NetSeeds, ProbeError>> {
+        let expired = monotonic_nanos() >= self.deadline;
+        let reset_pending = if expired {
+            Poll::Ready(Err(ProbeError::ResetTimeout))
+        } else {
+            Poll::Pending
+        };
+        let result = match &mut self.phase {
+            SeedPhase::ResetBeforeRead => {
+                if !device.reset_acknowledged() {
+                    return reset_pending;
+                }
+                if expired {
+                    Err(ProbeError::Timeout)
+                } else {
+                    match SeedReader::start(device) {
+                        Ok(reader) => {
+                            self.phase = SeedPhase::Read(reader);
+                            return Poll::Pending;
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+            }
+            SeedPhase::Read(reader) => match reader.poll(device, expired) {
+                Ok(None) => return Poll::Pending,
+                Ok(Some(seeds)) => Ok(seeds),
+                // The boot and restart paths both allow a transport-only seed.
+                Err(error) => reader
+                    .transport
+                    .map(|transport| NetSeeds {
+                        transport,
+                        crypto: None,
+                    })
+                    .ok_or(error),
+            },
+            SeedPhase::ResetAfterRead(result) => {
+                if !device.reset_acknowledged() {
+                    return reset_pending;
+                }
+                // SAFETY: The acknowledged reset returned ownership of the DMA storage.
+                unsafe { (&raw mut ENTROPY).write_volatile(QueueMemory::empty()) };
+                return Poll::Ready(result.take().expect("seed read awaiting reset"));
+            }
+        };
+        device.request_reset();
+        self.phase = SeedPhase::ResetAfterRead(Some(result));
+        Poll::Pending
+    }
+}
+
+struct SeedReader {
+    queue: Queue<CRYPTO_SEED_BYTES>,
+    transport: Option<u64>,
+    bytes: [u8; CRYPTO_SEED_BYTES],
+    filled: usize,
+}
+
+impl SeedReader {
+    fn start(device: &Device) -> Result<Self, ProbeError> {
+        // SAFETY: The device acknowledged reset before this read was started.
+        let queue = unsafe { Queue::new(&raw mut ENTROPY, REQUEST_QUEUE) };
+        if device.negotiate(0).is_none() || !queue.configure(device) || !device.start() {
+            return Err(ProbeError::Device);
+        }
+        let mut reader = Self {
+            queue,
+            transport: None,
+            bytes: [0; CRYPTO_SEED_BYTES],
+            filled: 0,
+        };
+        // Publish after DRIVER_OK so starting and notifying cannot both request the same bytes.
+        reader.request(device, TRANSPORT_SEED_BYTES)?;
+        Ok(reader)
+    }
+
+    fn request(&mut self, device: &Device, length: usize) -> Result<(), ProbeError> {
+        self.queue.offer_receive_bytes(length)?;
+        self.queue.notify(device);
+        Ok(())
+    }
+
+    fn poll(&mut self, device: &Device, expired: bool) -> Result<Option<NetSeeds>, ProbeError> {
+        if expired {
+            return Err(ProbeError::Timeout);
+        }
         if !device.operational() {
             return Err(ProbeError::Device);
         }
-        if let Some(length) = queue.receive(&mut bytes)? {
-            let end = filled + length;
-            seed[filled..end].copy_from_slice(&bytes[..length]);
-            filled = end;
-            if filled == N {
-                return Ok(seed);
-            }
-            queue.offer_receive_bytes(N - filled)?;
-            queue.notify(device);
+        let mut bytes = [0; CRYPTO_SEED_BYTES];
+        let Some(length) = self.queue.receive(&mut bytes)? else {
+            return Ok(None);
+        };
+        let end = self.filled + length;
+        self.bytes[self.filled..end].copy_from_slice(&bytes[..length]);
+        self.filled = end;
+        let target = if self.transport.is_some() {
+            CRYPTO_SEED_BYTES
+        } else {
+            TRANSPORT_SEED_BYTES
+        };
+        if end < target {
+            self.request(device, target - end)?;
+            return Ok(None);
         }
-        core::hint::spin_loop();
+        if let Some(transport) = self.transport {
+            return Ok(Some(NetSeeds {
+                transport,
+                crypto: Some(self.bytes),
+            }));
+        }
+        let transport = u64::from_le_bytes(*self.bytes.first_chunk().unwrap());
+        if cfg!(any(feature = "http-probe", feature = "tls-probe")) {
+            self.transport = Some(transport);
+            self.filled = 0;
+            self.request(device, CRYPTO_SEED_BYTES)?;
+            Ok(None)
+        } else {
+            Ok(Some(NetSeeds {
+                transport,
+                crypto: None,
+            }))
+        }
     }
-    Err(ProbeError::Timeout)
 }
