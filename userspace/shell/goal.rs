@@ -12,8 +12,8 @@ use clv::goal::{
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialReason, PublicationObservation, ReadDecision,
-    ReplyRecord,
+    AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialReason, EgressRecord, PublicationObservation,
+    ReadDecision, ReplyRecord,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -571,8 +571,10 @@ pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
 #[inline(never)]
 pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, threshold: usize) {
     let handle = current.handle;
-    if selector == GoalMonitorKind::ReplyBudgetDenial {
-        return replay_reply_denials(handle, threshold);
+    match selector {
+        GoalMonitorKind::ReplyBudgetDenial => return replay_reply_denials(handle, threshold),
+        GoalMonitorKind::EgressDenial => return replay_egress_denials(handle, threshold),
+        _ => {}
     }
     let unavailable: &[u8] = if selector == GoalMonitorKind::ReadDenial {
         b"cannot read scope audit for replay\r\n"
@@ -607,7 +609,11 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
             None => return print(unavailable),
         };
         if selector.matches_denial(reason) {
-            first.get_or_insert((child, requested, reason));
+            first.get_or_insert(DenialDetail::ByteRequest {
+                child,
+                requested,
+                reason,
+            });
             count += 1;
         }
     }
@@ -627,7 +633,11 @@ fn replay_reply_denials(handle: usize, threshold: usize) {
             return print(unavailable);
         };
         if !record.sent {
-            first.get_or_insert((record.child, record.bytes, DenialReason::ReplyBudget));
+            first.get_or_insert(DenialDetail::ByteRequest {
+                child: record.child,
+                requested: record.bytes,
+                reason: DenialReason::ReplyBudget,
+            });
             count += 1;
         }
     }
@@ -641,13 +651,36 @@ fn replay_reply_denials(handle: usize, threshold: usize) {
     );
 }
 
+fn replay_egress_denials(handle: usize, threshold: usize) {
+    let unavailable = b"cannot read egress audit for replay\r\n";
+    let mut records = [Default::default(); AUDIT_CAPACITY];
+    let Some((rows, overwritten)) = goal::egress_audit_rows(handle, &mut records) else {
+        return print(unavailable);
+    };
+    let mut first = None;
+    for row in rows {
+        let Some(record) = EgressRecord::decode(row) else {
+            return print(unavailable);
+        };
+        first.get_or_insert(DenialDetail::Egress(record));
+    }
+    print_denial_replay(
+        handle,
+        GoalMonitorKind::EgressDenial,
+        threshold,
+        rows.len(),
+        overwritten,
+        first,
+    );
+}
+
 fn print_denial_replay(
     handle: usize,
     selector: GoalMonitorKind,
     threshold: usize,
-    count: usize,
+    retained_matches: usize,
     overwritten: usize,
-    first: Option<(usize, usize, DenialReason)>,
+    first: Option<DenialDetail>,
 ) {
     let Some(label) = denial_selector_label(selector) else {
         return print(b"invalid replay selector\r\n");
@@ -655,12 +688,19 @@ fn print_denial_replay(
     let heading: &[u8] = match selector {
         GoalMonitorKind::ReadDenial => b"read-scope replay goal=",
         GoalMonitorKind::ReplyBudgetDenial => b"reply-budget replay goal=",
+        GoalMonitorKind::EgressDenial => b"egress-denial replay goal=",
         _ => b"read-budget replay goal=",
     };
-    let result: &[u8] = if count >= threshold {
+    let possible_matches = retained_matches.saturating_add(overwritten);
+    let matches = if selector == GoalMonitorKind::EgressDenial {
+        // Every egress audit row matches, including each overwritten row.
+        possible_matches
+    } else {
+        retained_matches
+    };
+    let result: &[u8] = if matches >= threshold {
         b"would-trigger"
-    } else if count.saturating_add(overwritten) >= threshold {
-        // Each overwritten decision could have contributed one more match.
+    } else if possible_matches >= threshold {
         b"inconclusive"
     } else {
         b"below-threshold"
@@ -670,20 +710,17 @@ fn print_denial_replay(
     line.write(&hex(handle));
     line.write(label);
     line.write(b" matches=");
-    line.write(decimal(count, &mut [0; DIGITS]));
+    line.write(decimal(matches, &mut [0; DIGITS]));
     line.write(b" threshold=");
     line.write(decimal(threshold, &mut [0; DIGITS]));
     line.write(b" overwritten=");
     line.write(decimal(overwritten, &mut [0; DIGITS]));
     line.finish(&[b" result=", result]);
-    if let Some((child, requested, reason)) = first {
-        print_line(&[
-            b"first retained match child=",
-            &hex(child),
-            b" requested=",
-            decimal(requested, &mut [0; DIGITS]),
-            audit::denial_reason_label(reason),
-        ]);
+    if let Some(first) = first {
+        let mut line = ConsoleLine::new();
+        line.write(b"first retained match ");
+        audit::write_denial_detail(&mut line, first);
+        line.finish(&[]);
     }
 }
 

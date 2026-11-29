@@ -30,6 +30,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
   - [Watch for an egress denial](#watch-for-an-egress-denial)
+  - [Replay an egress denial rule](#replay-an-egress-denial-rule)
   - [Block guest-only rename publication](#block-guest-only-rename-publication)
   - [Read a protected RamFS input](#read-a-protected-ramfs-input)
   - [Create a guest-only RamFS file](#create-a-guest-only-ramfs-file)
@@ -2988,6 +2989,38 @@ byte for byte.
 
 ```sh
 python3 -B -m unittest discover -s tests -k egress_denial_watch -v
+```
+
+### Replay an egress denial rule
+
+At `clsh>`, record a blocked serial write and replay two thresholds before
+closing the goal. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+
+```text
+goal create --egress guest-only --reply-bytes 11
+goal run hello
+wait --show-protected hello
+recv --show-protected hello
+goal audit --egress
+goal observe --replay-egress
+goal observe --replay-egress --after-denials 2
+goal close
+```
+
+Both queries report `matches=1` and `overwritten=0`. The default threshold
+of one returns `would-trigger`, and threshold two returns `below-threshold`.
+The `first retained match` line identifies `operation=console-write` and the
+calling member's launch handle.
+
+`--after-denials` accepts thresholds from 1 to 16. Replay counts all egress
+denials in the open goal's audit, including the overwritten rows. The
+checkpoint fixture makes six denied checkpoint requests followed by an
+agent's denied host-tool request. Replay reports `matches=7 overwritten=3`
+and returns `would-trigger` at seven and `below-threshold` at eight. A
+separate check replays two denials and then collects the queued live alert.
+
+```sh
+python3 -B -m unittest discover -s tests -k host_checkpoint_denial -k egress_denial_watch -v
 ```
 
 ### Block guest-only rename publication

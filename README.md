@@ -118,7 +118,9 @@ five denials roll over the four-entry audit.
 The egress watch cases match a denied serial write to its calling member
 and collect one alert for two denials from the shell and agent. The latter
 case verifies zero broker requests and an identical checkpoint image.
-[Egress denial watch](docs/qemu-walkthroughs.md#watch-for-an-egress-denial)
+Egress replay checks the exact threshold after audit rollover and before
+collecting a queued live alert.
+[Egress denial watch](docs/qemu-walkthroughs.md#watch-for-an-egress-denial) · [Egress denial replay](docs/qemu-walkthroughs.md#replay-an-egress-denial-rule)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.

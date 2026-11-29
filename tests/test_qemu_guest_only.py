@@ -446,6 +446,13 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
             self.expect_console_write_denial(child[1])
             self.expect_wait_once(1)
+            replay = self.expect_line(
+                "goal observe --replay-egress",
+                b"egress-denial replay goal=%s trigger=egress matches=1 threshold=1 overwritten=0 result=would-trigger"
+                % goal,
+            )
+            first = b"first retained match operation=console-write denied=guest-only caller=member caller_child="
+            self.assertIn(first + child[1], replay.splitlines(), replay)
             alert = (
                 b"egress-denial alert goal=%s operation=console-write denied=guest-only"
                 b" caller=member caller_child=%s suppressed=0"
@@ -1864,7 +1871,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_host_search(journal, checkpoint=checkpoint) as db:
                 initial = checkpoint.read_bytes()
                 checkpoint_denial = b"operation=host-checkpoint denied=guest-only caller=shell"
-                self.create_host_search_goal(guest_only=True)
+                goal = self.create_host_search_goal(guest_only=True)
                 for _ in range(6):
                     self.expect_line(HOST_CHECKPOINT_COMMAND, b"host checkpoint denied by guest-only egress policy")
                 status = self.expect_line("goal status", b"Ready")
@@ -1875,17 +1882,31 @@ class GuestOnlyShellTest(unittest.TestCase):
                 child = self.launch_agent("--plan find-greeting@7")
                 self.expect_protected_wait()
                 tool_denial = b"operation=host-tool denied=guest-only caller=agent caller_child=" + child
-                self.expect_egress_audit([checkpoint_denial] * 3 + [tool_denial], overwritten=3)
+                audit = self.expect_egress_audit([checkpoint_denial] * 3 + [tool_denial], overwritten=3)
                 self.expect_line(
                     "recv --show-protected hello", b"host tool denied by guest-only egress policy",
                 )
                 self.expect_wait_once(2)
+                summary = b"egress-denial replay goal=%s trigger=egress matches=7 threshold=%d overwritten=3 result=%s"
+                for threshold, result in ((7, b"would-trigger"), (8, b"below-threshold")):
+                    command = f"goal observe --replay-egress --after-denials {threshold}"
+                    output = self.expect_line(command, summary % (goal, threshold, result))
+                    retained = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
+                    self.assertEqual(retained, [b"first retained match " + checkpoint_denial], output)
+                self.assertEqual(self.shell.command("goal audit --egress"), audit)
+                self.expect_line("goal observe --collect", b"no goal monitor to collect")
                 self.assertEqual(checkpoint.read_bytes(), initial, "Guest-only launch modified the checkpoint")
                 self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
                 self.expect_line("goal close", b"goal closed")
 
-                self.create_host_search_goal()
+                goal = self.create_host_search_goal()
                 self.expect_egress_audit([], overwritten=0)
+                output = self.expect_line(
+                    "goal observe --replay-egress",
+                    b"egress-denial replay goal=%s trigger=egress matches=0 threshold=1 overwritten=0 result=below-threshold"
+                    % goal,
+                )
+                self.assertNotIn(b"first retained match ", output)
                 self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
                 self.shell.read_until(b" receipt recorded\n", "ordinary host checkpoint", broker=True)
                 self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
@@ -1914,10 +1935,17 @@ class GuestOnlyShellTest(unittest.TestCase):
                 output = self.shell.command("event") + self.shell.command("event")
                 events = (b"hello exited", b"goal monitor exited")
                 self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+                first = b"operation=host-checkpoint denied=guest-only caller=shell"
                 self.expect_egress_audit([
-                    b"operation=host-checkpoint denied=guest-only caller=shell",
+                    first,
                     b"operation=host-tool denied=guest-only caller=agent caller_child=" + child,
                 ], overwritten=0)
+                output = self.expect_line(
+                    "goal observe --replay-egress --after-denials 2",
+                    b"egress-denial replay goal=%s trigger=egress matches=2 threshold=2 overwritten=0 result=would-trigger"
+                    % goal,
+                )
+                self.assertIn(b"first retained match " + first, output.splitlines(), output)
                 self.expect_reflex_audit(goal, 0)
                 self.expect_line("goal close", b"goal closed")
                 self.expect_line("goal observe --status", status % (goal, b"alert-queued", 2))

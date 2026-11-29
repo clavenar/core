@@ -170,12 +170,16 @@ impl Children {
                 | b"--on-egress-denial"
                 | b"--replay-read-scope"
                 | b"--replay-read-budget"
-                | b"--replay-reply-budget"),
+                | b"--replay-reply-budget"
+                | b"--replay-egress"),
                 arguments,
             ) => {
                 let replay = matches!(
                     trigger,
-                    b"--replay-read-scope" | b"--replay-read-budget" | b"--replay-reply-budget"
+                    b"--replay-read-scope"
+                        | b"--replay-read-budget"
+                        | b"--replay-reply-budget"
+                        | b"--replay-egress"
                 );
                 let mut options = if replay {
                     arguments
@@ -190,7 +194,7 @@ impl Children {
                     b"--on-reply-budget-denial" | b"--replay-reply-budget" => {
                         GoalMonitorKind::ReplyBudgetDenial
                     }
-                    b"--on-egress-denial" => GoalMonitorKind::EgressDenial,
+                    b"--on-egress-denial" | b"--replay-egress" => GoalMonitorKind::EgressDenial,
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;

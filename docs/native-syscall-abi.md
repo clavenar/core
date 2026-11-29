@@ -1460,6 +1460,11 @@ denials display `caller=member` and the calling child's launch handle in
 | 7 | Host-backed checkpoint launch (`host-checkpoint`) |
 | 8 | Direct UART write (`console-write`) |
 
+`goal observe --replay-egress` reads one snapshot from call 50, view 1.
+Every row in this view represents a matching denial. The shell adds the
+retained and overwritten counts to get `matches` and reports the operation
+and caller of the first retained match. [Egress denial replay](qemu-walkthroughs.md#replay-an-egress-denial-rule)
+
 ### Reflex action audit
 
 Call 50 with view 2 reads `goal audit --reflexes` for the open goal. The
