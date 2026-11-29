@@ -62,6 +62,11 @@ ELF entry addresses for `hello`, `shell`, `echo`, `grep` and `netd`, then
 `Sv39 paging enabled` and the green `clsh>` prompt. Type `help` for the
 command reference. Press `Ctrl+a`, then `x`, to quit QEMU.
 
+For an unoptimized build with debug symbols, replace `--release` in
+the Cargo command with `--profile dev`. Pass
+`target/riscv64gc-unknown-none-elf/debug/clavenar-kernel` to QEMU's
+`-kernel` option.
+
 [Boot with a read-only VirtIO block image](docs/qemu-walkthroughs.md#probe-a-virtio-block-device) · [Recover a marker after reboot](docs/qemu-walkthroughs.md#recover-a-virtio-block-marker-after-reboot) · [Recover a previous journal record](docs/qemu-walkthroughs.md#recover-a-previous-journal-record)
 
 ### Test the guest-only shell in QEMU

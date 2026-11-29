@@ -112,7 +112,8 @@ task's stack. The kernel, UART and attached VirtIO MMIO mappings are
 shared in supervisor mode. The boot pool has room for five full-size images,
 seven task stacks and the page tables. It holds 114 frames in the standard
 build, 116 with `http-probe` and 162 with `tls-probe`. The pool, kernel and
-64 KiB supervisor stack fit within one aligned 2 MiB physical region.
+128 KiB supervisor stack fit within one aligned 2 MiB physical region. The
+stack accommodates the scheduler and task array during unoptimized boot.
 
 OpenSBI timer interrupts drive round-robin scheduling. A `timer switch` line
 shows which task was interrupted and which task will run next. The kernel

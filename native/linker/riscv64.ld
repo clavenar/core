@@ -37,8 +37,8 @@ SECTIONS
     } :data
 
     .stack ALIGN(16) (NOLOAD) : {
-        /* Unoptimized boot code builds the registered task array on this stack. */
-        . += 64K;
+        /* Unoptimized boot builds the scheduler and task array on this stack. */
+        . += 128K;
         __stack_top = .;
     } :data
 
