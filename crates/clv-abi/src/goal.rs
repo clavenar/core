@@ -713,6 +713,28 @@ const CANCELLED: usize = 5;
 const FAILED_EXIT_PROTECTED: usize = 7;
 const FAILED_FAULT_PROTECTED: usize = 8;
 
+/// Detail word for a cancelled goal. Zero covers member-only cancellation and older reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum GoalCancelReason {
+    Unspecified = 0,
+    Requested = 1,
+    Deadline = 2,
+    CpuBudget = 3,
+}
+
+impl GoalCancelReason {
+    const fn from_register(value: usize) -> Option<Self> {
+        Some(match value {
+            0 => Self::Unspecified,
+            1 => Self::Requested,
+            2 => Self::Deadline,
+            3 => Self::CpuBudget,
+            _ => return None,
+        })
+    }
+}
+
 /// A non-consuming goal snapshot. The child handle identifies the member reporting the state.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum GoalStatus {
@@ -731,11 +753,12 @@ pub enum GoalStatus {
     },
     Cancelled {
         child: Option<usize>,
+        reason: GoalCancelReason,
     },
 }
 
 impl GoalStatus {
-    /// The RV64 status result in a0 (state), a1 (child) and a2 (exit code or cause).
+    /// The RV64 status result in a0 (state), a1 (child) and a2 (exit, fault or cancel detail).
     pub const fn registers(self) -> (usize, usize, usize) {
         match self {
             Self::Ready => (READY, NO_CHILD_HANDLE, 0),
@@ -757,13 +780,18 @@ impl GoalStatus {
                 Some(value) => (FAILED_FAULT, child, value),
                 None => (FAILED_FAULT_PROTECTED, child, 0),
             },
-            Self::Cancelled { child: Some(child) }
-            | Self::Failed {
+            Self::Cancelled { child, reason } => {
+                let child = match child {
+                    Some(child) => child,
+                    None => NO_CHILD_HANDLE,
+                };
+                (CANCELLED, child, reason as usize)
+            }
+            Self::Failed {
                 child,
                 kind: CompletionKind::Cancelled,
                 ..
             } => (CANCELLED, child, 0),
-            Self::Cancelled { child: None } => (CANCELLED, NO_CHILD_HANDLE, 0),
         }
     }
 
@@ -790,8 +818,19 @@ impl GoalStatus {
                     None
                 },
             },
-            CANCELLED if child == NO_CHILD_HANDLE => Self::Cancelled { child: None },
-            CANCELLED => Self::Cancelled { child: Some(child) },
+            CANCELLED => {
+                let Some(reason) = GoalCancelReason::from_register(value) else {
+                    return None;
+                };
+                Self::Cancelled {
+                    child: if child == NO_CHILD_HANDLE {
+                        None
+                    } else {
+                        Some(child)
+                    },
+                    reason,
+                }
+            }
             _ => return None,
         })
     }

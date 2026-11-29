@@ -138,7 +138,7 @@ entries! {
     GoalActions {
         "goal commit" => "Publish the rename before the review expires",
         "goal discard" => "Drop the staged rename",
-        "goal status" => "Show goal state",
+        "goal status" => "Show goal state and cancellation reason",
         "goal budget" => "Show reply, HTTPS transmit and CPU budgets",
     },
     Audit {

@@ -77,6 +77,9 @@ fn main() {
             "echo" | "grep" if cfg!(feature = "qemu-goal-cpu-time-test") => {
                 root.join("tests/fixtures/goal_cpu_probe.rs")
             }
+            "grep" if cfg!(feature = "qemu-goal-cancel-reason-test") => {
+                root.join("tests/fixtures/goal_cpu_probe.rs")
+            }
             "shell" if cfg!(feature = "qemu-retained-handle-test") => {
                 root.join("tests/fixtures/retained_handle_shell.rs")
             }

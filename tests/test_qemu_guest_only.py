@@ -656,6 +656,61 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal budget", b"cpu_limit_ms=unlimited cpu_remaining_ms=unlimited")
             self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    def wait_for_goal_expiry(self):
+        deadline = monotonic() + SHELL_TIMEOUT
+        while True:
+            output = self.shell.command("goal status")
+            if b"deadline=expired" in output.splitlines():
+                return output
+            self.assertLess(monotonic(), deadline, "The goal did not expire")
+            sleep(0.05)
+
+    def test_goal_cancel_reason_cpu_budget(self):
+        feature = "qemu-goal-cancel-reason-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            collect = "goal observe --collect"
+            reason = b"reason=cpu-budget"
+            self.create_goal("--cpu-ms 3 --timeout-ms 1500")
+            self.expect_line("goal grant-file /hello.txt", b"file granted")
+            self.assertIn(b"goal monitor=0x", self.shell.command("goal observe --on-finish echo"))
+            self.expect_line(collect, b"pending")
+
+            self.assertIn(b"goal child=0x", self.shell.command("goal run grep"))
+            self.expect_line("wait grep", b"grep cancelled")
+            self.expect_line("goal status", reason)
+            self.expect_line("goal observe echo", reason)
+            self.expect_line("goal cancel", b"goal cancelled")
+            self.assertIn(reason, self.wait_for_goal_expiry().splitlines())
+            self.expect_line("goal close", b"goal closed")
+
+            report = self.expect_line(collect, reason)
+            self.assertNotIn(b"deadline=expired", report.splitlines())
+            self.expect_line(collect, b"no goal monitor to collect")
+
+    def test_goal_cancel_reason_requested_and_deadline(self):
+        with self.boot_shell():
+            collect = "goal observe --collect"
+            for options, reason in (
+                ("", b"reason=requested"),
+                ("--timeout-ms 1000", b"reason=deadline"),
+            ):
+                with self.subTest(reason=reason):
+                    self.create_goal(options)
+                    self.assertIn(b"goal monitor=0x", self.shell.command("goal observe --on-finish echo"))
+                    self.expect_line(collect, b"pending")
+                    if options:
+                        self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+                        self.assertIn(reason, self.wait_for_goal_expiry().splitlines())
+                        self.expect_line("wait hello", b"hello cancelled")
+                    else:
+                        self.expect_line("goal cancel", b"goal cancelled")
+                        status = self.expect_line("goal status", reason)
+                        self.assertIn(b"Cancelled", status.splitlines())
+                    self.expect_line("goal close", b"goal closed")
+                    self.expect_line(collect, reason)
+                    self.expect_line(collect, b"no goal monitor to collect")
+
     def test_delegation_audit_after_goal_close(self):
         with self.boot_shell():
             saved_audit = "goal audit --last-closed"

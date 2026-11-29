@@ -12,10 +12,10 @@ pub use clv_abi::budget::{CpuTimeBudget, HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
-    DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalDeadline,
-    GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits,
-    RenameBatchDiff, RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview,
-    TimedReviewToken,
+    DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalCancelReason,
+    GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
+    PublicationError, ReadLimits, RenameBatchDiff, RenameOptions, RenameReviewReceipt, ReviewToken,
+    TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY,

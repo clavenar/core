@@ -26,6 +26,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Goals and file grants](#goals-and-file-grants)
   - [Inspect goal CPU time](#inspect-goal-cpu-time)
   - [Limit goal CPU time](#limit-goal-cpu-time)
+  - [Collect a goal cancellation reason](#collect-a-goal-cancellation-reason)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
@@ -1187,10 +1188,33 @@ cat /draft.txt
 goal close
 ```
 
-The monitor reports `Cancelled` for that child, the wait prints
-`hello cancelled`, the diff is empty and the original file contains `keep`.
+The monitor reports `Cancelled` for that child with `reason=requested`. The
+wait prints `hello cancelled`, the diff is empty and the original file contains `keep`.
 A deadline that expires while the agent is suspended also wakes the monitor
-and the report includes `deadline=expired`.
+and the report includes `reason=deadline` and `deadline=expired`.
+
+### Collect a goal cancellation reason
+
+Enter these commands at a fresh `clsh>` prompt to keep the report after closing
+a cancelled goal.
+
+```text
+goal create
+goal observe --on-finish echo
+goal cancel
+goal close
+goal observe --collect
+goal observe --collect
+```
+
+The first collection prints `Cancelled` and `reason=requested`. The second
+prints `no goal monitor to collect`. The QEMU regression also stops a busy
+child at its CPU limit, checks that a later wall deadline preserves
+`reason=cpu-budget` and collects the original report after close.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_cancel_reason -v
+```
 
 ### Restart a faulted goal monitor
 

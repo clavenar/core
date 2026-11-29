@@ -28,7 +28,8 @@ use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{CpuTimeBudget, HttpsTxBudget, ReplyBudget};
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CloseResult, CreateOptions, CreatePolicy, DiscardResult,
-    FileOptions, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN, MAX_GOAL_RENAMES,
+    FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN,
+    MAX_GOAL_RENAMES,
 };
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
@@ -80,12 +81,15 @@ impl Member {
         self.handle == handle && self.completion.is_none()
     }
 
-    fn status(&self, guest_only: bool) -> GoalStatus {
+    fn status(&self, guest_only: bool, cancel_reason: GoalCancelReason) -> GoalStatus {
         let child = self.handle;
         match self.completion {
             None => GoalStatus::Running { child },
             Some(TaskCompletion::Exited(0)) => GoalStatus::Completed { child },
-            Some(TaskCompletion::Cancelled) => GoalStatus::Cancelled { child: Some(child) },
+            Some(TaskCompletion::Cancelled) => GoalStatus::Cancelled {
+                child: Some(child),
+                reason: cancel_reason,
+            },
             Some(completion) => {
                 let (kind, value) = completion.kind_and_value();
                 GoalStatus::Failed {
@@ -121,7 +125,7 @@ pub(super) struct Goal {
     cpu_limit_ns: Option<u64>,
     members: [Option<Member>; MAX_CHILDREN],
     checkpoint_child: Option<usize>,
-    cancelled_before_launch: bool,
+    cancel_reason: GoalCancelReason,
     file_grants: [Option<FileGrant>; MAX_GOAL_RENAMES],
     rename_policy: RenamePolicy,
     require_rename_review: bool,
@@ -178,7 +182,7 @@ impl Goal {
                 .map(|ms| ms as u64 * NANOS_PER_MILLISECOND),
             members: [const { None }; MAX_CHILDREN],
             checkpoint_child: None,
-            cancelled_before_launch: false,
+            cancel_reason: GoalCancelReason::Unspecified,
             file_grants: [const { None }; MAX_GOAL_RENAMES],
             rename_policy,
             require_rename_review: policy.require_rename_review || policy.durable,
@@ -220,8 +224,11 @@ impl Goal {
             Some(_) => 2,
         });
         match representative {
-            Some(member) => member.status(self.guest_only),
-            None if self.cancelled_before_launch => GoalStatus::Cancelled { child: None },
+            Some(member) => member.status(self.guest_only, self.cancel_reason),
+            None if self.cancel_reason != GoalCancelReason::Unspecified => GoalStatus::Cancelled {
+                child: None,
+                reason: self.cancel_reason,
+            },
             None => GoalStatus::Ready,
         }
     }
@@ -500,7 +507,7 @@ impl Scheduler {
         if goal.cpu_remaining_ns() != Some(0) {
             return false;
         }
-        self.stop_goal_work(fs, PublicationOutcome::DiscardedByCancel)
+        self.stop_goal_work(fs, GoalCancelReason::CpuBudget)
             .expect("every live goal member has its original task slot");
         true
     }
@@ -752,7 +759,7 @@ impl Scheduler {
         Some((
             AgentStatus {
                 goal: goal.handle,
-                status: member.status(goal.guest_only),
+                status: member.status(goal.guest_only, GoalCancelReason::Unspecified),
                 suspended,
             },
             binding.definition,
@@ -861,7 +868,7 @@ impl Scheduler {
         {
             self.cancel_checkpoint().ok()?;
         }
-        self.stop_goal_work(fs, PublicationOutcome::DiscardedByCancel)
+        self.stop_goal_work(fs, GoalCancelReason::Requested)
     }
 
     /// Check on trap entry, before admitting a syscall or scheduling more user work.
@@ -877,7 +884,7 @@ impl Scheduler {
             return false;
         }
         goal.deadline = GoalDeadline::Expired;
-        self.stop_goal_work(fs, PublicationOutcome::DiscardedByExpiry)
+        self.stop_goal_work(fs, GoalCancelReason::Deadline)
             .expect("every live goal member has its original task slot");
         self.tasks[self.current].state == TaskState::Stopped
     }
@@ -885,24 +892,29 @@ impl Scheduler {
     fn stop_goal_work(
         &mut self,
         fs: &mut RamFs,
-        outcome: PublicationOutcome,
+        reason: GoalCancelReason,
     ) -> Option<CancelOutcome> {
-        let goal = self.goal.as_mut()?;
-        let execution = match goal.status() {
-            GoalStatus::Ready => {
-                goal.cancelled_before_launch = true;
-                CancelResult::Cancelled
-            }
+        let status = self.goal.as_ref()?.status();
+        let execution = match status {
+            GoalStatus::Ready | GoalStatus::Cancelled { .. } => CancelResult::Cancelled,
             GoalStatus::Running { .. } => {
                 self.cancel_running_children(fs, |_| true)?;
                 CancelResult::Cancelled
             }
-            GoalStatus::Cancelled { .. } => CancelResult::Cancelled,
             GoalStatus::Completed { .. } | GoalStatus::Failed { .. } => {
                 CancelResult::AlreadyFinished
             }
         };
         let goal = self.goal.as_mut()?;
+        // Latch the cause of the terminal transition before waking the finish monitor.
+        if matches!(status, GoalStatus::Ready | GoalStatus::Running { .. }) {
+            goal.cancel_reason = reason;
+        }
+        let outcome = if reason == GoalCancelReason::Deadline {
+            PublicationOutcome::DiscardedByExpiry
+        } else {
+            PublicationOutcome::DiscardedByCancel
+        };
         // Stopping the members closed their descriptors. A ready goal can still hold its pins.
         goal.release_files(fs);
         let discarded = goal.release_transaction(fs, Some(outcome));

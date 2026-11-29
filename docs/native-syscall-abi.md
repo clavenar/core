@@ -531,7 +531,7 @@ agent's reply-byte allowance.
 | --- | --- | --- |
 | 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
-| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
+| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved audit snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. Checkpoint cancellation errors return a reason in `a2`. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
@@ -766,9 +766,9 @@ slot replaces only that slot's previous results.
 For a call 67 launch, call 68 takes one atomic sample from the bound goal.
 The record contains eight little-endian RV64 words. The first four encode
 the state tag, representative child, state detail and deadline as in call
-35, including the tags for protected failure details. The next four encode
-the budget flags, available reply bytes, reserved reply bytes and spent
-reply bytes as in call 43.
+35, including cancellation reason codes and the tags for protected failure
+details. The next four encode the budget flags, available reply bytes,
+reserved reply bytes and spent reply bytes as in call 43.
 The kernel copies the record to the observer and queues identical bytes as a
 typed reply under its launch handle. Call 27 reads that reply. The report
 uses the observer's mailbox and leaves the goal's reply balance and audit
@@ -793,15 +793,16 @@ With trigger 0, the monitor waits for goal execution to finish. Call 16
 on its handle returns -1 immediately and call 27 returns an empty mailbox.
 Once the goal completes, fails or is cancelled, the kernel freezes the
 64-byte observation after settling member reservations, then makes the
-monitor runnable. Deadline cancellation includes the expired deadline. For
-an already terminal goal, the kernel captures the snapshot during call 71.
+monitor runnable. It includes the cancellation reason and the deadline at
+capture. For an already terminal goal, the kernel captures the snapshot
+during call 71.
 
 The monitor uses call 68 to receive and send that frozen record once. The
 owner can wait for its exit and receive the typed `GoalObservation` reply
 from task 6 by its launch handle. The report survives closing the finished
-goal and records the deadline as it stood at capture. Closing a ready goal
-before capture cancels the waiting monitor. Its wait result is cancellation
-and its reply mailbox is empty. Owner exit stops any live monitor.
+goal. Closing a ready goal before capture cancels the waiting monitor.
+Its wait result is cancellation and its reply mailbox is empty. Owner exit
+stops any live monitor.
 
 Operation 4 starts a replacement finish monitor on the same open goal
 only while its state is completed or failed and its deadline is valid.
@@ -1690,13 +1691,22 @@ on success. `goal_status` reports tag 1 throughout a live child's suspension.
 | 2 | Completed | Child handle | Exit status 0 |
 | 3 | Failed | Child handle | Nonzero exit status |
 | 4 | Failed | Child handle | Fault cause |
-| 5 | Cancelled | Cancelled child handle, or 0 if cancelled while ready | 0 |
+| 5 | Cancelled | Cancelled child handle, or 0 if cancelled while ready | Goal cancellation reason |
 | 7 | Failed with protected exit status | Child handle | 0 |
 | 8 | Failed with protected fault cause | Child handle | 0 |
 
 Guest-only goals use tags 7 and 8 in goal status, both agent status calls,
 and immediate and finish observer snapshots. The shell can request the
 exact value through call 16.
+
+For tag 5, `a2` is 1 for an explicit cancellation, 2 for deadline expiry
+and 3 for CPU budget exhaustion. Zero denotes an unspecified cause in
+legacy reports, member-only cancellations and the agent status calls.
+The kernel records the cause when a ready or running goal is cancelled.
+A later cancel request or wall deadline preserves that cause.
+`goal status` and observer reports display it as `reason=requested`,
+`reason=deadline` or `reason=cpu-budget`.
+[Cancellation walkthrough](qemu-walkthroughs.md#collect-a-goal-cancellation-reason)
 
 `goal_status` reports the earliest-launched live member. Once all members
 have stopped, it reports a cancelled member first, then a member that failed,
@@ -1781,7 +1791,7 @@ latency can extend the last measured interval.
 
 `goal budget` rounds used time down and remaining time up to whole
 milliseconds. The shell can query the final balance until it closes the
-goal and reports `reason=cpu-budget` in `goal status` after exhaustion.
+goal. The finish monitor can still report CPU exhaustion after close.
 Every new execution starts at zero, including a goal recreated from a
 checkpoint. Checkpoint launches require an unlimited CPU allowance because
 the journal does not carry CPU budgets. [Limit goal CPU time](qemu-walkthroughs.md#limit-goal-cpu-time)

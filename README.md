@@ -108,6 +108,9 @@ members, a standalone launch, and a fresh goal. [Goal CPU time](docs/qemu-walkth
 The cap tests check that a busy helper exhausts the shared allowance, that
 all live members are cancelled and that a capped goal leaves the checkpoint
 journal intact. [Limit goal CPU time](docs/qemu-walkthroughs.md#limit-goal-cpu-time)
+The finish monitor tests distinguish explicit cancellation, deadline expiry
+and CPU budget exhaustion. They verify one collection after goal close.
+[Collect a goal cancellation reason](docs/qemu-walkthroughs.md#collect-a-goal-cancellation-reason)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit

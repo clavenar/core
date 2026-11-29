@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.1.83"
+version = "0.1.84"
 edition = "2024"
 
 [features]
@@ -11,6 +11,7 @@ qemu-stack-guard-test = []
 qemu-user-stack-guard-test = []
 qemu-supervisor-memory-test = []
 qemu-goal-cpu-time-test = []
+qemu-goal-cancel-reason-test = []
 qemu-reflex-fault-test = []
 qemu-read-denial-test = []
 qemu-reply-denial-test = []

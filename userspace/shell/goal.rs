@@ -5,9 +5,9 @@ use super::color;
 use super::command::{GoalFlag, Subcommand};
 use clv::goal::{
     self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DenialAction,
-    DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalDeadline,
-    GoalMonitorKind, GoalObservation, GoalStatus, PublicationError, RenameReviewReceipt,
-    ReplyBudget, ReviewToken, TimedRenameReview,
+    DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalCancelReason,
+    GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
+    RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
@@ -527,9 +527,6 @@ fn show_status(handle: usize) {
     if deadline != GoalDeadline::Unlimited {
         print_deadline(deadline);
     }
-    if goal::cpu_budget(handle).and_then(|cpu| cpu.remaining_ms()) == Some(0) {
-        print(b"reason=cpu-budget\r\n");
-    }
     if goal::guest_only(handle) == Some(true) {
         print(b"egress=guest-only\r\n");
     }
@@ -998,15 +995,26 @@ fn print_status(status: GoalStatus) {
             kind: CompletionKind::Faulted,
             value,
         } => (b"Failed child=", child, b" scause=", value),
-        GoalStatus::Cancelled { child: Some(child) }
-        | GoalStatus::Failed {
+        GoalStatus::Cancelled { child, reason } => {
+            match child {
+                Some(child) => print_handle(b"Cancelled child=", child),
+                None => print(b"Cancelled\r\n"),
+            }
+            let reason: &[u8] = match reason {
+                GoalCancelReason::Unspecified => return,
+                GoalCancelReason::Requested => b"requested",
+                GoalCancelReason::Deadline => b"deadline",
+                GoalCancelReason::CpuBudget => b"cpu-budget",
+            };
+            return print_line(&[b"reason=", reason]);
+        }
+        GoalStatus::Failed {
             child,
             kind: CompletionKind::Cancelled,
             ..
         } => {
             return print_handle(b"Cancelled child=", child);
         }
-        GoalStatus::Cancelled { child: None } => return print(b"Cancelled\r\n"),
     };
     let value = value.map(hex);
     let detail: &[u8] = value.as_ref().map_or(b"<protected>", |value| value);
