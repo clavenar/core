@@ -1,10 +1,9 @@
 use clv_abi::audit::{
-    AUDIT_CAPACITY, EgressDenial, EgressOperation, EgressRecord, EncodedPublicationRecord,
-    PublicationAuditView, PublicationOutcome, PublicationReviewer,
+    AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
+    EncodedPublicationRecord, PublicationAuditView, PublicationOutcome, PublicationReviewer,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
 
-use super::Goal;
 use crate::fs::ramfs::{RamFs, StagedRename};
 use crate::scheduler::Scheduler;
 
@@ -119,32 +118,31 @@ impl PublicationHistory {
     }
 }
 
-impl Goal {
+impl Scheduler {
     pub(super) fn record_guest_only_egress(
         &mut self,
         caller_child: Option<usize>,
         operation: EgressOperation,
     ) {
-        self.egress_audit.record(
-            EgressRecord {
-                caller_child,
-                operation,
-                denial: EgressDenial::GuestOnly,
-            }
-            .encode(),
-        );
+        let goal = self.goal.as_mut().expect("a guest-only denial has a goal");
+        let record = EgressRecord {
+            caller_child,
+            operation,
+            denial: EgressDenial::GuestOnly,
+        };
+        goal.egress_audit.record(record.encode());
+        let event = DenialEvent {
+            goal: goal.handle,
+            detail: DenialDetail::Egress(record),
+        };
+        self.record_denial(event);
     }
-}
 
-impl Scheduler {
     pub(crate) fn record_console_write_denial(&mut self) -> bool {
         let Some(child) = self.current_guest_only_launch() else {
             return false;
         };
-        self.goal
-            .as_mut()
-            .expect("a live guest-only launch belongs to the current goal")
-            .record_guest_only_egress(Some(child), EgressOperation::ConsoleWrite);
+        self.record_guest_only_egress(Some(child), EgressOperation::ConsoleWrite);
         true
     }
 

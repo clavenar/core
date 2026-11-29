@@ -380,30 +380,50 @@ pub enum DenialReason {
     ReplyBudget,
 }
 
+#[derive(Clone, Copy)]
+pub enum DenialDetail {
+    ByteRequest {
+        child: usize,
+        requested: usize,
+        reason: DenialReason,
+    },
+    Egress(EgressRecord),
+}
+
 /// First denial that matched the armed watch.
 #[derive(Clone, Copy)]
 pub struct DenialEvent {
     pub goal: usize,
-    pub child: usize,
-    pub requested: usize,
-    pub reason: DenialReason,
+    pub detail: DenialDetail,
 }
 
 impl DenialEvent {
+    const GUEST_ONLY_EGRESS: u64 = 4;
+
     pub fn encode(self) -> EncodedDenialEvent {
-        let reason = match self.reason {
-            DenialReason::OutsideScope => 0,
-            DenialReason::Budget(ReadLimitScope::Goal) => 1,
-            DenialReason::Budget(ReadLimitScope::Helper) => 2,
-            DenialReason::ReplyBudget => 3,
+        let [caller, argument, code] = match self.detail {
+            DenialDetail::ByteRequest {
+                child,
+                requested,
+                reason,
+            } => {
+                let code = match reason {
+                    DenialReason::OutsideScope => 0,
+                    DenialReason::Budget(ReadLimitScope::Goal) => 1,
+                    DenialReason::Budget(ReadLimitScope::Helper) => 2,
+                    DenialReason::ReplyBudget => 3,
+                };
+                [child as u64, requested as u64, code].map(u64::to_le_bytes)
+            }
+            DenialDetail::Egress(record) => {
+                let [caller, operation, _] = record.encode();
+                let code = match record.denial {
+                    EgressDenial::GuestOnly => Self::GUEST_ONLY_EGRESS,
+                };
+                [caller, operation, code.to_le_bytes()]
+            }
         };
-        [
-            self.goal as u64,
-            self.child as u64,
-            self.requested as u64,
-            reason,
-        ]
-        .map(u64::to_le_bytes)
+        [(self.goal as u64).to_le_bytes(), caller, argument, code]
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -411,19 +431,28 @@ impl DenialEvent {
             return None;
         };
         let words: &EncodedDenialEvent = words.try_into().ok()?;
-        let [goal, child, requested, reason] = words.map(u64::from_le_bytes);
-        let reason = match reason {
-            0 => DenialReason::OutsideScope,
-            1 => DenialReason::Budget(ReadLimitScope::Goal),
-            2 => DenialReason::Budget(ReadLimitScope::Helper),
-            3 => DenialReason::ReplyBudget,
-            _ => return None,
+        let [goal, caller, argument, code] = *words;
+        let detail = match u64::from_le_bytes(code) {
+            Self::GUEST_ONLY_EGRESS => DenialDetail::Egress(EgressRecord::decode(&[
+                caller,
+                argument,
+                (EgressDenial::GuestOnly as u64).to_le_bytes(),
+            ])?),
+            code => DenialDetail::ByteRequest {
+                child: u64::from_le_bytes(caller).try_into().ok()?,
+                requested: u64::from_le_bytes(argument).try_into().ok()?,
+                reason: match code {
+                    0 => DenialReason::OutsideScope,
+                    1 => DenialReason::Budget(ReadLimitScope::Goal),
+                    2 => DenialReason::Budget(ReadLimitScope::Helper),
+                    3 => DenialReason::ReplyBudget,
+                    _ => return None,
+                },
+            },
         };
         Some(Self {
-            goal: goal.try_into().ok()?,
-            child: child.try_into().ok()?,
-            requested: requested.try_into().ok()?,
-            reason,
+            goal: u64::from_le_bytes(goal).try_into().ok()?,
+            detail,
         })
     }
 }

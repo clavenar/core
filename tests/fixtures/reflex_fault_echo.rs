@@ -32,7 +32,7 @@ extern "C" fn _start() -> ! {
         let Some(snapshot) = clv::goal::wait_denial_snapshot() else {
             clv::exit(1);
         };
-        if !request.triggered_by(snapshot.first.reason, snapshot.denials) {
+        if !request.triggered_by(snapshot.first, snapshot.denials) {
             continue;
         }
         // At threshold 1, a second recorded denial lets the replacement send.

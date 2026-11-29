@@ -132,9 +132,8 @@ impl Scheduler {
             | GoalMonitorKind::ReadBudgetDenial
             | GoalMonitorKind::GoalReadBudgetDenial
             | GoalMonitorKind::HelperReadBudgetDenial
-            | GoalMonitorKind::ReplyBudgetDenial => {
-                (RequestKind::WatchDenials, watch_request.as_ref()?)
-            }
+            | GoalMonitorKind::ReplyBudgetDenial
+            | GoalMonitorKind::EgressDenial => (RequestKind::WatchDenials, watch_request.as_ref()?),
         };
         let request = Message::new(
             self.current_id(),
@@ -291,7 +290,7 @@ impl Scheduler {
         let Some(watch) = self.denial_watch.as_mut().filter(|watch| {
             watch.goal == event.goal
                 && watch.state != DenialWatchState::Expired
-                && watch.rule.selector.matches_denial(event.reason)
+                && watch.rule.selector.matches_event(event)
         }) else {
             return;
         };
@@ -364,7 +363,7 @@ impl Scheduler {
     ) -> Option<usize> {
         let watch = self.active_denial_watch()?;
         let first = watch.first?;
-        if !watch.rule.triggered_by(first.reason, watch.last_sample) {
+        if !watch.rule.triggered_by(first, watch.last_sample) {
             return None;
         }
         let alert = DenialAlert {

@@ -29,6 +29,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
+  - [Watch for an egress denial](#watch-for-an-egress-denial)
   - [Block guest-only rename publication](#block-guest-only-rename-publication)
   - [Read a protected RamFS input](#read-a-protected-ramfs-input)
   - [Create a guest-only RamFS file](#create-a-guest-only-ramfs-file)
@@ -260,11 +261,12 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py tls
 ```
 
 In one boot, the fixture tries HTTPS GET, MCP initialization, tool discovery,
-and a tool call in separate guest-only goals. Each goal has a matching grant
-and a 32,768-byte transmit allowance. The fixture checks the audit operation
-and calling child, the protected failure reply, zero frames on the host link,
-and `https_tx_sent=0 https_tx_remaining=32768`. It then verifies an ordinary
-HTTPS GET on the same link.
+and a tool call in separate guest-only goals. Each goal has a matching grant,
+an egress watch and a 32,768-byte transmit allowance. The fixture matches the
+alert to the operation and caller in the audit. It checks the protected
+failure reply, zero frames on the host link and `https_tx_sent=0
+https_tx_remaining=32768`. It then verifies an ordinary HTTPS GET on the
+same link.
 
 The fixture checks the DNS question at `192.0.2.1`, the TCP connection at
 `192.0.2.3` and the decrypted GET. It splits the response across TLS records.
@@ -2950,6 +2952,43 @@ the `hello` breakpoint fixture. The ordinary goal exposes breakpoint cause 3
 and the trap registers. The guest-only goal logs the fault without register values,
 and status and observer reports show `scause=<protected>`. Explicit wait
 collects the cause once after goal close. [Run the fault case](../README.md#test-the-guest-only-shell-in-qemu)
+
+### Watch for an egress denial
+
+Boot the default image and run this at `clsh>` to watch for a blocked serial
+write. The default threshold is one. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+
+```text
+goal create --egress guest-only --reply-bytes 11
+goal observe --on-egress-denial echo
+goal run hello
+wait --show-protected hello
+recv --show-protected hello
+goal audit --egress
+goal observe --collect
+goal close
+```
+
+The alert reports `operation=console-write denied=guest-only`, followed by
+`caller=member`, the child launch handle and `suppressed=0`. The caller and
+operation match the audit entry.
+
+`--after-denials N` accepts thresholds from 1 to 16. The watch reports the
+first matching operation and caller, with `suppressed` counting additional
+denials through collection. `goal observe --status` shows progress, and
+`--disarm`, `--timeout-ms` and `--restart-once` use the same lifecycle as the
+other denial watches. An accepted alert is collectable once after goal close.
+
+The threshold-two QEMU test checks a blocked host checkpoint request from
+the shell and a blocked host-tool request from its agent. The first denial
+leaves the collection pending. The second queues an alert with
+`operation=host-checkpoint denied=guest-only caller=shell suppressed=1`.
+The test verifies zero broker requests and compares the checkpoint image
+byte for byte.
+
+```sh
+python3 -B -m unittest discover -s tests -k egress_denial_watch -v
+```
 
 ### Block guest-only rename publication
 

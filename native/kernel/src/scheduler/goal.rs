@@ -20,9 +20,9 @@ use clv_abi::agent::{
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ResumeReceipt,
 };
 use clv_abi::audit::{
-    DenialEvent, DenialReason, EgressOperation, EncodedEgressRecord, EncodedRecordWithTool,
-    EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord, PublicationObservation,
-    PublicationOutcome, ReplyRecord,
+    DenialDetail, DenialEvent, DenialReason, EgressOperation, EncodedEgressRecord,
+    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord,
+    PublicationObservation, PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -311,9 +311,11 @@ impl Goal {
         self.reply_audit.record(record.encode());
         charged.ok_or_else(|| DenialEvent {
             goal: self.handle,
-            child,
-            requested: bytes,
-            reason: DenialReason::ReplyBudget,
+            detail: DenialDetail::ByteRequest {
+                child,
+                requested: bytes,
+                reason: DenialReason::ReplyBudget,
+            },
         })
     }
 
@@ -543,7 +545,7 @@ impl Scheduler {
             } else {
                 EgressOperation::HostPlan
             };
-            goal.record_guest_only_egress(Some(launch), operation);
+            self.record_guest_only_egress(Some(launch), operation);
             return Err(BridgeFailure::EgressDenied);
         }
         let pin = binding

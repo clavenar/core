@@ -1,7 +1,7 @@
 use clv_abi::FileReadError;
 use clv_abi::audit::{
-    DenialEvent, DenialReason, EncodedReadDecision, ReadAuditView, ReadDecision, ReadLimitScope,
-    ReadRecord, ReadRecordWithLimit,
+    DenialDetail, DenialEvent, DenialReason, EncodedReadDecision, ReadAuditView, ReadDecision,
+    ReadLimitScope, ReadRecord, ReadRecordWithLimit,
 };
 use clv_abi::goal::ReadLimits;
 
@@ -171,9 +171,11 @@ impl Scheduler {
                     };
                     denial = Some(DenialEvent {
                         goal: goal.handle,
-                        child: launch.handle,
-                        requested,
-                        reason,
+                        detail: DenialDetail::ByteRequest {
+                            child: launch.handle,
+                            requested,
+                            reason,
+                        },
                     });
                     return Err(FileReadError::Unavailable);
                 }

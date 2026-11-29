@@ -71,7 +71,7 @@ impl Scheduler {
         let service_ready = self.netd_ready();
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
         if goal.guest_only {
-            goal.record_guest_only_egress(Some(launch), kind.into());
+            self.record_guest_only_egress(Some(launch), kind.into());
             return Err(HttpsStatus::EgressDenied);
         }
         let ipv4 = peer_address(goal.https_peer).ok_or(HttpsStatus::Denied)?;

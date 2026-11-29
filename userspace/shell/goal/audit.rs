@@ -1,9 +1,10 @@
 use crate::{ConsoleLine, help::Entry};
 use clv::goal;
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialReason, EgressDenial,
-    EgressOperation, EgressRecord, PublicationOutcome, PublicationRecord, PublicationReviewer,
-    ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord, ReplyRecord,
+    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
+    EgressDenial, EgressOperation, EgressRecord, PublicationOutcome, PublicationRecord,
+    PublicationReviewer, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
+    ReplyRecord,
 };
 use clv_abi::goal::DenialAction;
 use clv_abi::tool::FILE_TOOLS;
@@ -161,6 +162,12 @@ fn caller_fields(caller: LaunchParent, child: &mut [u8; 18]) -> (&'static [u8], 
 }
 
 fn print_egress(record: EgressRecord) {
+    let mut line = ConsoleLine::new();
+    write_egress(&mut line, record);
+    line.finish(&[]);
+}
+
+fn write_egress(line: &mut ConsoleLine, record: EgressRecord) {
     let operation: &[u8] = match record.operation {
         EgressOperation::HttpsProbe => b"https-probe",
         EgressOperation::McpInit => b"mcp-init",
@@ -188,7 +195,12 @@ fn print_egress(record: EgressRecord) {
             &mut caller_child,
         ),
     };
-    print_line(&[b"operation=", operation, b" denied=", reason, caller, child]);
+    line.write(b"operation=");
+    line.write(operation);
+    line.write(b" denied=");
+    line.write(reason);
+    line.write(caller);
+    line.write(child);
 }
 
 fn print_delegation(record: DelegationRecordWithTool<'_>) {
@@ -376,15 +388,12 @@ pub(super) fn denial_action_label(action: DenialAction) -> &'static [u8] {
 }
 
 fn print_reflex(record: ReflexRecord) {
-    let event = record.alert.first;
-    print_line(&[
-        b"monitor=",
-        &hex(record.monitor),
-        b" child=",
-        &hex(event.child),
-        b" requested=",
-        decimal(event.requested, &mut [0; DIGITS]),
-        denial_reason_label(event.reason),
+    let mut line = ConsoleLine::new();
+    line.write(b"monitor=");
+    line.write(&hex(record.monitor));
+    line.write(b" ");
+    write_denial_detail(&mut line, record.alert.first.detail);
+    line.finish(&[
         denial_action_label(record.alert.action),
         b" revoked_descriptors=",
         decimal(record.revoked_descriptors, &mut [0; DIGITS]),
@@ -394,6 +403,23 @@ fn print_reflex(record: ReflexRecord) {
             b" rename_discarded=no"
         },
     ]);
+}
+
+pub(super) fn write_denial_detail(line: &mut ConsoleLine, detail: DenialDetail) {
+    match detail {
+        DenialDetail::ByteRequest {
+            child,
+            requested,
+            reason,
+        } => {
+            line.write(b"child=");
+            line.write(&hex(child));
+            line.write(b" requested=");
+            line.write(decimal(requested, &mut [0; DIGITS]));
+            line.write(denial_reason_label(reason));
+        }
+        DenialDetail::Egress(record) => write_egress(line, record),
+    }
 }
 
 fn print_read(decision: ReadDecision) {

@@ -1,6 +1,6 @@
 use core::num::NonZeroU64;
 
-use crate::audit::{DenialReason, ReadLimitScope};
+use crate::audit::{DenialDetail, DenialEvent, DenialReason, ReadLimitScope};
 use crate::budget::ReplyBudget;
 use crate::net::HttpsPeer;
 use crate::tool::ToolId;
@@ -788,6 +788,7 @@ pub enum GoalMonitorKind {
     GoalReadBudgetDenial = 4,
     HelperReadBudgetDenial = 5,
     ReplyBudgetDenial = 6,
+    EgressDenial = 7,
 }
 
 impl GoalMonitorKind {
@@ -800,12 +801,13 @@ impl GoalMonitorKind {
             4 => Some(Self::GoalReadBudgetDenial),
             5 => Some(Self::HelperReadBudgetDenial),
             6 => Some(Self::ReplyBudgetDenial),
+            7 => Some(Self::EgressDenial),
             _ => None,
         }
     }
 
     pub const fn is_denial_watch(self) -> bool {
-        self.is_read_denial_watch() || matches!(self, Self::ReplyBudgetDenial)
+        self.is_read_denial_watch() || matches!(self, Self::ReplyBudgetDenial | Self::EgressDenial)
     }
 
     pub const fn is_read_denial_watch(self) -> bool {
@@ -838,6 +840,13 @@ impl GoalMonitorKind {
 
     pub const fn matches_read_denial(self, reason: DenialReason) -> bool {
         self.is_read_denial_watch() && self.matches_denial(reason)
+    }
+
+    pub const fn matches_event(self, event: DenialEvent) -> bool {
+        match event.detail {
+            DenialDetail::ByteRequest { reason, .. } => self.matches_denial(reason),
+            DenialDetail::Egress(_) => matches!(self, Self::EgressDenial),
+        }
     }
 }
 
@@ -929,8 +938,8 @@ impl DenialWatchRequest {
         )
     }
 
-    pub fn triggered_by(self, reason: DenialReason, denials: u32) -> bool {
-        self.selector.matches_denial(reason) && denials >= u32::from(self.threshold)
+    pub fn triggered_by(self, event: DenialEvent, denials: u32) -> bool {
+        self.selector.matches_event(event) && denials >= u32::from(self.threshold)
     }
 }
 

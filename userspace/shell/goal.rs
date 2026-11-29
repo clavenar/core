@@ -12,7 +12,8 @@ use clv::goal::{
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DenialAlert, DenialReason, PublicationObservation, ReadDecision, ReplyRecord,
+    AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialReason, PublicationObservation, ReadDecision,
+    ReplyRecord,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -554,15 +555,16 @@ fn denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
         GoalMonitorKind::GoalReadBudgetDenial => b" limit=goal",
         GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
         GoalMonitorKind::ReplyBudgetDenial => b" trigger=reply-budget",
+        GoalMonitorKind::EgressDenial => b" trigger=egress",
         GoalMonitorKind::Finish | GoalMonitorKind::Publication => return None,
     })
 }
 
 pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
-    if kind == GoalMonitorKind::ReplyBudgetDenial {
-        b"reply-budget watch"
-    } else {
-        b"read-denial watch"
+    match kind {
+        GoalMonitorKind::ReplyBudgetDenial => b"reply-budget watch",
+        GoalMonitorKind::EgressDenial => b"egress-denial watch",
+        _ => b"read-denial watch",
     }
 }
 
@@ -721,21 +723,22 @@ pub(super) fn print_denial_alert(handle: usize, bytes: &[u8]) {
         DenialAlert::decode(bytes),
         goal::take_denial_outcome(handle),
     ) else {
-        return print(b"read-denial alert unavailable\r\n");
+        return print(b"denial alert unavailable\r\n");
     };
     let event = alert.first;
+    let heading: &[u8] = match event.detail {
+        DenialDetail::ByteRequest {
+            reason: DenialReason::ReplyBudget,
+            ..
+        } => b"reply-budget alert goal=",
+        DenialDetail::ByteRequest { .. } => b"read-denial alert goal=",
+        DenialDetail::Egress(_) => b"egress-denial alert goal=",
+    };
     let mut line = ConsoleLine::new();
-    line.write(if matches!(event.reason, DenialReason::ReplyBudget) {
-        b"reply-budget alert goal="
-    } else {
-        b"read-denial alert goal="
-    });
+    line.write(heading);
     line.write(&hex(event.goal));
-    line.write(b" child=");
-    line.write(&hex(event.child));
-    line.write(b" requested=");
-    line.write(decimal(event.requested, &mut [0; DIGITS]));
-    line.write(audit::denial_reason_label(event.reason));
+    line.write(b" ");
+    audit::write_denial_detail(&mut line, event.detail);
     line.write(b" suppressed=");
     line.write(decimal(outcome.suppressed, &mut [0; DIGITS]));
     line.write(audit::denial_action_label(alert.action));

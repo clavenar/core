@@ -543,6 +543,10 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         if b"file granted" not in granted_file:
             raise RuntimeError("Could not grant the protected file to the HTTPS goal")
         log.extend(granted_file)
+        armed = guest_command(guest, "goal observe --on-egress-denial echo")
+        if b"goal monitor=0x" not in armed:
+            raise RuntimeError("Could not arm the HTTPS goal's egress denial watch")
+        log.extend(armed)
     launched = guest_command(guest, f"agent run hello --{operation}")
     if b"child=0x" not in launched:
         raise RuntimeError("Could not launch the HTTPS goal")
@@ -564,6 +568,12 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
     audit_counts = f"entries={int(guest_only)} overwritten=0".encode()
     if audit_counts not in audit or (guest_only and expected_denial not in audit.splitlines()):
         raise RuntimeError("Unexpected HTTPS egress audit")
+    if guest_only:
+        goal = re.search(rb"(?m)^goal=(0x[0-9a-f]{16}) ", audit)
+        alert = guest_command(guest, "goal observe --collect")
+        expected_alert = b"egress-denial alert goal=%s %s suppressed=0"
+        if goal is None or expected_alert % (goal[1], expected_denial) not in alert.splitlines():
+            raise RuntimeError("Unexpected HTTPS egress denial alert")
     closed = guest_command(guest, "goal close")
     outcome = (b"hello cancelled" if exit_status is None else
                f"hello exited 0x{exit_status:016x}".encode())

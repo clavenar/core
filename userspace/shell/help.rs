@@ -113,6 +113,8 @@ entries! {
         "  --dry-run" => "Preview descriptor closures and staged rename discard (requires --revoke-file)",
         "goal observe --on-reply-budget-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert after N reply-budget denials (default 1, max 16)",
+        "goal observe --on-egress-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
+            "Alert after N guest-only egress denials (default 1, max 16)",
         "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",
         "goal observe --replay-read-scope [--after-denials N]" =>
             "Evaluate a threshold against retained read-scope denials",

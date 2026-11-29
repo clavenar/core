@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.44,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.45,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -567,7 +567,7 @@ agent's reply-byte allowance.
 | 68 `goal_observe` | `a0` observer's stack destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
 | 70 `agent_resume_granted` | None | 0 after resuming the bound child and queuing its receipt, or -1 on failure |
-| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial). Triggers 2–6 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
+| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial, 7 guest-only egress denial). Triggers 2–7 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3) | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of renames in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
@@ -843,6 +843,14 @@ For stdout, the count of requested bytes is the prefix that fit in the pipe
 and reached the budget check. Trigger 6 takes action 0 for notification.
 [Reply-budget watch walkthrough](qemu-walkthroughs.md#watch-for-a-reply-budget-denial)
 
+#### Egress denial watch
+
+Trigger 7 counts guest-only policy denials recorded in the
+[egress audit](#egress-denial-audit) after the watch is armed. It accepts
+action 0 for notification. The first event carries the recorded operation
+and authenticated caller, including caller zero for a shell request.
+[Egress watch walkthrough](qemu-walkthroughs.md#watch-for-an-egress-denial)
+
 #### Denial watch lifecycle
 
 The shell can arm a denial watch on a ready or running goal. The kernel
@@ -859,12 +867,15 @@ After receiving the request, `echo` uses call 71, operation 3 to wait for
 a newer count. It passes a stack destination in `a0` and capacity in
 `a1`. The kernel tracks the last delivered count. The call returns 40
 bytes when the count advances and otherwise sleeps until a denial. The
-last delivered count must be below the threshold. The five little-endian
-RV64 words contain the goal handle, the first denied child's launch
-handle, the number of bytes first requested, the denial reason and the
-current count. The reason is 0 for outside read scope, 1 for a goal read
-budget denial, 2 for a helper read budget denial or 3 for a reply-budget
-denial. Each sample can cover several denials. `echo` uses the configured
+last delivered count must be below the threshold. The first four
+little-endian RV64 words hold the first matching event. The fifth holds
+the current count. For a read or reply denial, the event holds the goal
+handle, child launch handle, requested bytes and reason code. The code
+is 0 for outside read scope, 1 for a goal read budget denial, 2 for a
+helper read budget denial or 3 for a reply-budget denial. For egress, the
+event holds the goal handle, caller's child launch handle or zero for the
+shell, [egress operation code](#egress-denial-audit) and reason code 4.
+Each sample can cover several denials. `echo` uses the configured
 threshold as its loop limit, with a maximum of 16 samples.
 
 `echo` sends a `DenialAlert` through call 26 once its sample reaches
@@ -922,8 +933,8 @@ collection.
 watch, using the guest monotonic clock. A replacement uses
 the same deadline. The kernel checks the deadline on trap entry and before
 accepting the alert. Expiry cancels an armed monitor or retires a pending
-retry. The matching denial count stops at expiry. The goal continues to
-enforce its read policy and budgets. An alert accepted before the deadline
+retry. The matching denial count stops at expiry. The resource checks
+continue to enforce the goal's policy and budgets. An alert accepted before the deadline
 remains collectable after it passes.
 
 The expired state stays bound to the monitor launch until the slot is

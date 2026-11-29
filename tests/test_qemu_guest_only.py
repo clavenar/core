@@ -436,8 +436,9 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_guest_only_goal_child_console_write_denial(self):
         with self.boot_shell():
-            created = self.shell.command("goal create --egress guest-only --reply-bytes 11")
-            self.assertIn(b"goal created 0x", created)
+            goal = self.create_goal("--egress guest-only --reply-bytes 11")
+            arm = "goal observe --on-egress-denial echo"
+            self.assertIn(b"goal monitor=0x", self.shell.command(arm))
             launched = self.shell.command("goal run hello")
             child = re.search(rb"(?m)^goal child=(0x[0-9a-f]{16})\r?$", launched)
             self.assertIsNotNone(child, launched)
@@ -445,6 +446,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
             self.expect_console_write_denial(child[1])
             self.expect_wait_once(1)
+            alert = (
+                b"egress-denial alert goal=%s operation=console-write denied=guest-only"
+                b" caller=member caller_child=%s suppressed=0"
+            )
+            self.expect_line("goal observe --collect", alert % (goal, child[1]))
             self.expect_line("goal close", b"goal closed")
 
     def test_guest_only_fault_after_goal_close(self):
@@ -1802,11 +1808,9 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def create_host_search_goal(self, *, guest_only=False):
         policy = " --egress guest-only" if guest_only else ""
-        created = self.shell.command(
-            "goal create --children 1 --allow-tool host.text.search@1"
-            f" --read-bytes 0 --reply-bytes 20{policy}"
+        return self.create_goal(
+            f"--children 1 --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20{policy}"
         )
-        self.assertIn(b"goal created 0x", created)
 
     @contextmanager
     def boot_host_search(self, journal, *, checkpoint=None):
@@ -1887,6 +1891,44 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
                 self.assertNotEqual(checkpoint.read_bytes(), initial, "Ordinary launch did not write a checkpoint")
                 self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("denied", 1, 0)])
+
+    def test_egress_denial_watch_counts_shell_and_agent(self):
+        with TemporaryDirectory(prefix="clavenar-egress-watch-") as directory:
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            with self.boot_host_search(journal, checkpoint=checkpoint) as db:
+                initial = checkpoint.read_bytes()
+                goal = self.create_host_search_goal(guest_only=True)
+                arm = "goal observe --on-egress-denial echo --after-denials 2"
+                self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+                status = b"egress-denial watch goal=%s state=%s trigger=egress denials=%d/2 action=notify"
+                self.expect_line("goal observe --status", status % (goal, b"armed", 0))
+
+                self.expect_line(HOST_CHECKPOINT_COMMAND, b"host checkpoint denied by guest-only egress policy")
+                self.expect_line("goal observe --status", status % (goal, b"armed", 1))
+                self.expect_line("goal observe --collect", b"pending")
+
+                child = self.launch_agent("--plan find-greeting@7")
+                self.expect_line("recv --show-protected hello", b"host tool denied by guest-only egress policy")
+                self.expect_wait_once(2)
+                output = self.shell.command("event") + self.shell.command("event")
+                events = (b"hello exited", b"goal monitor exited")
+                self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+                self.expect_egress_audit([
+                    b"operation=host-checkpoint denied=guest-only caller=shell",
+                    b"operation=host-tool denied=guest-only caller=agent caller_child=" + child,
+                ], overwritten=0)
+                self.expect_reflex_audit(goal, 0)
+                self.expect_line("goal close", b"goal closed")
+                self.expect_line("goal observe --status", status % (goal, b"alert-queued", 2))
+                alert = (
+                    b"egress-denial alert goal=%s operation=host-checkpoint"
+                    b" denied=guest-only caller=shell suppressed=1"
+                )
+                self.expect_line("goal observe --collect", alert % goal)
+                self.expect_line("goal observe --collect", b"no goal monitor to collect")
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
+                self.assertEqual(checkpoint.read_bytes(), initial)
 
     def prepare_host_checkpoint(self, journal, checkpoint, port, *, outcome):
         broker_args = (

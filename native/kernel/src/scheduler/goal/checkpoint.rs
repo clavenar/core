@@ -424,7 +424,7 @@ impl Scheduler {
         }
         if let Some(operation) = journal.operation {
             if goal.guest_only {
-                goal.record_guest_only_egress(None, EgressOperation::HostCheckpoint);
+                self.record_guest_only_egress(None, EgressOperation::HostCheckpoint);
                 return Err(EgressDenied);
             }
             if suspended || self.host_bridge.is_none() {
