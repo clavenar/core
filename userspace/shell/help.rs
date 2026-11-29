@@ -118,6 +118,8 @@ entries! {
             "Evaluate a threshold against retained read-scope denials",
         "goal observe --replay-read-budget [--limit goal|helper] [--after-denials N]" =>
             "Evaluate a threshold against retained read-budget denials",
+        "goal observe --replay-reply-budget [--after-denials N]" =>
+            "Evaluate a threshold against retained reply-budget denials",
         "goal observe --status" => "Show the current denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",

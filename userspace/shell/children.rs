@@ -13,7 +13,7 @@ use super::{
     files::OpenHandle,
     goal::{
         CurrentGoal, GoalCommand, GoalOptions, denial_watch_label, print_denial_watch_status,
-        replay_read_denials,
+        replay_denials,
     },
     help::Entry,
     hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
@@ -168,10 +168,14 @@ impl Children {
                 | b"--on-read-budget-denial"
                 | b"--on-reply-budget-denial"
                 | b"--replay-read-scope"
-                | b"--replay-read-budget"),
+                | b"--replay-read-budget"
+                | b"--replay-reply-budget"),
                 arguments,
             ) => {
-                let replay = matches!(trigger, b"--replay-read-scope" | b"--replay-read-budget");
+                let replay = matches!(
+                    trigger,
+                    b"--replay-read-scope" | b"--replay-read-budget" | b"--replay-reply-budget"
+                );
                 let mut options = if replay {
                     arguments
                 } else {
@@ -182,7 +186,9 @@ impl Children {
                 };
                 let mut kind = match trigger {
                     b"--on-read-denial" | b"--replay-read-scope" => GoalMonitorKind::ReadDenial,
-                    b"--on-reply-budget-denial" => GoalMonitorKind::ReplyBudgetDenial,
+                    b"--on-reply-budget-denial" | b"--replay-reply-budget" => {
+                        GoalMonitorKind::ReplyBudgetDenial
+                    }
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;
@@ -240,7 +246,7 @@ impl Children {
                     let Some(goal) = goal else {
                         return print(b"no current goal\r\n");
                     };
-                    return replay_read_denials(goal, kind, threshold);
+                    return replay_denials(goal, kind, threshold);
                 }
                 if dry_run {
                     if action != DenialAction::RevokeFile {

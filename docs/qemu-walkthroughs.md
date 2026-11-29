@@ -25,6 +25,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Probe the QEMU host bridge](#probe-the-qemu-host-bridge)
 - [Goals and file grants](#goals-and-file-grants)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
+  - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
@@ -1365,6 +1366,50 @@ monitor fault. Run them from the Core repository root.
 
 ```sh
 python3 -B -m unittest discover -s tests -k reply_budget_denial_watch -v
+```
+
+### Replay a reply-budget rule
+
+At `clsh>`, keep `hello` suspended while one `echo` launch spends 10 reply
+bytes and a second attempts the same reply with just nine bytes reserved.
+Then resume `hello` with its 10-byte reservation for an 11-byte reply. Keep
+the goal open while replaying its audit at two thresholds.
+
+```text
+goal create --children 3 --reply-bytes 32
+agent run --suspended --reply-bytes 10 hello
+goal run --reply-bytes 10 echo
+wait echo
+recv echo
+goal run --reply-bytes 9 echo
+wait echo
+recv echo
+agent resume
+wait hello
+recv hello
+goal audit --replies
+goal observe --replay-reply-budget --after-denials 2
+goal observe --replay-reply-budget --after-denials 3
+goal budget
+goal close
+```
+
+Both queries report `matches=2 overwritten=0` and identify the denied
+`echo` launch with `requested=10`. The threshold-two query reports
+`result=would-trigger` and the threshold-three query reports
+`result=below-threshold`. The budget shows `available=22 reserved=0 spent=10`.
+
+Replay counts denied IPC and stdout charges. The default threshold is one,
+and `--after-denials` accepts 1–16. When the four-entry audit has rolled
+over, replay reports `inconclusive` if the overwritten rows could make up
+the shortfall. Any queued live alert is still available through
+`goal observe --collect`.
+
+The QEMU checks verify both charge paths and a five-denial fixture with one
+overwritten row. Run them from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k reply_budget -v
 ```
 
 ### Inspect delegation and reply decisions

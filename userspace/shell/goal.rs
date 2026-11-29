@@ -12,7 +12,7 @@ use clv::goal::{
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DenialAlert, DenialReason, PublicationObservation, ReadDecision,
+    AUDIT_CAPACITY, DenialAlert, DenialReason, PublicationObservation, ReadDecision, ReplyRecord,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -567,20 +567,15 @@ pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
 }
 
 #[inline(never)]
-pub(super) fn replay_read_denials(
-    current: &CurrentGoal,
-    selector: GoalMonitorKind,
-    threshold: usize,
-) {
+pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, threshold: usize) {
     let handle = current.handle;
-    let scope = selector == GoalMonitorKind::ReadDenial;
-    let unavailable: &[u8] = if scope {
+    if selector == GoalMonitorKind::ReplyBudgetDenial {
+        return replay_reply_denials(handle, threshold);
+    }
+    let unavailable: &[u8] = if selector == GoalMonitorKind::ReadDenial {
         b"cannot read scope audit for replay\r\n"
     } else {
         b"cannot read budget audit for replay\r\n"
-    };
-    let Some(label) = denial_selector_label(selector) else {
-        return print(unavailable);
     };
     let mut records = [Default::default(); AUDIT_CAPACITY];
     let snapshot = match selector {
@@ -614,6 +609,52 @@ pub(super) fn replay_read_denials(
             count += 1;
         }
     }
+    print_denial_replay(handle, selector, threshold, count, overwritten, first);
+}
+
+fn replay_reply_denials(handle: usize, threshold: usize) {
+    let unavailable = b"cannot read reply audit for replay\r\n";
+    let mut records = [Default::default(); AUDIT_CAPACITY];
+    let Some((rows, overwritten)) = goal::reply_audit_rows(handle, &mut records) else {
+        return print(unavailable);
+    };
+    let mut first = None;
+    let mut count = 0;
+    for row in rows {
+        let Some(record) = ReplyRecord::decode(row) else {
+            return print(unavailable);
+        };
+        if !record.sent {
+            first.get_or_insert((record.child, record.bytes, DenialReason::ReplyBudget));
+            count += 1;
+        }
+    }
+    print_denial_replay(
+        handle,
+        GoalMonitorKind::ReplyBudgetDenial,
+        threshold,
+        count,
+        overwritten,
+        first,
+    );
+}
+
+fn print_denial_replay(
+    handle: usize,
+    selector: GoalMonitorKind,
+    threshold: usize,
+    count: usize,
+    overwritten: usize,
+    first: Option<(usize, usize, DenialReason)>,
+) {
+    let Some(label) = denial_selector_label(selector) else {
+        return print(b"invalid replay selector\r\n");
+    };
+    let heading: &[u8] = match selector {
+        GoalMonitorKind::ReadDenial => b"read-scope replay goal=",
+        GoalMonitorKind::ReplyBudgetDenial => b"reply-budget replay goal=",
+        _ => b"read-budget replay goal=",
+    };
     let result: &[u8] = if count >= threshold {
         b"would-trigger"
     } else if count.saturating_add(overwritten) >= threshold {
@@ -623,11 +664,7 @@ pub(super) fn replay_read_denials(
         b"below-threshold"
     };
     let mut line = ConsoleLine::new();
-    line.write(if scope {
-        b"read-scope replay goal="
-    } else {
-        b"read-budget replay goal="
-    });
+    line.write(heading);
     line.write(&hex(handle));
     line.write(label);
     line.write(b" matches=");

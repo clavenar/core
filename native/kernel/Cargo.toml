@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.1.65"
+version = "0.1.66"
 edition = "2024"
 
 [features]
@@ -9,6 +9,7 @@ tls-probe = []
 qemu-fault-test = []
 qemu-reflex-fault-test = []
 qemu-read-denial-test = []
+qemu-reply-denial-test = []
 qemu-retained-handle-test = []
 qemu-guest-only-stream-test = []
 qemu-netd-restart-test = ["tls-probe"]

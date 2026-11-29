@@ -638,6 +638,8 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_reply_budget_denial_watch_collects_once_after_close(self):
         with self.boot_shell():
+            replay = "goal observe --replay-reply-budget"
+            self.expect_line(replay, b"no current goal")
             goal = self.create_goal("--children 3 --reply-bytes 32")
             arm = "goal observe --on-reply-budget-denial echo --after-denials 2"
             self.assertIn(b"goal monitor=0x", self.shell.command(arm))
@@ -665,13 +667,21 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
 
             sent, denied = children
-            output = self.expect_line("goal audit --replies", b"goal=%s entries=3 overwritten=0" % goal)
-            rows = [line for line in output.splitlines() if line.startswith(b"child=")]
+            audit = self.expect_line("goal audit --replies", b"goal=%s entries=3 overwritten=0" % goal)
+            rows = [line for line in audit.splitlines() if line.startswith(b"child=")]
             self.assertEqual(rows, [
                 b"child=%s bytes=10 remaining_before=10 sent" % sent,
                 b"child=%s bytes=10 remaining_before=9 denied=insufficient-reply-bytes" % denied,
                 b"child=%s bytes=11 remaining_before=10 denied=insufficient-reply-bytes" % child,
-            ], output)
+            ], audit)
+            summary = b"reply-budget replay goal=%s trigger=reply-budget matches=2 threshold=%d overwritten=0 result=%s"
+            first = b"first retained match child=%s requested=10 denied=insufficient-reply-bytes" % denied
+            for threshold, result in ((2, b"would-trigger"), (3, b"below-threshold")):
+                command = f"{replay} --after-denials {threshold}"
+                output = self.expect_line(command, summary % (goal, threshold, result))
+                matches = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
+                self.assertEqual(matches, [first], output)
+            self.assertEqual(self.shell.command("goal audit --replies"), audit)
             self.expect_line("goal budget", b"available=22 reserved=0 spent=10")
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
@@ -700,9 +710,39 @@ class GuestOnlyShellTest(unittest.TestCase):
             row = rb"(?m)^child=(0x[0-9a-f]{16}) bytes=%d remaining_before=18 denied=insufficient-reply-bytes\r?$"
             helper = re.search(row % length, output)
             self.assertIsNotNone(helper, output)
+            summary = b"reply-budget replay goal=%s trigger=reply-budget matches=1 threshold=1 overwritten=0 result=would-trigger"
+            output = self.expect_line("goal observe --replay-reply-budget", summary % goal)
+            first = b"first retained match child=%s requested=%d denied=insufficient-reply-bytes"
+            self.assertIn(first % (helper[1], length), output.splitlines(), output)
             alert = b"reply-budget alert goal=%s child=%s requested=%d denied=insufficient-reply-bytes suppressed=0"
             self.expect_line("goal observe --collect", alert % (goal, helper[1], length))
             self.expect_line("goal budget", b"available=36 reserved=0 spent=0")
+            self.expect_line("goal close", b"goal closed")
+
+    def test_reply_budget_replay_accounts_for_overwritten_decisions(self):
+        feature = "qemu-reply-denial-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            goal = self.create_goal("--children 1 --reply-bytes 0")
+            output = self.shell.command("goal run --reply-bytes 0 echo")
+            child = re.search(rb"(?m)^goal child=(0x[0-9a-f]{16})\r?$", output)
+            self.assertIsNotNone(child, output)
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("recv echo", b"no message")
+            audit = self.expect_line("goal audit --replies", b"goal=%s entries=4 overwritten=1" % goal)
+
+            summary = b"reply-budget replay goal=%s trigger=reply-budget matches=4 threshold=%d overwritten=1 result=%s"
+            first = b"first retained match child=%s requested=2 denied=insufficient-reply-bytes" % child[1]
+            cases = ((4, b"would-trigger"), (5, b"inconclusive"), (6, b"below-threshold"))
+            for threshold, result in cases:
+                command = f"goal observe --replay-reply-budget --after-denials {threshold}"
+                output = self.expect_line(command, summary % (goal, threshold, result))
+                self.assertIn(first, output.splitlines(), output)
+
+            self.assertEqual(self.shell.command("goal audit --replies"), audit)
+            self.expect_line("goal budget", b"available=0 reserved=0 spent=0")
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
             self.expect_line("goal close", b"goal closed")
 
     def test_reply_budget_denial_watch_restarts_after_fault(self):

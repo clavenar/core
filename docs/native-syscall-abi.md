@@ -1478,6 +1478,12 @@ before the send, and flags. For a sent reply, the flags are 0 for a finite
 allowance or 1 for an unlimited allowance (remaining word zero). A value of
 2 means the reservation was too small. A valid zero-byte send gets an entry.
 
+`goal observe --replay-reply-budget` uses call 51 to read the open goal's
+retained reply decisions. It counts rows flagged 2 and reports the first
+retained match. The matching rows can include IPC and stdout denials. The
+shell reports `inconclusive` when the retained count falls short and the
+overwritten rows could make up the difference. [Reply-budget replay](qemu-walkthroughs.md#replay-a-reply-budget-rule)
+
 ### Read audit
 
 Call 55 reads decisions from RamFS call 6. The selector in `a3` chooses the
