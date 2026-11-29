@@ -603,7 +603,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal close", b"goal closed")
 
     def start_read_budget_watch(
-        self, options, *, threshold=None, revoke_file=False, dry_run=False, restart_once=False, limit=None,
+        self, options, *, threshold=None, revoke_file=False, dry_run=False, restart_once=False,
+        limit=None, timeout_ms=None,
     ):
         goal = self.create_goal(f"--allow-helper grep {options}")
         self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
@@ -618,6 +619,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             arm += " --restart-once"
         if limit is not None:
             arm += f" --limit {limit}"
+        if timeout_ms is not None:
+            arm += f" --timeout-ms {timeout_ms}"
         output = self.shell.command(arm)
         monitor = re.search(rb"(?m)^goal monitor=(0x[0-9a-f]{16})\r?$", output)
         self.assertIsNotNone(monitor, output)
@@ -833,6 +836,71 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
 
+    def wait_for_read_watch_expiry(self, goal, denials):
+        expected = b"read-denial watch goal=%s state=expired limit=helper denials=%d/1 action=revoke-file" % (goal, denials)
+        deadline = monotonic() + 4
+        while True:
+            output = self.shell.command("goal observe --status")
+            if expected in output.splitlines():
+                return expected
+            self.assertLess(monotonic(), deadline, output)
+            sleep(0.05)
+
+    def test_read_budget_denial_watch_times_out_before_alert(self):
+        with self.boot_shell():
+            limits = "--children 2 --read-bytes 18 --helper-read-bytes 17"
+            goal, child, _ = self.start_read_budget_watch(
+                limits, revoke_file=True, limit="helper", timeout_ms=1000,
+            )
+            expired = self.wait_for_read_watch_expiry(goal, 0)
+            self.expect_line("event", b"goal monitor cancelled")
+
+            helper = self.delegate_search(2, b"cannot read requested file")
+            self.expect_line("goal observe --status", expired)
+            self.expect_line("goal observe --collect", b"read-denial watch expired")
+            self.expect_line("goal observe --status", b"no read-denial watch")
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_reflex_audit(goal, 0)
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            self.expect_read_audit(goal, [
+                b"child=" + helper + b" requested=128 bytes=18 remaining_before=17 denied=insufficient-read-bytes limit=helper",
+                b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read",
+            ], read_bytes=18)
+            self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_keeps_alert_after_timeout(self):
+        with self.boot_shell():
+            limits = "--children 2 --read-bytes 18 --helper-read-bytes 17"
+            timeout_ms = 1000
+            goal, _, _ = self.start_read_budget_watch(
+                limits, revoke_file=True, limit="helper", timeout_ms=timeout_ms,
+            )
+            denied = b"cannot read requested file"
+            helper = self.delegate_search(2, denied)
+            output = self.shell.command("event") + self.shell.command("event")
+            events = (b"grep exited", b"goal monitor exited")
+            self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+            reflexes = self.expect_reflex_audit(goal, 1)
+
+            # Keep the accepted alert in its mailbox past the watch's original timeout.
+            sleep(timeout_ms / 1000)
+            queued = b"read-denial watch goal=%s state=alert-queued limit=helper denials=1/1 action=revoke-file" % goal
+            self.expect_line("goal observe --status", queued)
+            alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, helper)
+            alert += b" denied=insufficient-read-bytes limit=helper suppressed=0 action=revoke-file"
+            self.expect_line("goal observe --collect", alert)
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.assertEqual(self.expect_reflex_audit(goal, 1), reflexes)
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+            self.expect_line("recv hello", denied)
+            self.expect_line("goal audit --reads", b"read_bytes=0")
+            self.expect_line("goal close", b"goal closed")
+
     def expect_read_watch_fault_events(self):
         output = self.shell.command("event") + self.shell.command("event")
         events = (b"grep exited", b"goal monitor faulted")
@@ -988,6 +1056,36 @@ class GuestOnlyShellTest(unittest.TestCase):
                 if revoke != "close":
                     self.expect_reflex_audit(goal, 0)
                     self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_times_out_pending_retry(self):
+        feature = "qemu-reflex-fault-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            limits = "--children 3 --read-bytes 18 --helper-read-bytes 17"
+            goal, _, monitor = self.start_read_budget_watch(
+                limits, revoke_file=True, restart_once=True, limit="helper", timeout_ms=1000,
+            )
+            denied = b"cannot read requested file"
+            self.delegate_search(2, denied)
+            self.expect_read_watch_fault_events()
+            pending = b"read-denial watch goal=%s state=retry-pending limit=helper denials=1/1 action=revoke-file" % goal
+            self.expect_line("goal observe --status", pending)
+
+            expired = self.wait_for_read_watch_expiry(goal, 1)
+            self.delegate_search(2, denied)
+            self.expect_line("goal observe --status", expired)
+            output = self.expect_line("goal observe --collect", b"read-denial watch expired")
+            fault = b"goal monitor=%s faulted scause=0x0000000000000003" % monitor
+            self.assertIn(fault, output.splitlines(), output)
+            self.assertNotIn(b" restarted as ", output)
+            self.assertNotIn(b"read-denial alert ", output)
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_reflex_audit(goal, 0)
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            self.expect_line("goal close", b"goal closed")
 
     def test_read_denial_watch_filters_by_trigger(self):
         cases = (

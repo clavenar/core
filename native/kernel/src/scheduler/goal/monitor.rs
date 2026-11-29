@@ -2,12 +2,13 @@ use clv_abi::audit::{
     PublicationObservation, ReadDenialAlert, ReadDenialEvent, ReadDenialSnapshot, ReflexRecord,
 };
 use clv_abi::goal::{
-    GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, ReadDenialAction,
-    ReadDenialOutcome, ReadDenialWatchPhase, ReadDenialWatchRequest, ReadDenialWatchStatus,
+    GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
+    ReadDenialAction, ReadDenialOutcome, ReadDenialWatchPhase, ReadDenialWatchRequest,
+    ReadDenialWatchStatus,
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
-use crate::arch::riscv64::trap::TrapFrame;
+use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
 use crate::fs::ramfs::{RamFs, TaskFs};
 use crate::ipc::{Message, MessageKind};
 use crate::programs::{GOAL_MONITOR_TASK_INDEX, SHELL_TASK_INDEX};
@@ -26,11 +27,13 @@ enum ReadDenialWatchState {
     Armed { restart_once: bool },
     RetryPending { faulted_launch: usize },
     Alerted { preview: Option<GoalFileRevocation> },
+    Expired,
 }
 
 pub(in crate::scheduler) struct ReadDenialWatch {
     goal: usize,
     rule: ReadDenialWatchRequest,
+    deadline: GoalDeadline,
     state: ReadDenialWatchState,
     first: Option<ReadDenialEvent>,
     denials: u32,
@@ -41,6 +44,20 @@ impl ReadDenialWatch {
     fn threshold_met(&self) -> bool {
         self.denials >= u32::from(self.rule.threshold)
     }
+
+    fn pending_deadline(&self) -> Option<u64> {
+        match (self.state, self.deadline) {
+            (
+                ReadDenialWatchState::Armed { .. } | ReadDenialWatchState::RetryPending { .. },
+                GoalDeadline::At(deadline),
+            ) => Some(deadline),
+            _ => None,
+        }
+    }
+}
+
+fn deadline_is_due(deadline: Option<u64>) -> bool {
+    deadline.is_some_and(|deadline| monotonic_nanos() >= deadline)
 }
 
 impl Scheduler {
@@ -50,7 +67,7 @@ impl Scheduler {
         kind: GoalMonitorKind,
         threshold: usize,
         action: ReadDenialAction,
-        restart_once: bool,
+        options: GoalMonitorOptions,
     ) -> Option<usize> {
         let watched_goal = self.shell_goal(goal)?;
         let rule = if kind.is_read_denial_watch() {
@@ -59,16 +76,26 @@ impl Scheduler {
             }
             Some(ReadDenialWatchRequest::new(kind, threshold.max(1), action)?)
         } else {
-            if action != ReadDenialAction::Notify || restart_once {
+            if action != ReadDenialAction::Notify
+                || options.restart_once
+                || options.timeout_ms.is_some()
+            {
                 return None;
             }
             None
+        };
+        let deadline = match options.timeout_ms {
+            Some(ms) => GoalDeadline::after_millis(monotonic_nanos(), ms)?,
+            None => GoalDeadline::Unlimited,
         };
         let handle = self.install_goal_monitor(goal, kind, rule)?;
         self.read_denial_watch = rule.map(|rule| ReadDenialWatch {
             goal,
             rule,
-            state: ReadDenialWatchState::Armed { restart_once },
+            deadline,
+            state: ReadDenialWatchState::Armed {
+                restart_once: options.restart_once,
+            },
             first: None,
             denials: 0,
             last_sample: 0,
@@ -144,7 +171,7 @@ impl Scheduler {
             GoalMonitorKind::Finish,
             0,
             ReadDenialAction::Notify,
-            false,
+            GoalMonitorOptions::default(),
         )
     }
 
@@ -154,6 +181,7 @@ impl Scheduler {
             != (ReadDenialWatchState::RetryPending {
                 faulted_launch: handle,
             })
+            || deadline_is_due(watch.pending_deadline())
         {
             return None;
         }
@@ -178,6 +206,26 @@ impl Scheduler {
                 .wake_from(TaskState::WaitingForGoal(watch.goal));
         }
         Some(replacement)
+    }
+
+    pub(crate) fn read_denial_watch_deadline(&self) -> Option<u64> {
+        self.read_denial_watch.as_ref()?.pending_deadline()
+    }
+
+    /// Retire due watch authority before dispatch. The return value identifies a stopped caller.
+    pub(crate) fn expire_read_denial_watch_if_due(&mut self, fs: &mut RamFs) -> bool {
+        let Some(watch) = &mut self.read_denial_watch else {
+            return false;
+        };
+        if !deadline_is_due(watch.pending_deadline()) {
+            return false;
+        }
+        let armed = matches!(watch.state, ReadDenialWatchState::Armed { .. });
+        watch.state = ReadDenialWatchState::Expired;
+        if armed {
+            self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
+        }
+        armed && self.current == GOAL_MONITOR_TASK_INDEX
     }
 
     pub(in crate::scheduler) fn wake_goal_monitor(&mut self) {
@@ -241,7 +289,9 @@ impl Scheduler {
 
     pub(super) fn record_read_denial(&mut self, event: ReadDenialEvent) {
         let Some(watch) = self.read_denial_watch.as_mut().filter(|watch| {
-            watch.goal == event.goal && watch.rule.selector.matches_read_denial(event.reason)
+            watch.goal == event.goal
+                && watch.state != ReadDenialWatchState::Expired
+                && watch.rule.selector.matches_read_denial(event.reason)
         }) else {
             return;
         };
@@ -322,8 +372,9 @@ impl Scheduler {
             action: watch.rule.action,
         };
         let encoded = alert.encode();
+        let deadline = watch.pending_deadline();
         let count = self.send_reply(Some(ReplyKind::ReadDenialAlert), length, |reply| {
-            copy(reply) && reply == encoded.as_flattened()
+            copy(reply) && reply == encoded.as_flattened() && !deadline_is_due(deadline)
         })?;
         let launch = self.tasks[self.current]
             .launch
@@ -423,6 +474,7 @@ impl Scheduler {
             ReadDenialWatchState::Armed { .. } => ReadDenialWatchPhase::Armed,
             ReadDenialWatchState::RetryPending { .. } => ReadDenialWatchPhase::RetryPending,
             ReadDenialWatchState::Alerted { .. } => ReadDenialWatchPhase::AlertQueued,
+            ReadDenialWatchState::Expired => ReadDenialWatchPhase::Expired,
         };
         Some(ReadDenialWatchStatus {
             goal: watch.goal,

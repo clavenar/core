@@ -104,13 +104,14 @@ entries! {
             "Start a monitor for the final goal state and budget",
         "  --restart-once" => "Retry once on collection after a fault before a report",
         "goal observe --on-publication echo" => "Monitor the publication or discard of a rename",
-        "goal observe --on-read-denial echo [--after-denials N] [--restart-once]" =>
+        "goal observe --on-read-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert after N out-of-scope reads (default 1, max 16)",
-        "goal observe --on-read-budget-denial echo [--limit goal|helper] [--after-denials N] [--revoke-file [--dry-run]] [--restart-once]" =>
+        "goal observe --on-read-budget-denial echo [--limit goal|helper] [--after-denials N] [--revoke-file [--dry-run]] [--restart-once] [--timeout-ms N]" =>
             "Alert after N goal or helper read-budget denials (default 1, max 16)",
         "  --limit goal|helper" => "Count denials attributed to the selected budget",
         "  --revoke-file" => "Revoke the goal's file grants at the alert threshold",
         "  --dry-run" => "Preview descriptor closures and staged rename discard (requires --revoke-file)",
+        "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",
         "goal observe --status" => "Show the current read-denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending read-denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",

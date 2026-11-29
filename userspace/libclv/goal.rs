@@ -12,9 +12,10 @@ pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient,
-    GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError, ReadDenialAction,
-    ReadDenialOutcome, ReadDenialWatchPhase, ReadDenialWatchStatus, ReadLimits, RenameBatchDiff,
-    RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
+    GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
+    PublicationError, ReadDenialAction, ReadDenialOutcome, ReadDenialWatchPhase,
+    ReadDenialWatchStatus, ReadLimits, RenameBatchDiff, RenameOptions, RenameReviewReceipt,
+    ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
     DISARM_READ_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
@@ -645,6 +646,26 @@ pub fn launch_goal_monitor(
     action: ReadDenialAction,
     restart_once: bool,
 ) -> Option<usize> {
+    launch_goal_monitor_with_options(
+        goal,
+        kind,
+        threshold,
+        action,
+        GoalMonitorOptions {
+            restart_once,
+            timeout_ms: None,
+        },
+    )
+}
+
+/// Arms a monitor with optional restart and timeout for a read-denial watch.
+pub fn launch_goal_monitor_with_options(
+    goal: usize,
+    kind: GoalMonitorKind,
+    threshold: usize,
+    action: ReadDenialAction,
+    options: GoalMonitorOptions,
+) -> Option<usize> {
     syscall_result(
         ecall6(
             SYS_GOAL_MONITOR,
@@ -653,7 +674,7 @@ pub fn launch_goal_monitor(
             0,
             threshold,
             action as usize,
-            usize::from(restart_once),
+            options.register()?,
         )
         .0,
     )

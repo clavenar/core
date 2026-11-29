@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.42,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.43,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -567,7 +567,7 @@ agent's reply-byte allowance.
 | 68 `goal_observe` | `a0` observer's stack destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
 | 70 `agent_resume_granted` | None | 0 after resuming the bound child and queuing its receipt, or -1 on failure |
-| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial). Triggers 2–5 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. The retry allowance in `a5` is 0 to disable or 1 to allow one replacement for a read-denial watch. Operations 1–3 apply to the [read-denial watch](#read-denial-watch). Finish restart (4) takes the original goal in `a0`. Read watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Read watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
+| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial). Triggers 2–5 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. For a read-denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 apply to the [read-denial watch](#read-denial-watch). Finish restart (4) takes the original goal in `a0`. Read watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Read watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3) | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of renames in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
@@ -890,7 +890,7 @@ subsequent monitor fault. When a read-denial monitor faults,
 launch handle and trap cause. Collecting the result consumes the reply and
 completion so the owner can arm a fresh watch.
 
-With `--restart-once` (`a5=1` at arm), a fault before the alert send with
+With `--restart-once` (bit 0 of `a5` at arm), a fault before the alert send with
 an empty mailbox keeps the watch eligible for one replacement. The kernel
 retains the first event and continues counting matching denials. After
 consuming the fault completion, the owner calls operation 5 with the
@@ -898,9 +898,24 @@ faulted launch. The original goal must be open and its deadline valid.
 A finished goal remains eligible if the watch reached threshold. The
 replacement receives a fresh launch handle and can sample the retained
 count with the original trigger, threshold and action. Installing it
-consumes the retry. Disarm, goal cancellation, expiry and closure clear a
-pending retry. A fault after an accepted alert follows alert collection.
+consumes the retry. Disarm, goal cancellation, goal expiry and closure
+clear a pending retry. A fault after an accepted alert follows alert
+collection.
 [Read-scope walkthrough](qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [Budget selector](qemu-walkthroughs.md#select-a-read-budget-limit-for-a-watch) · [File revocation walkthrough](qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Dry-run walkthrough](qemu-walkthroughs.md#preview-file-revocation-for-a-read-budget-denial) · [Monitor fault walkthrough](qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault) · [Read watch restart](qemu-walkthroughs.md#restart-a-faulted-read-denial-watch)
+
+##### Read-denial watch timeout
+
+`--timeout-ms N` sets a deadline from the time the shell arms a read-scope
+or read-budget watch, using the guest monotonic clock. A replacement uses
+the same deadline. The kernel checks the deadline on trap entry and before
+accepting the alert. Expiry cancels an armed monitor or retires a pending
+retry. The matching denial count stops at expiry. The goal continues to
+enforce its read policy and budget. An alert accepted before the deadline
+remains collectable after it passes.
+
+The expired state stays bound to the monitor launch until the slot is
+reused. `goal observe --collect` reports expiry and any retained fault, and
+the shell ends collection for that watch. [Timeout walkthrough](qemu-walkthroughs.md#expire-a-read-denial-watch)
 
 ##### Read-denial watch status
 
@@ -910,7 +925,7 @@ watch for the specified monitor launch. The results are in four registers.
 - `a0` holds the watched goal handle, or -1 on failure.
 - `a1` holds the current count of matching denials, which can exceed the threshold.
 - `a2` holds the three rule bytes in its low 24 bits, with the selector in the lowest byte, then the threshold and action. The upper bits are zero.
-- `a3` holds the watch state. State 0 is armed, 1 is retry pending, and 2 means the kernel accepted the alert.
+- `a3` holds the watch state. State 0 is armed, 1 is retry pending, 2 means the kernel accepted the alert, and 3 is expired.
 
 Status is available after the goal closes if the accepted alert awaits
 collection. Status queries leave queued alerts and pending retries

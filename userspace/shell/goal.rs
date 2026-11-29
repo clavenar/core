@@ -549,6 +549,7 @@ pub(super) fn print_read_denial_watch_status(status: ReadDenialWatchStatus) {
         ReadDenialWatchPhase::Armed => b"armed",
         ReadDenialWatchPhase::RetryPending => b"retry-pending",
         ReadDenialWatchPhase::AlertQueued => b"alert-queued",
+        ReadDenialWatchPhase::Expired => b"expired",
     };
     let selector: &[u8] = match status.rule.selector {
         GoalMonitorKind::ReadDenial => b" trigger=read-scope",

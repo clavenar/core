@@ -832,6 +832,32 @@ impl GoalMonitorKind {
 
 pub const MAX_READ_DENIAL_THRESHOLD: usize = 16;
 
+/// Call 71 arm options. Bit 0 allows a replacement and the upper bits hold milliseconds.
+#[derive(Clone, Copy, Default)]
+pub struct GoalMonitorOptions {
+    pub restart_once: bool,
+    pub timeout_ms: Option<usize>,
+}
+
+impl GoalMonitorOptions {
+    pub fn register(self) -> Option<usize> {
+        let timeout = match self.timeout_ms {
+            Some(0) => return None,
+            Some(ms) => ms.checked_mul(2)?,
+            None => 0,
+        };
+        Some(timeout | usize::from(self.restart_once))
+    }
+
+    pub fn from_register(value: usize) -> Self {
+        let timeout_ms = value >> 1;
+        Self {
+            restart_once: value & 1 != 0,
+            timeout_ms: (timeout_ms != 0).then_some(timeout_ms),
+        }
+    }
+}
+
 /// Action delegated to an armed read-denial monitor by the goal owner.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -928,6 +954,7 @@ pub enum ReadDenialWatchPhase {
     Armed = 0,
     RetryPending = 1,
     AlertQueued = 2,
+    Expired = 3,
 }
 
 /// Snapshot of a read-denial watch for its owner, separate from the monitor's sample.
@@ -958,6 +985,7 @@ impl ReadDenialWatchStatus {
             0 => ReadDenialWatchPhase::Armed,
             1 => ReadDenialWatchPhase::RetryPending,
             2 => ReadDenialWatchPhase::AlertQueued,
+            3 => ReadDenialWatchPhase::Expired,
             _ => return None,
         };
         Some(Self {

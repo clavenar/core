@@ -97,12 +97,14 @@ before and after collection, read access after disarm, and a dry-run preview
 that preserves the agent's read access and leaves the reflex audit empty.
 They check that status queries show progress and leave queued alerts ready
 for collection, including after a goal closes.
+The timeout cases verify agent read access after a late helper denial and
+collection of an alert accepted before the deadline.
 The reader fixture in `target/qemu-read-denial-test` checks one alert across
 a 32-denial burst.
 The `target/qemu-reflex-fault-test` image checks collection after a
 breakpoint, the one-replacement limit, retention of dry-run mode and
-inspection and revocation of pending retries.
-[Read-scope walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [Budget selector](docs/qemu-walkthroughs.md#select-a-read-budget-limit-for-a-watch) · [File revocation walkthrough](docs/qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Dry-run walkthrough](docs/qemu-walkthroughs.md#preview-file-revocation-for-a-read-budget-denial) · [Watch status](docs/qemu-walkthroughs.md#inspect-a-read-denial-watch) · [Reflex monitor fault check](docs/qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault) · [Read watch restart](docs/qemu-walkthroughs.md#restart-a-faulted-read-denial-watch)
+inspection, revocation and timeout of pending retries.
+[Read-scope walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [Budget selector](docs/qemu-walkthroughs.md#select-a-read-budget-limit-for-a-watch) · [File revocation walkthrough](docs/qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Dry-run walkthrough](docs/qemu-walkthroughs.md#preview-file-revocation-for-a-read-budget-denial) · [Watch status](docs/qemu-walkthroughs.md#inspect-a-read-denial-watch) · [Watch timeout](docs/qemu-walkthroughs.md#expire-a-read-denial-watch) · [Reflex monitor fault check](docs/qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault) · [Read watch restart](docs/qemu-walkthroughs.md#restart-a-faulted-read-denial-watch)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.

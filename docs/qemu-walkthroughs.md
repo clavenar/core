@@ -38,6 +38,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
   - [Preview file revocation for a read-budget denial](#preview-file-revocation-for-a-read-budget-denial)
   - [Inspect a read-denial watch](#inspect-a-read-denial-watch)
+  - [Expire a read-denial watch](#expire-a-read-denial-watch)
   - [Collect a reflex alert after a monitor fault](#collect-a-reflex-alert-after-a-monitor-fault)
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
@@ -2064,6 +2065,47 @@ after the second attempt report `grep exited` and `goal monitor exited`.
 Both status reads then show `state=alert-queued` and `denials=2/2`. Collect
 the preview once. The next status reports `no read-denial watch`, and
 the resumed agent reads `Hello from RamFS`.
+
+### Expire a read-denial watch
+
+At `clsh>`, suspend the agent and arm a live revocation watch with a
+one-second timeout.
+
+```text
+goal create --children 2 --allow-helper grep --read-bytes 18 --helper-read-bytes 17
+goal grant-file --delegate-to grep /hello.txt
+agent run --suspended hello
+goal observe --on-read-budget-denial echo --limit helper --revoke-file --timeout-ms 1000
+```
+
+Wait until `goal observe --status` shows `state=expired` and `denials=0/1`.
+Then delegate the helper read.
+
+```text
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+goal observe --collect
+goal audit --reflexes
+agent resume
+wait hello
+recv hello
+goal audit --reads
+goal close
+```
+
+The helper reports `cannot read requested file`. The shell collects
+`read-denial watch expired` and the reflex audit shows
+`entries=0 overwritten=0`. The resumed agent reads `Hello from RamFS`
+and the read audit shows `read_bytes=18`.
+
+The watch tests also cover collecting an accepted alert after the deadline
+and a pre-send fault whose pending retry expires. Run the watch checks from
+the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k denial_watch -v
+```
 
 ### Collect a reflex alert after a monitor fault
 
