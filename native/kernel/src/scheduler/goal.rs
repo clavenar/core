@@ -20,8 +20,9 @@ use clv_abi::agent::{
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ResumeReceipt,
 };
 use clv_abi::audit::{
-    EgressOperation, EncodedEgressRecord, EncodedRecordWithTool, EncodedRenameRecord,
-    EncodedReplyRecord, PublicationObservation, PublicationOutcome, ReplyRecord,
+    EgressOperation, EncodedEgressRecord, EncodedRecordWithTool, EncodedReflexRecord,
+    EncodedRenameRecord, EncodedReplyRecord, PublicationObservation, PublicationOutcome,
+    ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -95,6 +96,11 @@ impl Member {
     }
 }
 
+struct GoalFileRevocation {
+    revoked_descriptors: usize,
+    rename_discarded: bool,
+}
+
 pub(super) struct Goal {
     handle: usize,
     options: CreateOptions,
@@ -119,6 +125,7 @@ pub(super) struct Goal {
     publication_report: Option<PublicationObservation>,
     delegation_audit: AuditHistory<EncodedRecordWithTool>,
     egress_audit: AuditHistory<EncodedEgressRecord>,
+    reflex_audit: AuditHistory<EncodedReflexRecord>,
     reply_audit: AuditHistory<EncodedReplyRecord>,
     rename_audit: AuditHistory<EncodedRenameRecord>,
     publication_audit: PublicationHistory,
@@ -159,6 +166,7 @@ impl Goal {
             publication_report: None,
             delegation_audit: AuditHistory::default(),
             egress_audit: AuditHistory::default(),
+            reflex_audit: AuditHistory::default(),
             reply_audit: AuditHistory::default(),
             rename_audit: AuditHistory::default(),
             publication_audit: PublicationHistory::default(),
@@ -458,11 +466,11 @@ impl Scheduler {
 
     pub(crate) fn revoke_goal_file(&mut self, handle: usize, fs: &mut RamFs) -> Option<bool> {
         self.shell_goal(handle)?;
-        Some(self.revoke_current_goal_files(fs))
+        Some(self.revoke_current_goal_files(fs).rename_discarded)
     }
 
     /// The caller has checked the current goal and its own authority to revoke the files.
-    fn revoke_current_goal_files(&mut self, fs: &mut RamFs) -> bool {
+    fn revoke_current_goal_files(&mut self, fs: &mut RamFs) -> GoalFileRevocation {
         let goal = self
             .goal
             .as_mut()
@@ -471,13 +479,18 @@ impl Scheduler {
         goal.release_files(fs);
         let rename_discarded = goal.discard_granted_rename(fs);
         // A full goal has released its pins. Issued handles still carry the goal ID.
-        for task in &mut self.tasks {
-            task.fs.revoke_goal_file(fs, handle);
-        }
+        let revoked_descriptors = self
+            .tasks
+            .iter_mut()
+            .map(|task| task.fs.revoke_goal_file(fs, handle))
+            .sum();
         if rename_discarded {
             self.wake_goal_monitor();
         }
-        rename_discarded
+        GoalFileRevocation {
+            revoked_descriptors,
+            rename_discarded,
+        }
     }
 
     fn agent_member(&self, handle: usize) -> Option<(&Goal, &Member, AgentBinding)> {

@@ -3,8 +3,9 @@ use clv::goal;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, EgressDenial, EgressOperation,
     EgressRecord, PublicationOutcome, PublicationRecord, PublicationReviewer, ReadDecision,
-    ReadDenialReason, ReadLimitScope, RenameDenial, RenameRecord, ReplyRecord,
+    ReadDenialReason, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord, ReplyRecord,
 };
+use clv_abi::goal::ReadDenialAction;
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -13,6 +14,7 @@ use super::{DIGITS, amount, decimal, hex, hex_digest, print, print_line};
 enum View {
     Delegations,
     Egress,
+    Reflexes,
     Replies,
     Reads,
     Renames,
@@ -23,6 +25,7 @@ pub(super) fn show(handle: Option<usize>, option: &[u8]) {
     let view = match option {
         b"" => View::Delegations,
         b"--egress" => View::Egress,
+        b"--reflexes" => View::Reflexes,
         b"--replies" => View::Replies,
         b"--reads" => View::Reads,
         b"--renames" => View::Renames,
@@ -108,6 +111,16 @@ fn show_rows(handle: usize, view: View) -> Option<()> {
                 overwritten,
                 rows.iter().map(EgressRecord::decode),
                 print_egress,
+            )
+        }
+        View::Reflexes => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::reflex_audit_rows(handle, &mut records)?;
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(ReflexRecord::decode),
+                print_reflex,
             )
         }
     }
@@ -353,6 +366,34 @@ pub(super) fn read_denial_label(reason: ReadDenialReason) -> &'static [u8] {
             b" denied=insufficient-read-bytes limit=helper"
         }
     }
+}
+
+pub(super) fn read_denial_action_label(action: ReadDenialAction) -> &'static [u8] {
+    match action {
+        ReadDenialAction::Notify => b"",
+        ReadDenialAction::RevokeFile => b" action=revoke-file",
+    }
+}
+
+fn print_reflex(record: ReflexRecord) {
+    let event = record.alert.first;
+    print_line(&[
+        b"monitor=",
+        &hex(record.monitor),
+        b" child=",
+        &hex(event.child),
+        b" requested=",
+        decimal(event.requested, &mut [0; DIGITS]),
+        read_denial_label(event.reason),
+        read_denial_action_label(record.alert.action),
+        b" revoked_descriptors=",
+        decimal(record.revoked_descriptors, &mut [0; DIGITS]),
+        if record.rename_discarded {
+            b" rename_discarded=yes"
+        } else {
+            b" rename_discarded=no"
+        },
+    ]);
 }
 
 fn print_read(decision: ReadDecision) {

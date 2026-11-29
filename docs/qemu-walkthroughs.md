@@ -1922,6 +1922,7 @@ wait grep
 recv grep
 event
 event
+goal audit --reflexes
 agent resume
 wait hello
 recv hello
@@ -1929,6 +1930,7 @@ goal audit --reads
 cat /hello.txt
 goal observe --collect
 goal observe --collect
+goal audit --reflexes
 goal close
 ```
 
@@ -1939,11 +1941,17 @@ rename derived from a revoked grant. `hello` resumes with its old descriptor,
 reports `cannot read requested file`, and the audit shows `read_bytes=0`.
 The shell still reads `/hello.txt` directly. Collection reports the helper
 denial with `action=revoke-file`. The next collection reports `no goal
-monitor to collect`.
+monitor to collect`. Both reflex audit queries show the same row with the
+monitor and first denied child handles, `requested=128`, the helper denial,
+`action=revoke-file`, `revoked_descriptors` and `rename_discarded=no`.
+The descriptor count includes `hello`'s issued descriptor and includes
+`grep`'s if it was live when the action ran.
 
 For the alert-only case, use `goal observe --on-read-budget-denial echo`.
 The resumed `hello` reads 18 bytes and collection reports the helper denial.
-Disarming a pending watch also releases its authority to revoke files.
+The reflex audit reports `entries=0 overwritten=0`. Disarming a pending
+watch also releases its authority to revoke files and produces no action
+record.
 
 ### Share a RamFS read budget
 

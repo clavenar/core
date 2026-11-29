@@ -1,6 +1,6 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.37,
+The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.38,
 numbered from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
@@ -27,6 +27,7 @@ The caller places the call number in `a7`, passes up to six arguments in
   - [Host MCP search checkpoint](#host-mcp-search-checkpoint)
 - [Audit records](#audit-records)
   - [Egress denial audit](#egress-denial-audit)
+  - [Reflex action audit](#reflex-action-audit)
   - [Read audit](#read-audit)
   - [Publication audit](#publication-audit)
 - [Status and reply accounting](#status-and-reply-accounting)
@@ -545,7 +546,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials) | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions) | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), with overwritten reply entry count in `a1`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -858,7 +859,8 @@ RV64 word. A successful send consumes the grant. With action 1, the kernel
 revokes the watched goal's file grants in the same trap. This uses the
 rules of call 57 (`goal_revoke_file`), including closing issued descriptors
 and discarding any staged rename derived from the grant. The owner collects
-the alert after the action has taken effect.
+the alert after the action has taken effect. The action also adds a
+[reflex audit row](#reflex-action-audit) in the same trap.
 
 Before the threshold is reached, the owner's call 16 returns -1 and call
 27 returns an empty mailbox, allowing the owner to start more work. The
@@ -1382,6 +1384,23 @@ denials display `caller=member` and the calling child's launch handle in
 | 6 | Host tool request (`host-tool`) |
 | 7 | Host-backed checkpoint launch (`host-checkpoint`) |
 | 8 | Direct UART write (`console-write`) |
+
+### Reflex action audit
+
+Call 50 with view 2 reads `goal audit --reflexes` for the open goal. The
+kernel records one row when it accepts a budget watch's revocation alert
+and applies the action. The four most recent rows are retained in execution
+order. The overwritten count records how many earlier rows were evicted.
+The owner can read the same history before and after collecting the alert.
+
+Each entry is eight little-endian RV64 words. The first is the monitor
+launch handle. The next five are the [read-denial alert](#read-denial-watch)
+words for goal, denied child, requested bytes, denial reason and action.
+The last two words are the number of issued file descriptors closed by the
+action and a flag for whether the action discarded a staged rename. The
+flag is 0 for no and 1 for yes. The audit records applied actions. An
+alert-only or disarmed watch leaves the history empty on a fresh goal.
+[File revocation walkthrough](qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial)
 
 ### Reply audit
 

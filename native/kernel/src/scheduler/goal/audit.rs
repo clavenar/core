@@ -164,6 +164,14 @@ impl Scheduler {
         self.shell_goal(handle)?.egress_audit.read(copy)
     }
 
+    pub(crate) fn goal_reflex_audit(
+        &self,
+        handle: usize,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize)> {
+        self.shell_goal(handle)?.reflex_audit.read(copy)
+    }
+
     pub(crate) fn goal_reply_audit(
         &self,
         handle: usize,

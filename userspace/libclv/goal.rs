@@ -2,9 +2,10 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
     EncodedEgressRecord, EncodedPublicationObservation, EncodedPublicationRecord,
     EncodedReadDecision, EncodedReadDenialSnapshot, EncodedReadRecordWithLimit,
-    EncodedRecordWithTool, EncodedRenameRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS,
-    PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
-    ReadDenialSnapshot, ReadRecord, ReadRecordWithLimit, ReplyRecord,
+    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord,
+    GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES, PublicationAuditView, PublicationObservation,
+    PublicationReviewer, ReadAuditView, ReadDenialSnapshot, ReadRecord, ReadRecordWithLimit,
+    ReplyRecord,
 };
 use clv_abi::budget::HTTPS_TX_BUDGET;
 pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -349,6 +350,15 @@ pub fn egress_audit_rows(
     records: &mut [EncodedEgressRecord; AUDIT_CAPACITY],
 ) -> Option<(&[EncodedEgressRecord], usize)> {
     let (rows, overwritten, _) = audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_EGRESS, records)?;
+    Some((rows, overwritten))
+}
+
+/// Reads applied reflex actions in execution order.
+pub fn reflex_audit_rows(
+    goal: usize,
+    records: &mut [EncodedReflexRecord; AUDIT_CAPACITY],
+) -> Option<(&[EncodedReflexRecord], usize)> {
+    let (rows, overwritten, _) = audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_REFLEXES, records)?;
     Some((rows, overwritten))
 }
 

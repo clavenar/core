@@ -438,14 +438,17 @@ impl TaskFs {
         Some(0)
     }
 
-    pub(crate) fn revoke_goal_file(&mut self, fs: &mut RamFs, goal: usize) {
+    pub(crate) fn revoke_goal_file(&mut self, fs: &mut RamFs, goal: usize) -> usize {
+        let mut revoked = 0;
         for slot in &mut self.slots {
             if let Some(handle) = slot.take_if(|handle| {
                 matches!(handle.access, Access::GoalFile { goal: source, .. } if source == goal)
             }) {
                 fs.release(handle.node);
+                revoked += 1;
             }
         }
+        revoked
     }
 
     pub(crate) fn close_all(&mut self, fs: &mut RamFs) {

@@ -7,8 +7,8 @@ use clv_abi::agent::{
     RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, decode_rename_pair,
 };
 use clv_abi::audit::{
-    DelegationDenial, EncodedReadDenialSnapshot, GOAL_AUDIT_EGRESS, PublicationAuditView,
-    ReadAuditView,
+    DelegationDenial, EncodedReadDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES,
+    PublicationAuditView, ReadAuditView,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
 use clv_abi::budget::HTTPS_TX_BUDGET;
@@ -289,6 +289,7 @@ pub(crate) fn dispatch(
             let snapshot = match a3 {
                 0 => scheduler.goal_delegation_audit(a0, copy),
                 GOAL_AUDIT_EGRESS => scheduler.goal_egress_audit(a0, copy),
+                GOAL_AUDIT_REFLEXES => scheduler.goal_reflex_audit(a0, copy),
                 _ => None,
             };
             write_audit_result(frame, snapshot)

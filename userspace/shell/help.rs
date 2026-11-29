@@ -123,7 +123,7 @@ entries! {
         "goal budget" => "Show reply and HTTPS transmit balances",
     },
     Audit {
-        "goal audit [--replies | --reads | --renames | --publication | --egress]" =>
+        "goal audit [--replies | --reads | --renames | --publication | --egress | --reflexes]" =>
             "Show audit records (default is delegations)",
     },
     GoalEnd {

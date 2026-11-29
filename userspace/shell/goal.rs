@@ -11,7 +11,6 @@ use clv::goal::{
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{PublicationObservation, ReadDenialAlert};
-use clv_abi::goal::ReadDenialAction;
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
 
@@ -552,10 +551,6 @@ pub(super) fn print_read_denial_alert(handle: usize, bytes: &[u8]) {
         return print(b"read-denial alert unavailable\r\n");
     };
     let event = alert.first;
-    let action: &[u8] = match alert.action {
-        ReadDenialAction::Notify => b"",
-        ReadDenialAction::RevokeFile => b" action=revoke-file",
-    };
     print_line(&[
         b"read-denial alert goal=",
         &hex(event.goal),
@@ -566,7 +561,7 @@ pub(super) fn print_read_denial_alert(handle: usize, bytes: &[u8]) {
         audit::read_denial_label(event.reason),
         b" suppressed=",
         decimal(suppressed, &mut [0; DIGITS]),
-        action,
+        audit::read_denial_action_label(alert.action),
     ]);
 }
 

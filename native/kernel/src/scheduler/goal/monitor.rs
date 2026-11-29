@@ -1,5 +1,6 @@
 use clv_abi::audit::{
     PublicationObservation, ReadDenialAlert, ReadDenialEvent, ReadDenialReason, ReadDenialSnapshot,
+    ReflexRecord,
 };
 use clv_abi::goal::{
     GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, MAX_READ_DENIAL_THRESHOLD,
@@ -264,23 +265,34 @@ impl Scheduler {
         if watch.last_sample < watch.threshold {
             return None;
         }
-        let action = watch.action;
         let alert = ReadDenialAlert {
             first: watch.first?,
-            action,
-        }
-        .encode();
+            action: watch.action,
+        };
+        let encoded = alert.encode();
         let count = self.send_reply(Some(ReplyKind::ReadDenialAlert), length, |reply| {
-            copy(reply) && reply == alert.as_flattened()
+            copy(reply) && reply == encoded.as_flattened()
         })?;
-        self.tasks[self.current]
+        let launch = self.tasks[self.current]
             .launch
             .as_mut()
-            .expect("alert has an active monitor launch")
-            .grant = None;
-        // The authenticated alert and its action commit in the same trap.
-        if action == ReadDenialAction::RevokeFile {
-            self.revoke_current_goal_files(fs);
+            .expect("alert has an active monitor launch");
+        launch.grant = None;
+        let monitor = launch.handle;
+        // The alert, action and audit entry commit in the same trap.
+        if alert.action == ReadDenialAction::RevokeFile {
+            let revocation = self.revoke_current_goal_files(fs);
+            let record = ReflexRecord {
+                monitor,
+                alert,
+                revoked_descriptors: revocation.revoked_descriptors,
+                rename_discarded: revocation.rename_discarded,
+            };
+            let goal = self
+                .goal
+                .as_mut()
+                .expect("alert is bound to the current goal");
+            goal.reflex_audit.record(record.encode());
         }
         Some(count)
     }

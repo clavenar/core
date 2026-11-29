@@ -608,10 +608,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             arm += " --revoke-file"
         if threshold is not None:
             arm += f" --after-denials {threshold}"
-        self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+        output = self.shell.command(arm)
+        monitor = re.search(rb"(?m)^goal monitor=(0x[0-9a-f]{16})\r?$", output)
+        self.assertIsNotNone(monitor, output)
         self.expect_line("goal observe --collect", b"pending")
         child = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
-        return goal, child
+        return goal, child, monitor[1]
 
     def delegate_search(self, status, reply):
         output = self.shell.command("agent delegate --with-file --reply-bytes 18 grep -F RamFS")
@@ -623,7 +625,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_read_budget_denial_watch_counts_goal_limit_denials(self):
         with self.boot_shell():
-            goal, child = self.start_read_budget_watch("--children 2 --read-bytes 1", threshold=2)
+            goal, child, _ = self.start_read_budget_watch("--children 2 --read-bytes 1", threshold=2)
             helper = self.delegate_search(2, b"cannot read requested file")
             collect = "goal observe --collect"
             self.expect_line(collect, b"pending")
@@ -643,7 +645,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_read_budget_denial_watch_attributes_helper_limit(self):
         with self.boot_shell():
-            goal, child = self.start_read_budget_watch("--children 3 --read-bytes 36 --helper-read-bytes 18")
+            goal, child, _ = self.start_read_budget_watch("--children 3 --read-bytes 36 --helper-read-bytes 18")
             first = self.delegate_search(0, HELLO_TEXT)
             collect = "goal observe --collect"
             self.expect_line(collect, b"pending")
@@ -665,18 +667,32 @@ class GuestOnlyShellTest(unittest.TestCase):
             ], read_bytes=36)
             self.expect_line("goal close", b"goal closed")
 
+    def expect_reflex_audit(self, goal, entries):
+        header = b"goal=%s entries=%d overwritten=0" % (goal, entries)
+        output = self.expect_line("goal audit --reflexes", header)
+        rows = [line for line in output.splitlines() if line.startswith(b"monitor=")]
+        self.assertEqual(len(rows), entries, output)
+        return rows
+
     def test_read_budget_denial_watch_revokes_file_before_collection(self):
         limits = "--children 2 --read-bytes 18 --helper-read-bytes 17"
         denied = b"cannot read requested file"
         reason = b" denied=insufficient-read-bytes limit=helper"
         for revoke_file in (True, False):
             with self.subTest(revoke_file=revoke_file), self.boot_shell():
-                goal, child = self.start_read_budget_watch(limits, revoke_file=revoke_file)
+                goal, child, monitor = self.start_read_budget_watch(limits, revoke_file=revoke_file)
                 helper = self.delegate_search(2, denied)
                 # Wait for the monitor to exit with its alert still in the mailbox.
                 output = self.shell.command("event") + self.shell.command("event")
                 events = (b"grep exited", b"goal monitor exited")
                 self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+
+                reflexes = self.expect_reflex_audit(goal, int(revoke_file))
+                if revoke_file:
+                    row = b"monitor=%s child=%s requested=128" % (monitor, helper)
+                    row += reason + b" action=revoke-file revoked_descriptors="
+                    # Grep may still hold its descriptor when the monitor revokes access.
+                    self.assertRegex(reflexes[0], rb"^" + re.escape(row) + rb"[12] rename_discarded=no$")
 
                 self.expect_line("agent resume", b"agent resumed")
                 self.expect_line("wait hello", b"hello exited 0x%016x" % int(revoke_file))
@@ -691,12 +707,16 @@ class GuestOnlyShellTest(unittest.TestCase):
                 action = b" action=revoke-file" if revoke_file else b""
                 self.expect_line("goal observe --collect", alert + reason + b" suppressed=0" + action)
                 self.expect_line("goal observe --collect", b"no goal monitor to collect")
+                self.assertEqual(self.expect_reflex_audit(goal, len(reflexes)), reflexes)
+                self.expect_line("goal close", b"goal closed")
+                fresh = self.create_goal("--children 1")
+                self.expect_reflex_audit(fresh, 0)
                 self.expect_line("goal close", b"goal closed")
 
     def test_read_budget_denial_watch_disarm_releases_revocation(self):
         with self.boot_shell():
             limits = "--children 3 --read-bytes 18 --helper-read-bytes 17"
-            goal, child = self.start_read_budget_watch(limits, threshold=2, revoke_file=True)
+            goal, child, _ = self.start_read_budget_watch(limits, threshold=2, revoke_file=True)
             denied = b"cannot read requested file"
             first = self.delegate_search(2, denied)
             self.expect_line("goal observe --collect", b"pending")
@@ -713,6 +733,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read",
             ], read_bytes=18)
             self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_reflex_audit(goal, 0)
             self.expect_line("goal close", b"goal closed")
 
     def test_read_denial_watch_filters_by_trigger(self):

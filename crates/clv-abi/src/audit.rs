@@ -428,6 +428,7 @@ impl ReadDenialEvent {
 pub type EncodedReadDenialAlert = [[u8; 8]; 5];
 
 /// First denial and the action applied when the kernel accepts this alert.
+#[derive(Clone, Copy)]
 pub struct ReadDenialAlert {
     pub first: ReadDenialEvent,
     pub action: ReadDenialAction,
@@ -451,6 +452,45 @@ impl ReadDenialAlert {
         Some(Self {
             first: ReadDenialEvent::decode(first.as_flattened())?,
             action: ReadDenialAction::from_register(u64::from_le_bytes(*action).try_into().ok()?)?,
+        })
+    }
+}
+
+/// Selects the reflex action history in a3 of SYS_GOAL_AUDIT.
+pub const GOAL_AUDIT_REFLEXES: usize = 2;
+pub type EncodedReflexRecord = [[u8; 8]; 8];
+
+/// An applied reflex action and its outcome, independent of the alert mailbox.
+pub struct ReflexRecord {
+    pub monitor: usize,
+    pub alert: ReadDenialAlert,
+    pub revoked_descriptors: usize,
+    pub rename_discarded: bool,
+}
+
+impl ReflexRecord {
+    pub fn encode(self) -> EncodedReflexRecord {
+        let mut record = [[0; 8]; 8];
+        let [monitor, alert @ .., descriptors, rename_discarded] = &mut record;
+        *monitor = (self.monitor as u64).to_le_bytes();
+        *alert = self.alert.encode();
+        *descriptors = (self.revoked_descriptors as u64).to_le_bytes();
+        *rename_discarded = u64::from(self.rename_discarded).to_le_bytes();
+        record
+    }
+
+    pub fn decode(record: &EncodedReflexRecord) -> Option<Self> {
+        let [monitor, alert @ .., descriptors, rename_discarded] = record;
+        let rename_discarded = match u64::from_le_bytes(*rename_discarded) {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        Some(Self {
+            monitor: u64::from_le_bytes(*monitor).try_into().ok()?,
+            alert: ReadDenialAlert::decode(alert.as_flattened())?,
+            revoked_descriptors: u64::from_le_bytes(*descriptors).try_into().ok()?,
+            rename_discarded,
         })
     }
 }
