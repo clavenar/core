@@ -673,12 +673,13 @@ class GuestOnlyShellTest(unittest.TestCase):
             launched = self.shell.command("agent delegate --reply-bytes 4 echo")
             self.assertIn(b"delegated child=0x", launched)
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("event", b"echo exited")
             self.expect_line("goal budget", b"helper_cpu_ms=2 helper_cpu_limit_ms=3 helper_cpu_remaining_ms=1")
             self.assertEqual(self.read_goal_cpu_time(), 2)
 
             launched = self.shell.command("agent delegate --with-file --reply-bytes 4 echo")
             self.assertIn(b"delegated child=0x", launched)
-            self.expect_line("wait echo", b"echo cancelled")
+            self.expect_line("event", b"echo cancelled")
             exhausted = b"helper_cpu_ms=3 helper_cpu_limit_ms=3 helper_cpu_remaining_ms=0"
             self.expect_line("goal budget", exhausted)
             self.assertEqual(self.read_goal_cpu_time(), 3)
@@ -689,6 +690,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("recv hello", HELLO_TEXT)
             self.expect_line("goal budget", exhausted)
             self.expect_line("goal close", b"goal closed")
+            self.expect_line("wait echo", b"echo cancelled reason=helper-cpu-budget")
+            self.expect_line("wait echo", b"no pending launch")
 
     def test_goal_helper_cpu_budget_denial_and_goal_precedence(self):
         feature = "qemu-goal-cpu-time-test"
@@ -704,7 +707,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.agent_child_handle(self.shell.command("agent run --suspended hello"))
                     delegate = "agent delegate --with-file --reply-bytes 4 echo"
                     self.assertIn(b"delegated child=0x", self.shell.command(delegate))
-                    self.expect_line("wait echo", b"echo cancelled")
+                    expected = b"echo cancelled"
+                    if not goal_limit:
+                        expected += b" reason=helper-cpu-budget"
+                    self.expect_line("wait echo", expected)
                     exhausted = b"helper_cpu_ms=1 helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0"
                     self.expect_line("goal budget", exhausted)
                     self.assertEqual(self.read_goal_cpu_time(), 1)
@@ -724,6 +730,21 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("wait grep", b"grep cancelled")
                         self.expect_line("wait hello", b"hello cancelled")
                     self.expect_line("goal close", b"goal closed")
+
+    def test_goal_helper_cpu_budget_reason_for_agent_parent(self):
+        feature = "qemu-helper-cpu-wait-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
+            goal = self.create_goal("--children 2 --allow-helper grep --reply-bytes 24 --helper-cpu-ms 1")
+            self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
+            agent = self.agent_child_handle(self.shell.command("agent run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", b"helper-cpu-budget")
+            audit = self.expect_line("goal audit", b"goal=%s entries=1 overwritten=0" % goal)
+            self.assertIn(b"caller=agent caller_child=" + agent, audit)
+            self.expect_line("goal budget", b"helper_cpu_ms=1 helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0")
+            self.expect_line("goal close", b"goal closed")
 
     def wait_for_goal_expiry(self):
         deadline = monotonic() + SHELL_TIMEOUT

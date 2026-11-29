@@ -349,7 +349,7 @@ impl Scheduler {
     }
 
     pub(crate) fn stop_netd(&mut self, fs: &mut RamFs) {
-        self.stop_task(NETD_TASK_INDEX, fs, TaskCompletion::Cancelled);
+        self.stop_task(NETD_TASK_INDEX, fs, TaskCompletion::CANCELLED);
     }
 
     pub(crate) fn netd_unix_time(&self) -> Option<usize> {
@@ -691,7 +691,7 @@ impl Scheduler {
         if let Some(completion) = launch.completion {
             if launch.shell_output_is_protected()
                 && !show_protected
-                && !matches!(completion, TaskCompletion::Cancelled)
+                && !matches!(completion, TaskCompletion::Cancelled(_))
             {
                 return WaitResult::Ready(WaitCompletion::Protected(completion.kind_and_value().0));
             }

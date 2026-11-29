@@ -59,6 +59,9 @@ fn main() {
             "hello" if cfg!(feature = "qemu-read-denial-test") => {
                 root.join("tests/fixtures/read_denial_hello.rs")
             }
+            "hello" if cfg!(feature = "qemu-helper-cpu-wait-test") => {
+                root.join("tests/fixtures/helper_cpu_wait_hello.rs")
+            }
             "echo" if cfg!(feature = "qemu-reflex-fault-test") => {
                 root.join("tests/fixtures/reflex_fault_echo.rs")
             }

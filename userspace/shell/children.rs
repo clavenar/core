@@ -1,4 +1,4 @@
-use clv::{ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
+use clv::{ChildCancelReason, ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{
@@ -432,7 +432,7 @@ impl Children {
                 }
             }
             if denial_watch
-                && matches!(status, ChildStatus::Cancelled | ChildStatus::Faulted(_))
+                && matches!(status, ChildStatus::Cancelled(_) | ChildStatus::Faulted(_))
                 && clv::goal::denial_watch_status(monitor.handle)
                     .is_some_and(|watch| matches!(watch.phase, DenialWatchPhase::Expired))
             {
@@ -450,7 +450,7 @@ impl Children {
                 ]);
             }
             return print(match status {
-                ChildStatus::Cancelled => b"goal monitor cancelled\r\n",
+                ChildStatus::Cancelled(_) => b"goal monitor cancelled\r\n",
                 _ => b"goal observation unavailable\r\n",
             });
         }
@@ -703,7 +703,13 @@ impl Children {
         let (status, value): (&[u8], usize) = match completion {
             ChildStatus::Exited(code) => (b" exited ", code),
             ChildStatus::Faulted(cause) => (b" fault scause=", cause),
-            ChildStatus::Cancelled => return print_line(&[name, b" cancelled"]),
+            ChildStatus::Cancelled(reason) => {
+                let detail: &[u8] = match reason {
+                    ChildCancelReason::Unspecified => b"",
+                    ChildCancelReason::HelperCpuBudget => b" reason=helper-cpu-budget",
+                };
+                return print_line(&[name, b" cancelled", detail]);
+            }
         };
         print_line(&[name, status, &hex(value)]);
     }

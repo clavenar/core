@@ -111,7 +111,8 @@ all live members are cancelled and that staged changes are discarded.
 [Limit goal CPU time](docs/qemu-walkthroughs.md#limit-goal-cpu-time)
 The helper cap tests check cumulative charges across helper launches, a
 timer cutoff, audited refusal of later delegation and continued agent
-execution. [Limit CPU time for delegated helpers](docs/qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
+execution. The shell and an agent collect the helper's cancellation reason
+through their own wait results. [Limit CPU time for delegated helpers](docs/qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
 The finish monitor tests distinguish explicit cancellation, deadline expiry
 and CPU budget exhaustion. They verify one collection after goal close.
 [Collect a goal cancellation reason](docs/qemu-walkthroughs.md#collect-a-goal-cancellation-reason)

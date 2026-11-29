@@ -192,7 +192,7 @@ pub fn spawn_request(
     })
 }
 
-pub use clv_abi::TaskCompletion as ChildStatus;
+pub use clv_abi::{ChildCancelReason, TaskCompletion as ChildStatus};
 
 /// Collects a child's completion when its detail is available to the caller.
 pub fn wait(handle: usize) -> Option<ChildStatus> {

@@ -33,7 +33,7 @@ use clv_abi::goal::{
 };
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
-use clv_abi::{ReplyKind, RequestKind, TaskCompletion};
+use clv_abi::{ChildCancelReason, ReplyKind, RequestKind, TaskCompletion};
 
 use super::{AgentBinding, LaunchGrant, SHELL_TASK_INDEX, Scheduler, TaskState};
 use crate::arch::monotonic_nanos;
@@ -90,7 +90,7 @@ impl Member {
         match self.completion {
             None => GoalStatus::Running { child },
             Some(TaskCompletion::Exited(0)) => GoalStatus::Completed { child },
-            Some(TaskCompletion::Cancelled) => GoalStatus::Cancelled {
+            Some(TaskCompletion::Cancelled(_)) => GoalStatus::Cancelled {
                 child: Some(child),
                 reason: cancel_reason,
             },
@@ -215,7 +215,7 @@ impl Goal {
         // Ties report the first matching member in launch order.
         let representative = self.members().min_by_key(|member| match member.completion {
             None => 0,
-            Some(TaskCompletion::Cancelled) => 1,
+            Some(TaskCompletion::Cancelled(_)) => 1,
             Some(TaskCompletion::Exited(0)) => 3,
             Some(_) => 2,
         });
@@ -507,8 +507,12 @@ impl Scheduler {
             self.stop_goal_work(fs, GoalCancelReason::CpuBudget)
                 .expect("every live goal member has its original task slot");
         } else if helpers_exhausted {
-            self.cancel_running_children(fs, MemberRole::is_helper)
-                .expect("every live helper has its original task slot");
+            self.cancel_running_children(
+                fs,
+                ChildCancelReason::HelperCpuBudget,
+                MemberRole::is_helper,
+            )
+            .expect("every live helper has its original task slot");
             self.wake_goal_monitor();
         } else {
             return false;
@@ -902,7 +906,7 @@ impl Scheduler {
         let execution = match status {
             GoalStatus::Ready | GoalStatus::Cancelled { .. } => CancelResult::Cancelled,
             GoalStatus::Running { .. } => {
-                self.cancel_running_children(fs, |_| true)?;
+                self.cancel_running_children(fs, ChildCancelReason::Unspecified, |_| true)?;
                 CancelResult::Cancelled
             }
             GoalStatus::Completed { .. } | GoalStatus::Failed { .. } => {
@@ -932,10 +936,10 @@ impl Scheduler {
 
     pub(super) fn release_shell_goal(&mut self, fs: &mut RamFs) {
         if self.tasks[GOAL_MONITOR_TASK_INDEX].state != TaskState::Stopped {
-            self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
+            self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::CANCELLED);
         }
         self.denial_watch = None;
-        let _ = self.cancel_running_children(fs, |_| true);
+        let _ = self.cancel_running_children(fs, ChildCancelReason::Unspecified, |_| true);
         self.drop_goal(fs, false);
         self.last_closed_audit = None;
     }
@@ -967,17 +971,20 @@ impl Scheduler {
         }
         self.goal = None;
         if self.tasks[GOAL_MONITOR_TASK_INDEX].state == TaskState::WaitingForGoal(handle) {
-            self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
+            self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::CANCELLED);
         }
     }
 
     pub(super) fn cancel_delegated_helpers(&mut self, parent: usize, fs: &mut RamFs) {
-        let _ = self.cancel_running_children(fs, |role| role == MemberRole::Helper { parent });
+        let _ = self.cancel_running_children(fs, ChildCancelReason::Unspecified, |role| {
+            role == MemberRole::Helper { parent }
+        });
     }
 
     fn cancel_running_children(
         &mut self,
         fs: &mut RamFs,
+        reason: ChildCancelReason,
         include: impl Fn(MemberRole) -> bool,
     ) -> Option<()> {
         let goal = self.goal.as_ref()?;
@@ -994,7 +1001,7 @@ impl Scheduler {
             *target = Some(index);
         }
         for index in targets.into_iter().flatten() {
-            self.stop_task(index, fs, TaskCompletion::Cancelled);
+            self.stop_task(index, fs, TaskCompletion::Cancelled(reason));
         }
         Some(())
     }

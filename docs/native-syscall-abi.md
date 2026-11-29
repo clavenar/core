@@ -164,13 +164,17 @@ RamFS allocates its handles independently.
 Call 16 (`wait`) takes the child handle in `a0` and flags in `a1` (0 for
 default or 1 to collect protected detail). On collection, `a0` contains the
 result kind, `a1` holds the full exit status for exit (0) or fault cause for
-fault (1), and `a2` is zero. Cancellation (2) returns zero in `a1`.
+fault (1), and `a2` is zero. For cancellation (2), `a1` contains the
+kernel-supplied reason. Zero means unspecified and 1 means the shared helper
+CPU allowance was exhausted. `clv::wait` exposes the typed reason, and
+`clsh` prints `reason=helper-cpu-budget` for reason 1.
 
 For a guest-only launch owned by the shell, a default wait reports the exit
 or fault kind in `a0`, zero in `a1` and 1 in `a2`. The completion stays
 queued after this summary and after goal close. The shell passes flag 1 to
-collect it once. An agent waiting for its own helper within the goal
-receives the full result.
+collect it once. A default wait collects cancellation and its reason for a
+guest-only launch. An agent waiting for its own helper within the goal receives
+the full result. The shell can collect a retained cancellation once after close.
 
 The call returns -1 in `a0` for an invalid handle, invalid flags, a caller
 other than the launch parent, an already collected result or a suspended
@@ -1808,8 +1812,9 @@ extend the last measured interval.
 
 After helper exhaustion, the kernel declines an otherwise admissible
 delegation before reserving reply bytes or opening descriptors. The
-delegation audit records `denied=helper-cpu-budget`. The cancelled helpers
-have their ordinary cancellation wait results.
+delegation audit records `denied=helper-cpu-budget`. Each stopped helper's
+parent can collect the same reason on its cancellation result through
+call 16.
 
 `goal budget` rounds used time down and remaining time up to whole
 milliseconds for both scopes. The shell can query both balances until it

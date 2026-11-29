@@ -1429,7 +1429,6 @@ A delegated helper loops without syscalls until it spends the remaining
 allowance. QEMU's instruction clock lets the test verify that the helper stops
 within a shortened slice. The test checks all three cancellations, zero
 remaining time and discard of the staged rename before opening a fresh goal.
-The checkpoint case checks that a capped goal leaves the journal intact.
 
 ```sh
 python3 -B -m unittest discover -s tests -k goal_cpu_budget -v
@@ -1442,10 +1441,13 @@ a 100 ms goal limit and a 20 ms allowance shared by all delegated helpers.
 Helper time counts toward both limits. `goal budget` displays `helper_cpu_ms`,
 `helper_cpu_limit_ms` and `helper_cpu_remaining_ms`.
 
-At helper exhaustion, `wait <program>` reports cancellation for a stopped
-helper. The agent can resume and ordinary children can use the remaining goal
-allowance. A later delegation attempt shows `denied=helper-cpu-budget` in
-`goal audit` when its other admission checks pass.
+At helper exhaustion, `wait echo` reports
+`echo cancelled reason=helper-cpu-budget` for a shell-owned `echo` helper.
+The wait result remains collectable once after close. An agent that owns the
+helper receives the typed reason through `clv::wait`. The remaining goal
+allowance is available to the agent and ordinary children. A later delegation
+attempt shows `denied=helper-cpu-budget` in `goal audit` when its other
+admission checks pass.
 
 Run the focused verification from the Core repository root.
 
@@ -1457,7 +1459,9 @@ The fixture spends part of a 3 ms helper allowance in one launch, then
 cancels a busy helper from the timer during the next launch. The tests check
 that the agent resumes and reads its file, that a refusal leaves a free
 slot available for an ordinary child, and that simultaneous exhaustion
-of both allowances cancels the whole goal.
+of both allowances cancels the whole goal. The shell collects its helper's
+reason once after close. A test agent delegates a separate busy helper and
+collects the typed reason once through `clv::wait`.
 
 ### Watch for a reply-budget denial
 

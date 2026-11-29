@@ -300,20 +300,40 @@ impl CompletionKind {
     }
 }
 
-/// The result collected by `wait`. Cancellation carries no exit status or fault cause.
+/// The detail word for a cancelled child.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum ChildCancelReason {
+    Unspecified = 0,
+    HelperCpuBudget = 1,
+}
+
+impl ChildCancelReason {
+    const fn from_raw(value: usize) -> Option<Self> {
+        match value {
+            0 => Some(Self::Unspecified),
+            1 => Some(Self::HelperCpuBudget),
+            _ => None,
+        }
+    }
+}
+
+/// The result collected by `wait`.
 #[derive(Clone, Copy)]
 pub enum TaskCompletion {
     Exited(usize),
     Faulted(usize),
-    Cancelled,
+    Cancelled(ChildCancelReason),
 }
 
 impl TaskCompletion {
+    pub const CANCELLED: Self = Self::Cancelled(ChildCancelReason::Unspecified);
+
     pub const fn kind_and_value(self) -> (CompletionKind, usize) {
         match self {
             Self::Exited(status) => (CompletionKind::Exited, status),
             Self::Faulted(cause) => (CompletionKind::Faulted, cause),
-            Self::Cancelled => (CompletionKind::Cancelled, 0),
+            Self::Cancelled(reason) => (CompletionKind::Cancelled, reason as usize),
         }
     }
 }
@@ -343,7 +363,9 @@ impl WaitCompletion {
             0 => Some(Self::Collected(match kind {
                 CompletionKind::Exited => TaskCompletion::Exited(value),
                 CompletionKind::Faulted => TaskCompletion::Faulted(value),
-                CompletionKind::Cancelled => TaskCompletion::Cancelled,
+                CompletionKind::Cancelled => {
+                    TaskCompletion::Cancelled(ChildCancelReason::from_raw(value)?)
+                }
             })),
             1 => Some(Self::Protected(kind)),
             _ => None,

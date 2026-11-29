@@ -224,7 +224,7 @@ impl Scheduler {
         let armed = matches!(watch.state, DenialWatchState::Armed { .. });
         watch.state = DenialWatchState::Expired;
         if armed {
-            self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
+            self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::CANCELLED);
         }
         armed && self.current == GOAL_MONITOR_TASK_INDEX
     }
@@ -445,7 +445,7 @@ impl Scheduler {
     pub(super) fn revoke_denial_watch(&mut self, fs: &mut RamFs) -> bool {
         match self.denial_watch.as_ref().map(|watch| watch.state) {
             Some(DenialWatchState::Armed { .. }) => {
-                self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
+                self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::CANCELLED);
             }
             Some(DenialWatchState::RetryPending { .. }) => self.denial_watch = None,
             _ => return false,
