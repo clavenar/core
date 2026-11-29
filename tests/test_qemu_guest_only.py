@@ -488,26 +488,30 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("ask echo sample", b"sample")
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
 
-    def create_read_scope_goal(self, options):
-        output = self.shell.command(f"goal create --read-under /work {options}")
+    def create_goal(self, options):
+        output = self.shell.command(f"goal create {options}")
         goal = re.search(rb"(?m)^goal created (0x[0-9a-f]{16})\r?$", output)
         self.assertIsNotNone(goal, output)
         return goal[1]
 
-    def expect_read_scope_denials(self, goal, child, sizes, *, overwritten):
-        output = self.expect_line("goal audit --reads", b"read_bytes=0")
-        counts = f"entries={len(sizes)} overwritten={overwritten}".encode("ascii")
+    def expect_read_audit(self, goal, expected_rows, *, overwritten=0, read_bytes=0):
+        output = self.expect_line("goal audit --reads", b"read_bytes=%d" % read_bytes)
+        counts = b"entries=%d overwritten=%d" % (len(expected_rows), overwritten)
         self.assertIn(b"goal=" + goal + b" " + counts, output.splitlines(), output)
         rows = [line for line in output.splitlines() if line.startswith(b"child=")]
-        self.assertEqual(rows, [
+        self.assertEqual(rows, expected_rows, output)
+
+    def expect_read_scope_denials(self, goal, child, sizes, *, overwritten):
+        rows = [
             b"child=%s requested=%d bytes=0 denied=outside-read-scope" % (child, size)
             for size in sizes
-        ], output)
+        ]
+        self.expect_read_audit(goal, rows, overwritten=overwritten)
 
     def run_one_denied_read(self, threshold):
         self.shell.command("mkdir /work")
         self.shell.command("write /outside.txt private")
-        goal = self.create_read_scope_goal("--children 1")
+        goal = self.create_goal("--children 1 --read-under /work")
         self.expect_line("goal grant-file /outside.txt", b"file granted")
         arm = f"goal observe --on-read-denial echo --after-denials {threshold}"
         self.assertIn(b"goal monitor=0x", self.shell.command(arm))
@@ -560,7 +564,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.shell.command("mkdir /private")
             self.shell.command("write /private/input.txt private")
 
-            goal = self.create_read_scope_goal("--children 2 --allow-helper grep")
+            goal = self.create_goal("--children 2 --allow-helper grep --read-under /work")
             self.expect_line("goal grant-file --delegate-to grep /private/input.txt", b"file granted")
             self.assertIn(b"goal monitor=0x", self.shell.command(arm))
             self.expect_line(collect, b"pending")
@@ -580,7 +584,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"read-denial alert ", self.expect_line(collect, no_monitor))
             self.expect_line("goal close", b"goal closed")
 
-            goal = self.create_read_scope_goal("--children 1")
+            goal = self.create_goal("--children 1 --read-under /work")
             self.expect_line("goal grant-file /private/input.txt", b"file granted")
             self.assertIn(b"goal monitor=0x", self.shell.command(arm))
             self.expect_line(collect, b"pending")
@@ -595,6 +599,92 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(alerts, [alert], output)
             self.assertNotIn(b"read-denial alert ", self.expect_line(collect, no_monitor))
             self.expect_line("goal close", b"goal closed")
+
+    def start_read_budget_watch(self, options, *, threshold=None):
+        goal = self.create_goal(f"--allow-helper grep {options}")
+        self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
+        arm = "goal observe --on-read-budget-denial echo"
+        if threshold is not None:
+            arm += f" --after-denials {threshold}"
+        self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+        self.expect_line("goal observe --collect", b"pending")
+        child = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+        return goal, child
+
+    def delegate_search(self, status, reply):
+        output = self.shell.command("agent delegate --with-file --reply-bytes 18 grep -F RamFS")
+        child = re.search(rb"(?m)^delegated child=(0x[0-9a-f]{16})\r?$", output)
+        self.assertIsNotNone(child, output)
+        self.expect_line("wait grep", b"grep exited 0x%016x" % status)
+        self.expect_line("recv grep", reply)
+        return child[1]
+
+    def test_read_budget_denial_watch_counts_goal_limit_denials(self):
+        with self.boot_shell():
+            goal, child = self.start_read_budget_watch("--children 2 --read-bytes 1", threshold=2)
+            helper = self.delegate_search(2, b"cannot read requested file")
+            collect = "goal observe --collect"
+            self.expect_line(collect, b"pending")
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+            self.expect_line("recv hello", b"cannot read requested file")
+            reason = b" denied=insufficient-read-bytes limit=goal"
+            self.expect_read_audit(goal, [
+                b"child=" + helper + b" requested=128 bytes=18 remaining_before=1" + reason,
+                b"child=" + child + b" requested=64 bytes=18 remaining_before=1" + reason,
+            ])
+            alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, helper)
+            self.expect_line(collect, alert + reason + b" suppressed=1")
+            self.expect_line(collect, b"no goal monitor to collect")
+            self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_attributes_helper_limit(self):
+        with self.boot_shell():
+            goal, child = self.start_read_budget_watch("--children 3 --read-bytes 36 --helper-read-bytes 18")
+            first = self.delegate_search(0, HELLO_TEXT)
+            collect = "goal observe --collect"
+            self.expect_line(collect, b"pending")
+
+            helper = self.delegate_search(2, b"cannot read requested file")
+            reason = b" denied=insufficient-read-bytes limit=helper"
+            alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, helper)
+            self.expect_line(collect, alert + reason + b" suppressed=0")
+            self.expect_line(collect, b"no goal monitor to collect")
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            self.expect_read_audit(goal, [
+                b"child=" + first + b" requested=128 bytes=18 remaining_before=18 read",
+                b"child=" + first + b" requested=128 bytes=0 remaining_before=0 read",
+                b"child=" + helper + b" requested=128 bytes=18 remaining_before=0" + reason,
+                b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read",
+            ], read_bytes=36)
+            self.expect_line("goal close", b"goal closed")
+
+    def test_read_denial_watch_filters_by_trigger(self):
+        cases = (
+            ("--on-read-denial", "--read-bytes 1",
+             b"bytes=18 remaining_before=1 denied=insufficient-read-bytes limit=goal"),
+            ("--on-read-budget-denial", "--read-under /work --read-bytes 1",
+             b"bytes=0 denied=outside-read-scope"),
+        )
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            for trigger, limits, decision in cases:
+                with self.subTest(trigger=trigger):
+                    goal = self.create_goal(f"--children 1 {limits}")
+                    self.expect_line("goal grant-file /hello.txt", b"file granted")
+                    self.assertIn(b"goal monitor=0x", self.shell.command(f"goal observe {trigger} echo"))
+                    child = self.agent_child_handle(self.shell.command("agent run hello"))
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                    self.expect_read_audit(goal, [b"child=" + child + b" requested=64 " + decision])
+                    collect = "goal observe --collect"
+                    output = self.expect_line(collect, b"goal monitor cancelled")
+                    self.assertNotIn(b"read-denial alert ", output)
+                    self.expect_line(collect, b"no goal monitor to collect")
+                    self.expect_line("goal close", b"goal closed")
 
     def assert_guest_only_rename_denied(self):
         self.shell.command("write /draft.txt keep")

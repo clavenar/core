@@ -858,9 +858,7 @@ impl Scheduler {
         if index == GOAL_MONITOR_TASK_INDEX {
             self.monitor_report = None;
             // A sent alert keeps its suppression count until the owner collects it.
-            if self.tasks[index].launch.as_ref().is_some_and(|launch| {
-                launch.grant == Some(LaunchGrant::Monitor(GoalMonitorKind::ReadDenial))
-            }) {
+            if self.read_denial_watch_armed() {
                 self.read_denial_watch = None;
             }
         }

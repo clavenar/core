@@ -1,4 +1,6 @@
-use clv_abi::audit::{PublicationObservation, ReadDenialEvent, ReadDenialSnapshot};
+use clv_abi::audit::{
+    PublicationObservation, ReadDenialEvent, ReadDenialReason, ReadDenialSnapshot,
+};
 use clv_abi::goal::{
     GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, MAX_READ_DENIAL_THRESHOLD,
 };
@@ -18,6 +20,7 @@ pub(in crate::scheduler) enum MonitorReport {
 
 pub(in crate::scheduler) struct ReadDenialWatch {
     goal: usize,
+    kind: GoalMonitorKind,
     threshold: u32,
     first: Option<ReadDenialEvent>,
     denials: u32,
@@ -39,9 +42,8 @@ impl Scheduler {
     ) -> Option<usize> {
         let watched_goal = self.shell_goal(goal)?;
         let threshold = threshold.max(1);
-        if kind == GoalMonitorKind::ReadDenial
-            && (!watched_goal.is_active() || threshold > MAX_READ_DENIAL_THRESHOLD)
-        {
+        let read_denials = kind.is_read_denial_watch();
+        if read_denials && (!watched_goal.is_active() || threshold > MAX_READ_DENIAL_THRESHOLD) {
             return None;
         }
         // The owner can collect across goal closure, in either reply/status order.
@@ -64,7 +66,9 @@ impl Scheduler {
         let (request_kind, payload): (RequestKind, &[u8]) = match kind {
             GoalMonitorKind::Finish => (RequestKind::ObserveGoal, &[]),
             GoalMonitorKind::Publication => (RequestKind::ObservePublication, &[]),
-            GoalMonitorKind::ReadDenial => (RequestKind::WatchReadDenials, &threshold_bytes),
+            GoalMonitorKind::ReadDenial | GoalMonitorKind::ReadBudgetDenial => {
+                (RequestKind::WatchReadDenials, &threshold_bytes)
+            }
         };
         let request = Message::new(
             self.current_id(),
@@ -82,8 +86,9 @@ impl Scheduler {
             Default::default(),
             TaskState::WaitingForGoal(goal),
         );
-        self.read_denial_watch = (kind == GoalMonitorKind::ReadDenial).then_some(ReadDenialWatch {
+        self.read_denial_watch = read_denials.then_some(ReadDenialWatch {
             goal,
+            kind,
             threshold: threshold as u32,
             first: None,
             denials: 0,
@@ -166,10 +171,14 @@ impl Scheduler {
     }
 
     pub(super) fn record_read_denial(&mut self, event: ReadDenialEvent) {
+        let kind = match event.reason {
+            ReadDenialReason::OutsideScope => GoalMonitorKind::ReadDenial,
+            ReadDenialReason::Budget(_) => GoalMonitorKind::ReadBudgetDenial,
+        };
         let Some(watch) = self
             .read_denial_watch
             .as_mut()
-            .filter(|watch| watch.goal == event.goal)
+            .filter(|watch| watch.goal == event.goal && watch.kind == kind)
         else {
             return;
         };
@@ -183,7 +192,7 @@ impl Scheduler {
     fn active_read_denial_watch(&mut self) -> Option<&mut ReadDenialWatch> {
         let launch = self.tasks[self.current].launch.as_ref()?;
         let watch = self.read_denial_watch.as_mut()?;
-        (launch.grant == Some(LaunchGrant::Monitor(GoalMonitorKind::ReadDenial))
+        (launch.grant == Some(LaunchGrant::Monitor(watch.kind))
             && launch.request.is_none()
             && self.goal.as_ref()?.handle == watch.goal)
             .then_some(watch)
@@ -262,13 +271,17 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn revoke_read_denial_watch(&mut self, fs: &mut RamFs) -> bool {
-        let armed = self.tasks[GOAL_MONITOR_TASK_INDEX]
+    pub(in crate::scheduler) fn read_denial_watch_armed(&self) -> bool {
+        self.tasks[GOAL_MONITOR_TASK_INDEX]
             .launch
             .as_ref()
             .is_some_and(|launch| {
-                launch.grant == Some(LaunchGrant::Monitor(GoalMonitorKind::ReadDenial))
-            });
+                matches!(launch.grant, Some(LaunchGrant::Monitor(kind)) if kind.is_read_denial_watch())
+            })
+    }
+
+    pub(super) fn revoke_read_denial_watch(&mut self, fs: &mut RamFs) -> bool {
+        let armed = self.read_denial_watch_armed();
         if armed {
             self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
         }

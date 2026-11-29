@@ -567,7 +567,7 @@ pub fn launch_observer(goal: usize, program: Program) -> Option<usize> {
 
 /// Starts an isolated echo monitor for one terminal snapshot of this goal.
 pub fn launch_finish_monitor(goal: usize) -> Option<usize> {
-    launch_monitor(goal, GoalMonitorKind::Finish)
+    launch_monitor(goal, GoalMonitorKind::Finish, 0)
 }
 
 /// Starts a replacement finish monitor while the original terminal goal remains eligible.
@@ -577,33 +577,25 @@ pub fn restart_finish_monitor(goal: usize) -> Option<usize> {
 
 /// Starts an isolated echo monitor for the disposition of a rename transaction.
 pub fn launch_publication_monitor(goal: usize) -> Option<usize> {
-    launch_monitor(goal, GoalMonitorKind::Publication)
+    launch_monitor(goal, GoalMonitorKind::Publication, 0)
 }
 
 /// Arms the monitor for out-of-scope reads by goal members.
 pub fn launch_read_denial_watch(goal: usize) -> Option<usize> {
-    launch_monitor(goal, GoalMonitorKind::ReadDenial)
+    launch_monitor(goal, GoalMonitorKind::ReadDenial, 0)
 }
 
 pub fn launch_read_denial_watch_after(goal: usize, threshold: usize) -> Option<usize> {
-    if threshold == 1 {
-        return launch_read_denial_watch(goal);
-    }
-    syscall_result(
-        ecall(
-            SYS_GOAL_MONITOR,
-            goal,
-            GoalMonitorKind::ReadDenial as usize,
-            0,
-            threshold,
-            0,
-        )
-        .0,
-    )
+    launch_monitor(goal, GoalMonitorKind::ReadDenial, threshold)
 }
 
-fn launch_monitor(goal: usize, kind: GoalMonitorKind) -> Option<usize> {
-    syscall_result(syscall(SYS_GOAL_MONITOR, goal, kind as usize, 0))
+/// Arms the monitor for goal or helper read-budget denials.
+pub fn launch_read_budget_denial_watch_after(goal: usize, threshold: usize) -> Option<usize> {
+    launch_monitor(goal, GoalMonitorKind::ReadBudgetDenial, threshold)
+}
+
+fn launch_monitor(goal: usize, kind: GoalMonitorKind, threshold: usize) -> Option<usize> {
+    syscall_result(ecall(SYS_GOAL_MONITOR, goal, kind as usize, 0, threshold, 0).0)
 }
 
 pub fn disarm_read_denial_watch(handle: usize) -> bool {

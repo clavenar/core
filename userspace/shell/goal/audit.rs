@@ -3,7 +3,7 @@ use clv::goal;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, EgressDenial, EgressOperation,
     EgressRecord, PublicationOutcome, PublicationRecord, PublicationReviewer, ReadDecision,
-    ReadLimitScope, RenameDenial, RenameRecord, ReplyRecord,
+    ReadDenialReason, ReadLimitScope, RenameDenial, RenameRecord, ReplyRecord,
 };
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
@@ -343,6 +343,18 @@ fn print_reply(entry: ReplyRecord) {
     ]);
 }
 
+pub(super) fn read_denial_label(reason: ReadDenialReason) -> &'static [u8] {
+    match reason {
+        ReadDenialReason::OutsideScope => b" denied=outside-read-scope",
+        ReadDenialReason::Budget(ReadLimitScope::Goal) => {
+            b" denied=insufficient-read-bytes limit=goal"
+        }
+        ReadDenialReason::Budget(ReadLimitScope::Helper) => {
+            b" denied=insufficient-read-bytes limit=helper"
+        }
+    }
+}
+
 fn print_read(decision: ReadDecision) {
     let entry = match decision {
         ReadDecision::Budget(entry) => entry,
@@ -352,7 +364,8 @@ fn print_read(decision: ReadDecision) {
                 &hex(child),
                 b" requested=",
                 decimal(requested, &mut [0; DIGITS]),
-                b" bytes=0 denied=outside-read-scope",
+                b" bytes=0",
+                read_denial_label(ReadDenialReason::OutsideScope),
             ]);
         }
     };
@@ -366,10 +379,10 @@ fn print_read(decision: ReadDecision) {
         decimal(read.bytes, &mut [0; DIGITS]),
         b" remaining_before=",
         amount(read.remaining_before, &mut [0; DIGITS]),
-        match (read.delivered, entry.limit) {
-            (true, _) => b" read",
-            (false, ReadLimitScope::Goal) => b" denied=insufficient-read-bytes limit=goal",
-            (false, ReadLimitScope::Helper) => b" denied=insufficient-read-bytes limit=helper",
+        if read.delivered {
+            b" read"
+        } else {
+            read_denial_label(ReadDenialReason::Budget(entry.limit))
         },
     ]);
 }

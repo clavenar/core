@@ -783,6 +783,7 @@ pub enum GoalMonitorKind {
     Finish = 0,
     Publication = 1,
     ReadDenial = 2,
+    ReadBudgetDenial = 3,
 }
 
 impl GoalMonitorKind {
@@ -791,8 +792,13 @@ impl GoalMonitorKind {
             0 => Some(Self::Finish),
             1 => Some(Self::Publication),
             2 => Some(Self::ReadDenial),
+            3 => Some(Self::ReadBudgetDenial),
             _ => None,
         }
+    }
+
+    pub const fn is_read_denial_watch(self) -> bool {
+        matches!(self, Self::ReadDenial | Self::ReadBudgetDenial)
     }
 }
 

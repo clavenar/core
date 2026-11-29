@@ -1,7 +1,7 @@
 use clv_abi::FileReadError;
 use clv_abi::audit::{
-    EncodedReadDecision, ReadAuditView, ReadDecision, ReadDenialEvent, ReadLimitScope, ReadRecord,
-    ReadRecordWithLimit,
+    EncodedReadDecision, ReadAuditView, ReadDecision, ReadDenialEvent, ReadDenialReason,
+    ReadLimitScope, ReadRecord, ReadRecordWithLimit,
 };
 use clv_abi::goal::ReadLimits;
 
@@ -39,6 +39,11 @@ pub(super) struct GoalReads {
     spent: usize,
     budget_audit: AuditHistory<EncodedReadDecision>,
     scope: Option<ReadScope>,
+}
+
+enum ReadDeliveryError {
+    Budget(ReadLimitScope),
+    CopyFailed,
 }
 
 impl GoalReads {
@@ -84,7 +89,7 @@ impl GoalReads {
         requested: usize,
         bytes: &[u8],
         copy: impl FnOnce(&[u8]) -> bool,
-    ) -> bool {
+    ) -> Result<(), ReadDeliveryError> {
         let goal_remaining = self.goal_limit.map(|limit| limit - self.spent);
         let (limit, remaining_before) = match self.helper_remaining {
             Some(helper) if is_helper && goal_remaining.is_none_or(|goal| helper < goal) => {
@@ -92,24 +97,26 @@ impl GoalReads {
             }
             _ => (ReadLimitScope::Goal, goal_remaining),
         };
-        let allowed = remaining_before.is_none_or(|remaining| bytes.len() <= remaining);
-        if allowed {
+        let delivery = if remaining_before.is_none_or(|remaining| bytes.len() <= remaining) {
             if !copy(bytes) {
-                return false;
+                return Err(ReadDeliveryError::CopyFailed);
             }
             // A finite goal can spend at most its limit. Unlimited totals saturate.
             self.spent = self.spent.saturating_add(bytes.len());
             if is_helper && let Some(remaining) = &mut self.helper_remaining {
                 *remaining -= bytes.len();
             }
-        }
+            Ok(())
+        } else {
+            Err(ReadDeliveryError::Budget(limit))
+        };
         let record = ReadRecordWithLimit {
             read: ReadRecord {
                 child,
                 requested,
                 bytes: bytes.len(),
                 remaining_before,
-                delivered: allowed,
+                delivered: delivery.is_ok(),
             },
             limit,
         }
@@ -118,7 +125,7 @@ impl GoalReads {
         if let Some(scope) = &mut self.scope {
             scope.audit.record(record);
         }
-        allowed
+        delivery
     }
 }
 
@@ -138,7 +145,7 @@ impl Scheduler {
         let result = task
             .fs
             .read(fs, fd, requested, |parent, requires_guest_only, bytes| {
-                let delivered = if let Some(launch) = &task.launch
+                if let Some(launch) = &task.launch
                     && let Some(goal) = &mut self.goal
                     && let Some(member) = goal.live_member_mut(launch.handle)
                 {
@@ -146,28 +153,40 @@ impl Scheduler {
                     if requires_guest_only && !goal.guest_only {
                         return Err(FileReadError::Unavailable);
                     }
-                    if let Some(scope) = &mut goal.reads.scope
+                    let reason = if let Some(scope) = &mut goal.reads.scope
                         && !scope.permits(fs, parent, launch.handle, requested)
                     {
-                        denial = Some(ReadDenialEvent {
-                            goal: goal.handle,
-                            child: launch.handle,
-                            requested,
-                        });
-                        return Err(FileReadError::Unavailable);
-                    }
-                    goal.reads
-                        .deliver(launch.handle, is_helper, requested, bytes, copy)
-                } else if requires_guest_only && !(trusted_shell && show_protected) {
+                        ReadDenialReason::OutsideScope
+                    } else {
+                        match goal
+                            .reads
+                            .deliver(launch.handle, is_helper, requested, bytes, copy)
+                        {
+                            Ok(()) => return Ok(()),
+                            Err(ReadDeliveryError::Budget(limit)) => {
+                                ReadDenialReason::Budget(limit)
+                            }
+                            Err(ReadDeliveryError::CopyFailed) => {
+                                return Err(FileReadError::Unavailable);
+                            }
+                        }
+                    };
+                    denial = Some(ReadDenialEvent {
+                        goal: goal.handle,
+                        child: launch.handle,
+                        requested,
+                        reason,
+                    });
+                    return Err(FileReadError::Unavailable);
+                }
+                if requires_guest_only && !(trusted_shell && show_protected) {
                     return Err(if trusted_shell {
                         FileReadError::Protected
                     } else {
                         FileReadError::Unavailable
                     });
-                } else {
-                    copy(bytes)
-                };
-                delivered.then_some(()).ok_or(FileReadError::Unavailable)
+                }
+                copy(bytes).then_some(()).ok_or(FileReadError::Unavailable)
             });
         if let Some(event) = denial {
             self.record_read_denial(event);

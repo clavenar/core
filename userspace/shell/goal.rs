@@ -557,7 +557,8 @@ pub(super) fn print_read_denial_alert(handle: usize, bytes: &[u8]) {
         &hex(event.child),
         b" requested=",
         decimal(event.requested, &mut [0; DIGITS]),
-        b" denied=outside-read-scope suppressed=",
+        audit::read_denial_label(event.reason),
+        b" suppressed=",
         decimal(suppressed, &mut [0; DIGITS]),
     ]);
 }

@@ -142,7 +142,7 @@ impl Children {
                 Some((GoalMonitorKind::Finish, 0, restart_once))
             }
             (b"--on-publication", b"echo") => Some((GoalMonitorKind::Publication, 0, false)),
-            (b"--on-read-denial", arguments) => {
+            (trigger @ (b"--on-read-denial" | b"--on-read-budget-denial"), arguments) => {
                 let (b"echo", options) = split_word(arguments) else {
                     return Entry::GoalObserve.usage();
                 };
@@ -158,7 +158,12 @@ impl Children {
                     }
                     _ => return Entry::GoalObserve.usage(),
                 };
-                Some((GoalMonitorKind::ReadDenial, threshold, false))
+                let kind = if trigger == b"--on-read-budget-denial" {
+                    GoalMonitorKind::ReadBudgetDenial
+                } else {
+                    GoalMonitorKind::ReadDenial
+                };
+                Some((kind, threshold, false))
             }
             (b"echo", b"") => None,
             _ => return Entry::GoalObserve.usage(),
@@ -178,6 +183,10 @@ impl Children {
                 ),
                 GoalMonitorKind::ReadDenial => (
                     clv::goal::launch_read_denial_watch_after(goal, threshold),
+                    ReplyKind::ReadDenialAlert,
+                ),
+                GoalMonitorKind::ReadBudgetDenial => (
+                    clv::goal::launch_read_budget_denial_watch_after(goal, threshold),
                     ReplyKind::ReadDenialAlert,
                 ),
             };

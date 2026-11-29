@@ -33,6 +33,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Requests, replies and file streams](#requests-replies-and-file-streams)
 - [Delegation and read limits](#delegation-and-read-limits)
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
+  - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
@@ -1848,7 +1849,7 @@ report with `goal observe --collect`.
 Run the read-denial watch regressions from the Core repository root.
 
 ```sh
-python3 -B -m unittest discover -s tests -k read_denial_watch -v
+python3 -B -m unittest discover -s tests -k denial_watch -v
 ```
 
 The default image checks two goals that each end after one denied read.
@@ -1863,6 +1864,47 @@ through 32 bytes. The read audit reports `read_bytes=0`, `entries=4` and
 `overwritten=28`. Its retained rows show requests of 29 through 32 bytes.
 The single alert identifies the original 1-byte request and reports
 `suppressed=31`.
+
+### Watch for a read-budget denial
+
+At a fresh `clsh>` prompt, set a one-byte goal budget and arm an alert
+after two budget denials. `grep` and `hello` each request the 18-byte
+boot file.
+
+```text
+goal create --children 2 --allow-helper grep --read-bytes 1
+goal grant-file --delegate-to grep /hello.txt
+goal observe --on-read-budget-denial echo --after-denials 2
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+goal observe --collect
+agent resume
+wait hello
+recv hello
+goal audit --reads
+goal observe --collect
+goal observe --collect
+goal close
+```
+
+Both reads fail. Collection shows `pending` after `grep`. After `hello`
+exits, the watch reports the first `grep` handle with `requested=128`,
+`denied=insufficient-read-bytes limit=goal` and `suppressed=1`. The read
+audit shows two denials at `remaining_before=1` and `read_bytes=0`.
+The next collection prints `no goal monitor to collect`.
+
+To check the helper limit, repeat with `--children 3 --read-bytes 36
+--helper-read-bytes 18` and omit `--after-denials 2` to use the default
+threshold of one. Run the four commands from `agent delegate` through
+`goal observe --collect` twice before resuming `hello`. The first helper
+reads 18 bytes and collection shows `pending`. The second helper is denied
+and the alert reports `limit=helper suppressed=0`. The resumed `hello`
+reads the remaining 18 goal bytes, giving `read_bytes=36` in the audit.
+
+The two triggers use the same monitor slot. Each counts its selected
+denial type.
 
 ### Share a RamFS read budget
 

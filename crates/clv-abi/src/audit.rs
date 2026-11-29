@@ -370,19 +370,37 @@ impl ReadDecision {
     }
 }
 
-pub type EncodedReadDenialEvent = [[u8; 8]; 3];
+pub type EncodedReadDenialEvent = [[u8; 8]; 4];
 
-/// Goal and launch identity from the first out-of-scope read after arming.
+#[derive(Clone, Copy)]
+pub enum ReadDenialReason {
+    OutsideScope,
+    Budget(ReadLimitScope),
+}
+
+/// First denial that matched the armed watch.
 #[derive(Clone, Copy)]
 pub struct ReadDenialEvent {
     pub goal: usize,
     pub child: usize,
     pub requested: usize,
+    pub reason: ReadDenialReason,
 }
 
 impl ReadDenialEvent {
     pub fn encode(self) -> EncodedReadDenialEvent {
-        [self.goal, self.child, self.requested].map(|word| (word as u64).to_le_bytes())
+        let reason = match self.reason {
+            ReadDenialReason::OutsideScope => 0,
+            ReadDenialReason::Budget(ReadLimitScope::Goal) => 1,
+            ReadDenialReason::Budget(ReadLimitScope::Helper) => 2,
+        };
+        [
+            self.goal as u64,
+            self.child as u64,
+            self.requested as u64,
+            reason,
+        ]
+        .map(u64::to_le_bytes)
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
@@ -390,16 +408,23 @@ impl ReadDenialEvent {
             return None;
         };
         let words: &EncodedReadDenialEvent = words.try_into().ok()?;
-        let [goal, child, requested] = words.map(u64::from_le_bytes);
+        let [goal, child, requested, reason] = words.map(u64::from_le_bytes);
+        let reason = match reason {
+            0 => ReadDenialReason::OutsideScope,
+            1 => ReadDenialReason::Budget(ReadLimitScope::Goal),
+            2 => ReadDenialReason::Budget(ReadLimitScope::Helper),
+            _ => return None,
+        };
         Some(Self {
             goal: goal.try_into().ok()?,
             child: child.try_into().ok()?,
             requested: requested.try_into().ok()?,
+            reason,
         })
     }
 }
 
-pub type EncodedReadDenialSnapshot = [[u8; 8]; 4];
+pub type EncodedReadDenialSnapshot = [[u8; 8]; 5];
 
 pub struct ReadDenialSnapshot {
     pub first: ReadDenialEvent,
@@ -408,7 +433,7 @@ pub struct ReadDenialSnapshot {
 
 impl ReadDenialSnapshot {
     pub fn encode(self) -> EncodedReadDenialSnapshot {
-        let mut record = [[0; 8]; 4];
+        let mut record = [[0; 8]; 5];
         let [first @ .., denials] = &mut record;
         *first = self.first.encode();
         *denials = u64::from(self.denials).to_le_bytes();
