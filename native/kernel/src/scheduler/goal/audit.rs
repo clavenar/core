@@ -199,7 +199,14 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        self.shell_goal(handle)?.delegation_audit.read(copy)
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.delegation_audit)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.delegation_audit)
+            })?;
+        history.read(copy)
     }
 
     pub(crate) fn goal_egress_audit(

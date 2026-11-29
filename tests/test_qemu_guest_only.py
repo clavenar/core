@@ -508,6 +508,47 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIsNotNone(goal, output)
         return goal[1]
 
+    def test_delegation_audit_after_goal_close(self):
+        with self.boot_shell():
+            saved_audit = "goal audit --last-closed"
+            self.expect_line(saved_audit, b"no closed goal to audit")
+            goal = self.create_goal("--children 2 --allow-helper echo --reply-bytes 24")
+            self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
+            launched = self.shell.command(
+                "agent run --suspended --reply-bytes 16 hello --delegate --with-file --reply-bytes 5 grep -F RamFS"
+            )
+            agent = re.search(rb"(?m)^agent=(0x[0-9a-f]{16}) child=(0x[0-9a-f]{16})\r?$", launched)
+            self.assertIsNotNone(agent, launched)
+            agent_handle, agent_child = agent.groups()
+            for request in ("--reply-bytes 18 echo", "--with-file --reply-bytes 5 echo", "--reply-bytes 17 echo"):
+                self.expect_line(f"agent delegate {request}", b"cannot delegate child")
+            delegated = self.shell.command("agent delegate --reply-bytes 10 echo")
+            helper = re.search(rb"(?m)^delegated child=(0x[0-9a-f]{16})\r?$", delegated)
+            self.assertIsNotNone(helper, delegated)
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("recv echo", b"echo ready")
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+
+            expected = [
+                b"goal=%s entries=4 overwritten=1" % goal,
+                b"agent=%s program=echo bytes=5 file=yes denied=file-recipient-not-allowed caller=shell" % agent_handle,
+                b"agent=%s program=echo bytes=17 file=no denied=insufficient-reply-bytes caller=shell" % agent_handle,
+                b"agent=%s program=echo bytes=10 file=no accepted child=%s caller=shell" % (agent_handle, helper[1]),
+                b"agent=%s program=grep bytes=5 file=yes denied=helper-not-allowed caller=agent caller_child=%s"
+                % (agent_handle, agent_child),
+            ]
+            self.assertEqual(self.shell.command("goal audit").splitlines()[1:], expected)
+            self.expect_line("goal close", b"goal closed")
+            self.assertEqual(self.shell.command(saved_audit).splitlines()[1:], expected)
+
+            fresh = self.create_goal("")
+            empty = [b"goal=%s entries=0 overwritten=0" % fresh]
+            self.assertEqual(self.shell.command("goal audit").splitlines()[1:], empty)
+            self.assertEqual(self.shell.command(saved_audit).splitlines()[1:], expected)
+            self.expect_line("goal close", b"goal closed")
+            self.assertEqual(self.shell.command(saved_audit).splitlines()[1:], empty)
+
     def expect_read_audit(self, goal, expected_rows, *, overwritten=0, read_bytes=0, last_closed=False):
         command = "goal audit --last-closed --reads" if last_closed else "goal audit --reads"
         output = self.expect_line(command, b"read_bytes=%d" % read_bytes)

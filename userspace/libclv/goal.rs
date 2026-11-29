@@ -337,6 +337,7 @@ pub fn audit_with_caller(goal: usize) -> Option<AuditSnapshot<DelegationRecordWi
 }
 
 /// Reads the delegation history into the caller's buffer for decoding in place.
+/// Accepts the boot shell's open or most recently closed goal handle.
 pub fn audit_with_tool(
     goal: usize,
     records: &mut [EncodedRecordWithTool; AUDIT_CAPACITY],

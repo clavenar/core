@@ -29,7 +29,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         _ => return Entry::Audit.usage(),
     };
     let view = match option {
-        b"" if !last_closed => View::Delegations,
+        b"" => View::Delegations,
         b"--egress" => View::Egress,
         b"--reflexes" => View::Reflexes,
         b"--replies" => View::Replies,

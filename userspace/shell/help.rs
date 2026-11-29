@@ -143,8 +143,8 @@ entries! {
     Audit {
         "goal audit [--replies | --reads | --renames | --publication | --egress | --reflexes]" =>
             "Show audit records (default is delegations)",
-        "goal audit --last-closed <view>" =>
-            "Show the selected audit view for the most recently closed goal",
+        "goal audit --last-closed [view]" =>
+            "Show saved audit records (default is delegations)",
     },
     GoalEnd {
         "goal cancel" => "Stop live children and discard a staged rename",

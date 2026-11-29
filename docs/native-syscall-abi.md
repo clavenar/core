@@ -1400,6 +1400,8 @@ the overwritten count, which saturates at the largest RV64 unsigned value.
 ### Delegation audit
 
 Call 50 with view 0 reads the delegation decisions from calls 47, 49, 54 and 60.
+Use `goal audit` for the open goal and `goal audit --last-closed` for the
+saved delegation history.
 The kernel records accepted and denied requests after authenticating the
 caller and resolving the agent handle. Each 104-byte entry starts with nine
 little-endian RV64 words followed by 32 digest bytes in SHA-256 order.
@@ -1560,18 +1562,19 @@ against the denial total and reports the first retained match when available.
 
 ### Replay after goal close
 
-On a successful call 36, the kernel keeps the read, reply, egress, reflex
-action, rename staging and publication histories in one read-only snapshot.
-Calls 50 (views 1 and 2), 51, 55, 65 and 73 accept the snapshot's original
-goal handle from the boot shell.
+On a successful call 36, the kernel keeps the delegation, read, reply,
+egress, reflex action, rename staging and publication histories in one
+read-only snapshot. Calls 50 (views 0–2), 51, 55, 65 and 73 accept the
+snapshot's original goal handle from the boot shell.
 The retained rows, overwritten counts and selected totals come from the
 same snapshot. Each successful close replaces the saved snapshot. The
 snapshot lives for the boot shell's session.
 
 `--last-closed` selects the saved handle, including while another goal is
-open. Use it on a `goal observe --replay-*` command or on `goal audit` with
+open. Use it on a `goal observe --replay-*` command or on `goal audit`.
+Delegations are the default audit view. Select another view with
 `--reads`, `--replies`, `--egress`, `--reflexes`, `--renames` or `--publication`.
-[Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal) · [Trace a rename](qemu-walkthroughs.md#trace-a-rename-commit-to-its-reviewer)
+[Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal) · [Inspect delegations](qemu-walkthroughs.md#inspect-delegation-and-reply-decisions) · [Trace a rename](qemu-walkthroughs.md#trace-a-rename-commit-to-its-reviewer)
 
 ### Rename staging audit
 

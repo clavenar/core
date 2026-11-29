@@ -1446,8 +1446,9 @@ shows its zero denials and `--last-closed` still selects the first goal.
 After the second close, `--last-closed` shows the second goal's zero denials.
 
 Use `--last-closed` with read-budget, read-scope, reply-budget or egress
-replay. On `goal audit`, the flag selects a saved view with `--reads`,
-`--replies`, `--egress`, `--reflexes`, `--renames` or `--publication`.
+replay. `goal audit --last-closed` shows saved delegation decisions. Select
+another saved view with `--reads`, `--replies`, `--egress`, `--reflexes`,
+`--renames` or `--publication`.
 The QEMU suite checks the same 32 matches and 28 overwritten rows before
 and after a read-budget goal closes. It verifies that a busy close leaves
 the previous snapshot available and that a successful close replaces it.
@@ -1472,6 +1473,12 @@ goal audit
 goal budget
 goal cancel
 goal close
+goal audit --last-closed
+goal create
+goal audit
+goal audit --last-closed
+goal close
+goal audit --last-closed
 ```
 
 The audit shows `denied=no-delegable-file` for the ordinary file grant,
@@ -1481,9 +1488,10 @@ leave the agent's 16 bytes and the helper slot available. After `wait hello`,
 the balance is `available=8 reserved=5 spent=11`.
 
 The goal retains its four most recent decisions in chronological order.
-`overwritten` counts older decisions that have been discarded. You can read
-the same entries again after `wait`, `event`, or `goal cancel`, until you
-close the goal. Each new goal starts with an empty audit.
+`overwritten` counts older decisions that have been discarded.
+`goal audit --last-closed` shows the same rows and original goal handle
+after close, even while the new goal's own audit is empty. Closing the new
+goal replaces the saved history with its empty audit.
 
 `goal audit --replies` shows whether each child's reply fit its own remaining
 allowance. For example, the `echo` helper tries to send the 10 bytes in
@@ -4724,12 +4732,14 @@ agent resume
 wait hello
 goal audit
 goal close
+goal audit --last-closed
 ```
 
-`goal audit` shows two entries with the same `agent` handle, `program=grep`
-and `denied=helper-not-allowed`. The first shows `caller=shell`. The second
-shows `caller=agent caller_child=<handle>`, where the handle identifies the
-original `hello` launch even after its program slot is reused.
+Both audit queries show two entries with the same `agent` handle,
+`program=grep` and `denied=helper-not-allowed`. The first shows
+`caller=shell`. The second shows `caller=agent caller_child=<handle>`,
+where the handle identifies the original `hello` launch even after its
+program slot is reused.
 
 ### Revoke a goal's file grant
 

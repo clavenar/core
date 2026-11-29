@@ -134,6 +134,7 @@ pub(super) struct Goal {
 
 pub(super) struct ClosedGoalAudit {
     handle: usize,
+    delegation_audit: AuditHistory<EncodedRecordWithTool>,
     reads: ReadHistory,
     reply_audit: ReplyHistory,
     egress_audit: EgressHistory,
@@ -881,6 +882,7 @@ impl Scheduler {
                 .expect("a closing goal remains present after cleanup");
             self.last_closed_audit = Some(ClosedGoalAudit {
                 handle,
+                delegation_audit: core::mem::take(&mut goal.delegation_audit),
                 reads: core::mem::take(&mut goal.reads.history),
                 reply_audit: core::mem::take(&mut goal.reply_audit),
                 egress_audit: core::mem::take(&mut goal.egress_audit),
