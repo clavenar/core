@@ -6,7 +6,7 @@ use core::task::Poll;
 use super::{idle, timer};
 use crate::console::{write_hex, write_task};
 use crate::drivers::uart;
-use crate::drivers::virtio::net::{self, Nic, NicStartup};
+use crate::drivers::virtio::net::{self, NetError, Nic, NicStartup};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::fs::ramfs::RamFs;
 use crate::memory::sv39::AddressSpace;
@@ -83,6 +83,12 @@ impl NetdRestart {
 }
 
 impl Network {
+    fn recover_transmit_timeout(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
+        NetError::TransmitTimeout.report();
+        scheduler.stop_netd(fs);
+        self.begin_restart();
+    }
+
     fn begin_restart(&mut self) {
         // Consume the restart allowance and remove the NIC from request admission.
         if let Some(entropy) = self.restart_entropy.take()
@@ -224,9 +230,25 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     }
     if scause == timer::INTERRUPT_CAUSE {
         network.poll_restart(scheduler);
-        let (receive, transmit) = net::poll(&mut network.nic)
-            .map_or((false, false), |ready| (ready.receive, ready.transmit));
-        scheduler.wake_netd(receive, transmit);
+        match network.nic.as_mut().map(Nic::poll).transpose() {
+            Ok(readiness) => {
+                let (receive, transmit) =
+                    readiness.map_or((false, false), |ready| (ready.receive, ready.transmit));
+                scheduler.wake_netd(receive, transmit);
+            }
+            Err(NetError::TransmitTimeout) => {
+                network.recover_transmit_timeout(scheduler, fs);
+                if scheduler.is_netd() {
+                    resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
+                    return;
+                }
+            }
+            Err(error) => {
+                net::retire(&mut network.nic, error);
+                // Wake the service so its pending call can return an error.
+                scheduler.wake_netd(true, true);
+            }
+        }
         if scheduler.preempt(frame) {
             switch_task(scheduler, current, SwitchReason::Timer);
         }
@@ -252,6 +274,10 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
 
     match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {
         syscall::Outcome::Resume => {}
+        syscall::Outcome::NetdTransmitTimeout => {
+            network.recover_transmit_timeout(scheduler, fs);
+            resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
+        }
         syscall::Outcome::Exit(status) => {
             if !scheduler.has_active_pipe_reader() {
                 write_task(current);

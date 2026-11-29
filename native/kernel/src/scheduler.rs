@@ -305,6 +305,10 @@ impl Scheduler {
         self.current == NETD_TASK_INDEX
     }
 
+    pub(crate) fn stop_netd(&mut self, fs: &mut RamFs) {
+        self.stop_task(NETD_TASK_INDEX, fs, TaskCompletion::Cancelled);
+    }
+
     pub(crate) fn netd_unix_time(&self) -> Option<usize> {
         unix_nanos(monotonic_nanos(), self.netd_time_offset)
             .map(|nanos| (nanos / 1_000_000_000) as usize)

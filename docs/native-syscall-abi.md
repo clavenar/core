@@ -396,6 +396,10 @@ after rebuilding the NIC. Since 0.1.46, it also polls the NIC reset
 acknowledgement and retries unstable MAC configuration reads. HTTPS
 submissions report unavailable until `netd` starts with a fresh transport
 seed. If recovery fails, networking stays offline for the rest of the boot.
+Since 0.1.47, a VirtIO-net transmit completion timeout shares the same
+restart attempt. An interrupted HTTPS exchange reports unavailable or
+its recorded transmit-budget failure. The kernel retains charges for
+frames accepted by the queue.
 
 | Operation in `a0` | Stack buffer in `a1` | Size in `a2` | Deadline in `a3` | Result in `a0` | Result in `a1` |
 | --- | --- | --- | --- | --- | --- |
@@ -410,8 +414,10 @@ it delivers a ready frame before checking the receive deadline in `a3`.
 If no other task can run, the call returns zero and the service can retry.
 Each successful receive returns the current time, including a zero-length
 result. Invalid arguments, ordinary
-tasks and unavailable devices return -1. A queue failure or transmit timeout
-stops the device path and wakes a pending service call with an error.
+tasks and unavailable devices return -1. A queue failure stops the device
+path and wakes a pending service call with an error. If the timer or a frame
+call detects a transmit completion timeout, the kernel stops `netd` and
+applies the bounded restart policy.
 Since kernel 0.0.92, operation 2 reads the RTC-backed clock without accessing
 the network queues. It derives Unix seconds from the current monotonic time
 and the boot offset. Only `netd` can call it.

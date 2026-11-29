@@ -45,7 +45,7 @@ use clv_abi::{
 use crate::arch::riscv64::trap::TrapFrame;
 use crate::console::write_task;
 use crate::drivers::uart;
-use crate::drivers::virtio::net::Nic;
+use crate::drivers::virtio::net::{self, NetError, Nic};
 use crate::fs::ramfs::{
     FileGrantMode, GrantArgument, OpenMode, RamFs, StagedRename, StagedRenames, TaskFs,
     WRITABLE_FILE_CAPACITY,
@@ -69,6 +69,7 @@ pub(crate) enum Outcome {
     Resume,
     Exit(usize),
     Wait,
+    NetdTransmitTimeout,
 }
 
 pub(crate) fn dispatch(
@@ -98,10 +99,15 @@ pub(crate) fn dispatch(
             }
         }
         SYS_TIMER_FIRED => usize::from(scheduler.timer_fired()),
-        SYS_NET_FRAME => match network::dispatch(scheduler, nic, frame) {
-            WaitResult::Blocked => return Outcome::Wait,
-            WaitResult::Ready(length) => length,
-            WaitResult::Unavailable => SYSCALL_ERROR,
+        SYS_NET_FRAME => match network::dispatch(scheduler, nic.as_mut(), frame) {
+            Ok(WaitResult::Blocked) => return Outcome::Wait,
+            Ok(WaitResult::Ready(length)) => length,
+            Ok(WaitResult::Unavailable) => SYSCALL_ERROR,
+            Err(NetError::TransmitTimeout) => return Outcome::NetdTransmitTimeout,
+            Err(error) => {
+                net::retire(nic, error);
+                SYSCALL_ERROR
+            }
         },
         SYS_READ_CONSOLE if scheduler.is_shell() => {
             uart::read_byte().map_or(SYSCALL_ERROR, usize::from)

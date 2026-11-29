@@ -288,6 +288,15 @@ In a separate boot, exit status 0 also leaves networking offline. The
 next HTTPS goal has zero transmitted bytes, and `clsh` can still read
 `/hello.txt`.
 
+Two boots queue the HTTPS goal's first Ethernet frame and withhold
+observation of its transmit completion. The fixture sees the ARP request
+on the link and reads `/hello.txt` while the frame is pending. The kernel
+reports `virtio net transmit timed out` after 500 ms and starts recovery.
+In the second boot the timer wakes the parked frame call so it detects
+the timeout itself. The original goal reports unavailable and retains
+the charge for that frame. The link stays silent until a fresh authorized
+HTTPS request, which succeeds. A later user fault leaves networking offline.
+
 A restart logs `netd restart pending` before the timer polls NIC reset,
 reads a stable MAC configuration and collects entropy. Two fixture images
 delay or withhold observation of QEMU's NIC reset acknowledgement. Both

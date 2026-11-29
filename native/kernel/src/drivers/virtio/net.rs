@@ -13,6 +13,9 @@ const RECEIVE_QUEUE: u32 = 0;
 const TRANSMIT_QUEUE: u32 = 1;
 const TIMEOUT_NS: u64 = 500_000_000;
 
+#[cfg(feature = "qemu-netd-restart-test")]
+const NETD_TEST_CASE: Option<&str> = option_env!("CLV_QEMU_NETD_TEST");
+
 // The modern header and a standard Ethernet frame without its FCS.
 const NETWORK_HEADER_BYTES: usize = 12;
 pub(crate) const BUFFER_BYTES: usize = NETWORK_HEADER_BYTES + MAX_FRAME_BYTES;
@@ -31,7 +34,7 @@ pub(crate) enum NetError {
 }
 
 impl NetError {
-    fn report(self) {
+    pub(crate) fn report(self) {
         uart::write(match self {
             Self::Device => b"virtio net unavailable\r\n",
             Self::ResetTimeout => b"virtio net reset timed out\r\n",
@@ -55,6 +58,8 @@ pub(crate) struct Nic {
     transmit: Queue<BUFFER_BYTES>,
     mac: [u8; 6],
     transmit_deadline: u64,
+    #[cfg(feature = "qemu-netd-restart-test")]
+    hold_transmit_completion: bool,
 }
 
 pub(crate) struct NicStartup {
@@ -107,6 +112,8 @@ impl NicStartup {
                         transmit: unsafe { Queue::new(&raw mut TRANSMIT, TRANSMIT_QUEUE) },
                         mac: [0; 6],
                         transmit_deadline: 0,
+                        #[cfg(feature = "qemu-netd-restart-test")]
+                        hold_transmit_completion: false,
                     };
                     self.deadline = deadline();
                     if nic.device.negotiate(MAC_FEATURE) == Some(MAC_FEATURE) {
@@ -158,13 +165,22 @@ impl Nic {
         // SAFETY: The caller guarantees access to the transport windows.
         let device = unsafe { Device::discover(NETWORK_DEVICE) }?;
         let mut startup = NicStartup::new(device);
-        loop {
+        let nic = loop {
             match startup.poll() {
-                ControlFlow::Break(nic) => return nic,
+                ControlFlow::Break(nic) => break nic,
                 ControlFlow::Continue(pending) => startup = pending,
             }
             core::hint::spin_loop();
-        }
+        };
+        #[cfg(feature = "qemu-netd-restart-test")]
+        let nic = nic.map(|mut nic| {
+            nic.hold_transmit_completion = matches!(
+                NETD_TEST_CASE,
+                Some("transmit-timeout" | "transmit-timeout-syscall")
+            );
+            nic
+        });
+        nic
     }
 
     pub(crate) fn begin_restart(self) -> NicStartup {
@@ -172,9 +188,9 @@ impl Nic {
         // QEMU acknowledges reset immediately. Hold its observation in the fixture image.
         #[cfg(feature = "qemu-netd-restart-test")]
         let startup = NicStartup {
-            reset_ack_after: match option_env!("CLV_QEMU_NETD_RESET") {
-                Some("delay") => monotonic_nanos().saturating_add(400_000_000),
-                Some("timeout") => u64::MAX,
+            reset_ack_after: match NETD_TEST_CASE {
+                Some("reset-delay") => monotonic_nanos().saturating_add(400_000_000),
+                Some("reset-timeout") => u64::MAX,
                 _ => 0,
             },
             ..startup
@@ -219,7 +235,14 @@ impl Nic {
         if !self.device.operational() {
             return Err(NetError::Device);
         }
-        self.transmit.complete()?;
+        // The restart fixture lets the first frame reach the wire while hiding its completion.
+        #[cfg(feature = "qemu-netd-restart-test")]
+        let observe_completion = !self.hold_transmit_completion;
+        #[cfg(not(feature = "qemu-netd-restart-test"))]
+        let observe_completion = true;
+        if observe_completion {
+            self.transmit.complete()?;
+        }
         if !self.transmit.is_pending() {
             return Ok(true);
         }
@@ -227,6 +250,27 @@ impl Nic {
             return Err(NetError::TransmitTimeout);
         }
         Ok(false)
+    }
+
+    /// Check queue readiness for the service without consuming a received frame.
+    pub(crate) fn poll(&mut self) -> Result<Readiness, NetError> {
+        let transmit = self.transmit_ready();
+        // In this fixture boot, wake the parked call so that it observes the expired deadline.
+        #[cfg(feature = "qemu-netd-restart-test")]
+        let transmit = match transmit {
+            Err(NetError::TransmitTimeout)
+                if self.hold_transmit_completion
+                    && NETD_TEST_CASE == Some("transmit-timeout-syscall") =>
+            {
+                Ok(true)
+            }
+            result => result,
+        };
+        let transmit = transmit?;
+        Ok(Readiness {
+            receive: self.receive.has_completion(),
+            transmit,
+        })
     }
 
     pub(crate) fn receive_frame<'a>(
@@ -264,25 +308,6 @@ impl Nic {
 pub(crate) struct Readiness {
     pub(crate) receive: bool,
     pub(crate) transmit: bool,
-}
-
-/// Check queue readiness for the service without consuming a received frame.
-pub(crate) fn poll(interface: &mut Option<Nic>) -> Option<Readiness> {
-    let nic = interface.as_mut()?;
-    match nic.transmit_ready() {
-        Ok(transmit) => Some(Readiness {
-            receive: nic.receive.has_completion(),
-            transmit,
-        }),
-        Err(error) => {
-            retire(interface, error);
-            // Wake the service so its pending call can return an error.
-            Some(Readiness {
-                receive: true,
-                transmit: true,
-            })
-        }
-    }
 }
 
 pub(crate) fn retire(interface: &mut Option<Nic>, error: NetError) {
