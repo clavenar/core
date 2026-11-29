@@ -82,6 +82,7 @@ pub const SYS_GOAL_STAGE_RENAME: usize = 61;
 pub const SYS_GOAL_COMMIT: usize = 62;
 pub const SYS_GOAL_GRANT_FILE_FOR_RENAME: usize = 63;
 pub const SYS_AGENT_STAGE_RENAME: usize = 64;
+/// Reads rename staging decisions for the open or most recently closed goal.
 pub const SYS_GOAL_RENAME_AUDIT: usize = 65;
 pub const SYS_GOAL_DISCARD: usize = 66;
 pub const SYS_GOAL_LAUNCH_OBSERVER: usize = 67;
@@ -90,6 +91,7 @@ pub const SYS_AGENT_LAUNCH_SUPERVISOR: usize = 69;
 pub const SYS_AGENT_RESUME_GRANTED: usize = 70;
 pub const SYS_GOAL_MONITOR: usize = 71;
 pub const SYS_GOAL_LAUNCH_RENAME_REVIEWER: usize = 72;
+/// Reads publication decisions for the open or most recently closed goal.
 pub const SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER: usize = 73;
 pub const SYS_GOAL_RENAME_DIFF: usize = 74;
 pub const SYS_GOAL_REVIEW_BATCH_GRANTED: usize = 75;

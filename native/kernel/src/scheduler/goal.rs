@@ -138,6 +138,8 @@ pub(super) struct ClosedGoalAudit {
     reply_audit: ReplyHistory,
     egress_audit: EgressHistory,
     reflex_audit: AuditHistory<EncodedReflexRecord>,
+    rename_audit: AuditHistory<EncodedRenameRecord>,
+    publication_audit: PublicationHistory,
 }
 
 impl Goal {
@@ -869,7 +871,7 @@ impl Scheduler {
         };
         let handle = goal.handle;
         goal.release_files(fs);
-        goal.close_transaction(fs);
+        goal.release_transaction(fs, retain_audit.then_some(PublicationOutcome::Discarded));
         self.revoke_denial_watch(fs);
         self.wake_goal_monitor();
         if retain_audit {
@@ -883,6 +885,8 @@ impl Scheduler {
                 reply_audit: core::mem::take(&mut goal.reply_audit),
                 egress_audit: core::mem::take(&mut goal.egress_audit),
                 reflex_audit: core::mem::take(&mut goal.reflex_audit),
+                rename_audit: core::mem::take(&mut goal.rename_audit),
+                publication_audit: core::mem::take(&mut goal.publication_audit),
             });
         }
         self.goal = None;

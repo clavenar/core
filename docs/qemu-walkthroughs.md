@@ -1446,13 +1446,13 @@ shows its zero denials and `--last-closed` still selects the first goal.
 After the second close, `--last-closed` shows the second goal's zero denials.
 
 Use `--last-closed` with read-budget, read-scope, reply-budget or egress
-replay. The flag also selects the saved `--reads`, `--replies`, `--egress`
-or `--reflexes` view on `goal audit`. The QEMU suite checks the same 32
-matches and 28 overwritten rows
-before and after a read-budget goal closes. It verifies that a busy close
-leaves the previous snapshot available and that a successful close replaces
-it. The scope, reply and egress fixtures check the saved rows and totals.
-[QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu)
+replay. On `goal audit`, the flag selects a saved view with `--reads`,
+`--replies`, `--egress`, `--reflexes`, `--renames` or `--publication`.
+The QEMU suite checks the same 32 matches and 28 overwritten rows before
+and after a read-budget goal closes. It verifies that a busy close leaves
+the previous snapshot available and that a successful close replaces it.
+The scope, reply and egress fixtures check the saved rows and totals.
+[QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu) · [Trace a rename](#trace-a-rename-commit-to-its-reviewer)
 
 ### Inspect delegation and reply decisions
 
@@ -3101,6 +3101,8 @@ goal audit --renames
 goal diff
 goal commit
 goal close
+goal audit --last-closed --renames
+goal audit --last-closed --publication
 ls /
 cat /draft.txt
 ```
@@ -3110,8 +3112,9 @@ reports `no current goal`. The guest-only goal refuses the rename grant
 and the shell's staging attempt. The read grant succeeds. The agent exits
 when staging fails, and the wait reports a protected exit. Both staging
 audit rows show `name=<unavailable> denied=guest-only` and identify their
-callers. The diff shows `no staged changes`. The directory lists
-`draft.txt`, whose contents are `keep`.
+callers in the open goal and the saved snapshot. The diff shows
+`no staged changes` and the saved publication audit is empty. The directory
+lists `draft.txt`, whose contents are `keep`.
 
 Exit QEMU and run `cmp "$durable_disk" "$durable_disk.before"` at the Linux
 prompt. A successful comparison produces no output. The durable rename
@@ -4423,19 +4426,20 @@ goal close
 
 The first diff shows `rename /draft.txt -> final.txt`. Revocation clears
 the diff, and both audit reads show the same `staged` decision. The public
-file still contains `hello`. A successful `goal commit` also keeps the staging
-history available until the owner closes the goal.
+file still contains `hello`. After close, `goal audit --last-closed --renames`
+shows the same staging history until the next successful close.
 
 ### Inspect rename publication decisions
 
 `goal audit --publication` shows the current goal's last four publication
 rows, oldest first. These include commits, explicit discards and renames
-discarded by cancellation, file grant revocation or goal expiry. Each row gives
-the absolute source path and destination basename captured at staging. `base`
-is the RamFS revision at staging. `revision` is the public revision when the
-kernel made the decision. When a commit consumes an approval, the decision
-also includes the goal handle and the reviewer.
-Only the owner can read the history. Closing the goal releases it.
+discarded by cancellation, file grant revocation or goal expiry. Each row
+gives the absolute source path and destination basename captured at staging.
+`base` is the RamFS revision at staging. `revision` is the public revision
+when the kernel made the decision. When a commit consumes an approval, the
+decision also includes the goal handle and the reviewer. The owner can use
+`goal audit --last-closed --publication` to read the saved decisions,
+including discards at close and expiry.
 
 At a fresh QEMU prompt, edit the source after reviewing its rename.
 
@@ -4497,11 +4501,13 @@ goal commit
 goal audit --publication
 cat /final.txt
 goal close
+goal audit --last-closed --renames
+goal audit --last-closed --publication
 ```
 
-The `outcome=published` row contains the same goal and reviewer handles as
-the receipt printed by `goal diff --via echo`. Reading `/final.txt` prints
-`keep`.
+The saved staging row identifies the agent. The live and saved
+`outcome=published` rows contain the same goal and reviewer handles as the
+receipt printed by `goal diff --via echo`. Reading `/final.txt` prints `keep`.
 
 For a conflict, start again on a fresh boot and insert
 `write /draft.txt revised` just before `goal commit`. The audit shows
@@ -4510,6 +4516,26 @@ For a conflict, start again on a fresh boot and insert
 To check token expiry, repeat from a fresh boot and wait at least 61 seconds
 between the review and commit. The audit shows `outcome=review-expired`
 with the original reviewer.
+
+### Inspect a rename discarded at close
+
+At a fresh `clsh>` prompt, stage a rename and close the goal with the
+proposal still pending.
+
+```text
+write /draft.txt keep
+goal create --preserve-file /draft.txt
+goal stage-rename /draft.txt final.txt
+goal close
+goal audit --last-closed --renames
+goal audit --last-closed --publication
+cat /draft.txt
+```
+
+The first saved audit shows the shell's staging decision. The second shows
+`outcome=discarded` for the same proposal. The file remains at `/draft.txt`
+and contains `keep`. If the goal expired before close, its saved publication
+audit shows the earlier `outcome=discarded-by-expiry` row.
 
 ### Publish two renames in one commit
 

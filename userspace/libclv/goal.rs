@@ -400,7 +400,7 @@ pub fn reply_audit_rows_with_total(
     audit_rows(SYS_GOAL_REPLY_AUDIT, goal, 0, records)
 }
 
-/// Reads shell and agent rename staging decisions in attempt order.
+/// Reads shell and agent rename staging decisions for an open or most recently closed goal.
 pub fn rename_audit_rows(
     goal: usize,
     records: &mut [EncodedRenameRecord; AUDIT_CAPACITY],
@@ -409,7 +409,7 @@ pub fn rename_audit_rows(
     Some((rows, overwritten))
 }
 
-/// Reads a commit or explicit discard (oldest first) and returns the retained and overwritten counts.
+/// Reads a commit or owner-initiated discard (oldest first) and returns the retained and overwritten counts.
 /// Index zero also succeeds for an empty history, leaving the buffer untouched.
 pub fn publication_audit_row(
     goal: usize,
@@ -446,7 +446,7 @@ pub fn publication_decision_row_with_expiry(
     read_publication_counts(goal, index, PublicationAuditView::WithExpiry, record)
 }
 
-/// Reads an indexed publication decision and the reviewer whose approval it used.
+/// Reads an indexed publication decision and its reviewer for an open or most recently closed goal.
 pub fn publication_decision_row_with_reviewer(
     goal: usize,
     index: usize,

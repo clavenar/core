@@ -191,17 +191,6 @@ impl Goal {
         self.rename_policy.release_inputs(fs);
         discarded
     }
-
-    pub(super) fn close_transaction(&mut self, fs: &mut RamFs) {
-        if let Some(pending) = &self.rename {
-            self.record_publication(
-                PublicationOutcome::Discarded,
-                pending.approval.map(|approval| approval.reviewer),
-                pending.changes.len(),
-            );
-        }
-        self.release_transaction(fs, None);
-    }
 }
 
 impl Scheduler {

@@ -1458,26 +1458,37 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line(collect, b"no goal monitor to collect")
                     self.expect_line("goal close", b"goal closed")
 
+    def expect_transaction_audit(self, goal, view, entries, *, last_closed=False):
+        selection = "--last-closed " if last_closed else ""
+        output = self.expect_line(
+            f"goal audit {selection}--{view}",
+            b"goal=%s entries=%d overwritten=0" % (goal, entries),
+        )
+        rows = [line for line in output.splitlines() if line.startswith((b"name=", b"source="))]
+        self.assertEqual(len(rows), entries, output)
+        return rows
+
     def assert_guest_only_rename_denied(self):
         self.shell.command("write /draft.txt keep")
         self.expect_line("goal create --egress guest-only --durable", b"cannot create durable goal")
         self.expect_line("goal status", b"no current goal")
-        self.assertIn(b"goal created 0x", self.shell.command("goal create --egress guest-only"))
+        goal = self.create_goal("--egress guest-only")
         self.expect_line("goal grant-file --stage-rename /draft.txt", b"cannot grant file")
         self.expect_line("goal stage-rename /draft.txt shell.txt", b"cannot stage rename")
         self.expect_line("goal grant-file /draft.txt", b"file granted")
         child = self.launch_agent("--stage-rename agent.txt")
         self.expect_protected_wait()
 
-        audit = self.shell.command("goal audit --renames")
-        rows = [line for line in audit.splitlines() if line.startswith(b"name=")]
-        self.assertCountEqual(rows, [
+        rows = self.expect_transaction_audit(goal, "renames", 2)
+        self.assertEqual(rows, [
             b"name=<unavailable> denied=guest-only caller=shell",
             b"name=<unavailable> denied=guest-only caller=agent caller_child=" + child,
-        ], audit)
+        ])
         self.expect_line("goal diff", b"no staged changes")
         self.expect_line("goal commit", b"goal commit requires a passing goal diff after completion")
         self.expect_line("goal close", b"goal closed")
+        self.assertEqual(self.expect_transaction_audit(goal, "renames", 2, last_closed=True), rows)
+        self.expect_transaction_audit(goal, "publication", 0, last_closed=True)
         entries = self.expect_line("ls /", b"draft.txt").splitlines()
         self.assertNotIn(b"shell.txt", entries)
         self.assertNotIn(b"agent.txt", entries)
@@ -1505,14 +1516,13 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def commit_durable_rename(self):
         self.shell.command("write /draft.txt keep")
-        created = self.shell.command("goal create --durable --preserve-file /draft.txt --reply-bytes 0")
-        self.assertIn(b"goal created 0x", created)
+        goal = self.create_goal("--durable --preserve-file /draft.txt --reply-bytes 0")
         self.expect_line("goal grant-file --stage-rename /draft.txt", b"file granted")
-        launched = self.shell.command("agent run hello --stage-rename final.txt")
-        self.assertIn(b"agent=0x", launched)
+        child = self.launch_agent("--stage-rename final.txt")
         self.expect_line("wait hello", b"hello exited 0x0000000000000000")
         reviewed = self.expect_line("goal diff --via echo", b"rename /draft.txt -> final.txt")
-        self.assertIn(b"reviewed by supervisor=0x", reviewed)
+        reviewer = re.search(rb"(?m)^reviewed by supervisor=(0x[0-9a-f]{16})", reviewed)
+        self.assertIsNotNone(reviewer, reviewed)
         committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
         receipt = re.search(
             rb"(?m)^durable commit (generation=0x[0-9a-f]{16} checksum=0x[0-9a-f]{16})\r?$",
@@ -1520,7 +1530,26 @@ class GuestOnlyShellTest(unittest.TestCase):
         )
         self.assertIsNotNone(receipt, committed)
         self.expect_line("cat /final.txt", b"keep")
+        renames = self.expect_transaction_audit(goal, "renames", 1)
+        self.assertEqual(renames, [b'name="final.txt" staged caller=agent caller_child=' + child])
+        publication = self.expect_transaction_audit(goal, "publication", 1)
+        self.assertRegex(
+            publication[0],
+            rb'^source="/draft.txt" new_name="final.txt" base=\d+ revision=\d+'
+            rb' outcome=published goal=' + goal + b' reviewer=' + reviewer[1] + b'$',
+        )
         self.expect_line("goal close", b"goal closed")
+        self.assertEqual(self.expect_transaction_audit(goal, "renames", 1, last_closed=True), renames)
+        self.assertEqual(self.expect_transaction_audit(goal, "publication", 1, last_closed=True), publication)
+
+        fresh = self.create_goal("")
+        self.expect_transaction_audit(fresh, "renames", 0)
+        self.expect_transaction_audit(fresh, "publication", 0)
+        self.assertEqual(self.expect_transaction_audit(goal, "renames", 1, last_closed=True), renames)
+        self.assertEqual(self.expect_transaction_audit(goal, "publication", 1, last_closed=True), publication)
+        self.expect_line("goal close", b"goal closed")
+        self.expect_transaction_audit(fresh, "renames", 0, last_closed=True)
+        self.expect_transaction_audit(fresh, "publication", 0, last_closed=True)
         return receipt[1]
 
     def test_guest_only_rename_publication(self):
@@ -1544,6 +1573,39 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
                 self.expect_line("cat /final.txt", b"keep")
                 self.expect_line("cat /draft.txt", b"cannot open path")
+
+    def test_rename_discard_audit_after_goal_close(self):
+        with self.boot_shell():
+            self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")
+            self.shell.command("write /draft.txt keep")
+            for expires in (False, True):
+                with self.subTest(expires=expires):
+                    options = "--preserve-file /draft.txt"
+                    if expires:
+                        options += " --timeout-ms 1500"
+                    goal = self.create_goal(options)
+                    self.expect_line("goal stage-rename /draft.txt final.txt", b"rename staged")
+                    self.expect_transaction_audit(goal, "publication", 0)
+                    if expires:
+                        deadline = monotonic() + SHELL_TIMEOUT
+                        while b"deadline=expired" not in self.shell.command("goal status").splitlines():
+                            self.assertLess(monotonic(), deadline, "The goal did not expire")
+                            sleep(0.05)
+                        expired = self.expect_transaction_audit(goal, "publication", 1)
+                    self.expect_line("goal close", b"goal closed")
+                    renames = self.expect_transaction_audit(goal, "renames", 1, last_closed=True)
+                    self.assertEqual(renames, [b'name="final.txt" staged caller=shell'])
+                    publication = self.expect_transaction_audit(goal, "publication", 1, last_closed=True)
+                    outcome = b"discarded-by-expiry" if expires else b"discarded"
+                    self.assertRegex(
+                        publication[0],
+                        rb'^source="/draft.txt" new_name="final.txt" base=\d+ revision=\d+'
+                        rb' outcome=' + outcome + b'$',
+                    )
+                    if expires:
+                        self.assertEqual(publication, expired)
+                    self.expect_line("cat /draft.txt", b"keep")
+                    self.expect_line("cat /final.txt", b"cannot open path")
 
     @contextmanager
     def local_checkpoint_journal(self):

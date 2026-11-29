@@ -28,14 +28,14 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         (option, b"") => (option, false),
         _ => return Entry::Audit.usage(),
     };
-    let view = match (option, last_closed) {
-        (b"", false) => View::Delegations,
-        (b"--egress", _) => View::Egress,
-        (b"--reflexes", _) => View::Reflexes,
-        (b"--replies", _) => View::Replies,
-        (b"--reads", _) => View::Reads,
-        (b"--renames", false) => View::Renames,
-        (b"--publication", false) => View::Publication,
+    let view = match option {
+        b"" if !last_closed => View::Delegations,
+        b"--egress" => View::Egress,
+        b"--reflexes" => View::Reflexes,
+        b"--replies" => View::Replies,
+        b"--reads" => View::Reads,
+        b"--renames" => View::Renames,
+        b"--publication" => View::Publication,
         _ => return Entry::Audit.usage(),
     };
     let handle = if last_closed { closed_handle } else { handle };
@@ -46,18 +46,18 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
             b"no current goal\r\n"
         });
     };
-    if show_rows(handle, view).is_none() {
+    if show_rows(handle, view, last_closed).is_none() {
         print(b"cannot read goal audit\r\n");
     }
 }
 
-fn show_rows(handle: usize, view: View) -> Option<()> {
+fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
     match view {
         View::Publication => {
             // Expiry may append a terminal row between syscalls. Pick a stable view
-            // before streaming the rows through the shell's single stack buffer.
+            // for an open goal. A closed snapshot can include every terminal row.
             let include_expiry =
-                goal::status_with_deadline(handle)?.1 == goal::GoalDeadline::Expired;
+                last_closed || goal::status_with_deadline(handle)?.1 == goal::GoalDeadline::Expired;
             let read_row = |index, record: &mut _| {
                 goal::publication_decision_row_with_reviewer(handle, index, include_expiry, record)
             };

@@ -1560,17 +1560,18 @@ against the denial total and reports the first retained match when available.
 
 ### Replay after goal close
 
-On a successful call 36, the kernel keeps the read, reply, egress and
-reflex action histories in one read-only snapshot. Calls 50 with views 1
-and 2, 51 and 55 accept the snapshot's original goal handle from the boot shell.
+On a successful call 36, the kernel keeps the read, reply, egress, reflex
+action, rename staging and publication histories in one read-only snapshot.
+Calls 50 (views 1 and 2), 51, 55, 65 and 73 accept the snapshot's original
+goal handle from the boot shell.
 The retained rows, overwritten counts and selected totals come from the
 same snapshot. Each successful close replaces the saved snapshot. The
 snapshot lives for the boot shell's session.
 
 `--last-closed` selects the saved handle, including while another goal is
 open. Use it on a `goal observe --replay-*` command or on `goal audit` with
-`--reads`, `--replies`, `--egress` or `--reflexes`.
-[Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal)
+`--reads`, `--replies`, `--egress`, `--reflexes`, `--renames` or `--publication`.
+[Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal) · [Trace a rename](qemu-walkthroughs.md#trace-a-rename-commit-to-its-reviewer)
 
 ### Rename staging audit
 
@@ -1605,13 +1606,13 @@ policy before copying the bounded input, then checks the goal state and
 staging slot, resolves the file descriptor and validates the source and
 destination. A failed launch or shell path open ends before a staging call.
 Revocation, cancellation, goal expiry and publication preserve earlier
-decisions. Closing the goal releases its history.
+decisions. A successful close saves the staging history in the snapshot.
 
 ### Publication audit
 
 Call 73 reads an indexed publication row. Each view includes commit
-decisions made with a matching review token and explicit discards.
-The selector in `a4` controls which other discards appear.
+decisions made with a matching review token, explicit discards and
+discards at close. The selector in `a4` controls which other discards appear.
 
 | Selector | Additional discards |
 | --- | --- |
@@ -1623,11 +1624,11 @@ The selector in `a4` controls which other discards appear.
 Later decisions can follow a revocation. Discards caused by cancellation
 or goal expiry form the final rows. Each view reports its last four rows,
 oldest first, and its own overwritten count, which saturates at the largest
-RV64 unsigned value. A discard, cancellation, revocation or goal expiry
-adds a row for each proposal it removes. An attempted commit with a
-matching token records one row per staged rename with a shared outcome,
-base revision, observed revision and reviewer. Previews, reviews, invalid
-or replayed tokens and goal teardown add no rows.
+RV64 unsigned value. A discard, cancellation, revocation, goal expiry or
+successful close adds a row for each proposal it removes. A discard at
+close uses outcome code 5. An attempted commit with a matching token records
+one row per staged rename with a shared outcome, base revision, observed
+revision and reviewer.
 
 Each 552-byte row starts with five little-endian 64-bit words giving the
 outcome, base revision, observed revision, source path length and destination
@@ -1660,11 +1661,12 @@ in the same task slot leaves earlier attribution intact. The shell prints the
 goal handle and reviewer on commit rows, using `reviewer=owner` for a direct review.
 
 The owner can reuse a single stack buffer to read indices zero through
-`count - 1`. To read a consistent set of rows, the shell first checks
-call 35 and uses selector 1 if the goal has expired. Selector 0 keeps its
-rows and overwritten count stable across expiry. Index zero on an empty
-history returns zero and accepts zero capacity. An invalid view, index,
-destination range or short buffer fails before copying any bytes.
+`count - 1`. For the open goal, the shell checks call 35 and uses selector 1
+if the goal has expired. Selector 0 keeps its rows and overwritten count
+stable across expiry. For the saved goal, the shell uses selector 1 to
+include any expiry discard. Index zero on an empty history returns zero
+and accepts zero capacity. An invalid view, index, destination range or
+short buffer fails before copying any bytes.
 
 ## Status and reply accounting
 

@@ -128,9 +128,12 @@ fresh goal and collection of a queued live alert.
 The closed-goal replay cases use `--last-closed` with read, reply and egress
 rules. They check exact totals after closing, replay while another goal is
 open, and replacement after the next successful close. Saved audit checks
-compare the read, reply, egress and reflex rows across close. The dry-run
-and alert-only watches have empty saved reflex audits.
-[Replay after closing](docs/qemu-walkthroughs.md#replay-denials-after-closing-a-goal)
+compare the read, reply, egress, reflex, rename and publication rows across
+close. The dry-run and alert-only watches have empty saved reflex audits.
+Saved publication rows retain the reviewer on a commit and the outcome on
+close-time or expiry discards. Saved guest-only staging denials keep the
+requested name hidden.
+[Replay after closing](docs/qemu-walkthroughs.md#replay-denials-after-closing-a-goal) · [Trace a rename](docs/qemu-walkthroughs.md#trace-a-rename-commit-to-its-reviewer)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.

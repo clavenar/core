@@ -253,7 +253,14 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        self.shell_goal(handle)?.rename_audit.read(copy)
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.rename_audit)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.rename_audit)
+            })?;
+        history.read(copy)
     }
 
     pub(crate) fn goal_publication_audit(
@@ -263,8 +270,13 @@ impl Scheduler {
         view: PublicationAuditView,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
-        self.shell_goal(handle)?
-            .publication_audit
-            .read_row(index, view, copy)
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.publication_audit)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.publication_audit)
+            })?;
+        history.read_row(index, view, copy)
     }
 }
