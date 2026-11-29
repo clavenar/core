@@ -8,7 +8,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET};
-pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
+pub use clv_abi::budget::{CpuTimeBudget, HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
@@ -151,6 +151,7 @@ pub fn create_with_timeout(
             allow_mcp_call: false,
             https_peer: Default::default(),
             https_tx_limit: None,
+            cpu_limit_ms: None,
             guest_only: false,
         },
         files,
@@ -315,9 +316,13 @@ pub fn https_tx_budget(goal: usize) -> Option<HttpsTxBudget> {
     HttpsTxBudget::from_registers(flags, remaining, sent)
 }
 
-/// Reads whole milliseconds of goal member CPU time in this execution.
-pub fn cpu_time_ms(goal: usize) -> Option<usize> {
-    syscall_result(syscall(SYS_GOAL_BUDGET, goal, CPU_TIME_USAGE, 0))
+/// Reads the goal's cumulative user-mode CPU time and optional limit.
+pub fn cpu_budget(goal: usize) -> Option<CpuTimeBudget> {
+    let (used_ms, limit_ms, _, _) = ecall(SYS_GOAL_BUDGET, goal, CPU_TIME_USAGE, 0, 0, 0);
+    Some(CpuTimeBudget {
+        used_ms: syscall_result(used_ms)?,
+        limit_ms: (limit_ms != 0).then_some(limit_ms),
+    })
 }
 
 pub struct AuditSnapshot<Record = DelegationRecord> {

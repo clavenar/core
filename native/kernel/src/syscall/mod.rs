@@ -295,7 +295,12 @@ pub(crate) fn dispatch(
                 })
         }
         SYS_GOAL_BUDGET if a1 == CPU_TIME_USAGE => {
-            scheduler.goal_cpu_time_ms(a0).unwrap_or(SYSCALL_ERROR)
+            scheduler
+                .goal_cpu_budget(a0)
+                .map_or(SYSCALL_ERROR, |budget| {
+                    frame.registers[REG_A1] = budget.limit_ms.unwrap_or(0);
+                    budget.used_ms
+                })
         }
         SYS_GOAL_BUDGET => scheduler.goal_budget(a0).map_or(SYSCALL_ERROR, |budget| {
             let (flags, available, reserved, spent) = budget.registers();

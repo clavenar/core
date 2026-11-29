@@ -42,8 +42,23 @@ impl ReplyBudget {
 /// Selects the HTTPS transmit balance in SYS_GOAL_BUDGET.
 pub const HTTPS_TX_BUDGET: usize = 1;
 
-/// Selects elapsed goal member CPU time in whole milliseconds in SYS_GOAL_BUDGET.
+/// Selects the goal member CPU balance in SYS_GOAL_BUDGET.
 pub const CPU_TIME_USAGE: usize = 2;
+
+/// User-mode execution time shared by the live goal's members.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CpuTimeBudget {
+    pub used_ms: usize,
+    pub limit_ms: Option<usize>,
+}
+
+impl CpuTimeBudget {
+    /// Rounds any fraction of a remaining millisecond up.
+    pub fn remaining_ms(self) -> Option<usize> {
+        self.limit_ms
+            .map(|limit| limit.saturating_sub(self.used_ms))
+    }
+}
 
 /// Request-tagged Ethernet bytes accepted by VirtIO for this goal.
 #[derive(Clone, Copy, PartialEq, Eq)]

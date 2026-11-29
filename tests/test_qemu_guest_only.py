@@ -114,7 +114,7 @@ def mcp_search_fixture(*, drop_reply=False):
 
 
 class QemuShell:
-    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL):
+    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL, qemu_args=()):
         self.pending = bytearray()
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
@@ -125,6 +125,7 @@ class QemuShell:
                 "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
                 "-bios", "default", "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-nic", "none", "-kernel", kernel,
+                *qemu_args,
             ]
             if journal is not None:
                 filename = str(journal).replace(",", ",,")
@@ -205,8 +206,10 @@ class GuestOnlyShellTest(unittest.TestCase):
         build_kernel(TARGET_DIR)
 
     @contextmanager
-    def boot_shell(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL):
-        with closing(QemuShell(journal, read_only=read_only, broker_args=broker_args, kernel=kernel)) as self.shell:
+    def boot_shell(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL, qemu_args=()):
+        with closing(QemuShell(
+            journal, read_only=read_only, broker_args=broker_args, kernel=kernel, qemu_args=qemu_args,
+        )) as self.shell:
             boot = self.shell.read_prompt("boot")
             self.assertIn(b"Clavenar kernel booted", boot)
             self.assertIn(b"Sv39 paging enabled", boot)
@@ -561,52 +564,97 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIsNotNone(goal, output)
         return goal[1]
 
+    def read_goal_cpu_time(self):
+        output = self.shell.command("goal budget")
+        match = re.search(rb"(?m)^cpu_ms=([0-9]+)\r?$", output)
+        self.assertIsNotNone(match, output)
+        return int(match[1])
+
+    def block_cpu_probe_on_stdin(self):
+        ready = b"CPU fixture waiting for stdin\r\n"
+        launched = self.shell.command("goal run grep")
+        self.assertIn(b"goal child=0x", launched)
+        if ready not in launched:
+            self.shell.read_until(ready, "goal child waiting on stdin")
+        sleep(0.02)
+
     def test_goal_cpu_time_counts_members_while_running(self):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
         with self.boot_shell(kernel=kernel):
-            def cpu_time():
-                output = self.shell.command("goal budget")
-                match = re.search(rb"(?m)^cpu_ms=([0-9]+)\r?$", output)
-                self.assertIsNotNone(match, output)
-                return int(match[1])
-
             self.create_goal("--children 3 --allow-helper echo")
             self.agent_child_handle(self.shell.command("agent run --suspended hello"))
-            self.assertEqual(cpu_time(), 0)
+            self.assertEqual(self.read_goal_cpu_time(), 0)
 
             self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
-            child_time = cpu_time()
+            child_time = self.read_goal_cpu_time()
             self.assertGreater(child_time, 0)
 
             self.assertIn(b"delegated child=0x", self.shell.command("agent delegate --reply-bytes 0 echo"))
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
-            member_time = cpu_time()
+            member_time = self.read_goal_cpu_time()
             self.assertGreater(member_time, child_time)
 
             self.shell.command("run echo")
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
             sleep(0.1)
-            self.assertEqual(cpu_time(), member_time)
+            self.assertEqual(self.read_goal_cpu_time(), member_time)
             self.expect_line("goal cancel", b"goal cancelled")
             self.expect_line("goal close", b"goal closed")
             self.create_goal("")
-            self.assertEqual(cpu_time(), 0)
+            self.assertEqual(self.read_goal_cpu_time(), 0)
 
-            ready = b"CPU fixture waiting for stdin\r\n"
-            launched = self.shell.command("goal run grep")
-            self.assertIn(b"goal child=0x", launched)
-            if ready not in launched:
-                self.shell.read_until(ready, "goal child waiting on stdin")
-            sleep(0.02)
-            blocked_time = cpu_time()
+            self.block_cpu_probe_on_stdin()
+            blocked_time = self.read_goal_cpu_time()
             self.assertGreater(blocked_time, 0)
             sleep(0.1)
-            self.assertEqual(cpu_time(), blocked_time)
+            self.assertEqual(self.read_goal_cpu_time(), blocked_time)
             self.expect_line("goal cancel", b"goal cancelled")
             self.expect_line("wait grep", b"grep cancelled")
             self.expect_line("goal close", b"goal closed")
+
+    def test_goal_cpu_budget_stops_all_members(self):
+        feature = "qemu-goal-cpu-time-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        # Measure a shortened timer slice independently of host scheduling delays.
+        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
+            self.expect_line("goal create --cpu-ms 18446744073710", b"cannot create goal")
+            self.create_goal("--children 3 --allow-helper echo --reply-bytes 12 --cpu-ms 3")
+            self.expect_line("goal grant-file --delegate-to echo /hello.txt", b"file granted")
+            self.shell.command("write /draft.txt keep")
+            self.expect_line("goal stage-rename /draft.txt final.txt", b"rename staged")
+            self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            sleep(0.06)
+            self.assertEqual(self.read_goal_cpu_time(), 0)
+            self.expect_line("goal budget", b"cpu_limit_ms=3 cpu_remaining_ms=3")
+
+            self.block_cpu_probe_on_stdin()
+            self.assertEqual(self.read_goal_cpu_time(), 2)
+            sleep(0.06)
+            self.assertEqual(self.read_goal_cpu_time(), 2)
+            self.expect_line("goal budget", b"cpu_limit_ms=3 cpu_remaining_ms=1")
+
+            launched = self.shell.command("agent delegate --with-file --reply-bytes 4 echo")
+            self.assertIn(b"delegated child=0x", launched)
+            self.expect_line("wait echo", b"echo cancelled")
+            self.expect_line("wait grep", b"grep cancelled")
+            self.expect_line("wait hello", b"hello cancelled")
+            self.expect_line("goal status", b"reason=cpu-budget")
+            budget = self.expect_line("goal budget", b"cpu_limit_ms=3 cpu_remaining_ms=0")
+            self.assertIn(b"available=12 reserved=0 spent=0", budget.splitlines())
+            self.assertEqual(self.read_goal_cpu_time(), 3)
+            self.expect_line("goal diff", b"no staged changes")
+            self.assertRegex(self.shell.command("goal audit --publication"), rb"(?m) outcome=discarded-by-cancel\r?$")
+            self.expect_line("cat /draft.txt", b"keep")
+            self.expect_line("cat /final.txt", b"cannot open path")
+            self.expect_line("goal close", b"goal closed")
+
+            self.create_goal("")
+            self.assertEqual(self.read_goal_cpu_time(), 0)
+            self.expect_line("goal budget", b"cpu_limit_ms=unlimited cpu_remaining_ms=unlimited")
+            self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def test_delegation_audit_after_goal_close(self):
         with self.boot_shell():
@@ -1755,13 +1803,22 @@ class GuestOnlyShellTest(unittest.TestCase):
             journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
             yield journal
 
-    def open_guest_only_checkpoint_goal(self):
-        created = self.shell.command(
-            "goal create --egress guest-only --children 2 --allow-tool text.search@1"
-            " --read-bytes 18 --reply-bytes 36"
+    def open_guest_only_checkpoint_goal(self, *, extra_options=""):
+        self.create_goal(
+            "--egress guest-only --children 2 --allow-tool text.search@1 "
+            f"--read-bytes 18 --reply-bytes 36 {extra_options}"
         )
-        self.assertIn(b"goal created 0x", created)
         self.expect_line("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
+
+    def test_goal_cpu_budget_rejects_checkpoint(self):
+        with self.local_checkpoint_journal() as journal, self.boot_shell(journal) as boot:
+            self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+            original = journal.read_bytes()
+            self.open_guest_only_checkpoint_goal(extra_options="--cpu-ms 100")
+            self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
+            self.expect_line("goal status", b"Ready")
+            self.assertEqual(self.read_goal_cpu_time(), 0)
+            self.assertEqual(journal.read_bytes(), original)
 
     def save_guest_only_checkpoint(self):
         self.open_guest_only_checkpoint_goal()

@@ -257,11 +257,13 @@ extern "C" fn supervisor_user_trap(
     let fs = &mut state.ramfs;
     let network = &mut state.network;
     let current = scheduler.current_id();
-    scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK));
     if scause & INTERRUPT_FLAG != 0 && scause != timer::INTERRUPT_CAUSE {
         supervisor_trap_fatal(scause, frame.sepc, stval);
     }
-    if scheduler.expire_goal_if_due(fs) || scheduler.expire_denial_watch_if_due(fs) {
+    if scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK), fs)
+        || scheduler.expire_goal_if_due(fs)
+        || scheduler.expire_denial_watch_if_due(fs)
+    {
         // The frame belongs to a stopped task. Skip its pending syscall or interrupted PC.
         resume_after_stop(scheduler, network, frame, SwitchReason::Expiry);
         return;
@@ -440,7 +442,7 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
         .chain(scheduler.denial_watch_deadline())
         .chain(restart_deadline)
         .min();
-    if !timer::arm(deadline) {
+    if !timer::arm(deadline, scheduler.current_cpu_remaining_ns()) {
         uart::write(b"SBI timer setup failed\r\n");
         idle();
     }

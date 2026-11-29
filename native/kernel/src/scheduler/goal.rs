@@ -25,7 +25,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
-use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
+use clv_abi::budget::{CpuTimeBudget, HttpsTxBudget, ReplyBudget};
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CloseResult, CreateOptions, CreatePolicy, DiscardResult,
     FileOptions, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN, MAX_GOAL_RENAMES,
@@ -41,6 +41,8 @@ use crate::fs::ramfs::{
 };
 use crate::ipc::{Message, MessageKind};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
+
+const NANOS_PER_MILLISECOND: u64 = 1_000_000;
 
 pub(crate) enum DelegationTarget {
     Program { selector: usize, with_file: bool },
@@ -116,6 +118,7 @@ pub(super) struct Goal {
     mcp_call_available: bool,
     reads: GoalReads,
     cpu_time_ns: u64,
+    cpu_limit_ns: Option<u64>,
     members: [Option<Member>; MAX_CHILDREN],
     checkpoint_child: Option<usize>,
     cancelled_before_launch: bool,
@@ -169,6 +172,10 @@ impl Goal {
             mcp_call_available: policy.allow_mcp_call,
             reads,
             cpu_time_ns: 0,
+            // Goal creation validates that the limit fits in nanoseconds.
+            cpu_limit_ns: policy
+                .cpu_limit_ms
+                .map(|ms| ms as u64 * NANOS_PER_MILLISECOND),
             members: [const { None }; MAX_CHILDREN],
             checkpoint_child: None,
             cancelled_before_launch: false,
@@ -193,6 +200,15 @@ impl Goal {
 
     fn members(&self) -> impl Iterator<Item = &Member> {
         self.members.iter().flatten()
+    }
+
+    fn has_live_member(&self, child: usize) -> bool {
+        self.members().any(|member| member.is_live(child))
+    }
+
+    fn cpu_remaining_ns(&self) -> Option<u64> {
+        self.cpu_limit_ns
+            .map(|limit| limit.saturating_sub(self.cpu_time_ns))
     }
 
     fn status(&self) -> GoalStatus {
@@ -436,9 +452,9 @@ impl Scheduler {
     }
 
     pub(super) fn guest_only_member(&self, handle: usize) -> bool {
-        self.goal.as_ref().is_some_and(|goal| {
-            goal.guest_only && goal.members().any(|member| member.is_live(handle))
-        })
+        self.goal
+            .as_ref()
+            .is_some_and(|goal| goal.guest_only && goal.has_live_member(handle))
     }
 
     pub(crate) fn goal_budget(&self, handle: usize) -> Option<ReplyBudget> {
@@ -449,17 +465,44 @@ impl Scheduler {
         Some(self.shell_goal(handle)?.https_tx)
     }
 
-    pub(crate) fn goal_cpu_time_ms(&self, handle: usize) -> Option<usize> {
-        Some((self.shell_goal(handle)?.cpu_time_ns / 1_000_000) as usize)
+    pub(crate) fn goal_cpu_budget(&self, handle: usize) -> Option<CpuTimeBudget> {
+        let goal = self.shell_goal(handle)?;
+        Some(CpuTimeBudget {
+            used_ms: (goal.cpu_time_ns / NANOS_PER_MILLISECOND) as usize,
+            limit_ms: goal
+                .cpu_limit_ns
+                .map(|limit| (limit / NANOS_PER_MILLISECOND) as usize),
+        })
     }
 
-    pub(crate) fn charge_goal_cpu_time(&mut self, elapsed_ns: u64) {
-        if let Some(goal) = &mut self.goal
-            && let Some(launch) = &self.tasks[self.current].launch
-            && goal.members().any(|member| member.is_live(launch.handle))
-        {
-            goal.cpu_time_ns = goal.cpu_time_ns.saturating_add(elapsed_ns);
+    /// The amount of user-mode time left when the current task belongs to a capped goal.
+    pub(crate) fn current_cpu_remaining_ns(&self) -> Option<u64> {
+        let launch = self.tasks[self.current].launch.as_ref()?;
+        self.goal
+            .as_ref()
+            .filter(|goal| goal.has_live_member(launch.handle))?
+            .cpu_remaining_ns()
+    }
+
+    /// Returns true when budget exhaustion cancels the interrupted task's goal.
+    pub(crate) fn charge_goal_cpu_time(&mut self, elapsed_ns: u64, fs: &mut RamFs) -> bool {
+        let Some(launch) = &self.tasks[self.current].launch else {
+            return false;
+        };
+        let Some(goal) = self
+            .goal
+            .as_mut()
+            .filter(|goal| goal.has_live_member(launch.handle))
+        else {
+            return false;
+        };
+        goal.cpu_time_ns = goal.cpu_time_ns.saturating_add(elapsed_ns);
+        if goal.cpu_remaining_ns() != Some(0) {
+            return false;
         }
+        self.stop_goal_work(fs, PublicationOutcome::DiscardedByCancel)
+            .expect("every live goal member has its original task slot");
+        true
     }
 
     pub(crate) fn grant_goal_file(

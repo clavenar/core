@@ -398,6 +398,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         allow_mcp_call: options.allow_mcp_call,
         https_peer: options.https_peer.unwrap_or_default(),
         https_tx_limit: options.https_tx_bytes,
+        cpu_limit_ms: options.cpu_limit_ms,
         guest_only: options.guest_only,
     };
     // Keep the policy descriptors open through goal creation.
@@ -497,8 +498,14 @@ fn show_budget(handle: usize) {
             amount(https.remaining, &mut [0; DIGITS]),
         ]);
     }
-    if let Some(cpu_ms) = goal::cpu_time_ms(handle) {
-        print_line(&[b"cpu_ms=", decimal(cpu_ms, &mut [0; DIGITS])]);
+    if let Some(cpu) = goal::cpu_budget(handle) {
+        print_line(&[b"cpu_ms=", decimal(cpu.used_ms, &mut [0; DIGITS])]);
+        print_line(&[
+            b"cpu_limit_ms=",
+            amount(cpu.limit_ms, &mut [0; DIGITS]),
+            b" cpu_remaining_ms=",
+            amount(cpu.remaining_ms(), &mut [0; DIGITS]),
+        ]);
     }
 }
 
@@ -519,6 +526,9 @@ fn show_status(handle: usize) {
     print_status(status);
     if deadline != GoalDeadline::Unlimited {
         print_deadline(deadline);
+    }
+    if goal::cpu_budget(handle).and_then(|cpu| cpu.remaining_ms()) == Some(0) {
+        print(b"reason=cpu-budget\r\n");
     }
     if goal::guest_only(handle) == Some(true) {
         print(b"egress=guest-only\r\n");

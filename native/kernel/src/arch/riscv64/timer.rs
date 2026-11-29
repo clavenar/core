@@ -22,11 +22,14 @@ pub(crate) fn monotonic_nanos() -> u64 {
     time_ticks().saturating_mul(NANOS_PER_TICK)
 }
 
-/// Arms the timer for the next quantum or an earlier service deadline.
-pub(crate) fn arm(service_deadline_ns: Option<u64>) -> bool {
-    let quantum_end = time_ticks().saturating_add(QUANTUM_TICKS);
-    let next = service_deadline_ns.map_or(quantum_end, |deadline| {
-        quantum_end.min(deadline.div_ceil(NANOS_PER_TICK))
+/// Arms the timer for the next quantum, CPU allowance or earlier service deadline.
+pub(crate) fn arm(service_deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64>) -> bool {
+    let slice_ticks = cpu_remaining_ns.map_or(QUANTUM_TICKS, |remaining| {
+        QUANTUM_TICKS.min(remaining.div_ceil(NANOS_PER_TICK))
+    });
+    let slice_end = time_ticks().saturating_add(slice_ticks);
+    let next = service_deadline_ns.map_or(slice_end, |deadline| {
+        slice_end.min(deadline.div_ceil(NANOS_PER_TICK))
     });
     if !set_deadline(next) {
         return false;

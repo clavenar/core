@@ -70,6 +70,7 @@ entries! {
         "goal create [options]" => "Open a goal",
         "  --children 1|2|3" => "Limit child launches",
         "  --timeout-ms N" => "Expire the goal after N milliseconds",
+        "  --cpu-ms N" => "Limit total user-mode CPU time across goal members in milliseconds",
         "  --reply-bytes N" => "Limit reply bytes",
         "  --egress guest-only" => "Block native HTTPS and host-broker requests for this goal",
         "  --read-bytes N" => "Limit all file reads in bytes",
@@ -138,7 +139,7 @@ entries! {
         "goal commit" => "Publish the rename before the review expires",
         "goal discard" => "Drop the staged rename",
         "goal status" => "Show goal state",
-        "goal budget" => "Show reply and HTTPS balances and CPU time",
+        "goal budget" => "Show reply, HTTPS transmit and CPU budgets",
     },
     Audit {
         "goal audit [--replies | --reads | --renames | --publication | --egress | --reflexes]" =>

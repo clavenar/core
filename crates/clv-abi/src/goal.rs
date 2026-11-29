@@ -463,6 +463,8 @@ pub struct CreatePolicy {
     pub https_peer: HttpsPeer,
     /// Bound the cumulative request-tagged HTTPS Ethernet frames sent by netd.
     pub https_tx_limit: Option<usize>,
+    /// Bound the aggregate user-mode execution of the goal members.
+    pub cpu_limit_ms: Option<usize>,
     /// Deny external service requests through native HTTPS or the host bridge.
     pub guest_only: bool,
 }
@@ -527,6 +529,7 @@ impl CreatePolicy {
         mut words: [usize; 6],
         second_tool: Option<ToolId>,
         tx_limit_word: Option<usize>,
+        cpu_limit_ms: Option<usize>,
     ) -> Option<Self> {
         let require_rename_review = words[1] & Self::REQUIRE_RENAME_REVIEW != 0;
         let durable = words[1] & Self::DURABLE != 0;
@@ -578,6 +581,7 @@ impl CreatePolicy {
             allow_mcp_call,
             https_peer,
             https_tx_limit,
+            cpu_limit_ms,
             guest_only,
         })
     }
@@ -585,8 +589,8 @@ impl CreatePolicy {
 
 const GOAL_CREATE_V1_WORDS: usize = 11;
 
-/// Version 4 adds an HTTPS transmit byte limit to the version 3 request.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 3];
+/// Version 5 adds a CPU-time limit to the version 4 request.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 4];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -595,7 +599,8 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
-    const VERSION: u64 = 4;
+    const VERSION: u64 = 5;
+    const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
 
     pub fn encode(&self) -> Option<EncodedGoalCreate> {
         let [first_file, second_file] = self.files.rename.preserve_files;
@@ -605,7 +610,13 @@ impl GoalCreateRequest {
             first_file,
             second_file,
         ];
-        if handles.contains(&Some(NO_RAMFS_HANDLE)) || self.timeout_ms == Some(0) {
+        if handles.contains(&Some(NO_RAMFS_HANDLE))
+            || self.timeout_ms == Some(0)
+            || self
+                .policy
+                .cpu_limit_ms
+                .is_some_and(|ms| ms == 0 || ms as u64 > Self::MAX_CPU_MS)
+        {
             return None;
         }
         let [read_directory, rename_directory, first_file, second_file] =
@@ -628,6 +639,7 @@ impl GoalCreateRequest {
                 second_file,
                 self.policy.allowed_tools[1].map_or(0, |tool| tool.0),
                 self.policy.https_tx_limit.unwrap_or(0) as u64,
+                self.policy.cpu_limit_ms.unwrap_or(0) as u64,
             ]
             .map(u64::to_le_bytes),
         )
@@ -644,13 +656,20 @@ impl GoalCreateRequest {
             timeout_ms,
         ] = prefix.map(u64::from_le_bytes);
         let handle = |word: u64| (word != NO_RAMFS_HANDLE as u64).then_some(word as usize);
-        let (second_file, second_tool, tx_limit) = match (version, extra) {
-            (1, []) => (None, None, None),
-            (2, [file]) => (Some(file), None, None),
-            (3, [file, tool]) => (Some(file), Some(tool), None),
-            (Self::VERSION, [file, tool, limit]) => (Some(file), Some(tool), Some(limit)),
+        let (second_file, second_tool, tx_limit, cpu_limit) = match (version, extra) {
+            (1, []) => (None, None, None, None),
+            (2, [file]) => (Some(file), None, None, None),
+            (3, [file, tool]) => (Some(file), Some(tool), None, None),
+            (4, [file, tool, limit]) => (Some(file), Some(tool), Some(limit), None),
+            (Self::VERSION, [file, tool, limit, cpu]) => {
+                (Some(file), Some(tool), Some(limit), Some(cpu))
+            }
             _ => return None,
         };
+        let cpu_limit_ms = cpu_limit.map_or(0, |word| u64::from_le_bytes(*word));
+        if cpu_limit_ms > Self::MAX_CPU_MS {
+            return None;
+        }
         let second_tool = second_tool
             .map(|word| u64::from_le_bytes(*word))
             .filter(|&tool| tool != 0)
@@ -660,6 +679,7 @@ impl GoalCreateRequest {
                 policy.map(|word| word as usize),
                 second_tool,
                 tx_limit.map(|word| u64::from_le_bytes(*word) as usize),
+                (cpu_limit_ms != 0).then_some(usize::try_from(cpu_limit_ms).ok()?),
             )?,
             files: FileOptions {
                 read_directory: handle(read_directory),

@@ -24,6 +24,8 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Recover a previous journal record](#recover-a-previous-journal-record)
   - [Probe the QEMU host bridge](#probe-the-qemu-host-bridge)
 - [Goals and file grants](#goals-and-file-grants)
+  - [Inspect goal CPU time](#inspect-goal-cpu-time)
+  - [Limit goal CPU time](#limit-goal-cpu-time)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
@@ -1387,6 +1389,25 @@ helper. Both increase the same total. With the agent suspended, a standalone
 `echo` launch leaves the goal total steady. The test opens a fresh goal
 and checks zero, then runs a child that spends a quantum before blocking on
 stdin. The shell reads the same total twice while that child waits.
+
+### Limit goal CPU time
+
+At the `clsh>` prompt, set the shared allowance with `goal create --cpu-ms 100`.
+`goal budget` reports `cpu_ms`, `cpu_limit_ms` and `cpu_remaining_ms`. Use
+`goal status` to see `reason=cpu-budget` if the timer stops the goal at exhaustion.
+Omitting `--cpu-ms` gives an unlimited allowance.
+
+Run the QEMU verification from the Core repository root. The fixture starts a
+suspended agent and a child that uses some CPU time, then waits on stdin.
+A delegated helper loops without syscalls until it spends the remaining
+allowance. QEMU's instruction clock lets the test verify that the helper stops
+within a shortened slice. The test checks all three cancellations, zero
+remaining time and discard of the staged rename before opening a fresh goal.
+The checkpoint case checks that a capped goal leaves the journal intact.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_cpu_budget -v
+```
 
 ### Watch for a reply-budget denial
 

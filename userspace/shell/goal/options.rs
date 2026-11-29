@@ -16,6 +16,7 @@ pub(crate) enum GoalCommand {
 pub(crate) struct GoalOptions<'a> {
     pub children: Option<usize>,
     pub timeout_ms: Option<usize>,
+    pub cpu_limit_ms: Option<usize>,
     pub reply_bytes: Option<usize>,
     pub read_limits: ReadLimits,
     pub read_under: Option<&'a [u8]>,
@@ -66,6 +67,9 @@ impl<'a> GoalOptions<'a> {
                 }
                 GoalFlag::TimeoutMs if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.timeout_ms)?
+                }
+                GoalFlag::CpuMs if matches!(command, GoalCommand::Create) => {
+                    parse_count(rest, &mut options.cpu_limit_ms)?
                 }
                 GoalFlag::ReadBytes if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.read_limits.goal)?
@@ -183,6 +187,7 @@ impl<'a> GoalOptions<'a> {
             };
         }
         if options.timeout_ms == Some(0)
+            || options.cpu_limit_ms == Some(0)
             || options
                 .children
                 .is_some_and(|n| !(1..=MAX_CHILDREN).contains(&n))

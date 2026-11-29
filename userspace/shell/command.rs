@@ -65,6 +65,7 @@ keywords!(Subcommand {
 
 keywords!(GoalFlag {
     TimeoutMs => "--timeout-ms",
+    CpuMs => "--cpu-ms",
     ReplyBytes => "--reply-bytes",
     Children => "--children",
     ReadBytes => "--read-bytes",
