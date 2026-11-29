@@ -175,10 +175,12 @@ uses the RTC-backed Unix clock to check certificate validity dates.
 The `tls` walkthrough tests guest-only denial for all four native HTTPS
 operations and verifies an ordinary GET on the same link. [Run the TLS fixture](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp)
 
-User-mode faults, nonzero exits, transmit timeouts and VirtIO-net reset
-requests share one `netd` restart attempt per boot. Recovery uses an
-attached VirtIO-net device and fresh entropy. An interrupted HTTPS request
-reports failure and keeps its transmit charges.
+User-mode faults, nonzero exits, transmit timeouts, VirtIO-net reset requests
+and missed HTTPS cleanup deadlines share one `netd` restart attempt per boot.
+The kernel reports an HTTPS timeout at the exchange deadline and gives
+`netd` 250 ms to clean up its DNS and TCP state. The goal keeps its transmit
+charges. A healthy `netd` can serve the next request after acknowledging cleanup.
+Restart uses an attached VirtIO-net device and fresh entropy.
 The timer advances the NIC reset, MAC configuration and entropy read while
 `clsh` runs. The QEMU fixture verifies shell reads during reset and entropy
 waits and a fresh HTTPS request after restart. Networking stays offline

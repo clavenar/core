@@ -263,8 +263,10 @@ An `NXDOMAIN` reply, a DNS answer of `192.0.2.4`, and a silent resolver
 stop at DNS. The fixture tests certificate and HTTP errors as well as
 missing entropy and clock. It also tests a shorter goal deadline,
 cancels a stalled request and delivers its old response before running
-a fresh goal in the same VM. Each boot reads `/hello.txt` before the
-fixture stops QEMU.
+a fresh goal in the same VM. When the peer leaves an HTTP response
+incomplete, `netd` cleans up at the exchange deadline and a fresh GET
+succeeds through the same service. Each boot reads `/hello.txt` before
+the fixture stops QEMU.
 
 ### Restart netd after a fault
 
@@ -287,6 +289,15 @@ A subsequent fault in either boot reports `netd restart unavailable`.
 In a separate boot, exit status 0 also leaves networking offline. The
 next HTTPS goal has zero transmitted bytes, and `clsh` can still read
 `/hello.txt`.
+
+One boot makes `netd` spin after the peer receives the first HTTPS GET.
+`clsh` reads `/hello.txt` while the service is hung. The goal gets
+`HTTPS probe timed out` and keeps its transmit charges. The fixture closes
+the goal during the 250 ms cleanup period. When the service misses that
+deadline, the kernel logs `netd HTTPS cleanup timed out` and restarts
+`netd`. The link stays quiet until a fresh authorized GET succeeds. The
+fixture hangs the service again under an earlier goal deadline. The goal
+is cancelled and the network stays offline after the missed cleanup deadline.
 
 Two boots queue the HTTPS goal's first Ethernet frame and withhold
 observation of its transmit completion. The fixture sees the ARP request

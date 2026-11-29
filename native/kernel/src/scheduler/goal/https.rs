@@ -9,6 +9,7 @@ use crate::programs::NETD_TASK_INDEX;
 
 const PEER_ADDRESSES: [Option<[u8; 4]>; 2] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-addresses.rs"));
+const HTTPS_CLEANUP_GRACE_NS: u64 = 250_000_000;
 
 pub(super) fn peer_address(peer: HttpsPeer) -> Option<[u8; 4]> {
     PEER_ADDRESSES[peer as usize]
@@ -23,7 +24,27 @@ enum Phase {
     Finished { status: HttpsStatus, length: usize },
 }
 
-pub(in crate::scheduler) struct HttpsExchange {
+#[derive(Default)]
+pub(in crate::scheduler) struct HttpsState {
+    exchange: Option<HttpsExchange>,
+    // The caller can collect its result or leave while netd still owes socket cleanup.
+    cleanup: Option<HttpsCleanup>,
+}
+
+struct HttpsCleanup {
+    request: usize,
+    started_at: u64,
+    // A cancelled launch has no HTTPS result to report.
+    status: Option<HttpsStatus>,
+}
+
+impl HttpsCleanup {
+    fn deadline(&self) -> u64 {
+        self.started_at.saturating_add(HTTPS_CLEANUP_GRACE_NS)
+    }
+}
+
+struct HttpsExchange {
     goal: usize,
     launch: usize,
     id: usize,
@@ -68,7 +89,8 @@ impl Scheduler {
         if !network_available
             || !cfg!(feature = "tls-probe")
             || self.tasks[NETD_TASK_INDEX].state == TaskState::Stopped
-            || self.https.is_some()
+            || self.https.exchange.is_some()
+            || self.https.cleanup.is_some()
         {
             return Err(HttpsStatus::Unavailable);
         }
@@ -80,7 +102,7 @@ impl Scheduler {
                 id
             }
         };
-        self.https = Some(HttpsExchange {
+        self.https.exchange = Some(HttpsExchange {
             goal: goal.handle,
             launch,
             id,
@@ -100,7 +122,7 @@ impl Scheduler {
         request: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, Option<usize>)> {
-        let exchange = self.https.as_ref()?;
+        let exchange = self.https.exchange.as_ref()?;
         if exchange.id != request
             || !self
                 .current_agent_member()
@@ -123,12 +145,13 @@ impl Scheduler {
         } else {
             None
         };
-        self.https = None;
+        self.https.exchange = None;
         Some((status as usize, copied))
     }
 
     pub(crate) fn https_queued(&self) -> bool {
         self.https
+            .exchange
             .as_ref()
             .is_some_and(|exchange| exchange.phase == Phase::Queued)
     }
@@ -136,6 +159,7 @@ impl Scheduler {
     pub(crate) fn take_https(&mut self) -> Option<(usize, usize, u64, HttpsRequest)> {
         let exchange = self
             .https
+            .exchange
             .as_mut()
             .filter(|exchange| exchange.phase == Phase::Queued)?;
         if monotonic_nanos() >= exchange.deadline {
@@ -155,14 +179,72 @@ impl Scheduler {
     }
 
     pub(crate) fn https_pending(&self) -> bool {
+        self.https.cleanup.is_some()
+            || self
+                .https
+                .exchange
+                .as_ref()
+                .is_some_and(|exchange| !matches!(exchange.phase, Phase::Finished { .. }))
+    }
+
+    pub(crate) fn https_service_deadline(&self) -> Option<u64> {
         self.https
+            .cleanup
             .as_ref()
-            .is_some_and(|exchange| !matches!(exchange.phase, Phase::Finished { .. }))
+            .map(HttpsCleanup::deadline)
+            .or_else(|| {
+                self.https
+                    .exchange
+                    .as_ref()
+                    .filter(|exchange| !matches!(exchange.phase, Phase::Finished { .. }))
+                    .map(|exchange| exchange.deadline)
+            })
+    }
+
+    /// Returns true once netd has missed its cleanup deadline.
+    pub(crate) fn poll_https_deadline(&mut self) -> bool {
+        let now = monotonic_nanos();
+        if let Some(cleanup) = &self.https.cleanup {
+            return now >= cleanup.deadline();
+        }
+        let Some(exchange) = self.https.exchange.as_mut() else {
+            return false;
+        };
+        if now < exchange.deadline {
+            return false;
+        }
+        let phase = exchange.phase;
+        let status = match phase {
+            Phase::Queued | Phase::Running => HttpsStatus::TimedOut,
+            Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
+            Phase::Finished { .. } => return false,
+        };
+        exchange.phase = Phase::Finished { status, length: 0 };
+        if phase == Phase::Queued {
+            return false;
+        }
+        let cleanup = HttpsCleanup {
+            request: exchange.id,
+            started_at: exchange.deadline,
+            status: Some(status),
+        };
+        let overdue = now >= cleanup.deadline();
+        self.https.cleanup = Some(cleanup);
+        self.wake_netd(true, true);
+        overdue
     }
 
     pub(crate) fn https_deadline(&self, request: usize) -> Option<u64> {
-        let exchange = self.https.as_ref()?;
-        (exchange.id == request && exchange.phase == Phase::Running).then_some(exchange.deadline)
+        if let Some(exchange) = &self.https.exchange
+            && exchange.id == request
+            && exchange.phase == Phase::Running
+        {
+            return Some(exchange.deadline);
+        }
+        // The expired cutoff wakes the scoped receive with a timestamp and no frame.
+        let cleanup = self.https.cleanup.as_ref()?;
+        (cleanup.request == request && cleanup.status == Some(HttpsStatus::TimedOut))
+            .then_some(cleanup.started_at)
     }
 
     pub(crate) fn https_transmit_budget(
@@ -172,6 +254,7 @@ impl Scheduler {
     ) -> Option<&mut HttpsTxBudget> {
         let exchange = self
             .https
+            .exchange
             .as_mut()
             .filter(|exchange| exchange.id == request && exchange.phase == Phase::Running)?;
         let goal = self
@@ -193,12 +276,23 @@ impl Scheduler {
         length: usize,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<HttpsStatus> {
+        let now = monotonic_nanos();
+        if let Some(cleanup) = &self.https.cleanup
+            && cleanup.request == request
+        {
+            if now >= cleanup.deadline() {
+                return None;
+            }
+            // This call acknowledges cleanup. The terminal result was already recorded.
+            return self.https.cleanup.take()?.status;
+        }
         let exchange = self
             .https
+            .exchange
             .as_mut()
             .filter(|exchange| exchange.id == request)?;
         let status = match exchange.phase {
-            Phase::Running if monotonic_nanos() >= exchange.deadline => HttpsStatus::TimedOut,
+            Phase::Running if now >= exchange.deadline => HttpsStatus::TimedOut,
             Phase::Running => status,
             Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
             _ => return None,
@@ -217,19 +311,35 @@ impl Scheduler {
     }
 
     pub(in crate::scheduler) fn stop_https_task(&mut self, index: usize) {
-        let Some(exchange) = &mut self.https else {
+        if index == NETD_TASK_INDEX {
+            self.https.cleanup = None;
+            if let Some(exchange) = &mut self.https.exchange {
+                let status = match exchange.phase {
+                    Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
+                    Phase::Finished { .. } => return,
+                    _ => HttpsStatus::Unavailable,
+                };
+                exchange.phase = Phase::Finished { status, length: 0 };
+            }
+            return;
+        }
+        let Some(exchange) = &self.https.exchange else {
             return;
         };
-        if self.tasks[index].has_launch(exchange.launch) {
-            self.https = None;
-            self.wake_netd(true, true);
-        } else if index == NETD_TASK_INDEX {
-            let status = match exchange.phase {
-                Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
-                Phase::Finished { .. } => return,
-                _ => HttpsStatus::Unavailable,
-            };
-            exchange.phase = Phase::Finished { status, length: 0 };
+        if !self.tasks[index].has_launch(exchange.launch) {
+            return;
         }
+        if matches!(
+            exchange.phase,
+            Phase::Running | Phase::TransmitBudgetExhausted
+        ) {
+            self.https.cleanup = Some(HttpsCleanup {
+                request: exchange.id,
+                started_at: monotonic_nanos(),
+                status: None,
+            });
+        }
+        self.https.exchange = None;
+        self.wake_netd(true, true);
     }
 }

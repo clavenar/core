@@ -452,8 +452,16 @@ and the goal deadline.
 HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted and 10 guest-only egress denied.
-The kernel rejects late completion after cancellation and records timeout
-if an otherwise live request completes after its deadline.
+Since 0.1.49, the kernel records a timeout at the exchange deadline even
+if `netd` has yet to complete it. An earlier goal deadline still cancels
+the goal. An expired or cancelled exchange that `netd` started gives the
+service 250 ms to discard its DNS and TCP state. A matching completion
+call acknowledges cleanup and returns the recorded failure status. For
+a cancelled launch, it returns -1. The kernel discards any result bytes
+supplied with a cleanup acknowledgement.
+New submissions return unavailable during cleanup, even if the caller
+has already collected its timeout or closed the goal. If `netd` misses its
+cleanup deadline, the kernel uses the shared bounded restart path.
 The kernel stages up to 64 result bytes from a successful MCP call. An invalid
 poll buffer leaves the result available for the submitting agent to retry.
 
@@ -472,7 +480,7 @@ with a ready frame, and a scoped transmit returns -1. A stale request ID
 returns -1 for either operation. Set `a4` to zero for ordinary `netd`
 traffic. A queued request wakes an ordinary receive with a zero-length
 result before the kernel polls the NIC. Cancelling or stopping the
-submitting launch releases the request and wakes `netd`
+submitting launch revokes frame I/O for the exchange and wakes `netd`
 to discard its DNS and TCP state.
 
 All HTTPS grants on the goal share its optional transmit limit. Each

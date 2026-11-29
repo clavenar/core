@@ -70,6 +70,9 @@ pub(super) fn run(
             Some(HttpsStatus::TransmitBudgetExhausted) => {
                 b"netd HTTPS transmit budget exhausted\r\n"
             }
+            Some(HttpsStatus::TimedOut) if status != HttpsStatus::TimedOut => {
+                b"netd HTTPS probe timed out\r\n"
+            }
             Some(_) => message,
             None => b"netd HTTPS probe cancelled\r\n",
         },
@@ -295,6 +298,12 @@ impl HttpsConnection<'_, '_> {
                 }
                 b"Clavenar netd exit 0 test\n" => clv::exit(0),
                 b"Clavenar netd exit 1 test\n" => clv::exit(1),
+                b"Clavenar netd hang test\n" => {
+                    clv::print(b"netd HTTPS test stalled\r\n");
+                    loop {
+                        core::hint::spin_loop();
+                    }
+                }
                 _ => {}
             }
             return Err(Failure::UnexpectedBody);

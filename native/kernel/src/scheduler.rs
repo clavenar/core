@@ -5,7 +5,7 @@ mod pipe;
 use self::definition::AgentBinding;
 pub(crate) use self::goal::DelegationTarget;
 use self::goal::{
-    CheckpointJournal, CheckpointLaunch, Goal, HttpsExchange, MonitorReport, ReadDenialWatch,
+    CheckpointJournal, CheckpointLaunch, Goal, HttpsState, MonitorReport, ReadDenialWatch,
 };
 use self::pipe::LaunchPipes;
 use clv_abi::agent::{AgentLaunch, AgentLaunchError};
@@ -220,7 +220,7 @@ pub(crate) struct Scheduler {
     durable_disk: Option<JournalDisk>,
     checkpoint_disk: Option<CheckpointJournal>,
     host_bridge: Option<HostBridge>,
-    https: Option<HttpsExchange>,
+    https: HttpsState,
     netd_time_offset: i64,
     /// The dedicated monitor owns this snapshot from wakeup until its grant is used or revoked.
     monitor_report: Option<MonitorReport>,
@@ -247,7 +247,7 @@ impl Scheduler {
             durable_disk: None,
             checkpoint_disk: None,
             host_bridge: None,
-            https: None,
+            https: HttpsState::default(),
             netd_time_offset,
             monitor_report: None,
             read_denial_watch: None,

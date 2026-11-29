@@ -731,6 +731,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
     clean_exit = b" user exit status=0x0000000000000000\r\n"
+    stalled = b"netd HTTPS test stalled\r\n"
+    hang = (b"Clavenar netd hang test\n", stalled, stalled)
     termination = {
         "netd-restarted": (fault_body, fault, restarted),
         "netd-offline": (fault_body, fault, b"netd restart unavailable\r\n"),
@@ -739,6 +741,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             b"Clavenar netd exit 1 test\n", b" user exit status=0x0000000000000001\r\n", restarted,
         ),
         "netd-clean-exit": (b"Clavenar netd exit 0 test\n", clean_exit, clean_exit),
+        "netd-hung": hang,
+        "netd-hung-expiry": hang,
     }.get(case)
     if termination is None:
         body = b"Hello from native HTTPS\n"
@@ -784,7 +788,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
                 server.unwrap()
         return True
 
-    start_https_goal(guest, log, peer=profile.selection, tx_limit=tx_limit)
+    goal_timeout = 1500 if case == "netd-hung-expiry" else None
+    start_https_goal(guest, log, peer=profile.selection, tx_limit=tx_limit, timeout_ms=goal_timeout)
     resolve_tls_peer(host, profile=profile, cached=cached)
     peer = TlsPeer(host, tls_context(credentials, profile), profile)
     peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
@@ -803,7 +808,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             raise RuntimeError(f"The service did not stop as expected for {case}")
         if on_stop is not None:
             on_stop(guest, log)
-        return finish_https_goal(guest, b"HTTPS probe unavailable", log=log)
+        if case == "netd-hung-expiry":
+            return finish_https_goal(guest, b"no message", spent=0, exit_status=None, log=log)
+        reply = b"HTTPS probe timed out" if case == "netd-hung" else b"HTTPS probe unavailable"
+        return finish_https_goal(guest, reply, log=log)
 
     if case == "cancelled":
         finish_https_goal(guest, b"no message", spent=0, exit_status=None)
@@ -819,7 +827,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "rejected": b"HTTPS probe TLS failed",
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
-    return finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1)
+    return finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
+                             log=log)
 
 
 def check_tls_prerequisite(host, guest, log, *, reason):
@@ -1133,6 +1142,35 @@ def check_netd_clean_exit(host, guest, log, *, credentials):
     check_netd_offline(host, guest, log, restarts=0)
 
 
+def check_netd_https_hang(host, guest, log, *, credentials):
+    cleanup_timeout = b"netd HTTPS cleanup timed out\r\n"
+
+    def check_shell_while_hung(guest, trace):
+        trace.extend(check_shell(guest))
+        if cleanup_timeout in trace:
+            raise RuntimeError("The shell read completed only after cleanup timed out")
+
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-hung",
+                                   on_stop=check_shell_while_hung)
+    if cleanup_timeout in log:
+        raise RuntimeError("The HTTPS goal did not close during the cleanup grace period")
+    log.extend(wait_for_serial(guest, b"netd restarted\r\n", timeout=2))
+    if cleanup_timeout not in log or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("Expected a restart after the cleanup deadline and no replay")
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+
+    trace = bytearray()
+    check_netd_interrupted_request(host, guest, trace, credentials=credentials, case="netd-hung-expiry",
+                                   cached=True)
+    unavailable = b"netd restart unavailable\r\n"
+    if unavailable not in trace:
+        trace.extend(wait_for_serial(guest, unavailable, timeout=2))
+    if cleanup_timeout not in trace:
+        raise RuntimeError("The expired goal lost its pending cleanup")
+    log.extend(trace)
+    check_netd_offline(host, guest, log, restarts=1)
+
+
 def check_netd_device_reset(host, guest, log, *, credentials):
     reset_requested = b"virtio net device requested reset\r\n"
     pending = b"netd restart pending\r\n"
@@ -1355,6 +1393,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
                 print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
                       flush=True)
+            boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_https_hang, credentials=valid))
+            print("Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
+                  flush=True)
             for case, observer in (("device-reset", "the timer"), ("device-reset-syscall", "the frame call")):
                 boot_with_entropy(netd_test_images[case], chunks, 40, extra_args=rtc(now),
                                   verify=partial(check_netd_device_reset, credentials=valid))
@@ -1496,10 +1537,19 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         boot(image, extra_args=system_rng + rtc(now), verify=check_guest_only_then_get)
         print("Host verified HTTPS response case complete", flush=True)
 
-        for case in ("malformed", "truncated", "stalled", "wrong-body"):
+        for case in ("malformed", "truncated", "wrong-body"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)
+
+        def check_stalled_then_get(host, guest, log):
+            check_tls_peer(host, guest, log, credentials=valid, case="stalled")
+            check_tls_peer(host, guest, log, credentials=valid, case="complete", cached=True)
+            if b"netd restart" in log:
+                raise RuntimeError("Expected netd to clean up after the peer stalled")
+
+        boot(image, extra_args=system_rng + rtc(now), verify=check_stalled_then_get)
+        print("Host verified HTTPS timeout cleanup and a fresh GET on the same service", flush=True)
         print("Host verified HTTPS connects to the DNS answer at 192.0.2.3", flush=True)
 
         for case in ("nxdomain", "unusable", "outside-grant", "silent"):

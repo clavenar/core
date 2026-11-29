@@ -6,7 +6,7 @@ use core::task::Poll;
 use super::{idle, timer};
 use crate::console::{write_hex, write_task};
 use crate::drivers::uart;
-use crate::drivers::virtio::net::{self, NetError, Nic, NicStartup};
+use crate::drivers::virtio::net::{self, Nic, NicStartup};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::fs::ramfs::RamFs;
 use crate::memory::sv39::AddressSpace;
@@ -83,8 +83,7 @@ impl NetdRestart {
 }
 
 impl Network {
-    fn recover_nic(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs, error: NetError) {
-        error.report();
+    fn recover_netd(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
         scheduler.stop_netd(fs);
         self.begin_restart();
     }
@@ -230,24 +229,34 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     }
     if scause == timer::INTERRUPT_CAUSE {
         network.poll_restart(scheduler);
-        match network.nic.as_mut().map(Nic::poll).transpose() {
-            Ok(readiness) => {
-                let (receive, transmit) =
-                    readiness.map_or((false, false), |ready| (ready.receive, ready.transmit));
-                scheduler.wake_netd(receive, transmit);
-            }
-            Err(error) if error.requires_restart() => {
-                network.recover_nic(scheduler, fs, error);
-                if scheduler.is_netd() {
-                    resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
-                    return;
+        let stopped_netd = if scheduler.poll_https_deadline() {
+            uart::write(b"netd HTTPS cleanup timed out\r\n");
+            network.recover_netd(scheduler, fs);
+            true
+        } else {
+            match network.nic.as_mut().map(Nic::poll).transpose() {
+                Ok(readiness) => {
+                    let (receive, transmit) =
+                        readiness.map_or((false, false), |ready| (ready.receive, ready.transmit));
+                    scheduler.wake_netd(receive, transmit);
+                    false
+                }
+                Err(error) if error.requires_restart() => {
+                    error.report();
+                    network.recover_netd(scheduler, fs);
+                    true
+                }
+                Err(error) => {
+                    net::retire(&mut network.nic, error);
+                    // Wake the service so its pending call can return an error.
+                    scheduler.wake_netd(true, true);
+                    false
                 }
             }
-            Err(error) => {
-                net::retire(&mut network.nic, error);
-                // Wake the service so its pending call can return an error.
-                scheduler.wake_netd(true, true);
-            }
+        };
+        if stopped_netd && scheduler.is_netd() {
+            resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
+            return;
         }
         if scheduler.preempt(frame) {
             switch_task(scheduler, current, SwitchReason::Timer);
@@ -275,7 +284,8 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {
         syscall::Outcome::Resume => {}
         syscall::Outcome::RestartNetd(error) => {
-            network.recover_nic(scheduler, fs, error);
+            error.report();
+            network.recover_netd(scheduler, fs);
             resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
         }
         syscall::Outcome::Exit(status) => {
@@ -372,6 +382,7 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
     let deadline = scheduler
         .netd_deadline()
         .into_iter()
+        .chain(scheduler.https_service_deadline())
         .chain(restart_deadline)
         .min();
     if !timer::arm(deadline) {
