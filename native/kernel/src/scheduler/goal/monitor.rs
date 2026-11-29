@@ -1,10 +1,9 @@
 use clv_abi::audit::{
-    PublicationObservation, ReadDenialAlert, ReadDenialEvent, ReadDenialReason, ReadDenialSnapshot,
-    ReflexRecord,
+    PublicationObservation, ReadDenialAlert, ReadDenialEvent, ReadDenialSnapshot, ReflexRecord,
 };
 use clv_abi::goal::{
-    GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, MAX_READ_DENIAL_THRESHOLD,
-    ReadDenialAction, ReadDenialWatchRequest,
+    GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, ReadDenialAction,
+    ReadDenialWatchRequest,
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
@@ -29,9 +28,7 @@ enum ReadDenialWatchState {
 
 pub(in crate::scheduler) struct ReadDenialWatch {
     goal: usize,
-    kind: GoalMonitorKind,
-    threshold: u32,
-    action: ReadDenialAction,
+    rule: ReadDenialWatchRequest,
     state: ReadDenialWatchState,
     first: Option<ReadDenialEvent>,
     denials: u32,
@@ -40,7 +37,7 @@ pub(in crate::scheduler) struct ReadDenialWatch {
 
 impl ReadDenialWatch {
     fn threshold_met(&self) -> bool {
-        self.denials >= self.threshold
+        self.denials >= u32::from(self.rule.threshold)
     }
 }
 
@@ -54,30 +51,21 @@ impl Scheduler {
         restart_once: bool,
     ) -> Option<usize> {
         let watched_goal = self.shell_goal(goal)?;
-        let threshold = threshold.max(1);
-        let read_denials = kind.is_read_denial_watch();
-        if read_denials && (!watched_goal.is_active() || threshold > MAX_READ_DENIAL_THRESHOLD) {
-            return None;
-        }
-        if action == ReadDenialAction::RevokeFile && kind != GoalMonitorKind::ReadBudgetDenial {
-            return None;
-        }
-        if restart_once && !read_denials {
-            return None;
-        }
-        let handle = self.install_goal_monitor(
+        let rule = if kind.is_read_denial_watch() {
+            if !watched_goal.is_active() {
+                return None;
+            }
+            Some(ReadDenialWatchRequest::new(kind, threshold.max(1), action)?)
+        } else {
+            if action != ReadDenialAction::Notify || restart_once {
+                return None;
+            }
+            None
+        };
+        let handle = self.install_goal_monitor(goal, kind, rule)?;
+        self.read_denial_watch = rule.map(|rule| ReadDenialWatch {
             goal,
-            kind,
-            ReadDenialWatchRequest {
-                threshold: threshold as u8,
-                action,
-            },
-        )?;
-        self.read_denial_watch = read_denials.then_some(ReadDenialWatch {
-            goal,
-            kind,
-            threshold: threshold as u32,
-            action,
+            rule,
             state: ReadDenialWatchState::Armed { restart_once },
             first: None,
             denials: 0,
@@ -90,7 +78,7 @@ impl Scheduler {
         &mut self,
         goal: usize,
         kind: GoalMonitorKind,
-        watch_request: ReadDenialWatchRequest,
+        rule: Option<ReadDenialWatchRequest>,
     ) -> Option<usize> {
         // The owner can collect across goal closure, in either reply/status order.
         if self.tasks[GOAL_MONITOR_TASK_INDEX]
@@ -108,12 +96,15 @@ impl Scheduler {
                 Some(LaunchGrant::Monitor(kind)),
             )
             .ok()?;
-        let watch_request = watch_request.encode();
+        let watch_request = rule.map(ReadDenialWatchRequest::encode);
         let (request_kind, payload): (RequestKind, &[u8]) = match kind {
             GoalMonitorKind::Finish => (RequestKind::ObserveGoal, &[]),
             GoalMonitorKind::Publication => (RequestKind::ObservePublication, &[]),
-            GoalMonitorKind::ReadDenial | GoalMonitorKind::ReadBudgetDenial => {
-                (RequestKind::WatchReadDenials, &watch_request)
+            GoalMonitorKind::ReadDenial
+            | GoalMonitorKind::ReadBudgetDenial
+            | GoalMonitorKind::GoalReadBudgetDenial
+            | GoalMonitorKind::HelperReadBudgetDenial => {
+                (RequestKind::WatchReadDenials, watch_request.as_ref()?)
             }
         };
         let request = Message::new(
@@ -168,14 +159,8 @@ impl Scheduler {
         if goal.deadline == GoalDeadline::Expired || (!goal.is_active() && !watch.threshold_met()) {
             return None;
         }
-        let replacement = self.install_goal_monitor(
-            watch.goal,
-            watch.kind,
-            ReadDenialWatchRequest {
-                threshold: watch.threshold as u8,
-                action: watch.action,
-            },
-        )?;
+        let replacement =
+            self.install_goal_monitor(watch.goal, watch.rule.selector, Some(watch.rule))?;
         let watch = self
             .read_denial_watch
             .as_mut()
@@ -253,15 +238,9 @@ impl Scheduler {
     }
 
     pub(super) fn record_read_denial(&mut self, event: ReadDenialEvent) {
-        let kind = match event.reason {
-            ReadDenialReason::OutsideScope => GoalMonitorKind::ReadDenial,
-            ReadDenialReason::Budget(_) => GoalMonitorKind::ReadBudgetDenial,
-        };
-        let Some(watch) = self
-            .read_denial_watch
-            .as_mut()
-            .filter(|watch| watch.goal == event.goal && watch.kind == kind)
-        else {
+        let Some(watch) = self.read_denial_watch.as_mut().filter(|watch| {
+            watch.goal == event.goal && watch.rule.selector.matches_read_denial(event.reason)
+        }) else {
             return;
         };
         watch.first.get_or_insert(event);
@@ -274,7 +253,7 @@ impl Scheduler {
     fn active_read_denial_watch(&mut self) -> Option<&mut ReadDenialWatch> {
         let launch = self.tasks[self.current].launch.as_ref()?;
         let watch = self.read_denial_watch.as_mut()?;
-        (launch.grant == Some(LaunchGrant::Monitor(watch.kind))
+        (launch.grant == Some(LaunchGrant::Monitor(watch.rule.selector))
             && launch.request.is_none()
             && self.goal.as_ref()?.handle == watch.goal)
             .then_some(watch)
@@ -289,7 +268,7 @@ impl Scheduler {
             return WaitResult::Unavailable;
         };
         // Once the threshold is met, the owner's wait requires no further denials.
-        if watch.last_sample >= watch.threshold {
+        if watch.last_sample >= u32::from(watch.rule.threshold) {
             return WaitResult::Unavailable;
         }
         if watch.denials > watch.last_sample
@@ -332,12 +311,13 @@ impl Scheduler {
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
         let watch = self.active_read_denial_watch()?;
-        if watch.last_sample < watch.threshold {
+        let first = watch.first?;
+        if !watch.rule.triggered_by(first.reason, watch.last_sample) {
             return None;
         }
         let alert = ReadDenialAlert {
-            first: watch.first?,
-            action: watch.action,
+            first,
+            action: watch.rule.action,
         };
         let encoded = alert.encode();
         let count = self.send_reply(Some(ReplyKind::ReadDenialAlert), length, |reply| {

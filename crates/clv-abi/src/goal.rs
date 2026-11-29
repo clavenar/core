@@ -1,5 +1,6 @@
 use core::num::NonZeroU64;
 
+use crate::audit::{ReadDenialReason, ReadLimitScope};
 use crate::budget::ReplyBudget;
 use crate::net::HttpsPeer;
 use crate::tool::ToolId;
@@ -784,6 +785,8 @@ pub enum GoalMonitorKind {
     Publication = 1,
     ReadDenial = 2,
     ReadBudgetDenial = 3,
+    GoalReadBudgetDenial = 4,
+    HelperReadBudgetDenial = 5,
 }
 
 impl GoalMonitorKind {
@@ -793,12 +796,37 @@ impl GoalMonitorKind {
             1 => Some(Self::Publication),
             2 => Some(Self::ReadDenial),
             3 => Some(Self::ReadBudgetDenial),
+            4 => Some(Self::GoalReadBudgetDenial),
+            5 => Some(Self::HelperReadBudgetDenial),
             _ => None,
         }
     }
 
     pub const fn is_read_denial_watch(self) -> bool {
-        matches!(self, Self::ReadDenial | Self::ReadBudgetDenial)
+        matches!(self, Self::ReadDenial) || self.is_read_budget_watch()
+    }
+
+    pub const fn is_read_budget_watch(self) -> bool {
+        matches!(
+            self,
+            Self::ReadBudgetDenial | Self::GoalReadBudgetDenial | Self::HelperReadBudgetDenial
+        )
+    }
+
+    pub const fn matches_read_denial(self, reason: ReadDenialReason) -> bool {
+        matches!(
+            (self, reason),
+            (Self::ReadDenial, ReadDenialReason::OutsideScope)
+                | (Self::ReadBudgetDenial, ReadDenialReason::Budget(_))
+                | (
+                    Self::GoalReadBudgetDenial,
+                    ReadDenialReason::Budget(ReadLimitScope::Goal)
+                )
+                | (
+                    Self::HelperReadBudgetDenial,
+                    ReadDenialReason::Budget(ReadLimitScope::Helper)
+                )
+        )
     }
 }
 
@@ -822,29 +850,52 @@ impl ReadDenialAction {
     }
 }
 
-pub type EncodedReadDenialWatchRequest = [u8; 2];
+pub type EncodedReadDenialWatchRequest = [u8; 3];
 
+/// Fixed-size rule for one read-denial alert and its authorized action.
+#[derive(Clone, Copy)]
 pub struct ReadDenialWatchRequest {
+    pub selector: GoalMonitorKind,
     pub threshold: u8,
     pub action: ReadDenialAction,
 }
 
 impl ReadDenialWatchRequest {
-    pub fn encode(self) -> EncodedReadDenialWatchRequest {
-        [self.threshold, self.action as u8]
-    }
-
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let &[threshold, action] = bytes else {
-            return None;
-        };
-        if !(1..=MAX_READ_DENIAL_THRESHOLD).contains(&usize::from(threshold)) {
+    pub fn new(
+        selector: GoalMonitorKind,
+        threshold: usize,
+        action: ReadDenialAction,
+    ) -> Option<Self> {
+        if !selector.is_read_denial_watch()
+            || !(1..=MAX_READ_DENIAL_THRESHOLD).contains(&threshold)
+            || (action == ReadDenialAction::RevokeFile && !selector.is_read_budget_watch())
+        {
             return None;
         }
         Some(Self {
-            threshold,
-            action: ReadDenialAction::from_register(usize::from(action))?,
+            selector,
+            threshold: threshold as u8,
+            action,
         })
+    }
+
+    pub fn encode(self) -> EncodedReadDenialWatchRequest {
+        [self.selector as u8, self.threshold, self.action as u8]
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let &[selector, threshold, action] = bytes else {
+            return None;
+        };
+        Self::new(
+            GoalMonitorKind::from_register(usize::from(selector))?,
+            usize::from(threshold),
+            ReadDenialAction::from_register(usize::from(action))?,
+        )
+    }
+
+    pub fn triggered_by(self, reason: ReadDenialReason, denials: u32) -> bool {
+        self.selector.matches_read_denial(reason) && denials >= u32::from(self.threshold)
     }
 }
 

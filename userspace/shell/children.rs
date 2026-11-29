@@ -156,7 +156,7 @@ impl Children {
                 let (b"echo", mut options) = split_word(arguments) else {
                     return Entry::GoalObserve.usage();
                 };
-                let kind = if trigger == b"--on-read-budget-denial" {
+                let mut kind = if trigger == b"--on-read-budget-denial" {
                     GoalMonitorKind::ReadBudgetDenial
                 } else {
                     GoalMonitorKind::ReadDenial
@@ -179,10 +179,19 @@ impl Children {
                             options = rest;
                         }
                         b"--revoke-file"
-                            if kind == GoalMonitorKind::ReadBudgetDenial
+                            if kind.is_read_budget_watch()
                                 && action == ReadDenialAction::Notify =>
                         {
                             action = ReadDenialAction::RevokeFile;
+                        }
+                        b"--limit" if kind == GoalMonitorKind::ReadBudgetDenial => {
+                            let (limit, rest) = split_word(options);
+                            kind = match limit {
+                                b"goal" => GoalMonitorKind::GoalReadBudgetDenial,
+                                b"helper" => GoalMonitorKind::HelperReadBudgetDenial,
+                                _ => return print(b"--limit must be goal or helper\r\n"),
+                            };
+                            options = rest;
                         }
                         b"--restart-once" if !restart_once => restart_once = true,
                         _ => return Entry::GoalObserve.usage(),
@@ -200,9 +209,10 @@ impl Children {
             let reply_kind = match monitor {
                 GoalMonitorKind::Finish => ReplyKind::GoalObservation,
                 GoalMonitorKind::Publication => ReplyKind::PublicationObserved,
-                GoalMonitorKind::ReadDenial | GoalMonitorKind::ReadBudgetDenial => {
-                    ReplyKind::ReadDenialAlert
-                }
+                GoalMonitorKind::ReadDenial
+                | GoalMonitorKind::ReadBudgetDenial
+                | GoalMonitorKind::GoalReadBudgetDenial
+                | GoalMonitorKind::HelperReadBudgetDenial => ReplyKind::ReadDenialAlert,
             };
             let read_denial_watch = monitor.is_read_denial_watch();
             let Some(handle) = clv::goal::launch_goal_monitor(

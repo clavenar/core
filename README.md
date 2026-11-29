@@ -91,13 +91,13 @@ The fault test uses the `qemu-fault-test` feature to build a breakpoint image
 in `target/qemu-fault-test`. It checks trap register visibility in ordinary
 and guest-only goals, including the deferred report after close.
 The read-denial watch tests check goal and helper budget attribution,
-trigger selection, cancellation on goal completion, and alert collection
+budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit
 before and after collection, and read access after disarm. The reader fixture in
 `target/qemu-read-denial-test` checks one alert across a 32-denial burst.
 The `target/qemu-reflex-fault-test` image checks collection after a
 breakpoint, the one-replacement limit, and revocation of pending retries.
-[Read-scope walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [File revocation walkthrough](docs/qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Reflex monitor fault check](docs/qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault) · [Read watch restart](docs/qemu-walkthroughs.md#restart-a-faulted-read-denial-watch)
+[Read-scope walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial) · [Read-budget walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-budget-denial) · [Budget selector](docs/qemu-walkthroughs.md#select-a-read-budget-limit-for-a-watch) · [File revocation walkthrough](docs/qemu-walkthroughs.md#revoke-file-access-on-a-read-budget-denial) · [Reflex monitor fault check](docs/qemu-walkthroughs.md#collect-a-reflex-alert-after-a-monitor-fault) · [Read watch restart](docs/qemu-walkthroughs.md#restart-a-faulted-read-denial-watch)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.

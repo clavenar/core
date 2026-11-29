@@ -600,7 +600,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"read-denial alert ", self.expect_line(collect, no_monitor))
             self.expect_line("goal close", b"goal closed")
 
-    def start_read_budget_watch(self, options, *, threshold=None, revoke_file=False, restart_once=False):
+    def start_read_budget_watch(self, options, *, threshold=None, revoke_file=False, restart_once=False, limit=None):
         goal = self.create_goal(f"--allow-helper grep {options}")
         self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
         arm = "goal observe --on-read-budget-denial echo"
@@ -610,6 +610,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             arm += f" --after-denials {threshold}"
         if restart_once:
             arm += " --restart-once"
+        if limit is not None:
+            arm += f" --limit {limit}"
         output = self.shell.command(arm)
         monitor = re.search(rb"(?m)^goal monitor=(0x[0-9a-f]{16})\r?$", output)
         self.assertIsNotNone(monitor, output)
@@ -668,6 +670,38 @@ class GuestOnlyShellTest(unittest.TestCase):
                 b"child=" + child + b" requested=64 bytes=18 remaining_before=18 read",
             ], read_bytes=36)
             self.expect_line("goal close", b"goal closed")
+
+    def test_read_budget_denial_watch_filters_limit(self):
+        limits = "--children 2 --read-bytes 2 --helper-read-bytes 1"
+        denied = b"cannot read requested file"
+        collect = "goal observe --collect"
+        for limit in ("goal", "helper", None):
+            with self.subTest(limit=limit), self.boot_shell():
+                threshold = 2 if limit is None else 1
+                goal, child, _ = self.start_read_budget_watch(limits, threshold=threshold, limit=limit)
+                helper = self.delegate_search(2, denied)
+                if limit == "helper":
+                    output = self.shell.command("event") + self.shell.command("event")
+                    events = (b"grep exited", b"goal monitor exited")
+                    self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+                else:
+                    self.expect_line(collect, b"pending")
+
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                self.expect_line("recv hello", denied)
+                self.expect_read_audit(goal, [
+                    b"child=" + helper + b" requested=128 bytes=18 remaining_before=1 denied=insufficient-read-bytes limit=helper",
+                    b"child=" + child + b" requested=64 bytes=18 remaining_before=2 denied=insufficient-read-bytes limit=goal",
+                ])
+                first = child if limit == "goal" else helper
+                requested = 64 if limit == "goal" else 128
+                reason = b"goal" if limit == "goal" else b"helper"
+                alert = b"read-denial alert goal=%s child=%s requested=%d" % (goal, first, requested)
+                alert += b" denied=insufficient-read-bytes limit=%s suppressed=%d" % (reason, int(limit is None))
+                self.expect_line(collect, alert)
+                self.expect_line(collect, b"no goal monitor to collect")
+                self.expect_line("goal close", b"goal closed")
 
     def expect_reflex_audit(self, goal, entries):
         header = b"goal=%s entries=%d overwritten=0" % (goal, entries)
@@ -808,7 +842,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         for recovers in (True, False):
             with self.subTest(recovers=recovers), self.boot_shell(kernel=kernel):
                 limits = "--children 3 --read-bytes 18 --helper-read-bytes 17"
-                goal, _, monitor = self.start_read_budget_watch(limits, revoke_file=True, restart_once=True)
+                goal, _, monitor = self.start_read_budget_watch(
+                    limits, revoke_file=True, restart_once=True, limit="helper",
+                )
                 first = self.delegate_search(2, denied)
                 self.expect_read_watch_fault_events()
                 self.expect_reflex_audit(goal, 0)

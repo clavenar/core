@@ -34,6 +34,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Delegation and read limits](#delegation-and-read-limits)
   - [Watch for a read-scope denial](#watch-for-a-read-scope-denial)
   - [Watch for a read-budget denial](#watch-for-a-read-budget-denial)
+  - [Select a read-budget limit for a watch](#select-a-read-budget-limit-for-a-watch)
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
   - [Collect a reflex alert after a monitor fault](#collect-a-reflex-alert-after-a-monitor-fault)
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
@@ -1906,8 +1907,41 @@ reads 18 bytes and collection shows `pending`. The second helper is denied
 and the alert reports `limit=helper suppressed=0`. The resumed `hello`
 reads the remaining 18 goal bytes, giving `read_bytes=36` in the audit.
 
-The two triggers use the same monitor slot. Each counts its selected
-denial type.
+The scope and budget watches share the same monitor slot.
+
+### Select a read-budget limit for a watch
+
+Use `--limit goal` or `--limit helper` to count denials attributed to that
+allowance in the read audit. This example arms a goal-limit watch. `grep`
+hits the one-byte helper limit and `hello` hits the two-byte goal limit.
+
+```text
+goal create --children 2 --allow-helper grep --read-bytes 2 --helper-read-bytes 1
+goal grant-file --delegate-to grep /hello.txt
+goal observe --on-read-budget-denial echo --limit goal
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+goal observe --collect
+agent resume
+wait hello
+recv hello
+goal audit --reads
+goal observe --collect
+goal observe --collect
+goal close
+```
+
+Collection after `grep` reports `pending`. The final alert identifies
+`hello` with `requested=64`, `limit=goal` and `suppressed=0`. The read
+audit shows both denials and `read_bytes=0`.
+
+For the helper case, use `--limit helper` and skip the collection after
+`grep`. The final alert identifies `grep` with `requested=128`,
+`limit=helper` and `suppressed=0`. To count both limits, arm the watch with
+`--after-denials 2` without a limit selector. That run reports the first
+`grep` denial with `suppressed=1`.
 
 ### Revoke file access on a read-budget denial
 
@@ -1987,9 +2021,10 @@ python3 -B -m unittest discover -s tests -k denial_watch -v
 ```
 
 The fixture first faults a threshold-one budget watch armed with
-`--revoke-file --restart-once`. The recovery case records a second helper
-denial while the retry is pending. The replacement samples both denials,
-reports the first helper with `suppressed=1` and applies one revocation.
+`--limit helper --revoke-file --restart-once`. The recovery case records
+a second helper denial while the retry is pending. The replacement samples
+both denials, reports the first helper with `suppressed=1` and applies one
+revocation.
 The second-fault case leaves the watch with one denial so the replacement
 faults too. Collection reports its trap cause and the reflex audit is
 empty. The tests also revoke pending retries by disarm, goal cancellation,

@@ -62,7 +62,7 @@ fn watch_read_denials(bytes: &[u8]) -> Option<()> {
     let request = ReadDenialWatchRequest::decode(bytes)?;
     for _ in 0..request.threshold {
         let snapshot = clv::goal::wait_read_denial_snapshot()?;
-        if snapshot.denials >= u32::from(request.threshold) {
+        if request.triggered_by(snapshot.first.reason, snapshot.denials) {
             let alert = ReadDenialAlert {
                 first: snapshot.first,
                 action: request.action,
