@@ -875,9 +875,10 @@ impl Scheduler {
             launch.grant = None;
             launch.request = None;
             launch.completion = Some(completion);
-            if let Some(goal) = &mut self.goal {
-                goal.finish_child(launch.handle, completion, fs);
-            }
+            let last_goal_member = self
+                .goal
+                .as_mut()
+                .is_some_and(|goal| goal.finish_child(launch.handle, completion, fs));
             if shell_live && launch.parent == LaunchParent::Shell {
                 launch.event = Some(PendingEvent {
                     sequence: self.next_event_sequence,
@@ -901,6 +902,10 @@ impl Scheduler {
                 {
                     launch.close_parent_pipes(&mut task.state);
                 }
+            }
+            if last_goal_member {
+                // The monitor is outside the goal's member set.
+                self.revoke_untriggered_read_denial_watch(fs);
             }
         }
     }

@@ -852,6 +852,11 @@ consumes the grant. Before the threshold is reached, the owner's call 16
 returns -1 and call 27 returns an empty mailbox, allowing the owner to
 start more work. The shell displays `pending`.
 
+When the last goal member stops, the kernel revokes a watch whose denial
+count is below threshold. The owner can collect the cancelled status and
+then reuse the monitor slot. If the count reached the threshold, `echo`
+can still send its alert after the members stop.
+
 Operation 1 disarms a watch before it sends an alert and returns 0 on
 success. Goal cancellation, expiry and closure revoke that pending grant
 as well. After the owner receives the alert and exit status, operation 2

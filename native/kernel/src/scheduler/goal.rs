@@ -303,14 +303,15 @@ impl Goal {
         charged
     }
 
+    /// Returns true when this completion leaves no live goal members.
     pub(super) fn finish_child(
         &mut self,
         child: usize,
         completion: TaskCompletion,
         fs: &mut RamFs,
-    ) {
+    ) -> bool {
         let Some(member) = self.live_member_mut(child) else {
-            return;
+            return false;
         };
         let unused = member.replies.release();
         member.completion = Some(completion);
@@ -320,9 +321,11 @@ impl Goal {
         {
             parent.replies.refund(bytes);
         }
-        if !self.members().any(|member| member.completion.is_none()) {
-            self.release_files(fs);
+        if self.members().any(|member| member.completion.is_none()) {
+            return false;
         }
+        self.release_files(fs);
+        true
     }
 }
 

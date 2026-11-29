@@ -1839,11 +1839,22 @@ revoke a watch that has yet to send an alert. An alert already queued
 remains collectable after closure. Each watch counts further scope denials
 up to collection.
 
-Run the burst and disarm regression from the Core repository root.
+To check automatic cancellation, repeat the first block on a fresh boot
+with `--after-denials 4` and stop before `goal close`. After the third
+denial, the first collection prints `goal monitor cancelled`. You can
+then arm `goal observe --on-finish echo` on the same goal. Collect that
+report with `goal observe --collect`.
+
+Run the read-denial watch regressions from the Core repository root.
 
 ```sh
 python3 -B -m unittest discover -s tests -k read_denial_watch -v
 ```
+
+The default image checks two goals that each end after one denied read.
+At threshold 2, the shell collects the cancellation and starts a finish
+monitor on the same goal. At threshold 1, the shell waits for the monitor's
+completion event, closes the goal and collects its alert once.
 
 The fixture first disarms a threshold-16 watch after one denial. The next
 32 reads are still denied and audited, and collection finds no monitor.

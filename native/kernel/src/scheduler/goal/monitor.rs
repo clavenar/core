@@ -251,6 +251,17 @@ impl Scheduler {
         Some(count)
     }
 
+    pub(in crate::scheduler) fn revoke_untriggered_read_denial_watch(&mut self, fs: &mut RamFs) {
+        // A watch that reached its threshold can still send an alert after the goal stops.
+        if self
+            .read_denial_watch
+            .as_ref()
+            .is_some_and(|watch| !watch.threshold_met())
+        {
+            self.revoke_read_denial_watch(fs);
+        }
+    }
+
     pub(super) fn revoke_read_denial_watch(&mut self, fs: &mut RamFs) -> bool {
         let armed = self.tasks[GOAL_MONITOR_TASK_INDEX]
             .launch
