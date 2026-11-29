@@ -133,7 +133,9 @@ impl Scheduler {
             | GoalMonitorKind::GoalReadBudgetDenial
             | GoalMonitorKind::HelperReadBudgetDenial
             | GoalMonitorKind::ReplyBudgetDenial
-            | GoalMonitorKind::EgressDenial => (RequestKind::WatchDenials, watch_request.as_ref()?),
+            | GoalMonitorKind::EgressDenial(_) => {
+                (RequestKind::WatchDenials, watch_request.as_ref()?)
+            }
         };
         let request = Message::new(
             self.current_id(),

@@ -2957,11 +2957,13 @@ collects the cause once after goal close. [Run the fault case](../README.md#test
 ### Watch for an egress denial
 
 Boot the default image and run this at `clsh>` to watch for a blocked serial
-write. The default threshold is one. [Build and boot](../README.md#build-and-run-the-rv64-kernel)
+write with `--operation console-write`. The default threshold is one.
+[Build and boot](../README.md#build-and-run-the-rv64-kernel)
 
 ```text
 goal create --egress guest-only --reply-bytes 11
-goal observe --on-egress-denial echo
+goal observe --on-egress-denial echo --operation console-write
+goal observe --status
 goal run hello
 wait --show-protected hello
 recv --show-protected hello
@@ -2972,7 +2974,8 @@ goal close
 
 The alert reports `operation=console-write denied=guest-only`, followed by
 `caller=member`, the child launch handle and `suppressed=0`. The caller and
-operation match the audit entry.
+operation match the audit entry. Status shows `operation=console-write`
+while the watch is armed.
 
 `--after-denials N` accepts thresholds from 1 to 16. The watch reports the
 first matching operation and caller, with `suppressed` counting additional
@@ -2986,6 +2989,11 @@ leaves the collection pending. The second queues an alert with
 `operation=host-checkpoint denied=guest-only caller=shell suppressed=1`.
 The test verifies zero broker requests and compares the checkpoint image
 byte for byte.
+
+The operation-filter case arms `--operation host-tool`. The denied
+checkpoint keeps the watch at `denials=0/1`. The denied host-tool request
+queues an alert for the calling agent with `suppressed=0`.
+[Egress operation names](native-syscall-abi.md#egress-denial-audit)
 
 ```sh
 python3 -B -m unittest discover -s tests -k egress_denial_watch -v
@@ -3002,22 +3010,26 @@ goal run hello
 wait --show-protected hello
 recv --show-protected hello
 goal audit --egress
-goal observe --replay-egress
-goal observe --replay-egress --after-denials 2
+goal observe --replay-egress --operation console-write
+goal observe --replay-egress --operation console-write --after-denials 2
+goal observe --replay-egress --operation host-tool
 goal close
 ```
 
-Both queries report `matches=1` and `overwritten=0`. The default threshold
-of one returns `would-trigger`, and threshold two returns `below-threshold`.
-The `first retained match` line identifies `operation=console-write` and the
-calling member's launch handle.
+The `console-write` queries report `matches=1` and `overwritten=0`. The
+default threshold of one returns `would-trigger`, and threshold two returns
+`below-threshold`. The `first retained match` line identifies the operation
+and the calling member's launch handle. The `host-tool` query reports zero
+matches.
 
-`--after-denials` accepts thresholds from 1 to 16. Replay counts all egress
-denials in the open goal's audit, including the overwritten rows. The
-checkpoint fixture makes six denied checkpoint requests followed by an
-agent's denied host-tool request. Replay reports `matches=7 overwritten=3`
-and returns `would-trigger` at seven and `below-threshold` at eight. A
-separate check replays two denials and then collects the queued live alert.
+`--after-denials` accepts thresholds from 1 to 16. The checkpoint fixture
+makes six denied checkpoint requests followed by an agent's denied host-tool
+request. Unfiltered replay counts all seven denials with three overwritten
+rows. It returns `would-trigger` at seven and `below-threshold` at eight.
+With `--operation host-tool`, the same history has one retained match.
+The filtered replay reports `inconclusive` at threshold two because an
+overwritten row could have matched. A separate check replays two denials
+and then collects the queued live alert.
 
 ```sh
 python3 -B -m unittest discover -s tests -k host_checkpoint_denial -k egress_denial_watch -v

@@ -168,16 +168,6 @@ fn print_egress(record: EgressRecord) {
 }
 
 fn write_egress(line: &mut ConsoleLine, record: EgressRecord) {
-    let operation: &[u8] = match record.operation {
-        EgressOperation::HttpsProbe => b"https-probe",
-        EgressOperation::McpInit => b"mcp-init",
-        EgressOperation::McpList => b"mcp-list",
-        EgressOperation::McpCall => b"mcp-call",
-        EgressOperation::HostPlan => b"host-plan",
-        EgressOperation::HostTool => b"host-tool",
-        EgressOperation::HostCheckpoint => b"host-checkpoint",
-        EgressOperation::ConsoleWrite => b"console-write",
-    };
     let reason = match record.denial {
         EgressDenial::GuestOnly => b"guest-only",
     };
@@ -196,7 +186,7 @@ fn write_egress(line: &mut ConsoleLine, record: EgressRecord) {
         ),
     };
     line.write(b"operation=");
-    line.write(operation);
+    line.write(record.operation.name());
     line.write(b" denied=");
     line.write(reason);
     line.write(caller);

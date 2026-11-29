@@ -7,7 +7,7 @@ pub const GOAL_AUDIT_EGRESS: usize = 1;
 /// Authenticated caller, operation and denial reason in little-endian RV64 words.
 pub type EncodedEgressRecord = [[u8; 8]; 3];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum EgressOperation {
     HttpsProbe = 1,
@@ -21,18 +21,33 @@ pub enum EgressOperation {
 }
 
 impl EgressOperation {
-    fn from_code(code: u64) -> Option<Self> {
-        Some(match code {
-            1 => Self::HttpsProbe,
-            2 => Self::McpInit,
-            3 => Self::McpList,
-            4 => Self::McpCall,
-            5 => Self::HostPlan,
-            6 => Self::HostTool,
-            7 => Self::HostCheckpoint,
-            8 => Self::ConsoleWrite,
-            _ => return None,
-        })
+    // The first row is operation code 1.
+    const OPERATIONS: [(Self, &'static [u8]); 8] = [
+        (Self::HttpsProbe, b"https-probe"),
+        (Self::McpInit, b"mcp-init"),
+        (Self::McpList, b"mcp-list"),
+        (Self::McpCall, b"mcp-call"),
+        (Self::HostPlan, b"host-plan"),
+        (Self::HostTool, b"host-tool"),
+        (Self::HostCheckpoint, b"host-checkpoint"),
+        (Self::ConsoleWrite, b"console-write"),
+    ];
+
+    pub(crate) const fn from_code(code: u64) -> Option<Self> {
+        if code == 0 || code > Self::OPERATIONS.len() as u64 {
+            return None;
+        }
+        Some(Self::OPERATIONS[code as usize - 1].0)
+    }
+
+    pub const fn name(self) -> &'static [u8] {
+        Self::OPERATIONS[self as usize - 1].1
+    }
+
+    pub fn named(name: &[u8]) -> Option<Self> {
+        Self::OPERATIONS
+            .iter()
+            .find_map(|&(operation, label)| (name == label).then_some(operation))
     }
 }
 

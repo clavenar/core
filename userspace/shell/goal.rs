@@ -12,8 +12,8 @@ use clv::goal::{
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialReason, EgressRecord, PublicationObservation,
-    ReadDecision, ReplyRecord,
+    AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressRecord,
+    PublicationObservation, ReadDecision, ReplyRecord,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -555,15 +555,22 @@ fn denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
         GoalMonitorKind::GoalReadBudgetDenial => b" limit=goal",
         GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
         GoalMonitorKind::ReplyBudgetDenial => b" trigger=reply-budget",
-        GoalMonitorKind::EgressDenial => b" trigger=egress",
+        GoalMonitorKind::EgressDenial(_) => b" trigger=egress",
         GoalMonitorKind::Finish | GoalMonitorKind::Publication => return None,
     })
+}
+
+fn denial_operation_fields(selector: GoalMonitorKind) -> (&'static [u8], &'static [u8]) {
+    match selector {
+        GoalMonitorKind::EgressDenial(Some(operation)) => (b" operation=", operation.name()),
+        _ => (b"", b""),
+    }
 }
 
 pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
     match kind {
         GoalMonitorKind::ReplyBudgetDenial => b"reply-budget watch",
-        GoalMonitorKind::EgressDenial => b"egress-denial watch",
+        GoalMonitorKind::EgressDenial(_) => b"egress-denial watch",
         _ => b"read-denial watch",
     }
 }
@@ -573,7 +580,9 @@ pub(super) fn replay_denials(current: &CurrentGoal, selector: GoalMonitorKind, t
     let handle = current.handle;
     match selector {
         GoalMonitorKind::ReplyBudgetDenial => return replay_reply_denials(handle, threshold),
-        GoalMonitorKind::EgressDenial => return replay_egress_denials(handle, threshold),
+        GoalMonitorKind::EgressDenial(_) => {
+            return replay_egress_denials(handle, selector, threshold);
+        }
         _ => {}
     }
     let unavailable: &[u8] = if selector == GoalMonitorKind::ReadDenial {
@@ -651,27 +660,28 @@ fn replay_reply_denials(handle: usize, threshold: usize) {
     );
 }
 
-fn replay_egress_denials(handle: usize, threshold: usize) {
+fn replay_egress_denials(handle: usize, selector: GoalMonitorKind, threshold: usize) {
     let unavailable = b"cannot read egress audit for replay\r\n";
     let mut records = [Default::default(); AUDIT_CAPACITY];
     let Some((rows, overwritten)) = goal::egress_audit_rows(handle, &mut records) else {
         return print(unavailable);
     };
     let mut first = None;
+    let mut count = 0;
     for row in rows {
         let Some(record) = EgressRecord::decode(row) else {
             return print(unavailable);
         };
-        first.get_or_insert(DenialDetail::Egress(record));
+        let event = DenialEvent {
+            goal: handle,
+            detail: DenialDetail::Egress(record),
+        };
+        if selector.matches_event(event) {
+            first.get_or_insert(event.detail);
+            count += 1;
+        }
     }
-    print_denial_replay(
-        handle,
-        GoalMonitorKind::EgressDenial,
-        threshold,
-        rows.len(),
-        overwritten,
-        first,
-    );
+    print_denial_replay(handle, selector, threshold, count, overwritten, first);
 }
 
 fn print_denial_replay(
@@ -688,12 +698,12 @@ fn print_denial_replay(
     let heading: &[u8] = match selector {
         GoalMonitorKind::ReadDenial => b"read-scope replay goal=",
         GoalMonitorKind::ReplyBudgetDenial => b"reply-budget replay goal=",
-        GoalMonitorKind::EgressDenial => b"egress-denial replay goal=",
+        GoalMonitorKind::EgressDenial(_) => b"egress-denial replay goal=",
         _ => b"read-budget replay goal=",
     };
     let possible_matches = retained_matches.saturating_add(overwritten);
-    let matches = if selector == GoalMonitorKind::EgressDenial {
-        // Every egress audit row matches, including each overwritten row.
+    let matches = if selector == GoalMonitorKind::EgressDenial(None) {
+        // The unfiltered egress rule also matches every overwritten row.
         possible_matches
     } else {
         retained_matches
@@ -709,6 +719,9 @@ fn print_denial_replay(
     line.write(heading);
     line.write(&hex(handle));
     line.write(label);
+    let (operation_field, operation) = denial_operation_fields(selector);
+    line.write(operation_field);
+    line.write(operation);
     line.write(b" matches=");
     line.write(decimal(matches, &mut [0; DIGITS]));
     line.write(b" threshold=");
@@ -735,6 +748,7 @@ pub(super) fn print_denial_watch_status(status: DenialWatchStatus) {
     let Some(selector) = denial_selector_label(status.rule.selector) else {
         return print(b"no read-denial watch\r\n");
     };
+    let (operation_field, operation) = denial_operation_fields(status.rule.selector);
     let action = match status.rule.action {
         DenialAction::Notify => b" action=notify",
         action => audit::denial_action_label(action),
@@ -746,6 +760,8 @@ pub(super) fn print_denial_watch_status(status: DenialWatchStatus) {
         b" state=",
         phase,
         selector,
+        operation_field,
+        operation,
         b" denials=",
         decimal(status.denials as usize, &mut [0; DIGITS]),
         b"/",

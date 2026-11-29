@@ -1,6 +1,6 @@
 use core::num::NonZeroU64;
 
-use crate::audit::{DenialDetail, DenialEvent, DenialReason, ReadLimitScope};
+use crate::audit::{DenialDetail, DenialEvent, DenialReason, EgressOperation, ReadLimitScope};
 use crate::budget::ReplyBudget;
 use crate::net::HttpsPeer;
 use crate::tool::ToolId;
@@ -779,19 +779,34 @@ impl GoalStatus {
 
 /// Selects the event the shell's dedicated monitor waits for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(usize)]
 pub enum GoalMonitorKind {
-    Finish = 0,
-    Publication = 1,
-    ReadDenial = 2,
-    ReadBudgetDenial = 3,
-    GoalReadBudgetDenial = 4,
-    HelperReadBudgetDenial = 5,
-    ReplyBudgetDenial = 6,
-    EgressDenial = 7,
+    Finish,
+    Publication,
+    ReadDenial,
+    ReadBudgetDenial,
+    GoalReadBudgetDenial,
+    HelperReadBudgetDenial,
+    ReplyBudgetDenial,
+    EgressDenial(Option<EgressOperation>),
 }
 
 impl GoalMonitorKind {
+    const EGRESS_TRIGGER: usize = 7;
+
+    pub const fn register(self) -> usize {
+        match self {
+            Self::Finish => 0,
+            Self::Publication => 1,
+            Self::ReadDenial => 2,
+            Self::ReadBudgetDenial => 3,
+            Self::GoalReadBudgetDenial => 4,
+            Self::HelperReadBudgetDenial => 5,
+            Self::ReplyBudgetDenial => 6,
+            Self::EgressDenial(None) => Self::EGRESS_TRIGGER,
+            Self::EgressDenial(Some(operation)) => Self::EGRESS_TRIGGER + operation as usize,
+        }
+    }
+
     pub const fn from_register(value: usize) -> Option<Self> {
         match value {
             0 => Some(Self::Finish),
@@ -801,13 +816,17 @@ impl GoalMonitorKind {
             4 => Some(Self::GoalReadBudgetDenial),
             5 => Some(Self::HelperReadBudgetDenial),
             6 => Some(Self::ReplyBudgetDenial),
-            7 => Some(Self::EgressDenial),
-            _ => None,
+            Self::EGRESS_TRIGGER => Some(Self::EgressDenial(None)),
+            _ => match EgressOperation::from_code((value - Self::EGRESS_TRIGGER) as u64) {
+                Some(operation) => Some(Self::EgressDenial(Some(operation))),
+                None => None,
+            },
         }
     }
 
     pub const fn is_denial_watch(self) -> bool {
-        self.is_read_denial_watch() || matches!(self, Self::ReplyBudgetDenial | Self::EgressDenial)
+        self.is_read_denial_watch()
+            || matches!(self, Self::ReplyBudgetDenial | Self::EgressDenial(_))
     }
 
     pub const fn is_read_denial_watch(self) -> bool {
@@ -845,7 +864,11 @@ impl GoalMonitorKind {
     pub const fn matches_event(self, event: DenialEvent) -> bool {
         match event.detail {
             DenialDetail::ByteRequest { reason, .. } => self.matches_denial(reason),
-            DenialDetail::Egress(_) => matches!(self, Self::EgressDenial),
+            DenialDetail::Egress(record) => match self {
+                Self::EgressDenial(None) => true,
+                Self::EgressDenial(Some(operation)) => operation as u64 == record.operation as u64,
+                _ => false,
+            },
         }
     }
 }
@@ -924,7 +947,11 @@ impl DenialWatchRequest {
     }
 
     pub fn encode(self) -> EncodedDenialWatchRequest {
-        [self.selector as u8, self.threshold, self.action as u8]
+        [
+            self.selector.register() as u8,
+            self.threshold,
+            self.action as u8,
+        ]
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {

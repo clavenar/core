@@ -1,4 +1,5 @@
 use clv::{ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
+use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{
     DenialAction, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions, MAX_DENIAL_THRESHOLD,
@@ -194,7 +195,9 @@ impl Children {
                     b"--on-reply-budget-denial" | b"--replay-reply-budget" => {
                         GoalMonitorKind::ReplyBudgetDenial
                     }
-                    b"--on-egress-denial" | b"--replay-egress" => GoalMonitorKind::EgressDenial,
+                    b"--on-egress-denial" | b"--replay-egress" => {
+                        GoalMonitorKind::EgressDenial(None)
+                    }
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;
@@ -222,6 +225,14 @@ impl Children {
                                 b"helper" => GoalMonitorKind::HelperReadBudgetDenial,
                                 _ => return print(b"--limit must be goal or helper\r\n"),
                             };
+                            options = rest;
+                        }
+                        b"--operation" if kind == GoalMonitorKind::EgressDenial(None) => {
+                            let (name, rest) = split_word(options);
+                            let Some(operation) = EgressOperation::named(name) else {
+                                return print(b"unknown egress operation\r\n");
+                            };
+                            kind = GoalMonitorKind::EgressDenial(Some(operation));
                             options = rest;
                         }
                         _ if replay => return Entry::GoalObserve.usage(),
@@ -347,7 +358,7 @@ impl Children {
             | GoalMonitorKind::GoalReadBudgetDenial
             | GoalMonitorKind::HelperReadBudgetDenial
             | GoalMonitorKind::ReplyBudgetDenial
-            | GoalMonitorKind::EgressDenial => ReplyKind::DenialAlert,
+            | GoalMonitorKind::EgressDenial(_) => ReplyKind::DenialAlert,
         };
         let denial_watch = monitor.kind.is_denial_watch();
         let mut buffer = [0; MESSAGE_MAX_BYTES];

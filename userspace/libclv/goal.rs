@@ -669,7 +669,7 @@ pub fn launch_goal_monitor_with_options(
         ecall6(
             SYS_GOAL_MONITOR,
             goal,
-            kind as usize,
+            kind.register(),
             0,
             threshold,
             action as usize,

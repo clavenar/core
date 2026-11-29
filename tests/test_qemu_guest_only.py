@@ -1893,6 +1893,16 @@ class GuestOnlyShellTest(unittest.TestCase):
                     output = self.expect_line(command, summary % (goal, threshold, result))
                     retained = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
                     self.assertEqual(retained, [b"first retained match " + checkpoint_denial], output)
+                summary = (
+                    b"egress-denial replay goal=%s trigger=egress operation=host-tool"
+                    b" matches=1 threshold=%d overwritten=3 result=%s"
+                )
+                cases = ((1, b"would-trigger"), (2, b"inconclusive"), (5, b"below-threshold"))
+                for threshold, result in cases:
+                    command = f"goal observe --replay-egress --operation host-tool --after-denials {threshold}"
+                    output = self.expect_line(command, summary % (goal, threshold, result))
+                    retained = [line for line in output.splitlines() if line.startswith(b"first retained match ")]
+                    self.assertEqual(retained, [b"first retained match " + tool_denial], output)
                 self.assertEqual(self.shell.command("goal audit --egress"), audit)
                 self.expect_line("goal observe --collect", b"no goal monitor to collect")
                 self.assertEqual(checkpoint.read_bytes(), initial, "Guest-only launch modified the checkpoint")
@@ -1954,6 +1964,47 @@ class GuestOnlyShellTest(unittest.TestCase):
                     b" denied=guest-only caller=shell suppressed=1"
                 )
                 self.expect_line("goal observe --collect", alert % goal)
+                self.expect_line("goal observe --collect", b"no goal monitor to collect")
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
+                self.assertEqual(checkpoint.read_bytes(), initial)
+
+    def test_egress_denial_watch_filters_host_tool(self):
+        with TemporaryDirectory(prefix="clavenar-egress-operation-") as directory:
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            with self.boot_host_search(journal, checkpoint=checkpoint) as db:
+                initial = checkpoint.read_bytes()
+                goal = self.create_host_search_goal(guest_only=True)
+                arm = "goal observe --on-egress-denial echo --operation host-tool"
+                self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+                status = (
+                    b"egress-denial watch goal=%s state=%s trigger=egress operation=host-tool"
+                    b" denials=%d/1 action=notify"
+                )
+                self.expect_line(HOST_CHECKPOINT_COMMAND, b"host checkpoint denied by guest-only egress policy")
+                self.expect_line("goal observe --status", status % (goal, b"armed", 0))
+                self.expect_line("goal observe --collect", b"pending")
+
+                child = self.launch_agent("--plan find-greeting@7")
+                self.expect_line("recv --show-protected hello", b"host tool denied by guest-only egress policy")
+                self.expect_wait_once(2)
+                events = (b"hello exited", b"goal monitor exited")
+                output = self.shell.command("event") + self.shell.command("event")
+                self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+
+                checkpoint_denial = b"operation=host-checkpoint denied=guest-only caller=shell"
+                tool_denial = b"operation=host-tool denied=guest-only caller=agent caller_child=" + child
+                self.expect_egress_audit([checkpoint_denial, tool_denial], overwritten=0)
+                output = self.expect_line(
+                    "goal observe --replay-egress --operation host-tool --after-denials 2",
+                    b"egress-denial replay goal=%s trigger=egress operation=host-tool"
+                    b" matches=1 threshold=2 overwritten=0 result=below-threshold" % goal,
+                )
+                self.assertIn(b"first retained match " + tool_denial, output.splitlines(), output)
+                self.expect_line("goal close", b"goal closed")
+                self.expect_line("goal observe --status", status % (goal, b"alert-queued", 1))
+                alert = b"egress-denial alert goal=%s %s suppressed=0" % (goal, tool_denial)
+                self.expect_line("goal observe --collect", alert)
                 self.expect_line("goal observe --collect", b"no goal monitor to collect")
                 self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
                 self.assertEqual(checkpoint.read_bytes(), initial)
