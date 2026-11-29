@@ -842,8 +842,8 @@ bytes when the count advances and otherwise sleeps until a denial. The
 last delivered count must be below the threshold. The four little-endian
 RV64 words contain the goal handle, the first denied child's launch
 handle, the number of bytes first requested and the current count. Each
-sample can cover several denials, so the monitor evaluates at most 16
-samples.
+sample can cover several denials. `echo` uses the configured threshold as
+its loop limit, with a maximum of 16 samples.
 
 `echo` sends a `ReadDenialAlert` through call 26 once its sample reaches
 the threshold. The kernel checks the grant, the delivered count and the

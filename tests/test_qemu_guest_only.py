@@ -1,4 +1,4 @@
-"""Exercise RV64 guest-only boundaries and durable recovery in QEMU."""
+"""Exercise RV64 guest-only boundaries, goal monitors and durable recovery in QEMU."""
 
 from contextlib import closing, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -487,6 +487,70 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("cat /hello.txt", HELLO_TEXT)
             self.expect_line("ask echo sample", b"sample")
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+
+    def test_read_denial_watch_burst_and_disarm(self):
+        feature = "qemu-read-denial-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        arm = "goal observe --on-read-denial echo --after-denials 16"
+        collect = "goal observe --collect"
+        no_monitor = b"no goal monitor to collect"
+
+        def create_goal(options):
+            output = self.shell.command(f"goal create --read-under /work {options}")
+            goal = re.search(rb"(?m)^goal created (0x[0-9a-f]{16})\r?$", output)
+            self.assertIsNotNone(goal, output)
+            return goal[1]
+
+        def expect_denials(goal, child, sizes, *, overwritten):
+            output = self.expect_line("goal audit --reads", b"read_bytes=0")
+            counts = f"entries={len(sizes)} overwritten={overwritten}".encode("ascii")
+            self.assertIn(b"goal=" + goal + b" " + counts, output.splitlines(), output)
+            rows = [line for line in output.splitlines() if line.startswith(b"child=")]
+            self.assertEqual(rows, [
+                b"child=%s requested=%d bytes=0 denied=outside-read-scope" % (child, size)
+                for size in sizes
+            ], output)
+
+        with self.boot_shell(kernel=kernel):
+            self.shell.command("mkdir /work")
+            self.shell.command("mkdir /private")
+            self.shell.command("write /private/input.txt private")
+
+            goal = create_goal("--children 2 --allow-helper grep")
+            self.expect_line("goal grant-file --delegate-to grep /private/input.txt", b"file granted")
+            self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+            self.expect_line(collect, b"pending")
+            child = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            delegated = self.shell.command("agent delegate --with-file --reply-bytes 18 grep -F private")
+            helper = re.search(rb"(?m)^delegated child=(0x[0-9a-f]{16})\r?$", delegated)
+            self.assertIsNotNone(helper, delegated)
+            self.expect_line("wait grep", b"grep exited 0x0000000000000002")
+            self.expect_line("recv grep", b"cannot read requested file")
+            expect_denials(goal, helper[1], [128], overwritten=0)
+            self.expect_line(collect, b"pending")
+            self.expect_line("goal observe --disarm", b"read-denial watch disarmed")
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            expect_denials(goal, child, range(29, 33), overwritten=29)
+            self.assertNotIn(b"read-denial alert ", self.expect_line(collect, no_monitor))
+            self.expect_line("goal close", b"goal closed")
+
+            goal = create_goal("--children 1")
+            self.expect_line("goal grant-file /private/input.txt", b"file granted")
+            self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+            self.expect_line(collect, b"pending")
+            child = self.agent_child_handle(self.shell.command("agent run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            expect_denials(goal, child, range(29, 33), overwritten=28)
+
+            alert = b"read-denial alert goal=" + goal + b" child=" + child
+            alert += b" requested=1 denied=outside-read-scope suppressed=31"
+            output = self.expect_line(collect, alert)
+            alerts = [line for line in output.splitlines() if line.startswith(b"read-denial alert ")]
+            self.assertEqual(alerts, [alert], output)
+            self.assertNotIn(b"read-denial alert ", self.expect_line(collect, no_monitor))
+            self.expect_line("goal close", b"goal closed")
 
     def assert_guest_only_rename_denied(self):
         self.shell.command("write /draft.txt keep")

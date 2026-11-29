@@ -64,13 +64,14 @@ fn watch_read_denials(bytes: &[u8]) -> Option<()> {
     if !(1..=MAX_READ_DENIAL_THRESHOLD).contains(&usize::from(threshold)) {
         return None;
     }
-    loop {
+    for _ in 0..threshold {
         let snapshot = clv::goal::wait_read_denial_snapshot()?;
         if snapshot.denials >= u32::from(threshold) {
             let event = snapshot.first.encode();
             return clv::send_reply(ReplyKind::ReadDenialAlert, event.as_flattened()).then_some(());
         }
     }
+    None
 }
 
 fn echo_stdio(handle: usize) -> Option<()> {

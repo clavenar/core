@@ -1839,6 +1839,20 @@ revoke a watch that has yet to send an alert. An alert already queued
 remains collectable after closure. Each watch counts further scope denials
 up to collection.
 
+Run the burst and disarm regression from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k read_denial_watch -v
+```
+
+The fixture first disarms a threshold-16 watch after one denial. The next
+32 reads are still denied and audited, and collection finds no monitor.
+A fresh goal arms another watch and attempts 32 reads with sizes from 1
+through 32 bytes. The read audit reports `read_bytes=0`, `entries=4` and
+`overwritten=28`. Its retained rows show requests of 29 through 32 bytes.
+The single alert identifies the original 1-byte request and reports
+`suppressed=31`.
+
 ### Share a RamFS read budget
 
 `goal create --read-bytes N` sets the total regular-file bytes RamFS may

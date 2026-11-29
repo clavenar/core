@@ -90,6 +90,9 @@ the shell receives each marker in full. The default image exercises
 The fault test uses the `qemu-fault-test` feature to build a breakpoint image
 in `target/qemu-fault-test`. It checks trap register visibility in ordinary
 and guest-only goals, including the deferred report after close.
+The read-denial watch test builds a reader fixture in `target/qemu-read-denial-test`.
+It checks disarm below threshold and one alert across a 32-denial burst.
+[Read-denial walkthrough](docs/qemu-walkthroughs.md#watch-for-a-read-scope-denial)
 The directory-read test checks both built-in and writable protected files
 against ordinary goals, root directory handles, and direct file streams.
 It confirms that the same directory grant can still read `/hello.txt`.

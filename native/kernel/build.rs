@@ -56,6 +56,9 @@ fn main() {
             "hello" if cfg!(feature = "qemu-fault-test") => {
                 root.join("tests/fixtures/fault_hello.rs")
             }
+            "hello" if cfg!(feature = "qemu-read-denial-test") => {
+                root.join("tests/fixtures/read_denial_hello.rs")
+            }
             "echo" if cfg!(feature = "qemu-uart-input-test") => {
                 root.join("tests/fixtures/uart_input_probe.rs")
             }
