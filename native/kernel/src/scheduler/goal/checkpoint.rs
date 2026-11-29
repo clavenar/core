@@ -419,7 +419,8 @@ impl Scheduler {
         if !journal.can_start()
             || goal.status() != GoalStatus::Ready
             || goal.deadline != GoalDeadline::Unlimited
-            || goal.cpu_limit_ns.is_some()
+            || goal.cpu.remaining_ns().is_some()
+            || goal.helper_cpu.remaining_ns().is_some()
         {
             return Err(Unavailable);
         }
@@ -711,6 +712,7 @@ impl Scheduler {
             https_peer: Default::default(),
             https_tx_limit: None,
             cpu_limit_ms: None,
+            helper_cpu_limit_ms: None,
             guest_only: recovered.guest_only,
         };
         let rename_policy = RenamePolicy::capture(

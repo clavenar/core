@@ -71,6 +71,7 @@ entries! {
         "  --children 1|2|3" => "Limit child launches",
         "  --timeout-ms N" => "Expire the goal after N milliseconds",
         "  --cpu-ms N" => "Limit total user-mode CPU time across goal members in milliseconds",
+        "  --helper-cpu-ms N" => "Limit combined user-mode CPU time across delegated helpers in milliseconds",
         "  --reply-bytes N" => "Limit reply bytes",
         "  --egress guest-only" => "Block native HTTPS and host-broker requests for this goal",
         "  --read-bytes N" => "Limit all file reads in bytes",

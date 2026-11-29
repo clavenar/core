@@ -42,10 +42,10 @@ impl ReplyBudget {
 /// Selects the HTTPS transmit balance in SYS_GOAL_BUDGET.
 pub const HTTPS_TX_BUDGET: usize = 1;
 
-/// Selects the goal member CPU balance in SYS_GOAL_BUDGET.
+/// Selects the total and helper CPU balances in SYS_GOAL_BUDGET.
 pub const CPU_TIME_USAGE: usize = 2;
 
-/// User-mode execution time shared by the live goal's members.
+/// User-mode execution time for the goal or its delegated helpers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CpuTimeBudget {
     pub used_ms: usize,

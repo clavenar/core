@@ -260,10 +260,10 @@ extern "C" fn supervisor_user_trap(
     if scause & INTERRUPT_FLAG != 0 && scause != timer::INTERRUPT_CAUSE {
         supervisor_trap_fatal(scause, frame.sepc, stval);
     }
-    if scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK), fs)
-        || scheduler.expire_goal_if_due(fs)
-        || scheduler.expire_denial_watch_if_due(fs)
-    {
+    let cpu_stopped =
+        scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK), fs);
+    // A helper can stop on its CPU allowance while the goal's wall deadline is also due.
+    if scheduler.expire_goal_if_due(fs) || scheduler.expire_denial_watch_if_due(fs) || cpu_stopped {
         // The frame belongs to a stopped task. Skip its pending syscall or interrupted PC.
         resume_after_stop(scheduler, network, frame, SwitchReason::Expiry);
         return;

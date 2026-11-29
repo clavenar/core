@@ -105,9 +105,12 @@ test marker. It verifies the marker's original value and continued shell use.
 The goal CPU test checks that a busy child and a delegated helper add time
 to the same `goal budget` total. It also checks suspended and pipe-blocked
 members, a standalone launch, and a fresh goal. [Goal CPU time](docs/qemu-walkthroughs.md#inspect-goal-cpu-time)
-The cap tests check that a busy helper exhausts the shared allowance, that
+The cap tests check that a busy helper exhausts the whole-goal allowance, that
 all live members are cancelled and that a capped goal leaves the checkpoint
 journal intact. [Limit goal CPU time](docs/qemu-walkthroughs.md#limit-goal-cpu-time)
+The helper cap tests check cumulative charges across helper launches, a
+timer cutoff, audited refusal of later delegation and continued agent
+execution. [Limit CPU time for delegated helpers](docs/qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
 The finish monitor tests distinguish explicit cancellation, deadline expiry
 and CPU budget exhaustion. They verify one collection after goal close.
 [Collect a goal cancellation reason](docs/qemu-walkthroughs.md#collect-a-goal-cancellation-reason)

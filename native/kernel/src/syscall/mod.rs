@@ -297,9 +297,11 @@ pub(crate) fn dispatch(
         SYS_GOAL_BUDGET if a1 == CPU_TIME_USAGE => {
             scheduler
                 .goal_cpu_budget(a0)
-                .map_or(SYSCALL_ERROR, |budget| {
-                    frame.registers[REG_A1] = budget.limit_ms.unwrap_or(0);
-                    budget.used_ms
+                .map_or(SYSCALL_ERROR, |(total, helpers)| {
+                    frame.registers[REG_A1] = total.limit_ms.unwrap_or(0);
+                    frame.registers[REG_A2] = helpers.used_ms;
+                    frame.registers[REG_A3] = helpers.limit_ms.unwrap_or(0);
+                    total.used_ms
                 })
         }
         SYS_GOAL_BUDGET => scheduler.goal_budget(a0).map_or(SYSCALL_ERROR, |budget| {

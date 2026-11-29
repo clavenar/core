@@ -529,7 +529,7 @@ agent's reply-byte allowance.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
+| 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved audit snapshot](#replay-after-goal-close), 1 while running |
@@ -539,7 +539,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU time view returns used milliseconds in `a0` and the limit in `a1` (zero for unlimited). |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
@@ -659,12 +659,12 @@ of up to 64 bytes.
 ### Goal creation
 
 Call 33 copies a single request from the owner's stack. Version 1 uses the
-first eleven little-endian 64-bit words. Versions 2 through 5 each append one
+first eleven little-endian 64-bit words. Versions 2 through 6 each append one
 word to the preceding version.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1–5) |
+| 0 | Request version (1–6) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -675,10 +675,11 @@ word to the preceding version.
 | 8 | Optional rename-directory descriptor |
 | 9 | Optional first preserved-file descriptor |
 | 10 | Timeout in milliseconds, zero for an untimed goal |
-| 11 | Optional second preserved-file descriptor (versions 2–5) |
-| 12 | Optional second exact tool ID, or zero (versions 3–5) |
-| 13 | Total HTTPS transmit bytes when flag bit 13 is set, otherwise zero (versions 4 and 5) |
-| 14 | Shared CPU-time limit in milliseconds, zero for unlimited (version 5) |
+| 11 | Optional second preserved-file descriptor (versions 2–6) |
+| 12 | Optional second exact tool ID, or zero (versions 3–6) |
+| 13 | Total HTTPS transmit bytes when flag bit 13 is set, otherwise zero (versions 4–6) |
+| 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (versions 5 and 6) |
+| 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (version 6) |
 
 Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
@@ -695,7 +696,7 @@ agent in this goal. Bits 9–11 independently grant one native MCP
 initialization, discovery, or invocation, respectively. Bit 12 selects
 the secondary HTTPS peer for those grants. Goal creation fails when bit 12
 selects an unconfigured peer.
-Bit 13 enables a finite HTTPS transmit allowance in versions 4 and 5. A clear bit
+Bit 13 enables a finite HTTPS transmit allowance in versions 4–6. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 
 Bit 14 sets the guest-only policy for the lifetime of the goal. This blocks
@@ -707,7 +708,7 @@ The shell displays `egress=guest-only` from the policy view of call 35.
 A clear bit uses grant-controlled egress.
 [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
-Versions 1–4 and a version 5 CPU word of zero give an unlimited CPU allowance.
+A missing or zero CPU word gives an unlimited allowance for its scope.
 A positive value must fit in a 64-bit unsigned nanosecond counter after
 conversion. [Goal CPU time](#goal-cpu-time)
 
@@ -1289,7 +1290,7 @@ Invalid arguments fail before admission or reservation.
 ### Local search checkpoint
 
 With bits 3 and 6 set, call 56 admits `find-greeting@2` to a ready,
-untimed goal with an unlimited CPU allowance, two child slots and a
+untimed goal with unlimited CPU allowances, two child slots and a
 writable `CLVCHK01` journal.
 The journal must be empty or hold a validated cancellation with room
 for the next pause and terminal generations.
@@ -1357,7 +1358,7 @@ was interrupted.
 
 Call 56 with bits 3 and 6 admits `find-greeting@7` with a writable, empty
 `CLVHCP01` journal and an available bridge. The goal must be ready and
-untimed and have an unlimited CPU allowance, one child slot, a zero-byte
+untimed and have unlimited CPU allowances, one child slot, a zero-byte
 read limit, the exact `host.text.search@1` grant and a finite reply budget with
 at least 20 bytes reserved. It takes no file grant and bit 0 must be clear. The goal must allow
 broker egress. A guest-only goal receives call 56 failure reason 1 before
@@ -1442,6 +1443,7 @@ that denial as `unknown-tool`.
 | 12 | The file grant requires an argument and the launch omits it or supplies different bytes |
 | 13 | The goal requires an exact tool revision and this delegation requests a program or a different registered tool |
 | 14 | The shell requested raw or MCP stdio for a guest-only helper (`guest-only-stream`) |
+| 15 | The delegated helpers exhausted their shared CPU allowance (`helper-cpu-budget`) |
 
 ### Egress denial audit
 
@@ -1777,24 +1779,34 @@ Children launched outside the goal use their own mailbox independently.
 
 ### Goal CPU time
 
-View 2 of call 43 reports the sum of goal member user execution intervals
-and the optional limit. RV64 trap entry and return sample the time counter
-around each interval. An ordinary child, agent or helper contributes to the
-same goal counter. Active user-mode polling contributes while the member runs.
+View 2 of call 43 reports user-mode CPU usage and limits for the whole goal
+and its delegated helpers. RV64 trap entry and return sample the time counter
+around each interval, including active user-mode polling. All members charge
+the goal counter. Delegated helpers also charge their own shared counter,
+which accumulates across launches for the life of the goal.
 
 When scheduling a capped member, the kernel arms the timer for the earliest
-of the remaining CPU allowance, the regular quantum and service deadlines.
-It charges accumulated nanoseconds on trap entry. Exhaustion cancels all
-live goal members before syscall dispatch, releases grants and discards
-staged changes through the regular cancellation path. Timer delivery
-latency can extend the last measured interval.
+of its applicable remaining allowances, the regular quantum and service
+deadlines. It charges accumulated nanoseconds on trap entry. At whole-goal
+exhaustion it cancels every live member before syscall dispatch, releases
+grants and discards staged changes. At helper exhaustion it cancels the
+live helpers, returns their unused reply reservations and lets the agent
+and ordinary children continue. Whole-goal exhaustion takes precedence
+when both allowances expire on the same trap. Timer delivery latency can
+extend the last measured interval.
+
+After helper exhaustion, the kernel declines an otherwise admissible
+delegation before reserving reply bytes or opening descriptors. The
+delegation audit records `denied=helper-cpu-budget`. The cancelled helpers
+have their ordinary cancellation wait results.
 
 `goal budget` rounds used time down and remaining time up to whole
-milliseconds. The shell can query the final balance until it closes the
-goal. The finish monitor can still report CPU exhaustion after close.
+milliseconds for both scopes. The shell can query both balances until it
+closes the goal. The finish monitor can still report CPU exhaustion after
+close.
 Every new execution starts at zero, including a goal recreated from a
-checkpoint. Checkpoint launches require an unlimited CPU allowance because
-the journal does not carry CPU budgets. [Limit goal CPU time](qemu-walkthroughs.md#limit-goal-cpu-time)
+checkpoint. Checkpoint launches require unlimited goal and helper CPU
+allowances because the journal does not carry CPU budgets. [Limit goal CPU time](qemu-walkthroughs.md#limit-goal-cpu-time) · [Limit CPU time for delegated helpers](qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
 
 ## Traps and exit
 

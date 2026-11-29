@@ -1,4 +1,41 @@
-use clv_abi::budget::ReplyBudget;
+use clv_abi::budget::{CpuTimeBudget, ReplyBudget};
+
+const NANOS_PER_MILLISECOND: u64 = 1_000_000;
+
+pub(super) struct CpuUsage {
+    used_ns: u64,
+    limit_ns: Option<u64>,
+}
+
+impl CpuUsage {
+    pub(super) fn new(limit_ms: Option<usize>) -> Self {
+        // Goal creation validates that the limit fits in nanoseconds.
+        Self {
+            used_ns: 0,
+            limit_ns: limit_ms.map(|ms| ms as u64 * NANOS_PER_MILLISECOND),
+        }
+    }
+
+    pub(super) fn remaining_ns(&self) -> Option<u64> {
+        self.limit_ns
+            .map(|limit| limit.saturating_sub(self.used_ns))
+    }
+
+    /// Returns true once a finite allowance is exhausted.
+    pub(super) fn charge(&mut self, elapsed_ns: u64) -> bool {
+        self.used_ns = self.used_ns.saturating_add(elapsed_ns);
+        self.remaining_ns() == Some(0)
+    }
+
+    pub(super) fn balance(&self) -> CpuTimeBudget {
+        CpuTimeBudget {
+            used_ms: (self.used_ns / NANOS_PER_MILLISECOND) as usize,
+            limit_ms: self
+                .limit_ns
+                .map(|limit| (limit / NANOS_PER_MILLISECOND) as usize),
+        }
+    }
+}
 
 pub(super) struct ReplyReservation {
     remaining: Option<usize>,

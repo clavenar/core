@@ -656,6 +656,72 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal budget", b"cpu_limit_ms=unlimited cpu_remaining_ms=unlimited")
             self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    def test_goal_helper_cpu_budget_is_shared(self):
+        feature = "qemu-goal-cpu-time-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
+            self.expect_line("goal create --helper-cpu-ms 18446744073710", b"cannot create goal")
+            self.create_goal("--children 3 --allow-helper echo --reply-bytes 32 --cpu-ms 100 --helper-cpu-ms 3")
+            self.expect_line("goal grant-file --delegate-to echo /hello.txt", b"file granted")
+            agent = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            self.expect_line("goal budget", b"helper_cpu_ms=0 helper_cpu_limit_ms=3 helper_cpu_remaining_ms=3")
+
+            launched = self.shell.command("agent delegate --reply-bytes 4 echo")
+            self.assertIn(b"delegated child=0x", launched)
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("goal budget", b"helper_cpu_ms=2 helper_cpu_limit_ms=3 helper_cpu_remaining_ms=1")
+            self.assertEqual(self.read_goal_cpu_time(), 2)
+
+            launched = self.shell.command("agent delegate --with-file --reply-bytes 4 echo")
+            self.assertIn(b"delegated child=0x", launched)
+            self.expect_line("wait echo", b"echo cancelled")
+            exhausted = b"helper_cpu_ms=3 helper_cpu_limit_ms=3 helper_cpu_remaining_ms=0"
+            self.expect_line("goal budget", exhausted)
+            self.assertEqual(self.read_goal_cpu_time(), 3)
+            self.expect_line("goal status", b"Running child=" + agent)
+            self.expect_line("agent status", b"Suspended child=" + agent)
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            self.expect_line("goal budget", exhausted)
+            self.expect_line("goal close", b"goal closed")
+
+    def test_goal_helper_cpu_budget_denial_and_goal_precedence(self):
+        feature = "qemu-goal-cpu-time-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
+            for goal_limit in ("", "--cpu-ms 1"):
+                with self.subTest(goal_limit=goal_limit):
+                    goal = self.create_goal(
+                        f"--children 3 --allow-helper echo --reply-bytes 32 --helper-cpu-ms 1 {goal_limit}"
+                    )
+                    self.expect_line("goal grant-file --delegate-to echo /hello.txt", b"file granted")
+                    self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+                    delegate = "agent delegate --with-file --reply-bytes 4 echo"
+                    self.assertIn(b"delegated child=0x", self.shell.command(delegate))
+                    self.expect_line("wait echo", b"echo cancelled")
+                    exhausted = b"helper_cpu_ms=1 helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0"
+                    self.expect_line("goal budget", exhausted)
+                    self.assertEqual(self.read_goal_cpu_time(), 1)
+                    if goal_limit:
+                        self.expect_line("wait hello", b"hello cancelled")
+                        self.expect_line("goal status", b"reason=cpu-budget")
+                    else:
+                        self.expect_line(delegate, b"cannot delegate child")
+                        audit = self.expect_line("goal audit", b"goal=%s entries=2 overwritten=0" % goal)
+                        self.assertRegex(audit, rb"(?m) denied=helper-cpu-budget caller=shell\r?$")
+                        self.expect_line("goal budget", b"available=0 reserved=32 spent=0")
+                        # An ordinary child can still use the unclaimed third launch slot.
+                        self.block_cpu_probe_on_stdin()
+                        self.expect_line("goal budget", exhausted)
+                        self.assertGreater(self.read_goal_cpu_time(), 1)
+                        self.expect_line("goal cancel", b"goal cancelled")
+                        self.expect_line("wait grep", b"grep cancelled")
+                        self.expect_line("wait hello", b"hello cancelled")
+                    self.expect_line("goal close", b"goal closed")
+
     def wait_for_goal_expiry(self):
         deadline = monotonic() + SHELL_TIMEOUT
         while True:
@@ -1869,11 +1935,14 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.local_checkpoint_journal() as journal, self.boot_shell(journal) as boot:
             self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
             original = journal.read_bytes()
-            self.open_guest_only_checkpoint_goal(extra_options="--cpu-ms 100")
-            self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
-            self.expect_line("goal status", b"Ready")
-            self.assertEqual(self.read_goal_cpu_time(), 0)
-            self.assertEqual(journal.read_bytes(), original)
+            for option in ("--cpu-ms 100", "--helper-cpu-ms 100"):
+                with self.subTest(option=option):
+                    self.open_guest_only_checkpoint_goal(extra_options=option)
+                    self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
+                    self.expect_line("goal status", b"Ready")
+                    self.assertEqual(self.read_goal_cpu_time(), 0)
+                    self.assertEqual(journal.read_bytes(), original)
+                    self.expect_line("goal close", b"goal closed")
 
     def save_guest_only_checkpoint(self):
         self.open_guest_only_checkpoint_goal()

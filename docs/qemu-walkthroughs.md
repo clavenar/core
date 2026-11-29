@@ -26,6 +26,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Goals and file grants](#goals-and-file-grants)
   - [Inspect goal CPU time](#inspect-goal-cpu-time)
   - [Limit goal CPU time](#limit-goal-cpu-time)
+  - [Limit CPU time for delegated helpers](#limit-cpu-time-for-delegated-helpers)
   - [Collect a goal cancellation reason](#collect-a-goal-cancellation-reason)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
@@ -1432,6 +1433,30 @@ The checkpoint case checks that a capped goal leaves the journal intact.
 ```sh
 python3 -B -m unittest discover -s tests -k goal_cpu_budget -v
 ```
+
+### Limit CPU time for delegated helpers
+
+In `clsh`, `goal create --children 3 --cpu-ms 100 --helper-cpu-ms 20` sets
+a 100 ms goal limit and a 20 ms allowance shared by all delegated helpers.
+Helper time counts toward both limits. `goal budget` displays `helper_cpu_ms`,
+`helper_cpu_limit_ms` and `helper_cpu_remaining_ms`.
+
+At helper exhaustion, `wait <program>` reports cancellation for a stopped
+helper. The agent can resume and ordinary children can use the remaining goal
+allowance. A later delegation attempt shows `denied=helper-cpu-budget` in
+`goal audit` when its other admission checks pass.
+
+Run the focused verification from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_helper_cpu_budget -v
+```
+
+The fixture spends part of a 3 ms helper allowance in one launch, then
+cancels a busy helper from the timer during the next launch. The tests check
+that the agent resumes and reads its file, that a refusal leaves a free
+slot available for an ordinary child, and that simultaneous exhaustion
+of both allowances cancels the whole goal.
 
 ### Watch for a reply-budget denial
 

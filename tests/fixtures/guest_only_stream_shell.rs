@@ -35,6 +35,7 @@ fn create_search_goal() -> usize {
             https_peer: Default::default(),
             https_tx_limit: None,
             cpu_limit_ms: None,
+            helper_cpu_limit_ms: None,
             guest_only: true,
         },
         goal::FileOptions::default(),

@@ -399,6 +399,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         https_peer: options.https_peer.unwrap_or_default(),
         https_tx_limit: options.https_tx_bytes,
         cpu_limit_ms: options.cpu_limit_ms,
+        helper_cpu_limit_ms: options.helper_cpu_limit_ms,
         guest_only: options.guest_only,
     };
     // Keep the policy descriptors open through goal creation.
@@ -498,13 +499,21 @@ fn show_budget(handle: usize) {
             amount(https.remaining, &mut [0; DIGITS]),
         ]);
     }
-    if let Some(cpu) = goal::cpu_budget(handle) {
+    if let Some((cpu, helpers)) = goal::cpu_budget(handle) {
         print_line(&[b"cpu_ms=", decimal(cpu.used_ms, &mut [0; DIGITS])]);
         print_line(&[
             b"cpu_limit_ms=",
             amount(cpu.limit_ms, &mut [0; DIGITS]),
             b" cpu_remaining_ms=",
             amount(cpu.remaining_ms(), &mut [0; DIGITS]),
+        ]);
+        print_line(&[
+            b"helper_cpu_ms=",
+            decimal(helpers.used_ms, &mut [0; DIGITS]),
+            b" helper_cpu_limit_ms=",
+            amount(helpers.limit_ms, &mut [0; DIGITS]),
+            b" helper_cpu_remaining_ms=",
+            amount(helpers.remaining_ms(), &mut [0; DIGITS]),
         ]);
     }
 }

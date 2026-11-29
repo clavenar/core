@@ -465,6 +465,8 @@ pub struct CreatePolicy {
     pub https_tx_limit: Option<usize>,
     /// Bound the aggregate user-mode execution of the goal members.
     pub cpu_limit_ms: Option<usize>,
+    /// Bound the aggregate user-mode execution of all delegated helpers.
+    pub helper_cpu_limit_ms: Option<usize>,
     /// Deny external service requests through native HTTPS or the host bridge.
     pub guest_only: bool,
 }
@@ -530,6 +532,7 @@ impl CreatePolicy {
         second_tool: Option<ToolId>,
         tx_limit_word: Option<usize>,
         cpu_limit_ms: Option<usize>,
+        helper_cpu_limit_ms: Option<usize>,
     ) -> Option<Self> {
         let require_rename_review = words[1] & Self::REQUIRE_RENAME_REVIEW != 0;
         let durable = words[1] & Self::DURABLE != 0;
@@ -582,6 +585,7 @@ impl CreatePolicy {
             https_peer,
             https_tx_limit,
             cpu_limit_ms,
+            helper_cpu_limit_ms,
             guest_only,
         })
     }
@@ -589,8 +593,8 @@ impl CreatePolicy {
 
 const GOAL_CREATE_V1_WORDS: usize = 11;
 
-/// Version 5 adds a CPU-time limit to the version 4 request.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 4];
+/// Version 6 adds a helper CPU-time limit to the version 5 request.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 5];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -599,7 +603,7 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
-    const VERSION: u64 = 5;
+    const VERSION: u64 = 6;
     const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
 
     pub fn encode(&self) -> Option<EncodedGoalCreate> {
@@ -612,10 +616,10 @@ impl GoalCreateRequest {
         ];
         if handles.contains(&Some(NO_RAMFS_HANDLE))
             || self.timeout_ms == Some(0)
-            || self
-                .policy
-                .cpu_limit_ms
-                .is_some_and(|ms| ms == 0 || ms as u64 > Self::MAX_CPU_MS)
+            || [self.policy.cpu_limit_ms, self.policy.helper_cpu_limit_ms]
+                .into_iter()
+                .flatten()
+                .any(|ms| ms == 0 || ms as u64 > Self::MAX_CPU_MS)
         {
             return None;
         }
@@ -640,6 +644,7 @@ impl GoalCreateRequest {
                 self.policy.allowed_tools[1].map_or(0, |tool| tool.0),
                 self.policy.https_tx_limit.unwrap_or(0) as u64,
                 self.policy.cpu_limit_ms.unwrap_or(0) as u64,
+                self.policy.helper_cpu_limit_ms.unwrap_or(0) as u64,
             ]
             .map(u64::to_le_bytes),
         )
@@ -655,40 +660,35 @@ impl GoalCreateRequest {
             first_file,
             timeout_ms,
         ] = prefix.map(u64::from_le_bytes);
-        let handle = |word: u64| (word != NO_RAMFS_HANDLE as u64).then_some(word as usize);
-        let (second_file, second_tool, tx_limit, cpu_limit) = match (version, extra) {
-            (1, []) => (None, None, None, None),
-            (2, [file]) => (Some(file), None, None, None),
-            (3, [file, tool]) => (Some(file), Some(tool), None, None),
-            (4, [file, tool, limit]) => (Some(file), Some(tool), Some(limit), None),
-            (Self::VERSION, [file, tool, limit, cpu]) => {
-                (Some(file), Some(tool), Some(limit), Some(cpu))
-            }
-            _ => return None,
-        };
-        let cpu_limit_ms = cpu_limit.map_or(0, |word| u64::from_le_bytes(*word));
-        if cpu_limit_ms > Self::MAX_CPU_MS {
+        if !(1..=Self::VERSION).contains(&version) || extra.len() != version as usize - 1 {
             return None;
         }
-        let second_tool = second_tool
-            .map(|word| u64::from_le_bytes(*word))
-            .filter(|&tool| tool != 0)
-            .map(ToolId);
+        let [
+            second_file,
+            second_tool,
+            tx_limit,
+            cpu_limit,
+            helper_cpu_limit,
+        ] = core::array::from_fn(|index| extra.get(index).copied().map(u64::from_le_bytes));
+        let cpu_limit_ms = cpu_limit.unwrap_or(0);
+        let helper_cpu_limit_ms = helper_cpu_limit.unwrap_or(0);
+        if cpu_limit_ms.max(helper_cpu_limit_ms) > Self::MAX_CPU_MS {
+            return None;
+        }
+        let handle = |word: u64| (word != NO_RAMFS_HANDLE as u64).then_some(word as usize);
         Some(Self {
             policy: CreatePolicy::from_registers(
                 policy.map(|word| word as usize),
-                second_tool,
-                tx_limit.map(|word| u64::from_le_bytes(*word) as usize),
+                second_tool.filter(|&tool| tool != 0).map(ToolId),
+                tx_limit.map(|limit| limit as usize),
                 (cpu_limit_ms != 0).then_some(usize::try_from(cpu_limit_ms).ok()?),
+                (helper_cpu_limit_ms != 0).then_some(usize::try_from(helper_cpu_limit_ms).ok()?),
             )?,
             files: FileOptions {
                 read_directory: handle(read_directory),
                 rename: RenameOptions {
                     directory: handle(rename_directory),
-                    preserve_files: [
-                        handle(first_file),
-                        second_file.and_then(|word| handle(u64::from_le_bytes(*word))),
-                    ],
+                    preserve_files: [handle(first_file), second_file.and_then(handle)],
                 },
             },
             timeout_ms: (timeout_ms != 0).then_some(timeout_ms as usize),

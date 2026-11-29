@@ -151,6 +151,9 @@ impl Goal {
         request: DelegationRequest,
         argument: Option<&[u8]>,
     ) -> Result<TaskFs, DelegationDenial> {
+        if self.helper_cpu.remaining_ns() == Some(0) {
+            return Err(DelegationDenial::HelperCpuBudget);
+        }
         let slot = self.free_slot().ok_or(DelegationDenial::GoalFull)?;
         let agent = self
             .members

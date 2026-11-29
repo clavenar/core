@@ -8,7 +8,7 @@ mod reads;
 mod rename;
 
 use self::audit::{AuditHistory, EgressHistory, PublicationHistory, ReplyHistory};
-use self::budget::ReplyReservation;
+use self::budget::{CpuUsage, ReplyReservation};
 pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
 pub(crate) use self::https::HttpsServiceTimeout;
 pub(super) use self::https::HttpsState;
@@ -43,8 +43,6 @@ use crate::fs::ramfs::{
 use crate::ipc::{Message, MessageKind};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
 
-const NANOS_PER_MILLISECOND: u64 = 1_000_000;
-
 pub(crate) enum DelegationTarget {
     Program { selector: usize, with_file: bool },
     FileTool(ToolId),
@@ -58,6 +56,12 @@ enum MemberRole {
     Helper {
         parent: usize,
     },
+}
+
+impl MemberRole {
+    fn is_helper(self) -> bool {
+        matches!(self, Self::Helper { .. })
+    }
 }
 
 struct Member {
@@ -121,8 +125,8 @@ pub(super) struct Goal {
     mcp_list_available: bool,
     mcp_call_available: bool,
     reads: GoalReads,
-    cpu_time_ns: u64,
-    cpu_limit_ns: Option<u64>,
+    cpu: CpuUsage,
+    helper_cpu: CpuUsage,
     members: [Option<Member>; MAX_CHILDREN],
     checkpoint_child: Option<usize>,
     cancel_reason: GoalCancelReason,
@@ -175,11 +179,8 @@ impl Goal {
             mcp_list_available: policy.allow_mcp_list,
             mcp_call_available: policy.allow_mcp_call,
             reads,
-            cpu_time_ns: 0,
-            // Goal creation validates that the limit fits in nanoseconds.
-            cpu_limit_ns: policy
-                .cpu_limit_ms
-                .map(|ms| ms as u64 * NANOS_PER_MILLISECOND),
+            cpu: CpuUsage::new(policy.cpu_limit_ms),
+            helper_cpu: CpuUsage::new(policy.helper_cpu_limit_ms),
             members: [const { None }; MAX_CHILDREN],
             checkpoint_child: None,
             cancel_reason: GoalCancelReason::Unspecified,
@@ -206,13 +207,8 @@ impl Goal {
         self.members.iter().flatten()
     }
 
-    fn has_live_member(&self, child: usize) -> bool {
-        self.members().any(|member| member.is_live(child))
-    }
-
-    fn cpu_remaining_ns(&self) -> Option<u64> {
-        self.cpu_limit_ns
-            .map(|limit| limit.saturating_sub(self.cpu_time_ns))
+    fn live_member(&self, child: usize) -> Option<&Member> {
+        self.members().find(|member| member.is_live(child))
     }
 
     fn status(&self) -> GoalStatus {
@@ -461,7 +457,7 @@ impl Scheduler {
     pub(super) fn guest_only_member(&self, handle: usize) -> bool {
         self.goal
             .as_ref()
-            .is_some_and(|goal| goal.guest_only && goal.has_live_member(handle))
+            .is_some_and(|goal| goal.guest_only && goal.live_member(handle).is_some())
     }
 
     pub(crate) fn goal_budget(&self, handle: usize) -> Option<ReplyBudget> {
@@ -472,43 +468,51 @@ impl Scheduler {
         Some(self.shell_goal(handle)?.https_tx)
     }
 
-    pub(crate) fn goal_cpu_budget(&self, handle: usize) -> Option<CpuTimeBudget> {
+    pub(crate) fn goal_cpu_budget(&self, handle: usize) -> Option<(CpuTimeBudget, CpuTimeBudget)> {
         let goal = self.shell_goal(handle)?;
-        Some(CpuTimeBudget {
-            used_ms: (goal.cpu_time_ns / NANOS_PER_MILLISECOND) as usize,
-            limit_ms: goal
-                .cpu_limit_ns
-                .map(|limit| (limit / NANOS_PER_MILLISECOND) as usize),
-        })
+        Some((goal.cpu.balance(), goal.helper_cpu.balance()))
     }
 
-    /// The amount of user-mode time left when the current task belongs to a capped goal.
+    /// The tightest CPU allowance that applies to the current launch.
     pub(crate) fn current_cpu_remaining_ns(&self) -> Option<u64> {
         let launch = self.tasks[self.current].launch.as_ref()?;
-        self.goal
-            .as_ref()
-            .filter(|goal| goal.has_live_member(launch.handle))?
-            .cpu_remaining_ns()
+        let goal = self.goal.as_ref()?;
+        let member = goal.live_member(launch.handle)?;
+        let goal_remaining = goal.cpu.remaining_ns();
+        if member.role.is_helper() {
+            goal_remaining
+                .into_iter()
+                .chain(goal.helper_cpu.remaining_ns())
+                .min()
+        } else {
+            goal_remaining
+        }
     }
 
-    /// Returns true when budget exhaustion cancels the interrupted task's goal.
+    /// Returns true when budget exhaustion stops the interrupted task.
     pub(crate) fn charge_goal_cpu_time(&mut self, elapsed_ns: u64, fs: &mut RamFs) -> bool {
         let Some(launch) = &self.tasks[self.current].launch else {
             return false;
         };
-        let Some(goal) = self
-            .goal
-            .as_mut()
-            .filter(|goal| goal.has_live_member(launch.handle))
-        else {
+        let Some(goal) = &mut self.goal else {
             return false;
         };
-        goal.cpu_time_ns = goal.cpu_time_ns.saturating_add(elapsed_ns);
-        if goal.cpu_remaining_ns() != Some(0) {
+        let Some(member) = goal.live_member(launch.handle) else {
+            return false;
+        };
+        let is_helper = member.role.is_helper();
+        let goal_exhausted = goal.cpu.charge(elapsed_ns);
+        let helpers_exhausted = is_helper && goal.helper_cpu.charge(elapsed_ns);
+        if goal_exhausted {
+            self.stop_goal_work(fs, GoalCancelReason::CpuBudget)
+                .expect("every live goal member has its original task slot");
+        } else if helpers_exhausted {
+            self.cancel_running_children(fs, MemberRole::is_helper)
+                .expect("every live helper has its original task slot");
+            self.wake_goal_monitor();
+        } else {
             return false;
         }
-        self.stop_goal_work(fs, GoalCancelReason::CpuBudget)
-            .expect("every live goal member has its original task slot");
         true
     }
 
@@ -742,7 +746,7 @@ impl Scheduler {
     /// The boot-unique child handle identifies both the original goal and its agent.
     fn live_agent_member(&self, child: usize) -> Option<(&Goal, &Member, AgentBinding)> {
         let goal = self.goal.as_ref()?;
-        let member = goal.members().find(|member| member.is_live(child))?;
+        let member = goal.live_member(child)?;
         let MemberRole::Agent(binding) = member.role else {
             return None;
         };

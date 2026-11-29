@@ -152,6 +152,7 @@ pub fn create_with_timeout(
             https_peer: Default::default(),
             https_tx_limit: None,
             cpu_limit_ms: None,
+            helper_cpu_limit_ms: None,
             guest_only: false,
         },
         files,
@@ -316,13 +317,20 @@ pub fn https_tx_budget(goal: usize) -> Option<HttpsTxBudget> {
     HttpsTxBudget::from_registers(flags, remaining, sent)
 }
 
-/// Reads the goal's cumulative user-mode CPU time and optional limit.
-pub fn cpu_budget(goal: usize) -> Option<CpuTimeBudget> {
-    let (used_ms, limit_ms, _, _) = ecall(SYS_GOAL_BUDGET, goal, CPU_TIME_USAGE, 0, 0, 0);
-    Some(CpuTimeBudget {
-        used_ms: syscall_result(used_ms)?,
-        limit_ms: (limit_ms != 0).then_some(limit_ms),
-    })
+/// Reads CPU balances for the whole goal and its delegated helpers, respectively.
+pub fn cpu_budget(goal: usize) -> Option<(CpuTimeBudget, CpuTimeBudget)> {
+    let (used_ms, limit_ms, helper_used_ms, helper_limit_ms) =
+        ecall(SYS_GOAL_BUDGET, goal, CPU_TIME_USAGE, 0, 0, 0);
+    Some((
+        CpuTimeBudget {
+            used_ms: syscall_result(used_ms)?,
+            limit_ms: (limit_ms != 0).then_some(limit_ms),
+        },
+        CpuTimeBudget {
+            used_ms: helper_used_ms,
+            limit_ms: (helper_limit_ms != 0).then_some(helper_limit_ms),
+        },
+    ))
 }
 
 pub struct AuditSnapshot<Record = DelegationRecord> {
