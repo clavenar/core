@@ -919,6 +919,56 @@ pub const RESTART_FINISH_MONITOR: usize = 4;
 /// Call 71 operation for the one replacement of a faulted read-denial watch.
 pub const RESTART_READ_WATCH: usize = 5;
 
+/// Call 71 operation for the owner's read-only watch status.
+pub const READ_WATCH_STATUS: usize = 6;
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub enum ReadDenialWatchPhase {
+    Armed = 0,
+    RetryPending = 1,
+    AlertQueued = 2,
+}
+
+/// Snapshot of a read-denial watch for its owner, separate from the monitor's sample.
+pub struct ReadDenialWatchStatus {
+    pub goal: usize,
+    pub denials: u32,
+    pub rule: ReadDenialWatchRequest,
+    pub phase: ReadDenialWatchPhase,
+}
+
+impl ReadDenialWatchStatus {
+    pub fn registers(self) -> (usize, usize, usize, usize) {
+        let [selector, threshold, action] = self.rule.encode();
+        let rule = u32::from_le_bytes([selector, threshold, action, 0]);
+        (
+            self.goal,
+            self.denials as usize,
+            rule as usize,
+            self.phase as usize,
+        )
+    }
+
+    pub fn from_registers(goal: usize, denials: usize, rule: usize, phase: usize) -> Option<Self> {
+        let [selector, threshold, action, 0] = u32::try_from(rule).ok()?.to_le_bytes() else {
+            return None;
+        };
+        let phase = match phase {
+            0 => ReadDenialWatchPhase::Armed,
+            1 => ReadDenialWatchPhase::RetryPending,
+            2 => ReadDenialWatchPhase::AlertQueued,
+            _ => return None,
+        };
+        Some(Self {
+            goal,
+            denials: denials.try_into().ok()?,
+            rule: ReadDenialWatchRequest::decode(&[selector, threshold, action])?,
+            phase,
+        })
+    }
+}
+
 /// Call 35's four status words followed by call 43's four reply-budget words.
 pub type EncodedGoalObservation = [[u8; 8]; 8];
 

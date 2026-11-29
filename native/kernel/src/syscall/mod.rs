@@ -14,9 +14,9 @@ use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL}
 use clv_abi::budget::HTTPS_TX_BUDGET;
 use clv_abi::goal::{
     CancelResult, DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GOAL_CANCEL_CHECKPOINT,
-    GOAL_STATUS_GUEST_ONLY, GoalCreateRequest, GoalMonitorKind, RENAME_DIFF_HEADER_BYTES,
-    RESTART_FINISH_MONITOR, RESTART_READ_WATCH, ReadDenialAction, ReviewToken,
-    TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
+    GOAL_STATUS_GUEST_ONLY, GoalCreateRequest, GoalMonitorKind, READ_WATCH_STATUS,
+    RENAME_DIFF_HEADER_BYTES, RESTART_FINISH_MONITOR, RESTART_READ_WATCH, ReadDenialAction,
+    ReviewToken, TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -229,6 +229,15 @@ pub(crate) fn dispatch(
                     WaitResult::Ready(length) => Some(length),
                     WaitResult::Unavailable => None,
                 }
+            }
+            READ_WATCH_STATUS if a1 == 0 && a3 == 0 => {
+                scheduler.read_denial_watch_status(a0).map(|status| {
+                    let (goal, denials, rule, phase) = status.registers();
+                    frame.registers[REG_A1] = denials;
+                    frame.registers[REG_A2] = rule;
+                    frame.registers[REG_A3] = phase;
+                    goal
+                })
             }
             _ => None,
         }

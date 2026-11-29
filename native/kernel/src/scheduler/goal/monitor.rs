@@ -3,7 +3,7 @@ use clv_abi::audit::{
 };
 use clv_abi::goal::{
     GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, ReadDenialAction,
-    ReadDenialOutcome, ReadDenialWatchRequest,
+    ReadDenialOutcome, ReadDenialWatchPhase, ReadDenialWatchRequest, ReadDenialWatchStatus,
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
@@ -412,6 +412,24 @@ impl Scheduler {
             && self.tasks[GOAL_MONITOR_TASK_INDEX].has_launch(handle)
             && self.revoke_read_denial_watch(fs))
         .then_some(0)
+    }
+
+    pub(crate) fn read_denial_watch_status(&self, handle: usize) -> Option<ReadDenialWatchStatus> {
+        if !self.is_shell() || !self.tasks[GOAL_MONITOR_TASK_INDEX].has_launch(handle) {
+            return None;
+        }
+        let watch = self.read_denial_watch.as_ref()?;
+        let phase = match watch.state {
+            ReadDenialWatchState::Armed { .. } => ReadDenialWatchPhase::Armed,
+            ReadDenialWatchState::RetryPending { .. } => ReadDenialWatchPhase::RetryPending,
+            ReadDenialWatchState::Alerted { .. } => ReadDenialWatchPhase::AlertQueued,
+        };
+        Some(ReadDenialWatchStatus {
+            goal: watch.goal,
+            denials: watch.denials,
+            rule: watch.rule,
+            phase,
+        })
     }
 
     pub(crate) fn take_read_denial_outcome(&mut self, handle: usize) -> Option<ReadDenialOutcome> {

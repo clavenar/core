@@ -546,6 +546,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal close", b"goal closed")
 
             collect = "goal observe --collect"
+            status = b"read-denial watch goal=%s state=alert-queued trigger=read-scope denials=1/1 action=notify" % goal
+            self.expect_line("goal observe --status", status)
             alert = b"read-denial alert goal=" + goal + b" child=" + child
             alert += b" requested=64 denied=outside-read-scope suppressed=0"
             output = self.expect_line(collect, alert)
@@ -768,6 +770,45 @@ class GuestOnlyShellTest(unittest.TestCase):
         prediction = rb" mode=dry-run would_revoke_descriptors=[12] would_discard_rename=no"
         self.assertRegex(alerts[0], rb"^" + re.escape(alert) + prediction + rb"$")
 
+    def test_read_budget_denial_watch_status_is_read_only(self):
+        with self.boot_shell():
+            status = "goal observe --status"
+            collect = "goal observe --collect"
+            self.expect_line(status, b"no read-denial watch")
+            limits = "--children 3 --read-bytes 18 --helper-read-bytes 17"
+            goal, _, _ = self.start_read_budget_watch(
+                limits, threshold=2, revoke_file=True, dry_run=True, limit="helper",
+            )
+            line = (
+                b"read-denial watch goal=%s state=%s limit=helper denials=%d/2 "
+                b"action=revoke-file mode=dry-run"
+            )
+            self.expect_line(status, line % (goal, b"armed", 0))
+
+            denied = b"cannot read requested file"
+            first = self.delegate_search(2, denied)
+            self.expect_line("event", b"grep exited")
+            self.expect_line(status, line % (goal, b"armed", 1))
+            self.expect_line(collect, b"pending")
+
+            self.delegate_search(2, denied)
+            output = self.shell.command("event") + self.shell.command("event")
+            events = (b"grep exited", b"goal monitor exited")
+            self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+            for _ in range(2):
+                self.expect_line(status, line % (goal, b"alert-queued", 2))
+
+            alert = b"read-denial alert goal=%s child=%s requested=128" % (goal, first)
+            alert += b" denied=insufficient-read-bytes limit=helper suppressed=1 action=revoke-file"
+            self.assert_revocation_preview(self.shell.command(collect), alert)
+            self.expect_line(collect, b"no goal monitor to collect")
+            self.expect_line(status, b"no read-denial watch")
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            self.expect_line("goal close", b"goal closed")
+
     def test_read_budget_denial_watch_disarm_releases_revocation(self):
         with self.boot_shell():
             limits = "--children 3 --read-bytes 18 --helper-read-bytes 17"
@@ -776,6 +817,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             first = self.delegate_search(2, denied)
             self.expect_line("goal observe --collect", b"pending")
             self.expect_line("goal observe --disarm", b"read-denial watch disarmed")
+            self.expect_line("goal observe --status", b"no read-denial watch")
             second = self.delegate_search(2, denied)
 
             self.expect_line("agent resume", b"agent resumed")
@@ -867,8 +909,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                 first = self.delegate_search(2, denied)
                 self.expect_read_watch_fault_events()
                 self.expect_reflex_audit(goal, 0)
+                status = b"read-denial watch goal=%s state=retry-pending limit=helper denials=" % goal
+                action = b"/1 action=revoke-file" + (b" mode=dry-run" if dry_run else b"")
+                self.expect_line("goal observe --status", status + b"1" + action)
                 if recovers:
                     self.delegate_search(2, denied)
+                self.expect_line("goal observe --status", status + (b"2" if recovers else b"1") + action)
 
                 output = self.shell.command(collect)
                 fault = b"goal monitor=%s faulted scause=0x0000000000000003" % monitor

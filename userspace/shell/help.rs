@@ -111,6 +111,7 @@ entries! {
         "  --limit goal|helper" => "Count denials attributed to the selected budget",
         "  --revoke-file" => "Revoke the goal's file grants at the alert threshold",
         "  --dry-run" => "Preview descriptor closures and staged rename discard (requires --revoke-file)",
+        "goal observe --status" => "Show the current read-denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending read-denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",
     },

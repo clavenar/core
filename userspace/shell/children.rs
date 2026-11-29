@@ -9,7 +9,7 @@ use clv_abi::{
 use super::{
     command::GoalFlag,
     files::OpenHandle,
-    goal::{GoalCommand, GoalOptions},
+    goal::{GoalCommand, GoalOptions, print_read_denial_watch_status},
     help::Entry,
     hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
 };
@@ -132,6 +132,7 @@ impl Children {
     pub(super) fn observe_goal(&mut self, goal: Option<usize>, arguments: &[u8]) {
         let monitor = match split_word(arguments) {
             (b"--collect", b"") => return self.collect_goal_monitor(),
+            (b"--status", b"") => return self.read_denial_watch_status(),
             (b"--disarm", b"") => return self.disarm_read_denial_watch(),
             (b"--on-finish", arguments) => {
                 let restart_once = match split_word(arguments) {
@@ -252,6 +253,18 @@ impl Children {
         };
         if !self.collect_echo_report(handle, ReplyKind::GoalObservation) {
             print(b"goal observation unavailable\r\n");
+        }
+    }
+
+    fn read_denial_watch_status(&self) {
+        let status = self
+            .monitor
+            .as_ref()
+            .filter(|monitor| !monitor.collected)
+            .and_then(|monitor| clv::goal::read_denial_watch_status(monitor.handle));
+        match status {
+            Some(status) => print_read_denial_watch_status(status),
+            None => print(b"no read-denial watch\r\n"),
         }
     }
 

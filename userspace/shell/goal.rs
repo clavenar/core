@@ -5,8 +5,9 @@ use super::color;
 use super::command::{GoalFlag, Subcommand};
 use clv::goal::{
     self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DiscardResult,
-    FileRecipient, GoalDeadline, GoalObservation, GoalStatus, PublicationError, ReadDenialAction,
-    RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
+    FileRecipient, GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
+    ReadDenialAction, ReadDenialWatchPhase, ReadDenialWatchStatus, RenameReviewReceipt,
+    ReplyBudget, ReviewToken, TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
@@ -540,6 +541,40 @@ pub(super) fn print_publication_observation(bytes: &[u8]) {
     line.write(b"\r\n");
     write_budget(&mut line, snapshot.budget);
     line.finish(&[]);
+}
+
+#[inline(never)]
+pub(super) fn print_read_denial_watch_status(status: ReadDenialWatchStatus) {
+    let phase: &[u8] = match status.phase {
+        ReadDenialWatchPhase::Armed => b"armed",
+        ReadDenialWatchPhase::RetryPending => b"retry-pending",
+        ReadDenialWatchPhase::AlertQueued => b"alert-queued",
+    };
+    let selector: &[u8] = match status.rule.selector {
+        GoalMonitorKind::ReadDenial => b" trigger=read-scope",
+        GoalMonitorKind::ReadBudgetDenial => b" limit=any",
+        GoalMonitorKind::GoalReadBudgetDenial => b" limit=goal",
+        GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
+        GoalMonitorKind::Finish | GoalMonitorKind::Publication => {
+            return print(b"no read-denial watch\r\n");
+        }
+    };
+    let action = match status.rule.action {
+        ReadDenialAction::Notify => b" action=notify",
+        action => audit::read_denial_action_label(action),
+    };
+    print_line(&[
+        b"read-denial watch goal=",
+        &hex(status.goal),
+        b" state=",
+        phase,
+        selector,
+        b" denials=",
+        decimal(status.denials as usize, &mut [0; DIGITS]),
+        b"/",
+        decimal(usize::from(status.rule.threshold), &mut [0; DIGITS]),
+        action,
+    ]);
 }
 
 #[inline(never)]

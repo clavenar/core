@@ -37,6 +37,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Select a read-budget limit for a watch](#select-a-read-budget-limit-for-a-watch)
   - [Revoke file access on a read-budget denial](#revoke-file-access-on-a-read-budget-denial)
   - [Preview file revocation for a read-budget denial](#preview-file-revocation-for-a-read-budget-denial)
+  - [Inspect a read-denial watch](#inspect-a-read-denial-watch)
   - [Collect a reflex alert after a monitor fault](#collect-a-reflex-alert-after-a-monitor-fault)
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
@@ -2026,6 +2027,44 @@ collection. Both reflex audit queries show `entries=0 overwritten=0`.
 Repeat with `--dry-run` removed to apply the revocation. The read audit
 then shows `read_bytes=0` and the reflex audit has one applied action row.
 
+### Inspect a read-denial watch
+
+At `clsh>`, arm a dry run that needs two helper-budget denials. Use
+`goal observe --status` to check the rule and its progress.
+
+```text
+goal create --children 3 --allow-helper grep --read-bytes 18 --helper-read-bytes 17
+goal grant-file --delegate-to grep /hello.txt
+goal observe --on-read-budget-denial echo --limit helper --after-denials 2 --revoke-file --dry-run
+goal observe --status
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+event
+goal observe --status
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+event
+event
+goal observe --status
+goal observe --status
+goal observe --collect
+goal observe --status
+agent resume
+wait hello
+recv hello
+goal close
+```
+
+Status shows `state=armed` at `denials=0/2` and `denials=1/2`, with
+`limit=helper` and `action=revoke-file mode=dry-run` on the line. The two events
+after the second attempt report `grep exited` and `goal monitor exited`.
+Both status reads then show `state=alert-queued` and `denials=2/2`. Collect
+the preview once. The next status reports `no read-denial watch`, and
+the resumed agent reads `Hello from RamFS`.
+
 ### Collect a reflex alert after a monitor fault
 
 Run the breakpoint regression from the Core repository root.
@@ -2060,7 +2099,9 @@ python3 -B -m unittest discover -s tests -k denial_watch -v
 
 The fixture first faults a threshold-one budget watch armed with
 `--limit helper --revoke-file --restart-once`. The recovery case records
-a second helper denial while the retry is pending. The replacement samples
+a second helper denial while the retry is pending. Status shows
+`state=retry-pending` at `denials=1/1` and `denials=2/1`, until collection
+starts the replacement. The replacement samples
 both denials, reports the first helper with `suppressed=1` and applies one
 revocation. With `--dry-run` it reports the preview, the resumed agent
 reads 18 bytes and the reflex audit is empty.

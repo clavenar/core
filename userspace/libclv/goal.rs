@@ -13,13 +13,13 @@ pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient,
     GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError, ReadDenialAction,
-    ReadDenialOutcome, ReadLimits, RenameBatchDiff, RenameOptions, RenameReviewReceipt,
-    ReviewToken, TimedRenameReview, TimedReviewToken,
+    ReadDenialOutcome, ReadDenialWatchPhase, ReadDenialWatchStatus, ReadLimits, RenameBatchDiff,
+    RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
     DISARM_READ_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
-    RESTART_FINISH_MONITOR, RESTART_READ_WATCH, TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
-    decode_rename_batch,
+    READ_WATCH_STATUS, RESTART_FINISH_MONITOR, RESTART_READ_WATCH, TAKE_READ_WATCH_SUPPRESSED,
+    WAIT_READ_WATCH_UPDATE, decode_rename_batch,
 };
 use clv_abi::tool::ToolId;
 use clv_abi::{
@@ -666,6 +666,12 @@ pub fn restart_read_denial_watch(handle: usize) -> Option<usize> {
 
 pub fn disarm_read_denial_watch(handle: usize) -> bool {
     syscall(SYS_GOAL_MONITOR, handle, 0, DISARM_READ_WATCH) == 0
+}
+
+/// Inspects the owner's read-denial watch by its monitor launch handle.
+pub fn read_denial_watch_status(handle: usize) -> Option<ReadDenialWatchStatus> {
+    let (goal, denials, rule, phase) = ecall(SYS_GOAL_MONITOR, handle, 0, READ_WATCH_STATUS, 0, 0);
+    ReadDenialWatchStatus::from_registers(syscall_result(goal)?, denials, rule, phase)
 }
 
 /// Ends the watch after collecting both the alert and the monitor exit status.
