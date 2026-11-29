@@ -2,7 +2,7 @@ use clv_abi::net::{ETHERNET_HEADER_BYTES, MAX_FRAME_BYTES};
 use core::ops::ControlFlow;
 use core::task::Poll;
 
-use super::mmio::Device;
+use super::mmio::{Device, DeviceStatus};
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
 use crate::drivers::uart;
@@ -26,6 +26,7 @@ static mut TRANSMIT: QueueMemory<BUFFER_BYTES> = QueueMemory::empty();
 
 pub(crate) enum NetError {
     Device,
+    ResetRequested,
     ResetTimeout,
     ConfigTimeout,
     Queue,
@@ -34,9 +35,14 @@ pub(crate) enum NetError {
 }
 
 impl NetError {
+    pub(crate) fn requires_restart(&self) -> bool {
+        matches!(self, Self::ResetRequested | Self::TransmitTimeout)
+    }
+
     pub(crate) fn report(self) {
         uart::write(match self {
             Self::Device => b"virtio net unavailable\r\n",
+            Self::ResetRequested => b"virtio net device requested reset\r\n",
             Self::ResetTimeout => b"virtio net reset timed out\r\n",
             Self::ConfigTimeout => b"virtio net configuration timed out\r\n",
             Self::Queue => b"virtio net queue error\r\n",
@@ -60,6 +66,8 @@ pub(crate) struct Nic {
     transmit_deadline: u64,
     #[cfg(feature = "qemu-netd-restart-test")]
     hold_transmit_completion: bool,
+    #[cfg(feature = "qemu-netd-restart-test")]
+    fixture_reset_requested: bool,
 }
 
 pub(crate) struct NicStartup {
@@ -114,6 +122,8 @@ impl NicStartup {
                         transmit_deadline: 0,
                         #[cfg(feature = "qemu-netd-restart-test")]
                         hold_transmit_completion: false,
+                        #[cfg(feature = "qemu-netd-restart-test")]
+                        fixture_reset_requested: false,
                     };
                     self.deadline = deadline();
                     if nic.device.negotiate(MAC_FEATURE) == Some(MAC_FEATURE) {
@@ -189,7 +199,9 @@ impl Nic {
         #[cfg(feature = "qemu-netd-restart-test")]
         let startup = NicStartup {
             reset_ack_after: match NETD_TEST_CASE {
-                Some("reset-delay") => monotonic_nanos().saturating_add(400_000_000),
+                Some("reset-delay" | "device-reset" | "device-reset-syscall") => {
+                    monotonic_nanos().saturating_add(400_000_000)
+                }
                 Some("reset-timeout") => u64::MAX,
                 _ => 0,
             },
@@ -231,10 +243,22 @@ impl Nic {
         Poll::Ready(Ok(()))
     }
 
-    pub(crate) fn transmit_ready(&mut self) -> Result<bool, NetError> {
-        if !self.device.operational() {
-            return Err(NetError::Device);
+    fn check_status(status: DeviceStatus) -> Result<(), NetError> {
+        if status.reset_requested() {
+            Err(NetError::ResetRequested)
+        } else if status.operational() {
+            Ok(())
+        } else {
+            Err(NetError::Device)
         }
+    }
+
+    pub(crate) fn transmit_ready(&mut self) -> Result<bool, NetError> {
+        Self::check_status(self.device.status())?;
+        self.poll_transmit()
+    }
+
+    fn poll_transmit(&mut self) -> Result<bool, NetError> {
         // The restart fixture lets the first frame reach the wire while hiding its completion.
         #[cfg(feature = "qemu-netd-restart-test")]
         let observe_completion = !self.hold_transmit_completion;
@@ -254,7 +278,15 @@ impl Nic {
 
     /// Check queue readiness for the service without consuming a received frame.
     pub(crate) fn poll(&mut self) -> Result<Readiness, NetError> {
-        let transmit = self.transmit_ready();
+        let status = self.device.status();
+        #[cfg(feature = "qemu-netd-restart-test")]
+        let status = if self.fixture_reset_requested {
+            status.with_reset_request()
+        } else {
+            status
+        };
+        Self::check_status(status)?;
+        let transmit = self.poll_transmit();
         // In this fixture boot, wake the parked call so that it observes the expired deadline.
         #[cfg(feature = "qemu-netd-restart-test")]
         let transmit = match transmit {
@@ -277,17 +309,26 @@ impl Nic {
         &mut self,
         packet: &'a mut [u8; BUFFER_BYTES],
     ) -> Result<Option<&'a [u8]>, NetError> {
-        if !self.device.operational() {
-            return Err(NetError::Device);
-        }
+        let status = self.device.status();
+        Self::check_status(status)?;
         let Some(length) = self.receive.receive(packet)? else {
             return Ok(None);
         };
         self.receive.offer_receive()?;
         self.receive.notify(&self.device);
-        Ok(packet
+        let frame = packet
             .get(NETWORK_HEADER_BYTES..length)
-            .filter(|frame| frame.len() >= ETHERNET_HEADER_BYTES))
+            .filter(|frame| frame.len() >= ETHERNET_HEADER_BYTES);
+        // The QEMU fixture's private link signals when to simulate the status bit.
+        #[cfg(feature = "qemu-netd-restart-test")]
+        if frame.is_some_and(|frame| frame[12..].starts_with(b"\x88\xb5CLVRESET")) {
+            match NETD_TEST_CASE {
+                Some("device-reset") => self.fixture_reset_requested = true,
+                Some("device-reset-syscall") => Self::check_status(status.with_reset_request())?,
+                _ => {}
+            }
+        }
+        Ok(frame)
     }
 
     pub(crate) fn send_frame(&mut self, frame: &[u8]) -> Result<(), NetError> {

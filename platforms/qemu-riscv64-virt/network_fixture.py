@@ -207,13 +207,18 @@ def check_tcp(host, guest):
     check_shell(guest)
 
 
-def answer_guest_arp(host, peer_ip=host_ip, *, client_ip=guest_ip):
+def expect_guest_arp(host, peer_ip, client_ip):
     format_fields = pack("!HHBB", 1, 0x0800, 6, 4)
     request = host.recv(2048)
     expected = b"\xff" * 6 + guest_mac + pack("!H", 0x0806)
     expected += format_fields + pack("!H", 1) + guest_mac + client_ip
     if request[:32] != expected or request[38:42] != peer_ip:
         raise RuntimeError(f"Expected the guest to resolve {inet_ntoa(peer_ip)} by ARP")
+
+
+def answer_guest_arp(host, peer_ip=host_ip, *, client_ip=guest_ip):
+    expect_guest_arp(host, peer_ip, client_ip)
+    format_fields = pack("!HHBB", 1, 0x0800, 6, 4)
     reply = format_fields + pack("!H", 2) + host_mac + peer_ip + guest_mac + client_ip
     host.send(ethernet_frame(guest_mac, host_mac, 0x0806, reply))
 
@@ -1128,6 +1133,43 @@ def check_netd_clean_exit(host, guest, log, *, credentials):
     check_netd_offline(host, guest, log, restarts=0)
 
 
+def check_netd_device_reset(host, guest, log, *, credentials):
+    reset_requested = b"virtio net device requested reset\r\n"
+    pending = b"netd restart pending\r\n"
+    restarted = b"netd restarted\r\n"
+    unavailable = b"netd restart unavailable\r\n"
+
+    def interrupt_goal(*, cached, terminal):
+        tx_limit = 32768
+        link = CountingLink(host)
+        trace = bytearray()
+        start_https_goal(guest, trace, tx_limit=tx_limit)
+        if cached:
+            read_dns_query(link)
+        else:
+            expect_guest_arp(link, host_ip, guest_ip)
+        # Ask the test image to observe DEVICE_NEEDS_RESET while awaiting the reply.
+        host.send(ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVRESET"))
+        trace.extend(wait_for_serial(guest, terminal))
+        if reset_requested not in trace:
+            raise RuntimeError("Expected a device-requested reset during the HTTPS goal")
+        trace.extend(check_shell(guest))
+        if terminal == pending:
+            if b"virtio net ready mac=" in trace or restarted in trace:
+                raise RuntimeError("The shell read completed only after the NIC reset wait ended")
+            trace.extend(wait_for_serial(guest, restarted))
+        budget = finish_https_goal(guest, b"HTTPS probe unavailable", log=trace)
+        require_transmit_balance(budget, link.guest_bytes, tx_limit)
+        if select([host], [], [], 0.1)[0]:
+            raise RuntimeError("Unexpected traffic from the interrupted goal after a device reset request")
+        log.extend(trace)
+
+    interrupt_goal(cached=False, terminal=pending)
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+    interrupt_goal(cached=True, terminal=unavailable)
+    check_netd_offline(host, guest, log, restarts=1)
+
+
 def check_netd_reset_wait(host, guest, log, *, credentials, times_out):
     pending = b"netd restart pending\r\n"
     ready = b"virtio net ready mac="
@@ -1287,7 +1329,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             copyfile(build_kernel(target, feature=feature, profile=profile_path,
                                   ca=ca if profile_path is None else None), image)
             if restart:
-                for case in ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall"):
+                cases = ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
+                         "device-reset", "device-reset-syscall")
+                for case in cases:
                     test_image = files / f"clavenar-kernel-{case}"
                     copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case=case), test_image)
                     netd_test_images[case] = test_image
@@ -1311,6 +1355,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
                 print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
                       flush=True)
+            for case, observer in (("device-reset", "the timer"), ("device-reset-syscall", "the frame call")):
+                boot_with_entropy(netd_test_images[case], chunks, 40, extra_args=rtc(now),
+                                  verify=partial(check_netd_device_reset, credentials=valid))
+                print(f"Host verified device-requested recovery from {observer}, HTTPS accounting and the "
+                      "offline state after a second reset request", flush=True)
             for case in ("reset-delay", "reset-timeout"):
                 times_out = case == "reset-timeout"
                 boot(netd_test_images[case], extra_args=system_rng + rtc(now),

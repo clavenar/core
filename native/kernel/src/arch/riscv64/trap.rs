@@ -83,8 +83,8 @@ impl NetdRestart {
 }
 
 impl Network {
-    fn recover_transmit_timeout(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
-        NetError::TransmitTimeout.report();
+    fn recover_nic(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs, error: NetError) {
+        error.report();
         scheduler.stop_netd(fs);
         self.begin_restart();
     }
@@ -236,8 +236,8 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
                     readiness.map_or((false, false), |ready| (ready.receive, ready.transmit));
                 scheduler.wake_netd(receive, transmit);
             }
-            Err(NetError::TransmitTimeout) => {
-                network.recover_transmit_timeout(scheduler, fs);
+            Err(error) if error.requires_restart() => {
+                network.recover_nic(scheduler, fs, error);
                 if scheduler.is_netd() {
                     resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
                     return;
@@ -274,8 +274,8 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
 
     match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {
         syscall::Outcome::Resume => {}
-        syscall::Outcome::NetdTransmitTimeout => {
-            network.recover_transmit_timeout(scheduler, fs);
+        syscall::Outcome::RestartNetd(error) => {
+            network.recover_nic(scheduler, fs, error);
             resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
         }
         syscall::Outcome::Exit(status) => {

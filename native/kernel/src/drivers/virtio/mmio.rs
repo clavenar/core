@@ -38,6 +38,28 @@ const FEATURES_OK: u32 = 8;
 const DEVICE_NEEDS_RESET: u32 = 64;
 const FAILED: u32 = 128;
 
+#[derive(Clone, Copy)]
+pub(super) struct DeviceStatus(u32);
+
+impl DeviceStatus {
+    fn has(self, required: u32) -> bool {
+        self.0 & (required | DEVICE_NEEDS_RESET | FAILED) == required
+    }
+
+    pub(super) fn operational(self) -> bool {
+        self.has(FEATURES_OK | DRIVER_OK)
+    }
+
+    pub(super) fn reset_requested(self) -> bool {
+        self.0 & (DEVICE_NEEDS_RESET | FAILED) == DEVICE_NEEDS_RESET
+    }
+
+    #[cfg(feature = "qemu-netd-restart-test")]
+    pub(super) fn with_reset_request(self) -> Self {
+        Self(self.0 | DEVICE_NEEDS_RESET)
+    }
+}
+
 pub(super) struct Device {
     base: usize,
 }
@@ -99,7 +121,7 @@ impl Device {
         self.write(DRIVER_FEATURES_SEL, 1);
         self.write(DRIVER_FEATURES, VERSION_1_HIGH_BIT);
         self.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
-        self.has_status(FEATURES_OK).then_some(features)
+        self.status().has(FEATURES_OK).then_some(features)
     }
 
     /// # Safety
@@ -164,15 +186,15 @@ impl Device {
     }
 
     pub(super) fn operational(&self) -> bool {
-        self.has_status(FEATURES_OK | DRIVER_OK)
+        self.status().operational()
+    }
+
+    pub(super) fn status(&self) -> DeviceStatus {
+        DeviceStatus(self.read(STATUS))
     }
 
     pub(super) fn notify(&self, index: u32) {
         self.write(QUEUE_NOTIFY, index);
-    }
-
-    fn has_status(&self, required: u32) -> bool {
-        self.read(STATUS) & (required | DEVICE_NEEDS_RESET | FAILED) == required
     }
 
     fn write_address(&self, register: usize, address: u64) {

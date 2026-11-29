@@ -297,6 +297,14 @@ the timeout itself. The original goal reports unavailable and retains
 the charge for that frame. The link stays silent until a fresh authorized
 HTTPS request, which succeeds. A later user fault leaves networking offline.
 
+Two boots simulate `DEVICE_NEEDS_RESET` in the timer and the frame call
+while an HTTPS goal waits for a response to its first frame. The kernel logs
+`virtio net device requested reset`. The shell reads `/hello.txt` while reset
+acknowledgement is delayed. The interrupted goal reports unavailable and
+keeps the frame charge. The link stays quiet through recovery, and a fresh
+authorized HTTPS request succeeds. A second reset request in each boot
+leaves networking offline.
+
 A restart logs `netd restart pending` before the timer polls NIC reset,
 reads a stable MAC configuration and collects entropy. Two fixture images
 delay or withhold observation of QEMU's NIC reset acknowledgement. Both

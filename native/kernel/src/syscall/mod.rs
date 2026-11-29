@@ -69,7 +69,7 @@ pub(crate) enum Outcome {
     Resume,
     Exit(usize),
     Wait,
-    NetdTransmitTimeout,
+    RestartNetd(NetError),
 }
 
 pub(crate) fn dispatch(
@@ -103,7 +103,7 @@ pub(crate) fn dispatch(
             Ok(WaitResult::Blocked) => return Outcome::Wait,
             Ok(WaitResult::Ready(length)) => length,
             Ok(WaitResult::Unavailable) => SYSCALL_ERROR,
-            Err(NetError::TransmitTimeout) => return Outcome::NetdTransmitTimeout,
+            Err(error) if error.requires_restart() => return Outcome::RestartNetd(error),
             Err(error) => {
                 net::retire(nic, error);
                 SYSCALL_ERROR
