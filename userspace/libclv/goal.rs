@@ -7,7 +7,7 @@ use clv_abi::audit::{
     PublicationObservation, PublicationReviewer, ReadAuditView, ReadRecord, ReadRecordWithLimit,
     ReplyRecord,
 };
-use clv_abi::budget::HTTPS_TX_BUDGET;
+use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET};
 pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
@@ -313,6 +313,11 @@ pub fn budget(goal: usize) -> Option<ReplyBudget> {
 pub fn https_tx_budget(goal: usize) -> Option<HttpsTxBudget> {
     let (flags, remaining, sent, _) = ecall(SYS_GOAL_BUDGET, goal, HTTPS_TX_BUDGET, 0, 0, 0);
     HttpsTxBudget::from_registers(flags, remaining, sent)
+}
+
+/// Reads whole milliseconds of goal member CPU time in this execution.
+pub fn cpu_time_ms(goal: usize) -> Option<usize> {
+    syscall_result(syscall(SYS_GOAL_BUDGET, goal, CPU_TIME_USAGE, 0))
 }
 
 pub struct AuditSnapshot<Record = DelegationRecord> {

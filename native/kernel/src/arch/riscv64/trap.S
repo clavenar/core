@@ -8,8 +8,10 @@ supervisor_trap_entry:
     beqz sp, .Lsupervisor_trap
 
     addi sp, sp, -{frame_size}
+    sd a3, 104(sp)  # Save user a3 before sampling the user interval.
+    rdtime a3
     sd zero, 0(sp)
-    .irp reg, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    .irp reg, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
     sd x\reg, (8 * \reg)(sp)
     .endr
 
@@ -23,6 +25,9 @@ supervisor_trap_entry:
     mv a0, sp
     csrr a1, scause
     csrr a2, stval
+    lla t0, .Luser_entry_tick
+    ld t0, 0(t0)
+    sub a3, a3, t0
     call supervisor_user_trap
 
 .Lrestore_user:
@@ -32,9 +37,15 @@ supervisor_trap_entry:
     csrw sstatus, t0
     lla t0, __stack_top
     csrw sscratch, t0
-    .irp reg, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    .irp reg, 1, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
     ld x\reg, (8 * \reg)(sp)
     .endr
+    # Start the next user interval after the supervisor handler and switch.
+    lla t0, .Luser_entry_tick
+    rdtime t1
+    sd t1, 0(t0)
+    ld t0, 40(sp)
+    ld t1, 48(sp)
     ld sp, 16(sp)
     sret
 
@@ -57,3 +68,8 @@ enter_user:
     mv sp, a0
     j .Lrestore_user
     .size enter_user, . - enter_user
+
+    .section .bss.user_entry_tick, "aw", @nobits
+    .balign 8
+.Luser_entry_tick:
+    .zero 8

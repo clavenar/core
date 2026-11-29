@@ -42,6 +42,9 @@ impl ReplyBudget {
 /// Selects the HTTPS transmit balance in SYS_GOAL_BUDGET.
 pub const HTTPS_TX_BUDGET: usize = 1;
 
+/// Selects elapsed goal member CPU time in whole milliseconds in SYS_GOAL_BUDGET.
+pub const CPU_TIME_USAGE: usize = 2;
+
 /// Request-tagged Ethernet bytes accepted by VirtIO for this goal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HttpsTxBudget {

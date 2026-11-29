@@ -8,7 +8,7 @@ const SBI_SET_TIMER: usize = 0;
 const SIE_STIE: usize = 1 << 5;
 const QUANTUM_TICKS: u64 = 25_000;
 // QEMU virt advertises a 10 MHz timebase in /cpus/timebase-frequency.
-const NANOS_PER_TICK: u64 = 100;
+pub(super) const NANOS_PER_TICK: u64 = 100;
 static ARMED: AtomicBool = AtomicBool::new(false);
 
 fn time_ticks() -> u64 {

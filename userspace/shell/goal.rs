@@ -497,6 +497,9 @@ fn show_budget(handle: usize) {
             amount(https.remaining, &mut [0; DIGITS]),
         ]);
     }
+    if let Some(cpu_ms) = goal::cpu_time_ms(handle) {
+        print_line(&[b"cpu_ms=", decimal(cpu_ms, &mut [0; DIGITS])]);
+    }
 }
 
 fn write_budget(line: &mut ConsoleLine, budget: ReplyBudget) {

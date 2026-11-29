@@ -561,6 +561,53 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIsNotNone(goal, output)
         return goal[1]
 
+    def test_goal_cpu_time_counts_members_while_running(self):
+        feature = "qemu-goal-cpu-time-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            def cpu_time():
+                output = self.shell.command("goal budget")
+                match = re.search(rb"(?m)^cpu_ms=([0-9]+)\r?$", output)
+                self.assertIsNotNone(match, output)
+                return int(match[1])
+
+            self.create_goal("--children 3 --allow-helper echo")
+            self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            self.assertEqual(cpu_time(), 0)
+
+            self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            child_time = cpu_time()
+            self.assertGreater(child_time, 0)
+
+            self.assertIn(b"delegated child=0x", self.shell.command("agent delegate --reply-bytes 0 echo"))
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            member_time = cpu_time()
+            self.assertGreater(member_time, child_time)
+
+            self.shell.command("run echo")
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            sleep(0.1)
+            self.assertEqual(cpu_time(), member_time)
+            self.expect_line("goal cancel", b"goal cancelled")
+            self.expect_line("goal close", b"goal closed")
+            self.create_goal("")
+            self.assertEqual(cpu_time(), 0)
+
+            ready = b"CPU fixture waiting for stdin\r\n"
+            launched = self.shell.command("goal run grep")
+            self.assertIn(b"goal child=0x", launched)
+            if ready not in launched:
+                self.shell.read_until(ready, "goal child waiting on stdin")
+            sleep(0.02)
+            blocked_time = cpu_time()
+            self.assertGreater(blocked_time, 0)
+            sleep(0.1)
+            self.assertEqual(cpu_time(), blocked_time)
+            self.expect_line("goal cancel", b"goal cancelled")
+            self.expect_line("wait grep", b"grep cancelled")
+            self.expect_line("goal close", b"goal closed")
+
     def test_delegation_audit_after_goal_close(self):
         with self.boot_shell():
             saved_audit = "goal audit --last-closed"
@@ -1760,7 +1807,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertRegex(self.shell.command("goal audit"), empty_history)
         reads = self.expect_line("goal audit --reads", b"read_bytes=18")
         self.assertRegex(reads, empty_history)
-        self.expect_line("goal budget", b"available=0 reserved=0 spent=36")
+        budget = self.expect_line("goal budget", b"available=0 reserved=0 spent=36")
+        self.assertIn(b"cpu_ms=0", budget.splitlines())
         self.expect_line("goal close", b"goal closed")
         self.expect_line("agent resume", b"no current agent")
 

@@ -539,7 +539,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` budget view (0 for reply, 1 for HTTPS transmit) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU time view returns whole milliseconds in `a0`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
@@ -1758,6 +1758,20 @@ agent. When the agent stops, all remaining bytes from that delegation become
 available to the goal. The shell can inspect the final counters until it closes
 the goal.
 Children launched outside the goal use their own mailbox independently.
+
+### Goal CPU time
+
+View 2 of call 43 returns the sum of goal member user execution intervals
+as whole milliseconds. The RV64 trap entry and return paths sample the time
+counter around each interval. The scheduler charges the elapsed time to the
+current live goal member before it handles the trap. An ordinary child,
+agent or helper contributes to the same goal counter. Intervals spent
+polling in user mode contribute while the member is runnable.
+
+The kernel accumulates nanoseconds and rounds down only when reporting
+`cpu_ms` through `goal budget`. The boot shell can query the live goal by
+its handle. Every new execution starts at zero, including a goal recreated
+from a checkpoint. [Goal CPU time](qemu-walkthroughs.md#inspect-goal-cpu-time)
 
 ## Traps and exit
 

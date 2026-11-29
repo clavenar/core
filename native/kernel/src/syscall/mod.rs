@@ -11,7 +11,7 @@ use clv_abi::audit::{
     GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
-use clv_abi::budget::HTTPS_TX_BUDGET;
+use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET};
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
@@ -293,6 +293,9 @@ pub(crate) fn dispatch(
                     frame.registers[REG_A2] = sent;
                     flags
                 })
+        }
+        SYS_GOAL_BUDGET if a1 == CPU_TIME_USAGE => {
+            scheduler.goal_cpu_time_ms(a0).unwrap_or(SYSCALL_ERROR)
         }
         SYS_GOAL_BUDGET => scheduler.goal_budget(a0).map_or(SYSCALL_ERROR, |budget| {
             let (flags, available, reserved, spent) = budget.registers();

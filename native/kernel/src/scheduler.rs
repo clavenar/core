@@ -601,6 +601,8 @@ impl Scheduler {
             }
         };
         let pipes = match scope {
+            #[cfg(feature = "qemu-goal-cpu-time-test")]
+            LaunchScope::Goal { .. } if launch.program == Program::Grep => LaunchPipes::stdio(),
             LaunchScope::Stdio => LaunchPipes::stdio(),
             LaunchScope::FileWithPipe(_) => LaunchPipes {
                 stdin: None,

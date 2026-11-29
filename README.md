@@ -102,6 +102,9 @@ page fault. The shell reads RamFS after collecting the fault. [User guard check]
 The supervisor memory test checks user load and store faults against a mapped
 test marker. It verifies the marker's original value and continued shell use.
 [Supervisor memory check](docs/qemu-walkthroughs.md#verify-supervisor-memory-isolation)
+The goal CPU test checks that a busy child and a delegated helper add time
+to the same `goal budget` total. It also checks suspended and pipe-blocked
+members, a standalone launch, and a fresh goal. [Goal CPU time](docs/qemu-walkthroughs.md#inspect-goal-cpu-time)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit

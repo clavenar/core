@@ -115,6 +115,7 @@ pub(super) struct Goal {
     mcp_list_available: bool,
     mcp_call_available: bool,
     reads: GoalReads,
+    cpu_time_ns: u64,
     members: [Option<Member>; MAX_CHILDREN],
     checkpoint_child: Option<usize>,
     cancelled_before_launch: bool,
@@ -167,6 +168,7 @@ impl Goal {
             mcp_list_available: policy.allow_mcp_list,
             mcp_call_available: policy.allow_mcp_call,
             reads,
+            cpu_time_ns: 0,
             members: [const { None }; MAX_CHILDREN],
             checkpoint_child: None,
             cancelled_before_launch: false,
@@ -445,6 +447,19 @@ impl Scheduler {
 
     pub(crate) fn goal_https_tx_budget(&self, handle: usize) -> Option<HttpsTxBudget> {
         Some(self.shell_goal(handle)?.https_tx)
+    }
+
+    pub(crate) fn goal_cpu_time_ms(&self, handle: usize) -> Option<usize> {
+        Some((self.shell_goal(handle)?.cpu_time_ns / 1_000_000) as usize)
+    }
+
+    pub(crate) fn charge_goal_cpu_time(&mut self, elapsed_ns: u64) {
+        if let Some(goal) = &mut self.goal
+            && let Some(launch) = &self.tasks[self.current].launch
+            && goal.members().any(|member| member.is_live(launch.handle))
+        {
+            goal.cpu_time_ns = goal.cpu_time_ns.saturating_add(elapsed_ns);
+        }
     }
 
     pub(crate) fn grant_goal_file(

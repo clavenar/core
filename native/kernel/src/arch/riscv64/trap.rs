@@ -240,7 +240,12 @@ fn probe_supervisor_stack_guard() {
 
 // SAFETY: The trap stub uses this unique symbol with the RISC-V C ABI.
 #[unsafe(no_mangle)]
-extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: usize) {
+extern "C" fn supervisor_user_trap(
+    frame: &mut TrapFrame,
+    scause: usize,
+    stval: usize,
+    user_ticks: u64,
+) {
     let state = &raw mut KERNEL_STATE;
     // SAFETY: On the single boot hart this handler runs with supervisor
     // interrupts disabled. Supervisor traps take the fatal path instead.
@@ -252,6 +257,7 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     let fs = &mut state.ramfs;
     let network = &mut state.network;
     let current = scheduler.current_id();
+    scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK));
     if scause & INTERRUPT_FLAG != 0 && scause != timer::INTERRUPT_CAUSE {
         supervisor_trap_fatal(scause, frame.sepc, stval);
     }

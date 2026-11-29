@@ -1369,6 +1369,25 @@ Repeat from `goal create` with `--delegate-to hello`. After `agent delegate`,
 run `wait hello` and `recv hello`. The reply is `old`, the audit shows
 `accepted child=<handle>`, and the budget reads `available=8 reserved=11 spent=5`.
 
+### Inspect goal CPU time
+
+`goal budget` prints `cpu_ms` alongside the reply and HTTPS transmit
+balances. It sums the RV64 time-counter intervals while the goal's
+ordinary children, agent or helpers execute in user mode. The total starts
+at zero for each new goal and is reported in whole milliseconds.
+
+Run the focused QEMU test from the Core repository root. [QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu)
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_cpu_time_counts_members_while_running -v
+```
+
+The fixture runs a busy `echo` first as a goal child and then as a delegated
+helper. Both increase the same total. With the agent suspended, a standalone
+`echo` launch leaves the goal total steady. The test opens a fresh goal
+and checks zero, then runs a child that spends a quantum before blocking on
+stdin. The shell reads the same total twice while that child waits.
+
 ### Watch for a reply-budget denial
 
 Arm a watch at threshold two. Keep `hello` suspended while `echo` sends
