@@ -139,8 +139,8 @@ pub enum RequestKind {
     FileToolMcp = 13,
     /// Empty assignment to report the disposition of the bound rename transaction.
     ObservePublication = 14,
-    /// The denial threshold for the bound read-scope watch.
-    WatchReadDenials = 15,
+    /// The rule for the bound denial watch.
+    WatchDenials = 15,
     HttpsProbe = 16,
     McpInit = 17,
     McpList = 18,
@@ -148,6 +148,9 @@ pub enum RequestKind {
 }
 
 impl RequestKind {
+    #[allow(non_upper_case_globals)]
+    pub const WatchReadDenials: Self = Self::WatchDenials;
+
     pub const fn from_raw(value: usize) -> Option<Self> {
         match value {
             value if value == Self::Echo as usize => Some(Self::Echo),
@@ -164,7 +167,7 @@ impl RequestKind {
             value if value == Self::FileToolStdio as usize => Some(Self::FileToolStdio),
             value if value == Self::FileToolMcp as usize => Some(Self::FileToolMcp),
             value if value == Self::ObservePublication as usize => Some(Self::ObservePublication),
-            value if value == Self::WatchReadDenials as usize => Some(Self::WatchReadDenials),
+            value if value == Self::WatchDenials as usize => Some(Self::WatchDenials),
             value if value == Self::HttpsProbe as usize => Some(Self::HttpsProbe),
             value if value == Self::McpInit as usize => Some(Self::McpInit),
             value if value == Self::McpList as usize => Some(Self::McpList),
@@ -197,8 +200,8 @@ pub enum ReplyKind {
     HostToolFailed = 12,
     /// Only `goal_observe` can queue this kernel-generated publication snapshot.
     PublicationObserved = 13,
-    /// The read-denial monitor's alert carrying the original event.
-    ReadDenialAlert = 14,
+    /// An authenticated alert carrying the watch's original denial event.
+    DenialAlert = 14,
     /// One byte explaining why the agent could not fetch the approved HTTPS fixture.
     HttpsFailed = 15,
     /// One byte explaining why the agent could not initialize native MCP.
@@ -208,6 +211,9 @@ pub enum ReplyKind {
 }
 
 impl ReplyKind {
+    #[allow(non_upper_case_globals)]
+    pub const ReadDenialAlert: Self = Self::DenialAlert;
+
     pub const fn from_raw(value: usize) -> Option<Self> {
         match value {
             value if value == Self::Echo as usize => Some(Self::Echo),
@@ -223,7 +229,7 @@ impl ReplyKind {
             value if value == Self::HostPlanFailed as usize => Some(Self::HostPlanFailed),
             value if value == Self::HostToolFailed as usize => Some(Self::HostToolFailed),
             value if value == Self::PublicationObserved as usize => Some(Self::PublicationObserved),
-            value if value == Self::ReadDenialAlert as usize => Some(Self::ReadDenialAlert),
+            value if value == Self::DenialAlert as usize => Some(Self::DenialAlert),
             value if value == Self::HttpsFailed as usize => Some(Self::HttpsFailed),
             value if value == Self::McpInitFailed as usize => Some(Self::McpInitFailed),
             value if value == Self::McpListFailed as usize => Some(Self::McpListFailed),

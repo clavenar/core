@@ -221,7 +221,7 @@ extern "C" fn supervisor_user_trap(frame: &mut TrapFrame, scause: usize, stval: 
     if scause & INTERRUPT_FLAG != 0 && scause != timer::INTERRUPT_CAUSE {
         supervisor_trap_fatal(scause, frame.sepc, stval);
     }
-    if scheduler.expire_goal_if_due(fs) || scheduler.expire_read_denial_watch_if_due(fs) {
+    if scheduler.expire_goal_if_due(fs) || scheduler.expire_denial_watch_if_due(fs) {
         // The frame belongs to a stopped task. Skip its pending syscall or interrupted PC.
         resume_after_stop(scheduler, network, frame, SwitchReason::Expiry);
         return;
@@ -395,7 +395,7 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
         .into_iter()
         .chain(scheduler.netd_startup_deadline())
         .chain(scheduler.https_service_deadline())
-        .chain(scheduler.read_denial_watch_deadline())
+        .chain(scheduler.denial_watch_deadline())
         .chain(restart_deadline)
         .min();
     if !timer::arm(deadline) {

@@ -4,15 +4,15 @@ mod options;
 use super::color;
 use super::command::{GoalFlag, Subcommand};
 use clv::goal::{
-    self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DiscardResult,
-    FileRecipient, GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
-    ReadDenialAction, ReadDenialWatchPhase, ReadDenialWatchStatus, RenameReviewReceipt,
+    self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DenialAction,
+    DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalDeadline,
+    GoalMonitorKind, GoalObservation, GoalStatus, PublicationError, RenameReviewReceipt,
     ReplyBudget, ReviewToken, TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
 use clv_abi::audit::{
-    AUDIT_CAPACITY, PublicationObservation, ReadDecision, ReadDenialAlert, ReadDenialReason,
+    AUDIT_CAPACITY, DenialAlert, DenialReason, PublicationObservation, ReadDecision,
 };
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -547,14 +547,23 @@ pub(super) fn print_publication_observation(bytes: &[u8]) {
     line.finish(&[]);
 }
 
-fn read_denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
+fn denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
     Some(match selector {
         GoalMonitorKind::ReadDenial => b" trigger=read-scope",
         GoalMonitorKind::ReadBudgetDenial => b" limit=any",
         GoalMonitorKind::GoalReadBudgetDenial => b" limit=goal",
         GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
+        GoalMonitorKind::ReplyBudgetDenial => b" trigger=reply-budget",
         GoalMonitorKind::Finish | GoalMonitorKind::Publication => return None,
     })
+}
+
+pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
+    if kind == GoalMonitorKind::ReplyBudgetDenial {
+        b"reply-budget watch"
+    } else {
+        b"read-denial watch"
+    }
 }
 
 #[inline(never)]
@@ -570,7 +579,7 @@ pub(super) fn replay_read_denials(
     } else {
         b"cannot read budget audit for replay\r\n"
     };
-    let Some(label) = read_denial_selector_label(selector) else {
+    let Some(label) = denial_selector_label(selector) else {
         return print(unavailable);
     };
     let mut records = [Default::default(); AUDIT_CAPACITY];
@@ -590,17 +599,17 @@ pub(super) fn replay_read_denials(
     for row in rows {
         let (child, requested, reason) = match ReadDecision::decode(row) {
             Some(ReadDecision::OutsideScope { child, requested }) => {
-                (child, requested, ReadDenialReason::OutsideScope)
+                (child, requested, DenialReason::OutsideScope)
             }
             Some(ReadDecision::Budget(entry)) if !entry.read.delivered => (
                 entry.read.child,
                 entry.read.requested,
-                ReadDenialReason::Budget(entry.limit),
+                DenialReason::Budget(entry.limit),
             ),
             Some(ReadDecision::Budget(_)) => continue,
             None => return print(unavailable),
         };
-        if selector.matches_read_denial(reason) {
+        if selector.matches_denial(reason) {
             first.get_or_insert((child, requested, reason));
             count += 1;
         }
@@ -634,28 +643,29 @@ pub(super) fn replay_read_denials(
             &hex(child),
             b" requested=",
             decimal(requested, &mut [0; DIGITS]),
-            audit::read_denial_label(reason),
+            audit::denial_reason_label(reason),
         ]);
     }
 }
 
 #[inline(never)]
-pub(super) fn print_read_denial_watch_status(status: ReadDenialWatchStatus) {
+pub(super) fn print_denial_watch_status(status: DenialWatchStatus) {
     let phase: &[u8] = match status.phase {
-        ReadDenialWatchPhase::Armed => b"armed",
-        ReadDenialWatchPhase::RetryPending => b"retry-pending",
-        ReadDenialWatchPhase::AlertQueued => b"alert-queued",
-        ReadDenialWatchPhase::Expired => b"expired",
+        DenialWatchPhase::Armed => b"armed",
+        DenialWatchPhase::RetryPending => b"retry-pending",
+        DenialWatchPhase::AlertQueued => b"alert-queued",
+        DenialWatchPhase::Expired => b"expired",
     };
-    let Some(selector) = read_denial_selector_label(status.rule.selector) else {
+    let Some(selector) = denial_selector_label(status.rule.selector) else {
         return print(b"no read-denial watch\r\n");
     };
     let action = match status.rule.action {
-        ReadDenialAction::Notify => b" action=notify",
-        action => audit::read_denial_action_label(action),
+        DenialAction::Notify => b" action=notify",
+        action => audit::denial_action_label(action),
     };
     print_line(&[
-        b"read-denial watch goal=",
+        denial_watch_label(status.rule.selector),
+        b" goal=",
         &hex(status.goal),
         b" state=",
         phase,
@@ -669,26 +679,30 @@ pub(super) fn print_read_denial_watch_status(status: ReadDenialWatchStatus) {
 }
 
 #[inline(never)]
-pub(super) fn print_read_denial_alert(handle: usize, bytes: &[u8]) {
+pub(super) fn print_denial_alert(handle: usize, bytes: &[u8]) {
     let (Some(alert), Some(outcome)) = (
-        ReadDenialAlert::decode(bytes),
-        goal::take_read_denial_outcome(handle),
+        DenialAlert::decode(bytes),
+        goal::take_denial_outcome(handle),
     ) else {
         return print(b"read-denial alert unavailable\r\n");
     };
     let event = alert.first;
     let mut line = ConsoleLine::new();
-    line.write(b"read-denial alert goal=");
+    line.write(if matches!(event.reason, DenialReason::ReplyBudget) {
+        b"reply-budget alert goal="
+    } else {
+        b"read-denial alert goal="
+    });
     line.write(&hex(event.goal));
     line.write(b" child=");
     line.write(&hex(event.child));
     line.write(b" requested=");
     line.write(decimal(event.requested, &mut [0; DIGITS]));
-    line.write(audit::read_denial_label(event.reason));
+    line.write(audit::denial_reason_label(event.reason));
     line.write(b" suppressed=");
     line.write(decimal(outcome.suppressed, &mut [0; DIGITS]));
-    line.write(audit::read_denial_action_label(alert.action));
-    if alert.action == ReadDenialAction::PreviewRevokeFile {
+    line.write(audit::denial_action_label(alert.action));
+    if alert.action == DenialAction::PreviewRevokeFile {
         line.write(b" would_revoke_descriptors=");
         line.write(decimal(outcome.would_revoke_descriptors, &mut [0; DIGITS]));
         line.write(if outcome.would_discard_rename {

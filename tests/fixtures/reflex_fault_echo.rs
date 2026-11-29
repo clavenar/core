@@ -2,8 +2,8 @@
 #![no_main]
 
 use clv::LaunchRequest;
-use clv_abi::audit::ReadDenialAlert;
-use clv_abi::goal::{ReadDenialAction, ReadDenialWatchRequest};
+use clv_abi::audit::DenialAlert;
+use clv_abi::goal::{DenialAction, DenialWatchRequest, GoalMonitorKind};
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 use core::{arch::asm, panic::PanicInfo};
 
@@ -13,38 +13,39 @@ use core::{arch::asm, panic::PanicInfo};
 extern "C" fn _start() -> ! {
     let mut buffer = [0; MESSAGE_MAX_BYTES];
     let Some(LaunchRequest::Received {
-        kind: RequestKind::WatchReadDenials,
+        kind: RequestKind::WatchDenials,
         bytes,
         ..
     }) = clv::receive_request(&mut buffer)
     else {
         clv::exit(1);
     };
-    let Some(request) = ReadDenialWatchRequest::decode(bytes) else {
+    let Some(request) = DenialWatchRequest::decode(bytes) else {
         clv::exit(1);
     };
     let revocation = matches!(
         request.action,
-        ReadDenialAction::RevokeFile | ReadDenialAction::PreviewRevokeFile
+        DenialAction::RevokeFile | DenialAction::PreviewRevokeFile
     );
+    let fault_before_send = revocation || request.selector == GoalMonitorKind::ReplyBudgetDenial;
     for _ in 0..request.threshold {
-        let Some(snapshot) = clv::goal::wait_read_denial_snapshot() else {
+        let Some(snapshot) = clv::goal::wait_denial_snapshot() else {
             clv::exit(1);
         };
         if !request.triggered_by(snapshot.first.reason, snapshot.denials) {
             continue;
         }
         // At threshold 1, a second recorded denial lets the replacement send.
-        if revocation && request.threshold == 1 && snapshot.denials == 1 {
+        if fault_before_send && request.threshold == 1 && snapshot.denials == 1 {
             breakpoint();
         }
-        let alert = ReadDenialAlert {
+        let alert = DenialAlert {
             first: snapshot.first,
             action: request.action,
         }
         .encode();
         assert!(clv::send_reply(
-            ReplyKind::ReadDenialAlert,
+            ReplyKind::DenialAlert,
             alert.as_flattened()
         ));
         if revocation && request.threshold > 1 {

@@ -1,8 +1,7 @@
 use clv::{ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{
-    GoalMonitorKind, GoalMonitorOptions, MAX_READ_DENIAL_THRESHOLD, ReadDenialAction,
-    ReadDenialWatchPhase,
+    DenialAction, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions, MAX_DENIAL_THRESHOLD,
 };
 use clv_abi::{
     ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, OPEN_READ, PIPE_CAPACITY,
@@ -13,7 +12,8 @@ use super::{
     command::GoalFlag,
     files::OpenHandle,
     goal::{
-        CurrentGoal, GoalCommand, GoalOptions, print_read_denial_watch_status, replay_read_denials,
+        CurrentGoal, GoalCommand, GoalOptions, denial_watch_label, print_denial_watch_status,
+        replay_read_denials,
     },
     help::Entry,
     hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
@@ -27,14 +27,14 @@ pub(super) struct Children {
 
 struct GoalMonitor {
     handle: usize,
-    reply_kind: ReplyKind,
+    kind: GoalMonitorKind,
     collected: bool,
     restart: Option<MonitorRestart>,
 }
 
 enum MonitorRestart {
     Finish { goal: usize, attempted: bool },
-    ReadDenial,
+    DenialWatch,
 }
 
 struct Helper<'a> {
@@ -139,8 +139,8 @@ impl Children {
     pub(super) fn observe_goal(&mut self, goal: Option<&CurrentGoal>, arguments: &[u8]) {
         let monitor = match split_word(arguments) {
             (b"--collect", b"") => return self.collect_goal_monitor(),
-            (b"--status", b"") => return self.read_denial_watch_status(),
-            (b"--disarm", b"") => return self.disarm_read_denial_watch(),
+            (b"--status", b"") => return self.denial_watch_status(),
+            (b"--disarm", b"") => return self.disarm_denial_watch(),
             (b"--on-finish", arguments) => {
                 let restart_once = match split_word(arguments) {
                     (b"echo", b"") => false,
@@ -150,7 +150,7 @@ impl Children {
                 Some((
                     GoalMonitorKind::Finish,
                     0,
-                    ReadDenialAction::Notify,
+                    DenialAction::Notify,
                     GoalMonitorOptions {
                         restart_once,
                         timeout_ms: None,
@@ -160,12 +160,13 @@ impl Children {
             (b"--on-publication", b"echo") => Some((
                 GoalMonitorKind::Publication,
                 0,
-                ReadDenialAction::Notify,
+                DenialAction::Notify,
                 GoalMonitorOptions::default(),
             )),
             (
                 trigger @ (b"--on-read-denial"
                 | b"--on-read-budget-denial"
+                | b"--on-reply-budget-denial"
                 | b"--replay-read-scope"
                 | b"--replay-read-budget"),
                 arguments,
@@ -179,13 +180,13 @@ impl Children {
                     };
                     options
                 };
-                let mut kind = if matches!(trigger, b"--on-read-denial" | b"--replay-read-scope") {
-                    GoalMonitorKind::ReadDenial
-                } else {
-                    GoalMonitorKind::ReadBudgetDenial
+                let mut kind = match trigger {
+                    b"--on-read-denial" | b"--replay-read-scope" => GoalMonitorKind::ReadDenial,
+                    b"--on-reply-budget-denial" => GoalMonitorKind::ReplyBudgetDenial,
+                    _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;
-                let mut action = ReadDenialAction::Notify;
+                let mut action = DenialAction::Notify;
                 let mut dry_run = false;
                 let mut monitor_options = GoalMonitorOptions::default();
                 while !options.is_empty() {
@@ -195,7 +196,7 @@ impl Children {
                         b"--after-denials" if threshold.is_none() => {
                             let (digits, rest) = split_word(options);
                             let Some(value) = number(digits)
-                                .filter(|value| (1..=MAX_READ_DENIAL_THRESHOLD).contains(value))
+                                .filter(|value| (1..=MAX_DENIAL_THRESHOLD).contains(value))
                             else {
                                 return print(b"--after-denials must be between 1 and 16\r\n");
                             };
@@ -213,10 +214,9 @@ impl Children {
                         }
                         _ if replay => return Entry::GoalObserve.usage(),
                         b"--revoke-file"
-                            if kind.is_read_budget_watch()
-                                && action == ReadDenialAction::Notify =>
+                            if kind.is_read_budget_watch() && action == DenialAction::Notify =>
                         {
-                            action = ReadDenialAction::RevokeFile;
+                            action = DenialAction::RevokeFile;
                         }
                         b"--dry-run" if kind.is_read_budget_watch() && !dry_run => dry_run = true,
                         b"--restart-once" if !monitor_options.restart_once => {
@@ -243,10 +243,10 @@ impl Children {
                     return replay_read_denials(goal, kind, threshold);
                 }
                 if dry_run {
-                    if action != ReadDenialAction::RevokeFile {
+                    if action != DenialAction::RevokeFile {
                         return print(b"--dry-run requires --revoke-file\r\n");
                     }
-                    action = ReadDenialAction::PreviewRevokeFile;
+                    action = DenialAction::PreviewRevokeFile;
                 }
                 Some((kind, threshold, action, monitor_options))
             }
@@ -257,22 +257,14 @@ impl Children {
             return print(b"no current goal\r\n");
         };
         if let Some((monitor, threshold, action, options)) = monitor {
-            let reply_kind = match monitor {
-                GoalMonitorKind::Finish => ReplyKind::GoalObservation,
-                GoalMonitorKind::Publication => ReplyKind::PublicationObserved,
-                GoalMonitorKind::ReadDenial
-                | GoalMonitorKind::ReadBudgetDenial
-                | GoalMonitorKind::GoalReadBudgetDenial
-                | GoalMonitorKind::HelperReadBudgetDenial => ReplyKind::ReadDenialAlert,
-            };
-            let read_denial_watch = monitor.is_read_denial_watch();
+            let denial_watch = monitor.is_denial_watch();
             let Some(handle) = clv::goal::launch_goal_monitor_with_options(
                 goal,
                 monitor,
                 threshold,
                 action,
                 GoalMonitorOptions {
-                    restart_once: options.restart_once && read_denial_watch,
+                    restart_once: options.restart_once && denial_watch,
                     ..options
                 },
             ) else {
@@ -280,10 +272,10 @@ impl Children {
             };
             self.monitor = Some(GoalMonitor {
                 handle,
-                reply_kind,
+                kind: monitor,
                 collected: false,
-                restart: options.restart_once.then_some(if read_denial_watch {
-                    MonitorRestart::ReadDenial
+                restart: options.restart_once.then_some(if denial_watch {
+                    MonitorRestart::DenialWatch
                 } else {
                     MonitorRestart::Finish {
                         goal,
@@ -301,36 +293,50 @@ impl Children {
         }
     }
 
-    fn read_denial_watch_status(&self) {
-        let status = self
-            .monitor
-            .as_ref()
+    fn denial_watch_status(&self) {
+        let monitor = self.monitor.as_ref();
+        let status = monitor
             .filter(|monitor| !monitor.collected)
-            .and_then(|monitor| clv::goal::read_denial_watch_status(monitor.handle));
+            .and_then(|monitor| clv::goal::denial_watch_status(monitor.handle));
         match status {
-            Some(status) => print_read_denial_watch_status(status),
-            None => print(b"no read-denial watch\r\n"),
+            Some(status) => print_denial_watch_status(status),
+            None => {
+                let kind = monitor.map_or(GoalMonitorKind::ReadDenial, |monitor| monitor.kind);
+                print_line(&[b"no ", denial_watch_label(kind)]);
+            }
         }
     }
 
-    fn disarm_read_denial_watch(&mut self) {
-        let Some(monitor) = self.monitor.as_mut().filter(|monitor| {
-            !monitor.collected && monitor.reply_kind == ReplyKind::ReadDenialAlert
-        }) else {
+    fn disarm_denial_watch(&mut self) {
+        let Some(monitor) = self.monitor.as_mut() else {
             return print(b"no armed read-denial watch\r\n");
         };
-        if !clv::goal::disarm_read_denial_watch(monitor.handle) {
-            return print(b"no armed read-denial watch\r\n");
+        let label = denial_watch_label(monitor.kind);
+        if monitor.collected
+            || !monitor.kind.is_denial_watch()
+            || !clv::goal::disarm_denial_watch(monitor.handle)
+        {
+            return print_line(&[b"no armed ", label]);
         }
         let _ = clv::wait(monitor.handle);
         monitor.collected = true;
-        print(b"read-denial watch disarmed\r\n");
+        print_line(&[label, b" disarmed"]);
     }
 
     fn collect_goal_monitor(&mut self) {
         let Some(monitor) = self.monitor.as_mut().filter(|monitor| !monitor.collected) else {
             return print(b"no goal monitor to collect\r\n");
         };
+        let reply_kind = match monitor.kind {
+            GoalMonitorKind::Finish => ReplyKind::GoalObservation,
+            GoalMonitorKind::Publication => ReplyKind::PublicationObserved,
+            GoalMonitorKind::ReadDenial
+            | GoalMonitorKind::ReadBudgetDenial
+            | GoalMonitorKind::GoalReadBudgetDenial
+            | GoalMonitorKind::HelperReadBudgetDenial
+            | GoalMonitorKind::ReplyBudgetDenial => ReplyKind::DenialAlert,
+        };
+        let denial_watch = monitor.kind.is_denial_watch();
         let mut buffer = [0; MESSAGE_MAX_BYTES];
         loop {
             let Some(status) = clv::wait(monitor.handle) else {
@@ -338,20 +344,19 @@ impl Children {
             };
             monitor.collected = true;
             let reply = clv::receive_reply(monitor.handle, &mut buffer);
-            let read_denial_watch = monitor.reply_kind == ReplyKind::ReadDenialAlert;
             let fault = match status {
-                ChildStatus::Faulted(cause) if read_denial_watch || monitor.restart.is_some() => {
+                ChildStatus::Faulted(cause) if denial_watch || monitor.restart.is_some() => {
                     Some(cause)
                 }
                 _ => None,
             };
             if let Some(ChildReply::Received { kind, bytes, .. }) = reply
-                && kind == monitor.reply_kind
+                && kind == reply_kind
                 && (matches!(status, ChildStatus::Exited(0)) || fault.is_some())
             {
                 display_reply(monitor.handle, kind, bytes);
-                // A read-denial alert already committed in the kernel. Report the later fault too.
-                if !read_denial_watch || fault.is_none() {
+                // An accepted denial alert survives a later monitor fault.
+                if !denial_watch || fault.is_none() {
                     return;
                 }
             }
@@ -360,9 +365,7 @@ impl Children {
                 && matches!(reply, Some(ChildReply::Empty))
             {
                 let replacement = match restart {
-                    MonitorRestart::ReadDenial => {
-                        clv::goal::restart_read_denial_watch(monitor.handle)
-                    }
+                    MonitorRestart::DenialWatch => clv::goal::restart_denial_watch(monitor.handle),
                     MonitorRestart::Finish { goal, attempted } if !*attempted => {
                         *attempted = true;
                         clv::goal::restart_finish_monitor(*goal)
@@ -383,12 +386,12 @@ impl Children {
                     continue;
                 }
             }
-            if read_denial_watch
+            if denial_watch
                 && matches!(status, ChildStatus::Cancelled | ChildStatus::Faulted(_))
-                && clv::goal::read_denial_watch_status(monitor.handle)
-                    .is_some_and(|watch| matches!(watch.phase, ReadDenialWatchPhase::Expired))
+                && clv::goal::denial_watch_status(monitor.handle)
+                    .is_some_and(|watch| matches!(watch.phase, DenialWatchPhase::Expired))
             {
-                print(b"read-denial watch expired\r\n");
+                print_line(&[denial_watch_label(monitor.kind), b" expired"]);
                 if fault.is_none() {
                     return;
                 }
@@ -886,7 +889,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         }
         ReplyKind::GoalObservation => super::goal::print_observation(bytes),
         ReplyKind::PublicationObserved => super::goal::print_publication_observation(bytes),
-        ReplyKind::ReadDenialAlert => super::goal::print_read_denial_alert(handle, bytes),
+        ReplyKind::DenialAlert => super::goal::print_denial_alert(handle, bytes),
         ReplyKind::AgentResumed => super::goal::print_resume_receipt(bytes),
         ReplyKind::RenameReviewed => {
             if let Some(receipt) = clv::goal::RenameReviewReceipt::decode(bytes) {

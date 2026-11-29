@@ -12,7 +12,7 @@ use self::budget::ReplyReservation;
 pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
 pub(crate) use self::https::HttpsServiceTimeout;
 pub(super) use self::https::HttpsState;
-pub(super) use self::monitor::{MonitorReport, ReadDenialWatch};
+pub(super) use self::monitor::{DenialWatch, MonitorReport};
 use self::reads::GoalReads;
 use self::rename::PendingRenames;
 use clv_abi::agent::{
@@ -20,9 +20,9 @@ use clv_abi::agent::{
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ResumeReceipt,
 };
 use clv_abi::audit::{
-    EgressOperation, EncodedEgressRecord, EncodedRecordWithTool, EncodedReflexRecord,
-    EncodedRenameRecord, EncodedReplyRecord, PublicationObservation, PublicationOutcome,
-    ReplyRecord,
+    DenialEvent, DenialReason, EgressOperation, EncodedEgressRecord, EncodedRecordWithTool,
+    EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord, PublicationObservation,
+    PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
@@ -296,9 +296,9 @@ impl Goal {
             .find(|member| member.is_live(child))
     }
 
-    pub(super) fn charge_reply(&mut self, child: usize, bytes: usize) -> Option<()> {
+    pub(super) fn charge_reply(&mut self, child: usize, bytes: usize) -> Result<(), DenialEvent> {
         let Some(member) = self.live_member_mut(child) else {
-            return Some(());
+            return Ok(());
         };
         let remaining_before = member.replies.remaining();
         let charged = member.replies.charge(bytes);
@@ -309,7 +309,12 @@ impl Goal {
             sent: charged.is_some(),
         };
         self.reply_audit.record(record.encode());
-        charged
+        charged.ok_or_else(|| DenialEvent {
+            goal: self.handle,
+            child,
+            requested: bytes,
+            reason: DenialReason::ReplyBudget,
+        })
     }
 
     /// Returns true when this completion leaves no live goal members.
@@ -821,7 +826,7 @@ impl Scheduler {
         // Stopping the members closed their descriptors. A ready goal can still hold its pins.
         goal.release_files(fs);
         let discarded = goal.release_transaction(fs, Some(outcome));
-        self.revoke_read_denial_watch(fs);
+        self.revoke_denial_watch(fs);
         self.wake_goal_monitor();
         Some(CancelOutcome {
             execution,
@@ -833,7 +838,7 @@ impl Scheduler {
         if self.tasks[GOAL_MONITOR_TASK_INDEX].state != TaskState::Stopped {
             self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
         }
-        self.read_denial_watch = None;
+        self.denial_watch = None;
         let _ = self.cancel_running_children(fs, |_| true);
         self.drop_goal(fs);
     }
@@ -845,7 +850,7 @@ impl Scheduler {
         let handle = goal.handle;
         goal.release_files(fs);
         goal.close_transaction(fs);
-        self.revoke_read_denial_watch(fs);
+        self.revoke_denial_watch(fs);
         self.wake_goal_monitor();
         self.goal = None;
         if self.tasks[GOAL_MONITOR_TASK_INDEX].state == TaskState::WaitingForGoal(handle) {

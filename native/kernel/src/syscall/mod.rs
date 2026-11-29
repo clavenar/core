@@ -7,16 +7,16 @@ use clv_abi::agent::{
     RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, decode_rename_pair,
 };
 use clv_abi::audit::{
-    DelegationDenial, EncodedReadDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES,
+    DelegationDenial, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES,
     PublicationAuditView, ReadAuditView,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
 use clv_abi::budget::HTTPS_TX_BUDGET;
 use clv_abi::goal::{
-    CancelResult, DISARM_READ_WATCH, EncodedGoalCreate, FileRecipient, GOAL_CANCEL_CHECKPOINT,
-    GOAL_STATUS_GUEST_ONLY, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
-    READ_WATCH_STATUS, RENAME_DIFF_HEADER_BYTES, RESTART_FINISH_MONITOR, RESTART_READ_WATCH,
-    ReadDenialAction, ReviewToken, TAKE_READ_WATCH_SUPPRESSED, WAIT_READ_WATCH_UPDATE,
+    CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
+    FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
+    GoalMonitorKind, GoalMonitorOptions, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
+    RESTART_FINISH_MONITOR, ReviewToken, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -201,33 +201,33 @@ pub(crate) fn dispatch(
         .unwrap_or(SYSCALL_ERROR),
         SYS_GOAL_MONITOR => match a2 {
             0 => GoalMonitorKind::from_register(a1).and_then(|kind| {
-                let action = ReadDenialAction::from_register(frame.registers[REG_A4])?;
+                let action = DenialAction::from_register(frame.registers[REG_A4])?;
                 let options = GoalMonitorOptions::from_register(frame.registers[REG_A5]);
                 scheduler.launch_goal_monitor(a0, kind, a3, action, options)
             }),
             RESTART_FINISH_MONITOR if a1 == 0 && a3 == 0 => scheduler.restart_finish_monitor(a0),
-            RESTART_READ_WATCH if a1 == 0 && a3 == 0 => scheduler.restart_read_denial_watch(a0),
-            DISARM_READ_WATCH if a1 == 0 => scheduler.disarm_read_denial_watch(a0, fs),
-            TAKE_READ_WATCH_SUPPRESSED if a1 == 0 => {
-                scheduler.take_read_denial_outcome(a0).map(|outcome| {
+            RESTART_DENIAL_WATCH if a1 == 0 && a3 == 0 => scheduler.restart_denial_watch(a0),
+            DISARM_DENIAL_WATCH if a1 == 0 => scheduler.disarm_denial_watch(a0, fs),
+            TAKE_DENIAL_WATCH_SUPPRESSED if a1 == 0 => {
+                scheduler.take_denial_outcome(a0).map(|outcome| {
                     frame.registers[REG_A1] = outcome.would_revoke_descriptors;
                     frame.registers[REG_A2] = usize::from(outcome.would_discard_rename);
                     outcome.suppressed
                 })
             }
-            WAIT_READ_WATCH_UPDATE
-                if a1 >= size_of::<EncodedReadDenialSnapshot>() && stack.contains(a0, a1) =>
+            WAIT_DENIAL_WATCH_UPDATE
+                if a1 >= size_of::<EncodedDenialSnapshot>() && stack.contains(a0, a1) =>
             {
                 match scheduler
-                    .wait_read_denial_snapshot(frame, |bytes| stack.copy_to_user(bytes, a0, a1))
+                    .wait_denial_snapshot(frame, |bytes| stack.copy_to_user(bytes, a0, a1))
                 {
                     WaitResult::Blocked => return Outcome::Wait,
                     WaitResult::Ready(length) => Some(length),
                     WaitResult::Unavailable => None,
                 }
             }
-            READ_WATCH_STATUS if a1 == 0 && a3 == 0 => {
-                scheduler.read_denial_watch_status(a0).map(|status| {
+            DENIAL_WATCH_STATUS if a1 == 0 && a3 == 0 => {
+                scheduler.denial_watch_status(a0).map(|status| {
                     let (goal, denials, rule, phase) = status.registers();
                     frame.registers[REG_A1] = denials;
                     frame.registers[REG_A2] = rule;
@@ -669,7 +669,7 @@ pub(crate) fn dispatch(
         SYS_REPLY_SEND => {
             let copy = |bytes: &mut [u8]| stack.copy_from_user(a0, bytes);
             match ReplyKind::from_raw(a2) {
-                Some(ReplyKind::ReadDenialAlert) => scheduler.send_read_denial_alert(fs, a1, copy),
+                Some(ReplyKind::DenialAlert) => scheduler.send_denial_alert(fs, a1, copy),
                 Some(
                     ReplyKind::GoalObservation
                     | ReplyKind::PublicationObserved

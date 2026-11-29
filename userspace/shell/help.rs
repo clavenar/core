@@ -111,13 +111,15 @@ entries! {
         "  --limit goal|helper" => "Count denials attributed to the selected budget",
         "  --revoke-file" => "Revoke the goal's file grants at the alert threshold",
         "  --dry-run" => "Preview descriptor closures and staged rename discard (requires --revoke-file)",
+        "goal observe --on-reply-budget-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
+            "Alert after N reply-budget denials (default 1, max 16)",
         "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",
         "goal observe --replay-read-scope [--after-denials N]" =>
             "Evaluate a threshold against retained read-scope denials",
         "goal observe --replay-read-budget [--limit goal|helper] [--after-denials N]" =>
             "Evaluate a threshold against retained read-budget denials",
-        "goal observe --status" => "Show the current read-denial rule, count and state",
-        "goal observe --disarm" => "Disarm the pending read-denial watch",
+        "goal observe --status" => "Show the current denial rule, count and state",
+        "goal observe --disarm" => "Disarm the pending denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",
     },
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },

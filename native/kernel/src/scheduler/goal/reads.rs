@@ -1,7 +1,7 @@
 use clv_abi::FileReadError;
 use clv_abi::audit::{
-    EncodedReadDecision, ReadAuditView, ReadDecision, ReadDenialEvent, ReadDenialReason,
-    ReadLimitScope, ReadRecord, ReadRecordWithLimit,
+    DenialEvent, DenialReason, EncodedReadDecision, ReadAuditView, ReadDecision, ReadLimitScope,
+    ReadRecord, ReadRecordWithLimit,
 };
 use clv_abi::goal::ReadLimits;
 
@@ -156,22 +156,20 @@ impl Scheduler {
                     let reason = if let Some(scope) = &mut goal.reads.scope
                         && !scope.permits(fs, parent, launch.handle, requested)
                     {
-                        ReadDenialReason::OutsideScope
+                        DenialReason::OutsideScope
                     } else {
                         match goal
                             .reads
                             .deliver(launch.handle, is_helper, requested, bytes, copy)
                         {
                             Ok(()) => return Ok(()),
-                            Err(ReadDeliveryError::Budget(limit)) => {
-                                ReadDenialReason::Budget(limit)
-                            }
+                            Err(ReadDeliveryError::Budget(limit)) => DenialReason::Budget(limit),
                             Err(ReadDeliveryError::CopyFailed) => {
                                 return Err(FileReadError::Unavailable);
                             }
                         }
                     };
-                    denial = Some(ReadDenialEvent {
+                    denial = Some(DenialEvent {
                         goal: goal.handle,
                         child: launch.handle,
                         requested,
@@ -189,7 +187,7 @@ impl Scheduler {
                 copy(bytes).then_some(()).ok_or(FileReadError::Unavailable)
             });
         if let Some(event) = denial {
-            self.record_read_denial(event);
+            self.record_denial(event);
         }
         result
     }

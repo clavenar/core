@@ -755,11 +755,14 @@ impl Scheduler {
             .launch
             .as_mut()
             .expect("checkpoint child is installed");
-        self.goal
-            .as_mut()
-            .expect("checkpoint child has a goal")
-            .charge_reply(launch.handle, reply.bytes(false).len())
-            .expect("checkpoint reply fits its reserved budget");
+        assert!(
+            self.goal
+                .as_mut()
+                .expect("checkpoint child has a goal")
+                .charge_reply(launch.handle, reply.bytes(false).len())
+                .is_ok(),
+            "checkpoint reply fits its reserved budget"
+        );
         launch.reply = Some(reply);
         self.stop_task(slot, fs, completion);
         self.wake_goal_monitor();

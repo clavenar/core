@@ -4,7 +4,7 @@ mod pipe;
 
 use self::definition::AgentBinding;
 use self::goal::{
-    CheckpointJournal, CheckpointLaunch, Goal, HttpsState, MonitorReport, ReadDenialWatch,
+    CheckpointJournal, CheckpointLaunch, DenialWatch, Goal, HttpsState, MonitorReport,
 };
 pub(crate) use self::goal::{DelegationTarget, HttpsServiceTimeout};
 use self::pipe::LaunchPipes;
@@ -37,7 +37,7 @@ enum TaskState {
     Suspended,
     WaitingForChild(usize),
     WaitingForEvent,
-    /// A monitor waits for a goal event or a newer read-denial snapshot.
+    /// A monitor waits for a goal event or a newer denial snapshot.
     WaitingForGoal(usize),
     WaitingForMessage(usize),
     WaitingForPipeData(usize),
@@ -233,7 +233,7 @@ pub(crate) struct Scheduler {
     netd_time_offset: i64,
     /// The dedicated monitor owns this snapshot from wakeup until its grant is used or revoked.
     monitor_report: Option<MonitorReport>,
-    read_denial_watch: Option<ReadDenialWatch>,
+    denial_watch: Option<DenialWatch>,
     // Child launches, goals and agents share a boot-unique handle sequence.
     next_handle: usize,
     next_event_sequence: usize,
@@ -260,7 +260,7 @@ impl Scheduler {
             netd_state: NetdState::Stopped,
             netd_time_offset,
             monitor_report: None,
-            read_denial_watch: None,
+            denial_watch: None,
             next_handle: 1,
             next_event_sequence: 0,
             current: task_index(Program::Hello),
@@ -756,8 +756,11 @@ impl Scheduler {
         if kind.is_none() && launch.legacy_file_reply {
             reply.decode_legacy_file_reply();
         }
-        if let Some(goal) = &mut self.goal {
-            goal.charge_reply(launch.handle, length)?;
+        if let Some(goal) = &mut self.goal
+            && let Err(event) = goal.charge_reply(launch.handle, length)
+        {
+            self.record_denial(event);
+            return None;
         }
         launch.reply = Some(reply);
         let handle = launch.handle;
@@ -899,7 +902,7 @@ impl Scheduler {
             }
             if last_goal_member {
                 // The monitor is outside the goal's member set.
-                self.revoke_untriggered_read_denial_watch(fs);
+                self.revoke_untriggered_denial_watch(fs);
             }
         }
     }

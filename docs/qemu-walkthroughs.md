@@ -24,6 +24,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Recover a previous journal record](#recover-a-previous-journal-record)
   - [Probe the QEMU host bridge](#probe-the-qemu-host-bridge)
 - [Goals and file grants](#goals-and-file-grants)
+  - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
@@ -1315,6 +1316,56 @@ The budget reads `available=8 reserved=16 spent=0`, and the helper slot is free.
 Repeat from `goal create` with `--delegate-to hello`. After `agent delegate`,
 run `wait hello` and `recv hello`. The reply is `old`, the audit shows
 `accepted child=<handle>`, and the budget reads `available=8 reserved=11 spent=5`.
+
+### Watch for a reply-budget denial
+
+Arm a watch at threshold two. Keep `hello` suspended while `echo` sends
+one 10-byte reply and then tries another with a nine-byte reservation.
+
+```text
+goal create --children 3 --reply-bytes 32
+goal observe --on-reply-budget-denial echo --after-denials 2
+agent run --suspended --reply-bytes 10 hello
+goal run --reply-bytes 10 echo
+wait echo
+recv echo
+event
+goal observe --status
+goal run --reply-bytes 9 echo
+wait echo
+recv echo
+event
+goal observe --status
+goal observe --collect
+agent resume
+wait hello
+recv hello
+event
+event
+goal audit --replies
+goal budget
+goal close
+goal observe --collect
+goal observe --collect
+```
+
+Status shows `denials=0/2` after the successful send and `denials=1/2`
+after the refused send. The first collection reports `pending`. Resuming
+`hello` produces a second denial when its 11-byte reply exceeds its
+10-byte reservation. The two events report `hello exited` and
+`goal monitor exited`. The audit shows all three decisions and the budget
+shows `available=22 reserved=0 spent=10`. Collection after goal close
+reports the first denial with `requested=10` and `suppressed=1`. The next
+collection reports `no goal monitor to collect`.
+
+This watch also counts rejected stdout charges and supports the same
+`--status`, `--disarm`, `--timeout-ms` and `--restart-once` behavior as the
+read watches. The QEMU checks cover stdout and one replacement after a
+monitor fault. Run them from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k reply_budget_denial_watch -v
+```
 
 ### Inspect delegation and reply decisions
 
@@ -2709,6 +2760,8 @@ and grant `/long.txt`. The result exceeds the pinned 18-byte helper
 reservation. The helper's reply audit reports
 `denied=insufficient-reply-bytes`, the shell prints
 `cannot read requested file` and the final balance reports `spent=0`.
+Arm `goal observe --on-reply-budget-denial echo` before running `hello`
+to collect the helper's denied stdout charge as an alert.
 
 ### Invoke a registered file tool over MCP
 

@@ -628,13 +628,113 @@ class GuestOnlyShellTest(unittest.TestCase):
         child = self.agent_child_handle(self.shell.command("agent run --suspended hello"))
         return goal, child, monitor[1]
 
-    def delegate_search(self, status, reply):
-        output = self.shell.command("agent delegate --with-file --reply-bytes 18 grep -F RamFS")
+    def delegate_search(self, status, reply, *, reply_bytes=18):
+        output = self.shell.command(f"agent delegate --with-file --reply-bytes {reply_bytes} grep -F RamFS")
         child = re.search(rb"(?m)^delegated child=(0x[0-9a-f]{16})\r?$", output)
         self.assertIsNotNone(child, output)
         self.expect_line("wait grep", b"grep exited 0x%016x" % status)
         self.expect_line("recv grep", reply)
         return child[1]
+
+    def test_reply_budget_denial_watch_collects_once_after_close(self):
+        with self.boot_shell():
+            goal = self.create_goal("--children 3 --reply-bytes 32")
+            arm = "goal observe --on-reply-budget-denial echo --after-denials 2"
+            self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+            child = self.agent_child_handle(self.shell.command("agent run --suspended --reply-bytes 10 hello"))
+            status = b"reply-budget watch goal=%s state=%s trigger=reply-budget denials=%d/2 action=notify"
+            self.expect_line("goal run --reply-bytes 33 echo", b"cannot start goal child")
+
+            children = []
+            for reservation, exit_status, reply in ((10, 0, b"echo ready"), (9, 1, b"no message")):
+                output = self.shell.command(f"goal run --reply-bytes {reservation} echo")
+                echo = re.search(rb"(?m)^goal child=(0x[0-9a-f]{16})\r?$", output)
+                self.assertIsNotNone(echo, output)
+                children.append(echo[1])
+                self.expect_line("wait echo", b"echo exited 0x%016x" % exit_status)
+                self.expect_line("recv echo", reply)
+                self.expect_line("event", b"echo exited")
+                self.expect_line("goal observe --status", status % (goal, b"armed", exit_status))
+
+            self.expect_line("goal observe --collect", b"pending")
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", b"no message")
+            output = self.shell.command("event") + self.shell.command("event")
+            events = (b"hello exited", b"goal monitor exited")
+            self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
+
+            sent, denied = children
+            output = self.expect_line("goal audit --replies", b"goal=%s entries=3 overwritten=0" % goal)
+            rows = [line for line in output.splitlines() if line.startswith(b"child=")]
+            self.assertEqual(rows, [
+                b"child=%s bytes=10 remaining_before=10 sent" % sent,
+                b"child=%s bytes=10 remaining_before=9 denied=insufficient-reply-bytes" % denied,
+                b"child=%s bytes=11 remaining_before=10 denied=insufficient-reply-bytes" % child,
+            ], output)
+            self.expect_line("goal budget", b"available=22 reserved=0 spent=10")
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line("goal observe --status", status % (goal, b"alert-queued", 2))
+
+            alert = b"reply-budget alert goal=%s child=%s requested=10 denied=insufficient-reply-bytes suppressed=1"
+            output = self.expect_line("goal observe --collect", alert % (goal, denied))
+            self.assertEqual(output.count(b"reply-budget alert "), 1, output)
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_line("goal observe --status", b"no reply-budget watch")
+
+    def test_reply_budget_denial_watch_reports_stdout(self):
+        with self.boot_shell():
+            payload = b"Hello from a longer line"
+            self.shell.command(f"write /long.txt {payload.decode()}")
+            limits = "--children 2 --allow-tool text.search@1 --read-bytes 64 --reply-bytes 36"
+            goal = self.create_goal(limits)
+            self.expect_line("goal grant-file --delegate-to grep --argument Hello /long.txt", b"file granted")
+            arm = "goal observe --on-reply-budget-denial echo"
+            self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+            self.agent_child_handle(self.shell.command("agent run hello --mock find-greeting@3"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+            self.expect_line("recv hello", b"cannot read requested file")
+            output = self.expect_line("goal audit --replies", b"goal=%s entries=2 overwritten=0" % goal)
+            length = len(payload) + 2
+            row = rb"(?m)^child=(0x[0-9a-f]{16}) bytes=%d remaining_before=18 denied=insufficient-reply-bytes\r?$"
+            helper = re.search(row % length, output)
+            self.assertIsNotNone(helper, output)
+            alert = b"reply-budget alert goal=%s child=%s requested=%d denied=insufficient-reply-bytes suppressed=0"
+            self.expect_line("goal observe --collect", alert % (goal, helper[1], length))
+            self.expect_line("goal budget", b"available=36 reserved=0 spent=0")
+            self.expect_line("goal close", b"goal closed")
+
+    def test_reply_budget_denial_watch_restarts_after_fault(self):
+        feature = "qemu-reflex-fault-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            goal = self.create_goal("--children 3 --allow-helper grep --reply-bytes 32")
+            self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
+            output = self.shell.command("goal observe --on-reply-budget-denial echo --restart-once")
+            monitor = re.search(rb"(?m)^goal monitor=(0x[0-9a-f]{16})\r?$", output)
+            self.assertIsNotNone(monitor, output)
+            self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+
+            first = self.delegate_search(2, b"no message", reply_bytes=9)
+            self.expect_denial_watch_fault_events()
+            pending = b"reply-budget watch goal=%s state=retry-pending trigger=reply-budget denials=1/1 action=notify"
+            self.expect_line("goal observe --status", pending % goal)
+            self.delegate_search(2, b"no message", reply_bytes=9)
+
+            output = self.shell.command("goal observe --collect")
+            fault = b"goal monitor=%s faulted scause=0x0000000000000003 restarted as " % monitor[1]
+            self.assertIn(fault, output)
+            self.assertEqual(output.count(b" restarted as "), 1, output)
+            alert = b"reply-budget alert goal=%s child=%s requested=18 denied=insufficient-reply-bytes suppressed=1"
+            self.assertIn(alert % (goal, first), output.splitlines(), output)
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_line("goal budget", b"available=0 reserved=32 spent=0")
+            self.expect_reflex_audit(goal, 0)
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            self.expect_line("goal close", b"goal closed")
 
     def test_read_budget_denial_watch_counts_goal_limit_denials(self):
         with self.boot_shell():
@@ -1019,7 +1119,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal audit --reads", b"read_bytes=0")
             self.expect_line("goal close", b"goal closed")
 
-    def expect_read_watch_fault_events(self):
+    def expect_denial_watch_fault_events(self):
         output = self.shell.command("event") + self.shell.command("event")
         events = (b"grep exited", b"goal monitor faulted")
         self.assertCountEqual([line for line in output.splitlines() if line in events], events, output)
@@ -1043,7 +1143,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("event", b"grep exited")
                     helpers.append(self.delegate_search(2, denied))
 
-                self.expect_read_watch_fault_events()
+                self.expect_denial_watch_fault_events()
 
                 reflexes = self.expect_reflex_audit(goal, int(sent))
                 if sent:
@@ -1093,7 +1193,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     limits, revoke_file=True, dry_run=dry_run, restart_once=True, limit="helper",
                 )
                 first = self.delegate_search(2, denied)
-                self.expect_read_watch_fault_events()
+                self.expect_denial_watch_fault_events()
                 self.expect_reflex_audit(goal, 0)
                 status = b"read-denial watch goal=%s state=retry-pending limit=helper denials=" % goal
                 action = b"/1 action=revoke-file" + (b" mode=dry-run" if dry_run else b"")
@@ -1147,7 +1247,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     limits += " --timeout-ms 1500"
                 goal, _, monitor = self.start_read_budget_watch(limits, revoke_file=True, restart_once=True)
                 self.delegate_search(2, b"cannot read requested file")
-                self.expect_read_watch_fault_events()
+                self.expect_denial_watch_fault_events()
                 self.expect_reflex_audit(goal, 0)
 
                 if revoke == "disarm":
@@ -1185,7 +1285,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             )
             denied = b"cannot read requested file"
             self.delegate_search(2, denied)
-            self.expect_read_watch_fault_events()
+            self.expect_denial_watch_fault_events()
             pending = b"read-denial watch goal=%s state=retry-pending limit=helper denials=1/1 action=revoke-file" % goal
             self.expect_line("goal observe --status", pending)
 

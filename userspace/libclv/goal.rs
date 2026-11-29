@@ -1,26 +1,25 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
-    EncodedEgressRecord, EncodedPublicationObservation, EncodedPublicationRecord,
-    EncodedReadDecision, EncodedReadDenialSnapshot, EncodedReadRecordWithLimit,
+    DenialSnapshot, EncodedDenialSnapshot, EncodedEgressRecord, EncodedPublicationObservation,
+    EncodedPublicationRecord, EncodedReadDecision, EncodedReadRecordWithLimit,
     EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplyRecord,
     GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES, PublicationAuditView, PublicationObservation,
-    PublicationReviewer, ReadAuditView, ReadDenialSnapshot, ReadRecord, ReadRecordWithLimit,
-    ReplyRecord,
+    PublicationReviewer, ReadAuditView, ReadRecord, ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::HTTPS_TX_BUDGET;
 pub use clv_abi::budget::{HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
-    CreateOptions, CreatePolicy, DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient,
-    GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
-    PublicationError, ReadDenialAction, ReadDenialOutcome, ReadDenialWatchPhase,
-    ReadDenialWatchStatus, ReadLimits, RenameBatchDiff, RenameOptions, RenameReviewReceipt,
-    ReviewToken, TimedRenameReview, TimedReviewToken,
+    CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
+    DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalDeadline,
+    GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits,
+    RenameBatchDiff, RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview,
+    TimedReviewToken,
 };
 use clv_abi::goal::{
-    DISARM_READ_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
-    READ_WATCH_STATUS, RESTART_FINISH_MONITOR, RESTART_READ_WATCH, TAKE_READ_WATCH_SUPPRESSED,
-    WAIT_READ_WATCH_UPDATE, decode_rename_batch,
+    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY,
+    GoalCreateRequest, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
 };
 use clv_abi::tool::ToolId;
 use clv_abi::{
@@ -582,7 +581,7 @@ pub fn launch_finish_monitor(goal: usize) -> Option<usize> {
         goal,
         GoalMonitorKind::Finish,
         0,
-        ReadDenialAction::Notify,
+        DenialAction::Notify,
         false,
     )
 }
@@ -598,7 +597,7 @@ pub fn launch_publication_monitor(goal: usize) -> Option<usize> {
         goal,
         GoalMonitorKind::Publication,
         0,
-        ReadDenialAction::Notify,
+        DenialAction::Notify,
         false,
     )
 }
@@ -613,21 +612,21 @@ pub fn launch_read_denial_watch_after(goal: usize, threshold: usize) -> Option<u
         goal,
         GoalMonitorKind::ReadDenial,
         threshold,
-        ReadDenialAction::Notify,
+        DenialAction::Notify,
         false,
     )
 }
 
 /// Arms the monitor for goal or helper read-budget denials.
 pub fn launch_read_budget_denial_watch_after(goal: usize, threshold: usize) -> Option<usize> {
-    launch_read_budget_denial_watch_with_action(goal, threshold, ReadDenialAction::Notify)
+    launch_read_budget_denial_watch_with_action(goal, threshold, DenialAction::Notify)
 }
 
 /// Arms a budget watch with the selected one-shot action.
 pub fn launch_read_budget_denial_watch_with_action(
     goal: usize,
     threshold: usize,
-    action: ReadDenialAction,
+    action: DenialAction,
 ) -> Option<usize> {
     launch_goal_monitor(
         goal,
@@ -638,12 +637,12 @@ pub fn launch_read_budget_denial_watch_with_action(
     )
 }
 
-/// Arms a goal monitor. Read-denial watches can allow one replacement after a fault.
+/// Arms a goal monitor. Denial watches can allow one replacement after a fault.
 pub fn launch_goal_monitor(
     goal: usize,
     kind: GoalMonitorKind,
     threshold: usize,
-    action: ReadDenialAction,
+    action: DenialAction,
     restart_once: bool,
 ) -> Option<usize> {
     launch_goal_monitor_with_options(
@@ -658,12 +657,12 @@ pub fn launch_goal_monitor(
     )
 }
 
-/// Arms a monitor with optional restart and timeout for a read-denial watch.
+/// Arms a monitor with optional restart and timeout for a denial watch.
 pub fn launch_goal_monitor_with_options(
     goal: usize,
     kind: GoalMonitorKind,
     threshold: usize,
-    action: ReadDenialAction,
+    action: DenialAction,
     options: GoalMonitorOptions,
 ) -> Option<usize> {
     syscall_result(
@@ -680,42 +679,43 @@ pub fn launch_goal_monitor_with_options(
     )
 }
 
-/// Replaces a faulted read-denial monitor after the owner consumes its status.
-pub fn restart_read_denial_watch(handle: usize) -> Option<usize> {
-    syscall_result(syscall(SYS_GOAL_MONITOR, handle, 0, RESTART_READ_WATCH))
+/// Replaces a faulted denial watch after the owner consumes its status.
+pub fn restart_denial_watch(handle: usize) -> Option<usize> {
+    syscall_result(syscall(SYS_GOAL_MONITOR, handle, 0, RESTART_DENIAL_WATCH))
 }
 
-pub fn disarm_read_denial_watch(handle: usize) -> bool {
-    syscall(SYS_GOAL_MONITOR, handle, 0, DISARM_READ_WATCH) == 0
+pub fn disarm_denial_watch(handle: usize) -> bool {
+    syscall(SYS_GOAL_MONITOR, handle, 0, DISARM_DENIAL_WATCH) == 0
 }
 
-/// Inspects the owner's read-denial watch by its monitor launch handle.
-pub fn read_denial_watch_status(handle: usize) -> Option<ReadDenialWatchStatus> {
-    let (goal, denials, rule, phase) = ecall(SYS_GOAL_MONITOR, handle, 0, READ_WATCH_STATUS, 0, 0);
-    ReadDenialWatchStatus::from_registers(syscall_result(goal)?, denials, rule, phase)
+/// Inspects the owner's denial watch by its monitor launch handle.
+pub fn denial_watch_status(handle: usize) -> Option<DenialWatchStatus> {
+    let (goal, denials, rule, phase) =
+        ecall(SYS_GOAL_MONITOR, handle, 0, DENIAL_WATCH_STATUS, 0, 0);
+    DenialWatchStatus::from_registers(syscall_result(goal)?, denials, rule, phase)
 }
 
 /// Ends the watch after collecting both the alert and the monitor exit status.
-pub fn take_read_denial_suppressed(handle: usize) -> Option<usize> {
+pub fn take_denial_suppressed(handle: usize) -> Option<usize> {
     syscall_result(syscall(
         SYS_GOAL_MONITOR,
         handle,
         0,
-        TAKE_READ_WATCH_SUPPRESSED,
+        TAKE_DENIAL_WATCH_SUPPRESSED,
     ))
 }
 
 /// Ends the watch and retrieves any preview captured when the alert was sent.
-pub fn take_read_denial_outcome(handle: usize) -> Option<ReadDenialOutcome> {
+pub fn take_denial_outcome(handle: usize) -> Option<DenialOutcome> {
     let (suppressed, descriptors, rename, _) = ecall(
         SYS_GOAL_MONITOR,
         handle,
         0,
-        TAKE_READ_WATCH_SUPPRESSED,
+        TAKE_DENIAL_WATCH_SUPPRESSED,
         0,
         0,
     );
-    Some(ReadDenialOutcome {
+    Some(DenialOutcome {
         suppressed: syscall_result(suppressed)?,
         would_revoke_descriptors: descriptors,
         would_discard_rename: match rename {
@@ -727,16 +727,27 @@ pub fn take_read_denial_outcome(handle: usize) -> Option<ReadDenialOutcome> {
 }
 
 /// Waits for an authenticated count newer than the monitor's last sample.
-pub fn wait_read_denial_snapshot() -> Option<ReadDenialSnapshot> {
-    let mut bytes = [0; size_of::<EncodedReadDenialSnapshot>()];
+pub fn wait_denial_snapshot() -> Option<DenialSnapshot> {
+    let mut bytes = [0; size_of::<EncodedDenialSnapshot>()];
     let length = syscall(
         SYS_GOAL_MONITOR,
         bytes.as_mut_ptr().expose_provenance(),
         bytes.len(),
-        WAIT_READ_WATCH_UPDATE,
+        WAIT_DENIAL_WATCH_UPDATE,
     );
-    ReadDenialSnapshot::decode(bytes.get(..length)?)
+    DenialSnapshot::decode(bytes.get(..length)?)
 }
+
+pub use {
+    DenialAction as ReadDenialAction, DenialOutcome as ReadDenialOutcome,
+    DenialWatchPhase as ReadDenialWatchPhase, DenialWatchStatus as ReadDenialWatchStatus,
+    denial_watch_status as read_denial_watch_status,
+    disarm_denial_watch as disarm_read_denial_watch,
+    restart_denial_watch as restart_read_denial_watch,
+    take_denial_outcome as take_read_denial_outcome,
+    take_denial_suppressed as take_read_denial_suppressed,
+    wait_denial_snapshot as wait_read_denial_snapshot,
+};
 
 /// Takes one snapshot and queues the same kernel-generated record for the parent.
 pub fn observe() -> Option<GoalObservation> {

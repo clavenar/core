@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "clv-abi"
-version = "0.0.43"
+version = "0.0.44"
 
 [[package]]
 name = "const-oid"

@@ -118,14 +118,24 @@ impl Scheduler {
             return PipeResult::Error;
         };
         let goal = &mut self.goal;
+        let mut denial = None;
         // The copied prefix becomes visible only after the budget check succeeds.
         let result = pipe.write(length, |bytes| {
-            copy(bytes)
-                && (access.is_parent
-                    || goal
-                        .as_mut()
-                        .is_none_or(|goal| goal.charge_reply(handle, bytes.len()).is_some()))
+            if !copy(bytes) {
+                return false;
+            }
+            if !access.is_parent
+                && let Some(goal) = goal
+                && let Err(event) = goal.charge_reply(handle, bytes.len())
+            {
+                denial = Some(event);
+                return false;
+            }
+            true
         });
+        if let Some(event) = denial {
+            self.record_denial(event);
+        }
         match result {
             PipeResult::Ready(count) if count > 0 => {
                 self.wake_pipe_peer(access.peer, TaskState::WaitingForPipeData(handle));

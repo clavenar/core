@@ -1,6 +1,6 @@
 use core::num::NonZeroU64;
 
-use crate::audit::{ReadDenialReason, ReadLimitScope};
+use crate::audit::{DenialReason, ReadLimitScope};
 use crate::budget::ReplyBudget;
 use crate::net::HttpsPeer;
 use crate::tool::ToolId;
@@ -787,6 +787,7 @@ pub enum GoalMonitorKind {
     ReadBudgetDenial = 3,
     GoalReadBudgetDenial = 4,
     HelperReadBudgetDenial = 5,
+    ReplyBudgetDenial = 6,
 }
 
 impl GoalMonitorKind {
@@ -798,8 +799,13 @@ impl GoalMonitorKind {
             3 => Some(Self::ReadBudgetDenial),
             4 => Some(Self::GoalReadBudgetDenial),
             5 => Some(Self::HelperReadBudgetDenial),
+            6 => Some(Self::ReplyBudgetDenial),
             _ => None,
         }
+    }
+
+    pub const fn is_denial_watch(self) -> bool {
+        self.is_read_denial_watch() || matches!(self, Self::ReplyBudgetDenial)
     }
 
     pub const fn is_read_denial_watch(self) -> bool {
@@ -813,24 +819,29 @@ impl GoalMonitorKind {
         )
     }
 
-    pub const fn matches_read_denial(self, reason: ReadDenialReason) -> bool {
+    pub const fn matches_denial(self, reason: DenialReason) -> bool {
         matches!(
             (self, reason),
-            (Self::ReadDenial, ReadDenialReason::OutsideScope)
-                | (Self::ReadBudgetDenial, ReadDenialReason::Budget(_))
+            (Self::ReadDenial, DenialReason::OutsideScope)
+                | (Self::ReadBudgetDenial, DenialReason::Budget(_))
                 | (
                     Self::GoalReadBudgetDenial,
-                    ReadDenialReason::Budget(ReadLimitScope::Goal)
+                    DenialReason::Budget(ReadLimitScope::Goal)
                 )
                 | (
                     Self::HelperReadBudgetDenial,
-                    ReadDenialReason::Budget(ReadLimitScope::Helper)
+                    DenialReason::Budget(ReadLimitScope::Helper)
                 )
+                | (Self::ReplyBudgetDenial, DenialReason::ReplyBudget)
         )
+    }
+
+    pub const fn matches_read_denial(self, reason: DenialReason) -> bool {
+        self.is_read_denial_watch() && self.matches_denial(reason)
     }
 }
 
-pub const MAX_READ_DENIAL_THRESHOLD: usize = 16;
+pub const MAX_DENIAL_THRESHOLD: usize = 16;
 
 /// Call 71 arm options. Bit 0 allows a replacement and the upper bits hold milliseconds.
 #[derive(Clone, Copy, Default)]
@@ -858,16 +869,16 @@ impl GoalMonitorOptions {
     }
 }
 
-/// Action delegated to an armed read-denial monitor by the goal owner.
+/// Action delegated to an armed denial watch by the goal owner.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum ReadDenialAction {
+pub enum DenialAction {
     Notify = 0,
     RevokeFile = 1,
     PreviewRevokeFile = 2,
 }
 
-impl ReadDenialAction {
+impl DenialAction {
     pub const fn from_register(value: usize) -> Option<Self> {
         match value {
             0 => Some(Self::Notify),
@@ -878,25 +889,21 @@ impl ReadDenialAction {
     }
 }
 
-pub type EncodedReadDenialWatchRequest = [u8; 3];
+pub type EncodedDenialWatchRequest = [u8; 3];
 
-/// Fixed-size rule for one read-denial alert and its authorized action.
+/// Fixed-size rule for one denial alert and its authorized action.
 #[derive(Clone, Copy)]
-pub struct ReadDenialWatchRequest {
+pub struct DenialWatchRequest {
     pub selector: GoalMonitorKind,
     pub threshold: u8,
-    pub action: ReadDenialAction,
+    pub action: DenialAction,
 }
 
-impl ReadDenialWatchRequest {
-    pub fn new(
-        selector: GoalMonitorKind,
-        threshold: usize,
-        action: ReadDenialAction,
-    ) -> Option<Self> {
-        if !selector.is_read_denial_watch()
-            || !(1..=MAX_READ_DENIAL_THRESHOLD).contains(&threshold)
-            || (action != ReadDenialAction::Notify && !selector.is_read_budget_watch())
+impl DenialWatchRequest {
+    pub fn new(selector: GoalMonitorKind, threshold: usize, action: DenialAction) -> Option<Self> {
+        if !selector.is_denial_watch()
+            || !(1..=MAX_DENIAL_THRESHOLD).contains(&threshold)
+            || (action != DenialAction::Notify && !selector.is_read_budget_watch())
         {
             return None;
         }
@@ -907,7 +914,7 @@ impl ReadDenialWatchRequest {
         })
     }
 
-    pub fn encode(self) -> EncodedReadDenialWatchRequest {
+    pub fn encode(self) -> EncodedDenialWatchRequest {
         [self.selector as u8, self.threshold, self.action as u8]
     }
 
@@ -918,22 +925,22 @@ impl ReadDenialWatchRequest {
         Self::new(
             GoalMonitorKind::from_register(usize::from(selector))?,
             usize::from(threshold),
-            ReadDenialAction::from_register(usize::from(action))?,
+            DenialAction::from_register(usize::from(action))?,
         )
     }
 
-    pub fn triggered_by(self, reason: ReadDenialReason, denials: u32) -> bool {
-        self.selector.matches_read_denial(reason) && denials >= u32::from(self.threshold)
+    pub fn triggered_by(self, reason: DenialReason, denials: u32) -> bool {
+        self.selector.matches_denial(reason) && denials >= u32::from(self.threshold)
     }
 }
 
-/// Call 71 operations for a read-denial monitor.
-pub const DISARM_READ_WATCH: usize = 1;
-pub const TAKE_READ_WATCH_SUPPRESSED: usize = 2;
-pub const WAIT_READ_WATCH_UPDATE: usize = 3;
+/// Call 71 operations for a denial watch.
+pub const DISARM_DENIAL_WATCH: usize = 1;
+pub const TAKE_DENIAL_WATCH_SUPPRESSED: usize = 2;
+pub const WAIT_DENIAL_WATCH_UPDATE: usize = 3;
 
 /// Call 71 operation 2 results. The preview fields are zero for other watch actions.
-pub struct ReadDenialOutcome {
+pub struct DenialOutcome {
     pub suppressed: usize,
     pub would_revoke_descriptors: usize,
     pub would_discard_rename: bool,
@@ -942,30 +949,30 @@ pub struct ReadDenialOutcome {
 /// Call 71 operation for a replacement finish monitor on a terminal goal.
 pub const RESTART_FINISH_MONITOR: usize = 4;
 
-/// Call 71 operation for the one replacement of a faulted read-denial watch.
-pub const RESTART_READ_WATCH: usize = 5;
+/// Call 71 operation for the one replacement of a faulted denial watch.
+pub const RESTART_DENIAL_WATCH: usize = 5;
 
 /// Call 71 operation for the owner's read-only watch status.
-pub const READ_WATCH_STATUS: usize = 6;
+pub const DENIAL_WATCH_STATUS: usize = 6;
 
 #[derive(Clone, Copy)]
 #[repr(usize)]
-pub enum ReadDenialWatchPhase {
+pub enum DenialWatchPhase {
     Armed = 0,
     RetryPending = 1,
     AlertQueued = 2,
     Expired = 3,
 }
 
-/// Snapshot of a read-denial watch for its owner, separate from the monitor's sample.
-pub struct ReadDenialWatchStatus {
+/// Snapshot of a denial watch for its owner.
+pub struct DenialWatchStatus {
     pub goal: usize,
     pub denials: u32,
-    pub rule: ReadDenialWatchRequest,
-    pub phase: ReadDenialWatchPhase,
+    pub rule: DenialWatchRequest,
+    pub phase: DenialWatchPhase,
 }
 
-impl ReadDenialWatchStatus {
+impl DenialWatchStatus {
     pub fn registers(self) -> (usize, usize, usize, usize) {
         let [selector, threshold, action] = self.rule.encode();
         let rule = u32::from_le_bytes([selector, threshold, action, 0]);
@@ -982,20 +989,31 @@ impl ReadDenialWatchStatus {
             return None;
         };
         let phase = match phase {
-            0 => ReadDenialWatchPhase::Armed,
-            1 => ReadDenialWatchPhase::RetryPending,
-            2 => ReadDenialWatchPhase::AlertQueued,
-            3 => ReadDenialWatchPhase::Expired,
+            0 => DenialWatchPhase::Armed,
+            1 => DenialWatchPhase::RetryPending,
+            2 => DenialWatchPhase::AlertQueued,
+            3 => DenialWatchPhase::Expired,
             _ => return None,
         };
         Some(Self {
             goal,
             denials: denials.try_into().ok()?,
-            rule: ReadDenialWatchRequest::decode(&[selector, threshold, action])?,
+            rule: DenialWatchRequest::decode(&[selector, threshold, action])?,
             phase,
         })
     }
 }
+
+pub use {
+    DENIAL_WATCH_STATUS as READ_WATCH_STATUS, DISARM_DENIAL_WATCH as DISARM_READ_WATCH,
+    DenialAction as ReadDenialAction, DenialOutcome as ReadDenialOutcome,
+    DenialWatchPhase as ReadDenialWatchPhase, DenialWatchRequest as ReadDenialWatchRequest,
+    DenialWatchStatus as ReadDenialWatchStatus,
+    EncodedDenialWatchRequest as EncodedReadDenialWatchRequest,
+    MAX_DENIAL_THRESHOLD as MAX_READ_DENIAL_THRESHOLD, RESTART_DENIAL_WATCH as RESTART_READ_WATCH,
+    TAKE_DENIAL_WATCH_SUPPRESSED as TAKE_READ_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE as WAIT_READ_WATCH_UPDATE,
+};
 
 /// Call 35's four status words followed by call 43's four reply-budget words.
 pub type EncodedGoalObservation = [[u8; 8]; 8];

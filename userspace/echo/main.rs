@@ -2,8 +2,8 @@
 #![no_main]
 
 use clv::{LaunchRequest, pipe};
-use clv_abi::audit::ReadDenialAlert;
-use clv_abi::goal::ReadDenialWatchRequest;
+use clv_abi::audit::DenialAlert;
+use clv_abi::goal::DenialWatchRequest;
 use clv_abi::{MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PIPE_CAPACITY, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
 
@@ -26,10 +26,10 @@ extern "C" fn _start(_task: usize, _file: usize, grant_kind: usize, io: usize) -
             ..
         }) => clv::exit(usize::from(clv::goal::observe_publication().is_none())),
         Some(LaunchRequest::Received {
-            kind: RequestKind::WatchReadDenials,
+            kind: RequestKind::WatchDenials,
             bytes,
             ..
-        }) => clv::exit(usize::from(watch_read_denials(bytes).is_none())),
+        }) => clv::exit(usize::from(watch_denials(bytes).is_none())),
         Some(LaunchRequest::Received {
             kind: RequestKind::ResumeAgent,
             ..
@@ -58,17 +58,17 @@ extern "C" fn _start(_task: usize, _file: usize, grant_kind: usize, io: usize) -
     clv::exit(usize::from(!sent));
 }
 
-fn watch_read_denials(bytes: &[u8]) -> Option<()> {
-    let request = ReadDenialWatchRequest::decode(bytes)?;
+fn watch_denials(bytes: &[u8]) -> Option<()> {
+    let request = DenialWatchRequest::decode(bytes)?;
     for _ in 0..request.threshold {
-        let snapshot = clv::goal::wait_read_denial_snapshot()?;
+        let snapshot = clv::goal::wait_denial_snapshot()?;
         if request.triggered_by(snapshot.first.reason, snapshot.denials) {
-            let alert = ReadDenialAlert {
+            let alert = DenialAlert {
                 first: snapshot.first,
                 action: request.action,
             }
             .encode();
-            return clv::send_reply(ReplyKind::ReadDenialAlert, alert.as_flattened()).then_some(());
+            return clv::send_reply(ReplyKind::DenialAlert, alert.as_flattened()).then_some(());
         }
     }
     None

@@ -1,10 +1,9 @@
 use clv_abi::audit::{
-    PublicationObservation, ReadDenialAlert, ReadDenialEvent, ReadDenialSnapshot, ReflexRecord,
+    DenialAlert, DenialEvent, DenialSnapshot, PublicationObservation, ReflexRecord,
 };
 use clv_abi::goal::{
+    DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchRequest, DenialWatchStatus,
     GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
-    ReadDenialAction, ReadDenialOutcome, ReadDenialWatchPhase, ReadDenialWatchRequest,
-    ReadDenialWatchStatus,
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
@@ -23,24 +22,24 @@ pub(in crate::scheduler) enum MonitorReport {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReadDenialWatchState {
+enum DenialWatchState {
     Armed { restart_once: bool },
     RetryPending { faulted_launch: usize },
     Alerted { preview: Option<GoalFileRevocation> },
     Expired,
 }
 
-pub(in crate::scheduler) struct ReadDenialWatch {
+pub(in crate::scheduler) struct DenialWatch {
     goal: usize,
-    rule: ReadDenialWatchRequest,
+    rule: DenialWatchRequest,
     deadline: GoalDeadline,
-    state: ReadDenialWatchState,
-    first: Option<ReadDenialEvent>,
+    state: DenialWatchState,
+    first: Option<DenialEvent>,
     denials: u32,
     last_sample: u32,
 }
 
-impl ReadDenialWatch {
+impl DenialWatch {
     fn threshold_met(&self) -> bool {
         self.denials >= u32::from(self.rule.threshold)
     }
@@ -48,7 +47,7 @@ impl ReadDenialWatch {
     fn pending_deadline(&self) -> Option<u64> {
         match (self.state, self.deadline) {
             (
-                ReadDenialWatchState::Armed { .. } | ReadDenialWatchState::RetryPending { .. },
+                DenialWatchState::Armed { .. } | DenialWatchState::RetryPending { .. },
                 GoalDeadline::At(deadline),
             ) => Some(deadline),
             _ => None,
@@ -66,17 +65,17 @@ impl Scheduler {
         goal: usize,
         kind: GoalMonitorKind,
         threshold: usize,
-        action: ReadDenialAction,
+        action: DenialAction,
         options: GoalMonitorOptions,
     ) -> Option<usize> {
         let watched_goal = self.shell_goal(goal)?;
-        let rule = if kind.is_read_denial_watch() {
+        let rule = if kind.is_denial_watch() {
             if !watched_goal.is_active() {
                 return None;
             }
-            Some(ReadDenialWatchRequest::new(kind, threshold.max(1), action)?)
+            Some(DenialWatchRequest::new(kind, threshold.max(1), action)?)
         } else {
-            if action != ReadDenialAction::Notify
+            if action != DenialAction::Notify
                 || options.restart_once
                 || options.timeout_ms.is_some()
             {
@@ -89,11 +88,11 @@ impl Scheduler {
             None => GoalDeadline::Unlimited,
         };
         let handle = self.install_goal_monitor(goal, kind, rule)?;
-        self.read_denial_watch = rule.map(|rule| ReadDenialWatch {
+        self.denial_watch = rule.map(|rule| DenialWatch {
             goal,
             rule,
             deadline,
-            state: ReadDenialWatchState::Armed {
+            state: DenialWatchState::Armed {
                 restart_once: options.restart_once,
             },
             first: None,
@@ -107,7 +106,7 @@ impl Scheduler {
         &mut self,
         goal: usize,
         kind: GoalMonitorKind,
-        rule: Option<ReadDenialWatchRequest>,
+        rule: Option<DenialWatchRequest>,
     ) -> Option<usize> {
         // The owner can collect across goal closure, in either reply/status order.
         if self.tasks[GOAL_MONITOR_TASK_INDEX]
@@ -125,15 +124,16 @@ impl Scheduler {
                 Some(LaunchGrant::Monitor(kind)),
             )
             .ok()?;
-        let watch_request = rule.map(ReadDenialWatchRequest::encode);
+        let watch_request = rule.map(DenialWatchRequest::encode);
         let (request_kind, payload): (RequestKind, &[u8]) = match kind {
             GoalMonitorKind::Finish => (RequestKind::ObserveGoal, &[]),
             GoalMonitorKind::Publication => (RequestKind::ObservePublication, &[]),
             GoalMonitorKind::ReadDenial
             | GoalMonitorKind::ReadBudgetDenial
             | GoalMonitorKind::GoalReadBudgetDenial
-            | GoalMonitorKind::HelperReadBudgetDenial => {
-                (RequestKind::WatchReadDenials, watch_request.as_ref()?)
+            | GoalMonitorKind::HelperReadBudgetDenial
+            | GoalMonitorKind::ReplyBudgetDenial => {
+                (RequestKind::WatchDenials, watch_request.as_ref()?)
             }
         };
         let request = Message::new(
@@ -170,15 +170,15 @@ impl Scheduler {
             goal,
             GoalMonitorKind::Finish,
             0,
-            ReadDenialAction::Notify,
+            DenialAction::Notify,
             GoalMonitorOptions::default(),
         )
     }
 
-    pub(crate) fn restart_read_denial_watch(&mut self, handle: usize) -> Option<usize> {
-        let watch = self.read_denial_watch.as_ref()?;
+    pub(crate) fn restart_denial_watch(&mut self, handle: usize) -> Option<usize> {
+        let watch = self.denial_watch.as_ref()?;
         if watch.state
-            != (ReadDenialWatchState::RetryPending {
+            != (DenialWatchState::RetryPending {
                 faulted_launch: handle,
             })
             || deadline_is_due(watch.pending_deadline())
@@ -192,10 +192,10 @@ impl Scheduler {
         let replacement =
             self.install_goal_monitor(watch.goal, watch.rule.selector, Some(watch.rule))?;
         let watch = self
-            .read_denial_watch
+            .denial_watch
             .as_mut()
             .expect("replacement has a pending watch");
-        watch.state = ReadDenialWatchState::Armed {
+        watch.state = DenialWatchState::Armed {
             restart_once: false,
         };
         // The replacement must receive its own authenticated sample.
@@ -208,20 +208,20 @@ impl Scheduler {
         Some(replacement)
     }
 
-    pub(crate) fn read_denial_watch_deadline(&self) -> Option<u64> {
-        self.read_denial_watch.as_ref()?.pending_deadline()
+    pub(crate) fn denial_watch_deadline(&self) -> Option<u64> {
+        self.denial_watch.as_ref()?.pending_deadline()
     }
 
     /// Retire due watch authority before dispatch. The return value identifies a stopped caller.
-    pub(crate) fn expire_read_denial_watch_if_due(&mut self, fs: &mut RamFs) -> bool {
-        let Some(watch) = &mut self.read_denial_watch else {
+    pub(crate) fn expire_denial_watch_if_due(&mut self, fs: &mut RamFs) -> bool {
+        let Some(watch) = &mut self.denial_watch else {
             return false;
         };
         if !deadline_is_due(watch.pending_deadline()) {
             return false;
         }
-        let armed = matches!(watch.state, ReadDenialWatchState::Armed { .. });
-        watch.state = ReadDenialWatchState::Expired;
+        let armed = matches!(watch.state, DenialWatchState::Armed { .. });
+        watch.state = DenialWatchState::Expired;
         if armed {
             self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
         }
@@ -287,11 +287,11 @@ impl Scheduler {
         Some(count)
     }
 
-    pub(super) fn record_read_denial(&mut self, event: ReadDenialEvent) {
-        let Some(watch) = self.read_denial_watch.as_mut().filter(|watch| {
+    pub(in crate::scheduler) fn record_denial(&mut self, event: DenialEvent) {
+        let Some(watch) = self.denial_watch.as_mut().filter(|watch| {
             watch.goal == event.goal
-                && watch.state != ReadDenialWatchState::Expired
-                && watch.rule.selector.matches_read_denial(event.reason)
+                && watch.state != DenialWatchState::Expired
+                && watch.rule.selector.matches_denial(event.reason)
         }) else {
             return;
         };
@@ -302,21 +302,21 @@ impl Scheduler {
             .wake_from(TaskState::WaitingForGoal(event.goal));
     }
 
-    fn active_read_denial_watch(&mut self) -> Option<&mut ReadDenialWatch> {
+    fn active_denial_watch(&mut self) -> Option<&mut DenialWatch> {
         let launch = self.tasks[self.current].launch.as_ref()?;
-        let watch = self.read_denial_watch.as_mut()?;
+        let watch = self.denial_watch.as_mut()?;
         (launch.grant == Some(LaunchGrant::Monitor(watch.rule.selector))
             && launch.request.is_none()
             && self.goal.as_ref()?.handle == watch.goal)
             .then_some(watch)
     }
 
-    pub(crate) fn wait_read_denial_snapshot(
+    pub(crate) fn wait_denial_snapshot(
         &mut self,
         frame: &mut TrapFrame,
         deliver: impl FnOnce(&[u8]) -> bool,
     ) -> WaitResult<usize> {
-        let Some(watch) = self.active_read_denial_watch() else {
+        let Some(watch) = self.active_denial_watch() else {
             return WaitResult::Unavailable;
         };
         // Once the threshold is met, the owner's wait requires no further denials.
@@ -326,7 +326,7 @@ impl Scheduler {
         if watch.denials > watch.last_sample
             && let Some(first) = watch.first
         {
-            let snapshot = ReadDenialSnapshot {
+            let snapshot = DenialSnapshot {
                 first,
                 denials: watch.denials,
             }
@@ -351,29 +351,29 @@ impl Scheduler {
         // The owner may need to launch the child that produces the next denial.
         !self.tasks[GOAL_MONITOR_TASK_INDEX].has_launch(handle)
             || self
-                .read_denial_watch
+                .denial_watch
                 .as_ref()
-                .is_none_or(ReadDenialWatch::threshold_met)
+                .is_none_or(DenialWatch::threshold_met)
     }
 
-    pub(crate) fn send_read_denial_alert(
+    pub(crate) fn send_denial_alert(
         &mut self,
         fs: &mut RamFs,
         length: usize,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
-        let watch = self.active_read_denial_watch()?;
+        let watch = self.active_denial_watch()?;
         let first = watch.first?;
         if !watch.rule.triggered_by(first.reason, watch.last_sample) {
             return None;
         }
-        let alert = ReadDenialAlert {
+        let alert = DenialAlert {
             first,
             action: watch.rule.action,
         };
         let encoded = alert.encode();
         let deadline = watch.pending_deadline();
-        let count = self.send_reply(Some(ReplyKind::ReadDenialAlert), length, |reply| {
+        let count = self.send_reply(Some(ReplyKind::DenialAlert), length, |reply| {
             copy(reply) && reply == encoded.as_flattened() && !deadline_is_due(deadline)
         })?;
         let launch = self.tasks[self.current]
@@ -384,11 +384,9 @@ impl Scheduler {
         let monitor = launch.handle;
         // The accepted alert and its action or preview share the same trap.
         let preview = match alert.action {
-            ReadDenialAction::Notify => None,
-            ReadDenialAction::PreviewRevokeFile => {
-                Some(self.preview_current_goal_file_revocation())
-            }
-            ReadDenialAction::RevokeFile => {
+            DenialAction::Notify => None,
+            DenialAction::PreviewRevokeFile => Some(self.preview_current_goal_file_revocation()),
+            DenialAction::RevokeFile => {
                 let revocation = self.revoke_current_goal_files(fs);
                 let record = ReflexRecord {
                     monitor,
@@ -404,30 +402,30 @@ impl Scheduler {
                 None
             }
         };
-        self.read_denial_watch
+        self.denial_watch
             .as_mut()
             .expect("alert has an armed watch")
-            .state = ReadDenialWatchState::Alerted { preview };
+            .state = DenialWatchState::Alerted { preview };
         Some(count)
     }
 
-    pub(in crate::scheduler) fn revoke_untriggered_read_denial_watch(&mut self, fs: &mut RamFs) {
+    pub(in crate::scheduler) fn revoke_untriggered_denial_watch(&mut self, fs: &mut RamFs) {
         // A watch that reached its threshold can still send an alert after the goal stops.
         if self
-            .read_denial_watch
+            .denial_watch
             .as_ref()
             .is_some_and(|watch| !watch.threshold_met())
         {
-            self.revoke_read_denial_watch(fs);
+            self.revoke_denial_watch(fs);
         }
     }
 
     pub(in crate::scheduler) fn stop_goal_monitor(&mut self, completion: TaskCompletion) {
         self.monitor_report = None;
-        let Some(watch) = self.read_denial_watch.as_mut() else {
+        let Some(watch) = self.denial_watch.as_mut() else {
             return;
         };
-        let ReadDenialWatchState::Armed { restart_once } = watch.state else {
+        let DenialWatchState::Armed { restart_once } = watch.state else {
             return;
         };
         if restart_once
@@ -435,48 +433,44 @@ impl Scheduler {
             && let Some(launch) = self.tasks[GOAL_MONITOR_TASK_INDEX].launch.as_ref()
             && launch.reply.is_none()
         {
-            watch.state = ReadDenialWatchState::RetryPending {
+            watch.state = DenialWatchState::RetryPending {
                 faulted_launch: launch.handle,
             };
         } else {
-            self.read_denial_watch = None;
+            self.denial_watch = None;
         }
     }
 
-    pub(super) fn revoke_read_denial_watch(&mut self, fs: &mut RamFs) -> bool {
-        match self.read_denial_watch.as_ref().map(|watch| watch.state) {
-            Some(ReadDenialWatchState::Armed { .. }) => {
+    pub(super) fn revoke_denial_watch(&mut self, fs: &mut RamFs) -> bool {
+        match self.denial_watch.as_ref().map(|watch| watch.state) {
+            Some(DenialWatchState::Armed { .. }) => {
                 self.stop_task(GOAL_MONITOR_TASK_INDEX, fs, TaskCompletion::Cancelled);
             }
-            Some(ReadDenialWatchState::RetryPending { .. }) => self.read_denial_watch = None,
+            Some(DenialWatchState::RetryPending { .. }) => self.denial_watch = None,
             _ => return false,
         }
         true
     }
 
-    pub(crate) fn disarm_read_denial_watch(
-        &mut self,
-        handle: usize,
-        fs: &mut RamFs,
-    ) -> Option<usize> {
+    pub(crate) fn disarm_denial_watch(&mut self, handle: usize, fs: &mut RamFs) -> Option<usize> {
         (self.current == SHELL_TASK_INDEX
             && self.tasks[GOAL_MONITOR_TASK_INDEX].has_launch(handle)
-            && self.revoke_read_denial_watch(fs))
+            && self.revoke_denial_watch(fs))
         .then_some(0)
     }
 
-    pub(crate) fn read_denial_watch_status(&self, handle: usize) -> Option<ReadDenialWatchStatus> {
+    pub(crate) fn denial_watch_status(&self, handle: usize) -> Option<DenialWatchStatus> {
         if !self.is_shell() || !self.tasks[GOAL_MONITOR_TASK_INDEX].has_launch(handle) {
             return None;
         }
-        let watch = self.read_denial_watch.as_ref()?;
+        let watch = self.denial_watch.as_ref()?;
         let phase = match watch.state {
-            ReadDenialWatchState::Armed { .. } => ReadDenialWatchPhase::Armed,
-            ReadDenialWatchState::RetryPending { .. } => ReadDenialWatchPhase::RetryPending,
-            ReadDenialWatchState::Alerted { .. } => ReadDenialWatchPhase::AlertQueued,
-            ReadDenialWatchState::Expired => ReadDenialWatchPhase::Expired,
+            DenialWatchState::Armed { .. } => DenialWatchPhase::Armed,
+            DenialWatchState::RetryPending { .. } => DenialWatchPhase::RetryPending,
+            DenialWatchState::Alerted { .. } => DenialWatchPhase::AlertQueued,
+            DenialWatchState::Expired => DenialWatchPhase::Expired,
         };
-        Some(ReadDenialWatchStatus {
+        Some(DenialWatchStatus {
             goal: watch.goal,
             denials: watch.denials,
             rule: watch.rule,
@@ -484,7 +478,7 @@ impl Scheduler {
         })
     }
 
-    pub(crate) fn take_read_denial_outcome(&mut self, handle: usize) -> Option<ReadDenialOutcome> {
+    pub(crate) fn take_denial_outcome(&mut self, handle: usize) -> Option<DenialOutcome> {
         let task = &self.tasks[GOAL_MONITOR_TASK_INDEX];
         let launch = task.launch.as_ref()?;
         if self.current != SHELL_TASK_INDEX
@@ -495,16 +489,16 @@ impl Scheduler {
         {
             return None;
         }
-        let watch = self.read_denial_watch.as_ref()?;
-        let ReadDenialWatchState::Alerted { preview } = watch.state else {
+        let watch = self.denial_watch.as_ref()?;
+        let DenialWatchState::Alerted { preview } = watch.state else {
             return None;
         };
-        let outcome = ReadDenialOutcome {
+        let outcome = DenialOutcome {
             suppressed: watch.denials.saturating_sub(1) as usize,
             would_revoke_descriptors: preview.map_or(0, |result| result.revoked_descriptors),
             would_discard_rename: preview.is_some_and(|result| result.rename_discarded),
         };
-        self.read_denial_watch = None;
+        self.denial_watch = None;
         Some(outcome)
     }
 }

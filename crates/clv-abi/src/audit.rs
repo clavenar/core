@@ -13,7 +13,7 @@ pub use publication::{
 pub use rename::{EncodedRenameRecord, RenameDenial, RenameRecord};
 
 use crate::agent::SHA256_BYTES;
-use crate::goal::ReadDenialAction;
+use crate::goal::DenialAction;
 use crate::tool::ToolId;
 use crate::{LaunchParent, NO_CHILD_HANDLE};
 
@@ -371,29 +371,31 @@ impl ReadDecision {
     }
 }
 
-pub type EncodedReadDenialEvent = [[u8; 8]; 4];
+pub type EncodedDenialEvent = [[u8; 8]; 4];
 
 #[derive(Clone, Copy)]
-pub enum ReadDenialReason {
+pub enum DenialReason {
     OutsideScope,
     Budget(ReadLimitScope),
+    ReplyBudget,
 }
 
 /// First denial that matched the armed watch.
 #[derive(Clone, Copy)]
-pub struct ReadDenialEvent {
+pub struct DenialEvent {
     pub goal: usize,
     pub child: usize,
     pub requested: usize,
-    pub reason: ReadDenialReason,
+    pub reason: DenialReason,
 }
 
-impl ReadDenialEvent {
-    pub fn encode(self) -> EncodedReadDenialEvent {
+impl DenialEvent {
+    pub fn encode(self) -> EncodedDenialEvent {
         let reason = match self.reason {
-            ReadDenialReason::OutsideScope => 0,
-            ReadDenialReason::Budget(ReadLimitScope::Goal) => 1,
-            ReadDenialReason::Budget(ReadLimitScope::Helper) => 2,
+            DenialReason::OutsideScope => 0,
+            DenialReason::Budget(ReadLimitScope::Goal) => 1,
+            DenialReason::Budget(ReadLimitScope::Helper) => 2,
+            DenialReason::ReplyBudget => 3,
         };
         [
             self.goal as u64,
@@ -408,12 +410,13 @@ impl ReadDenialEvent {
         let (words, []) = bytes.as_chunks::<8>() else {
             return None;
         };
-        let words: &EncodedReadDenialEvent = words.try_into().ok()?;
+        let words: &EncodedDenialEvent = words.try_into().ok()?;
         let [goal, child, requested, reason] = words.map(u64::from_le_bytes);
         let reason = match reason {
-            0 => ReadDenialReason::OutsideScope,
-            1 => ReadDenialReason::Budget(ReadLimitScope::Goal),
-            2 => ReadDenialReason::Budget(ReadLimitScope::Helper),
+            0 => DenialReason::OutsideScope,
+            1 => DenialReason::Budget(ReadLimitScope::Goal),
+            2 => DenialReason::Budget(ReadLimitScope::Helper),
+            3 => DenialReason::ReplyBudget,
             _ => return None,
         };
         Some(Self {
@@ -425,17 +428,17 @@ impl ReadDenialEvent {
     }
 }
 
-pub type EncodedReadDenialAlert = [[u8; 8]; 5];
+pub type EncodedDenialAlert = [[u8; 8]; 5];
 
 /// First denial and the action applied when the kernel accepts this alert.
 #[derive(Clone, Copy)]
-pub struct ReadDenialAlert {
-    pub first: ReadDenialEvent,
-    pub action: ReadDenialAction,
+pub struct DenialAlert {
+    pub first: DenialEvent,
+    pub action: DenialAction,
 }
 
-impl ReadDenialAlert {
-    pub fn encode(self) -> EncodedReadDenialAlert {
+impl DenialAlert {
+    pub fn encode(self) -> EncodedDenialAlert {
         let mut record = [[0; 8]; 5];
         let [first @ .., action] = &mut record;
         *first = self.first.encode();
@@ -447,11 +450,11 @@ impl ReadDenialAlert {
         let (words, []) = bytes.as_chunks::<8>() else {
             return None;
         };
-        let words: &EncodedReadDenialAlert = words.try_into().ok()?;
+        let words: &EncodedDenialAlert = words.try_into().ok()?;
         let [first @ .., action] = words;
         Some(Self {
-            first: ReadDenialEvent::decode(first.as_flattened())?,
-            action: ReadDenialAction::from_register(u64::from_le_bytes(*action).try_into().ok()?)?,
+            first: DenialEvent::decode(first.as_flattened())?,
+            action: DenialAction::from_register(u64::from_le_bytes(*action).try_into().ok()?)?,
         })
     }
 }
@@ -463,7 +466,7 @@ pub type EncodedReflexRecord = [[u8; 8]; 8];
 /// An applied reflex action and its outcome, independent of the alert mailbox.
 pub struct ReflexRecord {
     pub monitor: usize,
-    pub alert: ReadDenialAlert,
+    pub alert: DenialAlert,
     pub revoked_descriptors: usize,
     pub rename_discarded: bool,
 }
@@ -488,22 +491,22 @@ impl ReflexRecord {
         };
         Some(Self {
             monitor: u64::from_le_bytes(*monitor).try_into().ok()?,
-            alert: ReadDenialAlert::decode(alert.as_flattened())?,
+            alert: DenialAlert::decode(alert.as_flattened())?,
             revoked_descriptors: u64::from_le_bytes(*descriptors).try_into().ok()?,
             rename_discarded,
         })
     }
 }
 
-pub type EncodedReadDenialSnapshot = [[u8; 8]; 5];
+pub type EncodedDenialSnapshot = [[u8; 8]; 5];
 
-pub struct ReadDenialSnapshot {
-    pub first: ReadDenialEvent,
+pub struct DenialSnapshot {
+    pub first: DenialEvent,
     pub denials: u32,
 }
 
-impl ReadDenialSnapshot {
-    pub fn encode(self) -> EncodedReadDenialSnapshot {
+impl DenialSnapshot {
+    pub fn encode(self) -> EncodedDenialSnapshot {
         let mut record = [[0; 8]; 5];
         let [first @ .., denials] = &mut record;
         *first = self.first.encode();
@@ -515,14 +518,21 @@ impl ReadDenialSnapshot {
         let (words, []) = bytes.as_chunks::<8>() else {
             return None;
         };
-        let words: &EncodedReadDenialSnapshot = words.try_into().ok()?;
+        let words: &EncodedDenialSnapshot = words.try_into().ok()?;
         let [first @ .., denials] = words;
         Some(Self {
-            first: ReadDenialEvent::decode(first.as_flattened())?,
+            first: DenialEvent::decode(first.as_flattened())?,
             denials: u64::from_le_bytes(*denials).try_into().ok()?,
         })
     }
 }
+
+pub use {
+    DenialAlert as ReadDenialAlert, DenialEvent as ReadDenialEvent,
+    DenialReason as ReadDenialReason, DenialSnapshot as ReadDenialSnapshot,
+    EncodedDenialAlert as EncodedReadDenialAlert, EncodedDenialEvent as EncodedReadDenialEvent,
+    EncodedDenialSnapshot as EncodedReadDenialSnapshot,
+};
 
 fn budget_flags(remaining: Option<usize>, allowed: bool) -> usize {
     usize::from(remaining.is_none()) | (usize::from(!allowed) << 1)

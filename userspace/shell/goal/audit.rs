@@ -1,11 +1,11 @@
 use crate::{ConsoleLine, help::Entry};
 use clv::goal;
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, EgressDenial, EgressOperation,
-    EgressRecord, PublicationOutcome, PublicationRecord, PublicationReviewer, ReadDecision,
-    ReadDenialReason, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord, ReplyRecord,
+    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialReason, EgressDenial,
+    EgressOperation, EgressRecord, PublicationOutcome, PublicationRecord, PublicationReviewer,
+    ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord, ReplyRecord,
 };
-use clv_abi::goal::ReadDenialAction;
+use clv_abi::goal::DenialAction;
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -351,28 +351,27 @@ fn print_reply(entry: ReplyRecord) {
         if entry.sent {
             b" sent"
         } else {
-            b" denied=insufficient-reply-bytes"
+            denial_reason_label(DenialReason::ReplyBudget)
         },
     ]);
 }
 
-pub(super) fn read_denial_label(reason: ReadDenialReason) -> &'static [u8] {
+pub(super) fn denial_reason_label(reason: DenialReason) -> &'static [u8] {
     match reason {
-        ReadDenialReason::OutsideScope => b" denied=outside-read-scope",
-        ReadDenialReason::Budget(ReadLimitScope::Goal) => {
-            b" denied=insufficient-read-bytes limit=goal"
-        }
-        ReadDenialReason::Budget(ReadLimitScope::Helper) => {
+        DenialReason::OutsideScope => b" denied=outside-read-scope",
+        DenialReason::Budget(ReadLimitScope::Goal) => b" denied=insufficient-read-bytes limit=goal",
+        DenialReason::Budget(ReadLimitScope::Helper) => {
             b" denied=insufficient-read-bytes limit=helper"
         }
+        DenialReason::ReplyBudget => b" denied=insufficient-reply-bytes",
     }
 }
 
-pub(super) fn read_denial_action_label(action: ReadDenialAction) -> &'static [u8] {
+pub(super) fn denial_action_label(action: DenialAction) -> &'static [u8] {
     match action {
-        ReadDenialAction::Notify => b"",
-        ReadDenialAction::RevokeFile => b" action=revoke-file",
-        ReadDenialAction::PreviewRevokeFile => b" action=revoke-file mode=dry-run",
+        DenialAction::Notify => b"",
+        DenialAction::RevokeFile => b" action=revoke-file",
+        DenialAction::PreviewRevokeFile => b" action=revoke-file mode=dry-run",
     }
 }
 
@@ -385,8 +384,8 @@ fn print_reflex(record: ReflexRecord) {
         &hex(event.child),
         b" requested=",
         decimal(event.requested, &mut [0; DIGITS]),
-        read_denial_label(event.reason),
-        read_denial_action_label(record.alert.action),
+        denial_reason_label(event.reason),
+        denial_action_label(record.alert.action),
         b" revoked_descriptors=",
         decimal(record.revoked_descriptors, &mut [0; DIGITS]),
         if record.rename_discarded {
@@ -407,7 +406,7 @@ fn print_read(decision: ReadDecision) {
                 b" requested=",
                 decimal(requested, &mut [0; DIGITS]),
                 b" bytes=0",
-                read_denial_label(ReadDenialReason::OutsideScope),
+                denial_reason_label(DenialReason::OutsideScope),
             ]);
         }
     };
@@ -424,7 +423,7 @@ fn print_read(decision: ReadDecision) {
         if read.delivered {
             b" read"
         } else {
-            read_denial_label(ReadDenialReason::Budget(entry.limit))
+            denial_reason_label(DenialReason::Budget(entry.limit))
         },
     ]);
 }
