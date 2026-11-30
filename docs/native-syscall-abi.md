@@ -1380,15 +1380,24 @@ authorization and charging apply to the search. Either CPU allowance can be
 finite. Exhaustion before the pause aborts the save.
 [Check the checkpoint read allowance](qemu-walkthroughs.md#check-the-checkpoint-read-allowance)
 
-When the helper exits successfully, the kernel saves its `Matches` reply
-with the goal and helper read limits, read and reply spending and both CPU
-balances, then suspends the parent before forwarding.
-An owner waiting for the child can issue another command when the child
-parks. The owner resumes the checkpoint. Call 41 with the live agent
-handle saves the completed reply and final budget counts before it queues
-the reply on that launch. Goal cancellation saves a distinct terminal state
-before discarding the reply. A new search uses the next two generations
-and the new goal's file grant and budgets.
+When the helper exits successfully, the kernel prepares a pause record
+with its `Matches` reply, both read limits, read and reply spending, and
+both CPU balances. The parent waits for VirtIO block interrupts to advance
+the write and flush under the 500 ms storage deadline. Other tasks can run
+during that wait. After a confirmed flush, the kernel suspends the parent
+before it forwards the reply and wakes the shell if it was waiting on the
+child. A submitted pause can finish after the shell exits and recover on
+the next boot.
+
+Direct agent control and goal cancellation for that launch wait for the
+pause save to settle. If the save fails, the kernel reports the storage
+outcome, exits the agent with code 2 and keeps the previous validated
+record in memory. [Local checkpoint pause wait](qemu-walkthroughs.md#verify-a-local-checkpoint-pause-disk-wait)
+
+Call 41 with the live agent handle saves the completed reply and final
+budget counts before it queues the reply on that launch. Goal cancellation
+saves a distinct terminal state before discarding the reply. A new search
+uses the next two generations and the new goal's file grant and budgets.
 
 Since 0.2.10, a live or recovered resume parks the shell during the
 completion write and flush. Both share a 500 ms storage deadline. The

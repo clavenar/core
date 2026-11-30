@@ -49,6 +49,7 @@ enum TaskState {
     WaitingForHttpsResult,
     WaitingForHostReply,
     WaitingForJournalSave,
+    SavingCheckpoint,
     Stopped,
 }
 
@@ -80,7 +81,7 @@ impl TaskState {
     fn waits_for_service(self) -> bool {
         matches!(
             self,
-            Self::WaitingForHttpsResult | Self::WaitingForHostReply
+            Self::WaitingForHttpsResult | Self::WaitingForHostReply | Self::SavingCheckpoint
         )
     }
 
@@ -446,7 +447,7 @@ impl Scheduler {
         self.block_current_or_idle(frame, TaskState::WaitingForJournalSave, true);
     }
 
-    pub(crate) fn wake_journal_save(&mut self, check_queue: bool) {
+    pub(crate) fn wake_journal_save(&mut self, check_queue: bool, fs: &mut RamFs) {
         let Some(disk) = self.durable_disk.as_mut().or_else(|| {
             self.checkpoint_disk
                 .as_mut()
@@ -466,10 +467,7 @@ impl Scheduler {
         if let Some(commit) = &mut self.durable_commit {
             commit.saved = Some(saved);
         } else {
-            self.checkpoint_disk
-                .as_mut()
-                .expect("a save without a rename commit belongs to the checkpoint journal")
-                .finish_write(saved);
+            self.finish_checkpoint_write(saved, fs);
         }
         self.tasks[SHELL_TASK_INDEX]
             .state

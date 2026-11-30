@@ -64,6 +64,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
+    - [Verify a local checkpoint pause disk wait](#verify-a-local-checkpoint-pause-disk-wait)
     - [Verify a checkpoint resume disk wait](#verify-a-checkpoint-resume-disk-wait)
   - [Check the checkpoint read allowance](#check-the-checkpoint-read-allowance)
   - [Compare CPU balances after checkpoint recovery](#compare-cpu-balances-after-checkpoint-recovery)
@@ -3119,6 +3120,29 @@ The guest-only cancellation case checks `hello cancelled reason=requested` and
 It expects `agent checkpoint cancelled` and checks that resume and both
 checkpoint reply reads are unavailable. The test compares the journal
 before and after those requests.
+
+#### Verify a local checkpoint pause disk wait
+
+From the Linux shell in `core`, run the four QEMU cases. They build the
+release kernel and delay the first write from
+`agent run --checkpoint hello --mock find-greeting@2`.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k local_checkpoint_pause_storage
+```
+
+While the pause write is held, the shell reads `/hello.txt` and `netd`
+answers an Ethernet echo. `wait hello` returns after the flush, with the
+agent suspended and its reply reserved. Rebooting with the image and
+resuming recovers the protected reply with 18 read bytes and 36 reply
+bytes charged.
+
+Separate cases issue `agent resume` and `goal cancel` during the held
+write. The pause flushes first, then the second write and flush record the
+completion or cancellation. A timed-out pause on a reused journal reports
+`agent checkpoint storage outcome unknown`. The child exits with code 2,
+releases its unused reply reservation and leaves the previous cancellation
+visible in the running guest.
 
 #### Verify a checkpoint resume disk wait
 

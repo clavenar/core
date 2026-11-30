@@ -829,6 +829,9 @@ impl Scheduler {
         let child = member.handle;
         let index = self.launch_index(child).ok_or(Unavailable)?;
         let state = self.tasks[index].state;
+        if state == TaskState::SavingCheckpoint {
+            return Ok(Poll::Pending);
+        }
         if state != TaskState::Suspended && !state.can_finish(child) {
             return Err(Unavailable);
         }
@@ -916,13 +919,16 @@ impl Scheduler {
         handle: usize,
         fs: &mut RamFs,
     ) -> Option<Poll<CancelOutcome>> {
-        if self
-            .shell_goal(handle)?
-            .checkpoint_child
-            .is_some_and(|child| self.has_live_checkpoint(child))
-            && self.cancel_checkpoint().ok()?.is_pending()
-        {
-            return Some(Poll::Pending);
+        if let Some(child) = self.shell_goal(handle)?.checkpoint_child {
+            if self
+                .launch_index(child)
+                .is_some_and(|slot| self.tasks[slot].state == TaskState::SavingCheckpoint)
+            {
+                return Some(Poll::Pending);
+            }
+            if self.has_live_checkpoint(child) && self.cancel_checkpoint().ok()?.is_pending() {
+                return Some(Poll::Pending);
+            }
         }
         self.stop_goal_work(fs, GoalCancelReason::Requested)
             .map(Poll::Ready)

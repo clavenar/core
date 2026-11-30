@@ -250,16 +250,6 @@ impl JournalDisk {
         self.journal.latest
     }
 
-    pub(crate) fn save(&mut self, payload: &[u8]) -> Result<JournalRecord, JournalSaveError> {
-        self.begin_save(payload)?;
-        loop {
-            if let Poll::Ready(result) = self.poll_save() {
-                return result;
-            }
-            core::hint::spin_loop();
-        }
-    }
-
     pub(crate) fn begin_save(&mut self, payload: &[u8]) -> Result<(), JournalSaveError> {
         if self.append.is_some()
             || !self.is_writable()

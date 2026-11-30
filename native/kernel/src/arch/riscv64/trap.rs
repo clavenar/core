@@ -501,14 +501,14 @@ fn service_interrupts(
             (source, .., Some(disk)) if source == disk.interrupt_source() => {
                 disk.acknowledge_interrupt();
                 plic::complete(source);
-                scheduler.wake_journal_save(true);
+                scheduler.wake_journal_save(true, fs);
             }
             (source, ..) => plic::complete(source),
         }
     }
     if pending & interrupt::TIMER != 0 {
         scheduler.wake_host_reply(false);
-        scheduler.wake_journal_save(false);
+        scheduler.wake_journal_save(false, fs);
         network.poll_timer(scheduler, fs);
     }
 }

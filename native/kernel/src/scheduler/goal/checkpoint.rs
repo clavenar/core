@@ -371,6 +371,9 @@ enum ResumeTarget {
 }
 
 enum CheckpointSaveAction {
+    Pause {
+        child: usize,
+    },
     HostLaunch {
         goal: usize,
         agent: usize,
@@ -436,11 +439,6 @@ impl CheckpointJournal {
         }
     }
 
-    fn save(&mut self, record: CheckpointRecord) -> Option<()> {
-        let result = record.with_payload(|payload| self.disk.save(payload));
-        self.finish_save(record, result)
-    }
-
     fn begin_resume(&mut self, record: CheckpointRecord, target: ResumeTarget) -> Option<()> {
         let slot = match &target {
             ResumeTarget::Live { slot, .. } => *slot,
@@ -471,16 +469,6 @@ impl CheckpointJournal {
             result: None,
         });
         Some(())
-    }
-
-    pub(in crate::scheduler) fn finish_write(
-        &mut self,
-        result: Result<JournalRecord, JournalSaveError>,
-    ) {
-        self.pending_save
-            .as_mut()
-            .expect("checkpoint write has a pending operation")
-            .result = Some(result);
     }
 
     fn collect_save(&mut self) -> Poll<(CheckpointSaveAction, bool)> {
@@ -680,17 +668,60 @@ impl Scheduler {
             .checkpoint_disk
             .as_mut()
             .expect("checkpoint launch required a journal");
-        if journal.save(CheckpointRecord::Paused(saved)).is_some() {
-            // The helper has exited and the parent has yet to forward its reply.
-            self.tasks[parent].state = TaskState::Suspended;
-            // A wait that began while this child could finish must return to the owner.
-            let shell = &mut self.tasks[SHELL_TASK_INDEX].state;
-            if shell.waits_for_result(child) {
-                *shell = TaskState::Runnable;
-            }
-            uart::write(b"agent checkpoint saved (paused)\r\n");
+        if journal
+            .begin_save(
+                CheckpointRecord::Paused(saved),
+                CheckpointSaveAction::Pause { child },
+            )
+            .is_some()
+        {
+            // Hold the agent before it can consume and forward the helper's reply.
+            self.tasks[parent].state = TaskState::SavingCheckpoint;
         } else {
             self.stop_task(parent, fs, TaskCompletion::Exited(2));
+        }
+    }
+
+    pub(in crate::scheduler) fn finish_checkpoint_write(
+        &mut self,
+        result: Result<JournalRecord, JournalSaveError>,
+        fs: &mut RamFs,
+    ) {
+        let journal = self
+            .checkpoint_disk
+            .as_mut()
+            .expect("a save without a rename commit belongs to the checkpoint journal");
+        let pending = journal
+            .pending_save
+            .as_mut()
+            .expect("checkpoint write has a pending operation");
+        pending.result = Some(result);
+        let CheckpointSaveAction::Pause { child } = pending.action else {
+            // The shell collects the other actions when it retries the saved syscall.
+            return;
+        };
+        let Poll::Ready((_, flushed)) = journal.collect_save() else {
+            unreachable!("the pause has a storage result");
+        };
+
+        // The helper has already exited. Finish the pause here even if the shell exited too.
+        if let Some(slot) = self
+            .launch_index(child)
+            .filter(|&slot| self.tasks[slot].state == TaskState::SavingCheckpoint)
+        {
+            if flushed {
+                self.tasks[slot].state = TaskState::Suspended;
+                let shell = &mut self.tasks[SHELL_TASK_INDEX].state;
+                if shell.waits_for_result(child) {
+                    *shell = TaskState::Runnable;
+                }
+            } else {
+                self.stop_task(slot, fs, TaskCompletion::Exited(2));
+                self.wake_goal_monitor();
+            }
+        }
+        if flushed {
+            uart::write(b"agent checkpoint saved (paused)\r\n");
         }
     }
 

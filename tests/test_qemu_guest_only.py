@@ -2458,6 +2458,94 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertEqual(stats["wr_operations"], completed_writes, stats)
         self.assertEqual(stats["flush_operations"], completed_writes, stats)
 
+    @contextmanager
+    def boot_with_held_checkpoint_pause(self, journal):
+        trace = journal.with_suffix(".log")
+        with self.boot_journal_with_network(journal, trace) as (nic, qmp, _):
+            self.open_guest_only_checkpoint_goal()
+            self.hold_first_checkpoint_write(journal, qmp)
+            original = journal.read_bytes()
+            launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
+            self.agent_child_handle(launched)
+            self.assertNotIn(b"agent checkpoint saved (paused)", launched.splitlines())
+            self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=1)
+            self.assertEqual(journal.read_bytes(), original)
+            yield trace, nic, qmp
+
+    def run_command_during_checkpoint_pause(self, command, trace, nic, qmp):
+        data = command.encode("ascii")
+        self.shell.send(data + b"\n")
+        self.shell.read_until(data + b"\r\n", command)
+        self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=1)
+        self.set_journal_write_rate(qmp, 0)
+        result = self.shell.read_prompt(command)
+        self.assertIn(b"agent checkpoint saved (paused)", result.splitlines())
+        return result
+
+    def test_local_checkpoint_pause_storage_wait_reboot(self):
+        with self.local_checkpoint_journal() as journal:
+            with self.boot_with_held_checkpoint_pause(journal) as (trace, nic, qmp):
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+                self.expect_line("goal budget", b"available=0 reserved=18 spent=18")
+                result = self.run_command_during_checkpoint_pause("wait hello", trace, nic, qmp)
+                self.assertIn(b"no pending launch", result.splitlines())
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (1, 1))
+                self.expect_line("recv --show-protected hello", b"no message")
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.resume_guest_only_checkpoint()
+
+    def test_local_checkpoint_pause_storage_wait_before_resume(self):
+        with self.local_checkpoint_journal() as journal:
+            with self.boot_with_held_checkpoint_pause(journal) as (trace, nic, qmp):
+                result = self.run_command_during_checkpoint_pause("agent resume", trace, nic, qmp)
+                self.assertIn(b"agent resumed", result.splitlines())
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (2, 2))
+                self.expect_line("recv --show-protected hello", HELLO_TEXT)
+                self.expect_line("recv --show-protected hello", b"no message")
+                self.expect_wait_once(0)
+                self.expect_line("goal budget", b"available=0 reserved=0 spent=36")
+                self.expect_protected_checkpoint_reply()
+
+    def test_local_checkpoint_pause_storage_wait_before_cancel(self):
+        with self.local_checkpoint_journal() as journal:
+            with self.boot_with_held_checkpoint_pause(journal) as (trace, nic, qmp):
+                result = self.run_command_during_checkpoint_pause("goal cancel", trace, nic, qmp)
+                self.assertIn(b"goal cancelled", result.splitlines())
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (2, 2))
+                self.expect_line("wait hello", b"hello cancelled reason=requested")
+                self.expect_line("recv --show-protected hello", b"no message")
+                self.expect_line("goal budget", b"available=18 reserved=0 spent=18")
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=available")
+                self.expect_checkpoint_unavailable()
+
+    def test_local_checkpoint_pause_storage_timeout_retains_cancellation(self):
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_paused_checkpoint(journal)
+            with self.boot_shell(journal):
+                self.expect_line("goal cancel --checkpoint", b"agent checkpoint cancelled")
+
+            with self.boot_with_held_checkpoint_pause(journal):
+                result = self.expect_line("wait --show-protected hello", b"hello exited 0x0000000000000002")
+                self.assertRegex(
+                    result,
+                    rb"(?m)^agent checkpoint storage outcome unknown "
+                    rb"generation=0x0000000000000003 checksum=0x[0-9a-f]{16}\r?$",
+                )
+                self.assertNotIn(b"agent checkpoint saved (paused)", result.splitlines())
+                self.expect_line("wait --show-protected hello", b"no pending launch")
+                self.expect_line("recv --show-protected hello", b"no message")
+                self.expect_line("goal budget", b"available=18 reserved=0 spent=18")
+                self.expect_line("goal close", b"goal closed")
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=unavailable")
+
     def test_checkpoint_resume_storage_wait_live_local(self):
         with self.local_checkpoint_journal() as journal:
             trace = journal.with_suffix(".log")
