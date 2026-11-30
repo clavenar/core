@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.2.26"
+version = "0.2.27"
 edition = "2024"
 
 [features]
@@ -31,6 +31,7 @@ rustls-pki-types = { version = "=1.16.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
+webpki = { package = "rustls-webpki", version = "=0.103.17", default-features = false }
 
 [[bin]]
 name = "clavenar-kernel"

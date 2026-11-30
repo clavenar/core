@@ -1,5 +1,5 @@
 use clv_abi::net::HTTPS_PROBE_IPV4;
-use rustls_pki_types::DnsName;
+use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
 use std::env;
 use std::fs;
@@ -208,6 +208,8 @@ fn stage_ca(path: &Path, staged: PathBuf) -> PathBuf {
         "DER trust anchor is empty: {}",
         path.display()
     );
+    webpki::anchor_from_trusted_cert(&CertificateDer::from(bytes.as_slice()))
+        .unwrap_or_else(|error| panic!("invalid DER trust anchor {}: {error}", path.display()));
     fs::write(&staged, bytes).expect("stage the DER trust anchor");
     staged
 }

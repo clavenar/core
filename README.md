@@ -190,7 +190,8 @@ selected peer's `ipv4`. The server's P-256 leaf certificate must match
 that peer's `hostname` and chain to its CA with up to one intermediate.
 Hostnames are limited
 to 64 bytes by the TLS verifier. A relative `ca_der` path resolves from the
-profile's directory.
+profile's directory. The kernel build checks that each trust anchor is an
+X.509 certificate in DER form and reports its path if parsing fails.
 
 From `core`, build a TLS image with the profile.
 
