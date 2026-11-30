@@ -1001,6 +1001,7 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
 MCP_PAGE_IDS = (2, 4, 5)
 MCP_CURSORS = ('page "two" π \\', "page three", "page four")
 MCP_PAGE_COUNTS = {"paginated": 2, "cross-page-duplicate": 2, "page-limit": 3}
+MCP_UNICODE_RESULT = "Hello from Łódź 🌿"
 MCP_NOT_FOUND = {
     "session-expired-list": "tools/list",
     "session-expired-call": "tools/call",
@@ -1118,6 +1119,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         reply = json.dumps(result).encode()
     elif method == "tools/call" and case in (
         "call-wrong-id", "tool-error", "max-result", "oversized", "control-text", "late-response",
+        "unicode-result", "unicode-control", "unicode-linebreak",
     ):
         result = json.loads(reply)
         if case == "call-wrong-id":
@@ -1129,6 +1131,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
                 "max-result": "x" * 63 + "\n",
                 "oversized": "x" * 65,
                 "control-text": "Hello\x1b[0m",
+                "unicode-result": MCP_UNICODE_RESULT,
+                "unicode-control": "Hello\u009b",
+                "unicode-linebreak": "Hello\u2028world",
                 "late-response": "Reply from the cancelled call",
             }[case]
         reply = json.dumps(result).encode()
@@ -1175,7 +1180,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
 
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
-        allowance={"short-budget": 13, "max-result": 64}.get(case), peer=profile.selection,
+        allowance={"short-budget": 13, "max-result": 64,
+                   "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case), peer=profile.selection,
         tx_limit=tx_limit,
     )
     label = operation.replace("mcp-", "MCP ").encode()
@@ -1257,6 +1263,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = b"no message", 0
         elif case.startswith("session-expired-"):
             reply, spent = label + b" session expired", 1
+        elif case == "unicode-result":
+            reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse",
                      "session-restored-list", "session-restored-notification", "max-result"):
             reply = {
@@ -1878,6 +1886,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "stateless-not-found",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
+                             "unicode-result", "unicode-control", "unicode-linebreak",
                              "short-budget", "cancelled", "late-response"),
             }
             label = {"mcp-init": "initialization", "mcp-list": "discovery",

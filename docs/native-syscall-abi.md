@@ -522,7 +522,8 @@ cleanup deadline, the kernel uses the shared bounded restart path.
 Since kernel 0.2.5, mode 1 parks the submitting agent while its request is
 pending. Service completion, exchange timeout or service failure wakes the
 agent to retry the saved call. Both modes consume a terminal result once.
-The kernel stages up to 64 bytes for a successful MCP call. An invalid
+The kernel stages up to 64 bytes for a successful MCP call. `netd` accepts
+a single UTF-8 line, including an optional final newline. An invalid
 destination leaves the result available for retry. Goal cancellation stops
 the waiting launch and revokes its request.
 

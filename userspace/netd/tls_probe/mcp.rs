@@ -141,13 +141,13 @@ pub(super) fn call_search(
     let length = mcp::result(result.body, "3")
         .and_then(|result| mcp::decode_search_result(result, output))
         .ok_or(Failure::InvalidResponse)?;
-    let text = &output[..length];
-    // The shell writes the result to the console, so reject embedded controls.
-    if !text
-        .strip_suffix(b"\n")
+    let text = core::str::from_utf8(&output[..length]).map_err(|_| Failure::InvalidResponse)?;
+    // Keep console output to one line, with an optional final newline.
+    if text
+        .strip_suffix('\n')
         .unwrap_or(text)
-        .iter()
-        .all(|byte| (b' '..=b'~').contains(byte))
+        .chars()
+        .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
     {
         return Err(Failure::InvalidResponse);
     }

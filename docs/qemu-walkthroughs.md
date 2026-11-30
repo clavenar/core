@@ -630,7 +630,9 @@ The server logs one `tools/call text.search`. The guest prints the
 server's `Hello from MCP`, reports `available=0 reserved=0 spent=14`
 and shows `entries=0 overwritten=0` in the egress audit.
 The other boots check an unconfigured secondary peer, the separate grant,
-the pinned tool schema, the 64-byte result limit and reply accounting. A
+the pinned tool schema, the 64-byte result limit and reply accounting.
+The fixture checks that a Unicode result reaches the shell and charges its
+UTF-8 byte length. It rejects control characters and embedded line breaks. A
 catalog with other tools still permits one pinned search. The paginated
 case finds the descriptor on the second page and retains the negotiated
 session. Other boots exercise chunked JSON and chunked server-sent events
