@@ -61,10 +61,10 @@ pub(crate) fn load<'a>(
     if !entry.is_multiple_of(2) || entry_offset.checked_add(2)? > bytes.len() {
         return None;
     }
+    let image_frames = frames.allocate_zeroed_frames(memory_size.div_ceil(FRAME_SIZE))?;
     let mut pages = [None; MAX_USER_IMAGE_PAGES];
     let mut chunks = bytes.chunks(FRAME_SIZE);
-    for page in pages.iter_mut().take(memory_size.div_ceil(FRAME_SIZE)) {
-        let frame = frames.allocate_zeroed()?;
+    for (page, frame) in pages.iter_mut().zip(image_frames) {
         if let Some(chunk) = chunks.next() {
             frame.bytes_mut()[..chunk.len()].copy_from_slice(chunk);
         }

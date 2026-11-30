@@ -115,7 +115,7 @@ read/execute segment at `0x00400000`. The kernel build takes the 64 KiB limit
 from `clv-abi` and allows up to 200 KiB for `netd` with `tls-probe`. When
 linking a shell program directly with `userspace/user.ld`, pass
 `--defsym=USER_IMAGE_MAX_BYTES=65536` to the linker. The loader allocates
-frames based on the segment's memory size (`p_memsz`) and zero-fills any
+all frames for the segment's memory size (`p_memsz`) together and zero-fills any
 bytes beyond the file data. Boot reports each program's validated entry
 address. If loading fails, it prints
 `User ELF load failed` with the program name and idles.
