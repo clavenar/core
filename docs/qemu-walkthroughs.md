@@ -71,6 +71,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Run a model-backed plan](#run-a-model-backed-plan)
   - [Search a host MCP fixture](#search-a-host-mcp-fixture)
   - [Recover a host MCP search checkpoint](#recover-a-host-mcp-search-checkpoint)
+    - [Verify a blocking checkpoint receipt wait](#verify-a-blocking-checkpoint-receipt-wait)
   - [Run Ollama and both MCP searches in one goal](#run-ollama-and-both-mcp-searches-in-one-goal)
   - [Replay a combined goal offline](#replay-a-combined-goal-offline)
 - [Reviewed renames](#reviewed-renames)
@@ -4038,6 +4039,27 @@ Set `bridge_journal="$checkpoint_dir/bridge.sqlite3"` and run the journal
 query above. It shows a single `in_flight` row with one reserved call.
 Repeated resumes preserve the pending checkpoint and the fixture log contains
 one call across both boots.
+
+#### Verify a blocking checkpoint receipt wait
+
+From the Linux shell in `core`, run the two QEMU cases. They start their own
+local MCP fixture and build the release kernel.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k host_checkpoint_wait
+```
+
+In the first case, `agent resume` waits in the boot that launched the search.
+In the second, the guest reboots and the broker holds its reply for the full
+ten-second lookup deadline. The shell reports `host checkpoint outcome unknown`,
+and `agent status` still reports `checkpoint=host-pending`. A second
+`agent resume` accepts the receipt for the new lookup and ignores the late
+reply to the first.
+
+Both cases check the QEMU interrupt trace for zero user-mode syscalls over
+100 ms while the receipt is withheld. Once the full receipt arrives, the
+shell returns `Hello from MCP`. Each case records one MCP call,
+`host_calls=1` and `reply_bytes=14`.
 
 #### Cancel a recovered host checkpoint
 

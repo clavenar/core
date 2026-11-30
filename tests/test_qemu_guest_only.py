@@ -2677,17 +2677,19 @@ class GuestOnlyShellTest(unittest.TestCase):
         return self.launch_agent("--mock find-greeting@5")
 
     @contextmanager
-    def boot_controlled_bridge(self, directory, *, trace=None):
+    def boot_controlled_bridge(self, directory, *, checkpoint=None, trace=None):
         path = Path(directory) / "bridge.sock"
-        args = ("-global", "virtio-mmio.force-legacy=off", "-chardev", f"socket,id=bridge,path={path},server=off",
+        args = ("-chardev", f"socket,id=bridge,path={path},server=off",
                 "-device", "virtio-serial-device,max_ports=1", "-device", "virtconsole,chardev=bridge,nr=0")
+        if checkpoint is None:
+            args += ("-global", "virtio-mmio.force-legacy=off")
         if trace is not None:
             args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.settimeout(5)
             listener.bind(str(path))
             listener.listen(1)
-            with closing(QemuShell(qemu_args=args)) as self.shell:
+            with closing(QemuShell(checkpoint, qemu_args=args)) as self.shell:
                 peer, _ = listener.accept()
                 with peer, peer.makefile("rb") as wire:
                     peer.settimeout(5)
@@ -3038,6 +3040,100 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
             self.shell.read_until(outcome, "host checkpoint call", broker=True)
             self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
+
+    def finish_waiting_checkpoint(self, peer, lookup, receipt, checkpoint, trace, resumed, *, stale=b""):
+        pending = checkpoint.read_bytes()
+        frame = bridge.encode_reply(lookup, receipt)
+        # A partial receipt may interrupt the kernel, but only the whole frame can wake clsh.
+        with trace.open("rb") as interrupts:
+            self.assertIn(b"desc=user_ecall", interrupts.read(), "Expected the boot and resume syscalls")
+            sleep(0.1)
+            self.assertNotIn(b"desc=user_ecall", interrupts.read())
+            peer.sendall(stale + frame[:5])
+            sleep(0.05)
+            self.assertNotIn(b"desc=user_ecall", interrupts.read())
+            self.assertEqual(checkpoint.read_bytes(), pending)
+            peer.sendall(frame[5:])
+            self.assertIn(resumed, self.shell.read_prompt("checkpoint receipt").splitlines())
+            self.assertIn(b"desc=user_ecall", interrupts.read(), "Expected the shell to wake")
+        self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+        self.expect_line("recv hello", HOST_SEARCH_TEXT)
+        reply = self.expect_line("recv --checkpoint hello", HOST_SEARCH_TEXT)
+        self.assertIn(b"read_bytes=0 reply_bytes=14 host_calls=1", reply.splitlines())
+        self.expect_line("goal budget", b"available=6 reserved=0 spent=14")
+        self.expect_line("goal close", b"goal closed")
+        self.expect_checkpoint_status(b"checkpoint=host-completed journal_writes=available")
+        self.assertFalse(select([peer], [], [], 0)[0], "Guest sent another broker request")
+
+    def test_host_checkpoint_wait_live_receipt(self):
+        with (
+            TemporaryDirectory(prefix="clavenar-checkpoint-live-") as directory,
+            mcp_search_fixture() as (port, calls),
+            closing(sqlite3.connect(Path(directory) / "bridge.sqlite3", isolation_level=None)) as db,
+        ):
+            checkpoint = Path(directory) / "checkpoint.img"
+            trace = Path(directory) / "interrupts.log"
+            session = "0123456789abcdef" * 2
+            host_bridge.create_checkpoint_disk(checkpoint, session)
+            journal = host_bridge.Journal(db)
+            journal.create_session(session, 1, None, 1)
+            service = host_bridge.Service(lambda operation: host_bridge.run_mcp_search(port, operation), 1)
+            with self.boot_controlled_bridge(directory, checkpoint=checkpoint, trace=trace) as (peer, wire):
+                self.create_host_search_goal()
+                self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
+                search = self.read_bridge_request(wire, bridge.CHECKPOINT_SEARCH)
+                self.assertEqual(search.operation, bytes.fromhex(session))
+                journal.handle_request(session, search, service)
+                self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
+
+                self.shell.send(b"agent resume\n")
+                lookup = self.read_bridge_request(wire, bridge.CHECKPOINT_LOOKUP)
+                self.assertEqual(lookup.operation, search.operation)
+                receipt = host_bridge.handle_checkpoint_request(db, session, lookup)
+                self.finish_waiting_checkpoint(peer, lookup, receipt, checkpoint, trace, b"agent resumed")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 1, 1)])
+
+    def test_host_checkpoint_wait_recovered_timeout_and_retry(self):
+        with (
+            TemporaryDirectory(prefix="clavenar-checkpoint-retry-") as directory,
+            mcp_search_fixture() as (port, calls),
+        ):
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            trace = Path(directory) / "interrupts.log"
+            self.prepare_host_checkpoint(journal, checkpoint, port, outcome=b" receipt recorded\n")
+            session = host_bridge.checkpoint_session(checkpoint)
+            pending = checkpoint.read_bytes()
+            with (
+                closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db,
+                self.boot_controlled_bridge(directory, checkpoint=checkpoint, trace=trace) as (peer, wire),
+            ):
+                original = db.execute(CHECKPOINT_REQUESTS_SQL).fetchall()
+                start = monotonic()
+                self.shell.send(b"agent resume\n")
+                first = self.read_bridge_request(wire, bridge.CHECKPOINT_LOOKUP)
+                timeout = self.shell.read_prompt("lookup timeout")
+                self.assertIn(b"host checkpoint outcome unknown", timeout.splitlines())
+                self.assertGreaterEqual(monotonic() - start, 9.9)
+                # The receive IRQ can arrive before the next resume registers its waiter.
+                stale = bridge.encode_reply(first, bridge.Reply(bridge.OUTCOME_UNKNOWN))
+                peer.sendall(stale[:5])
+                self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                self.expect_line("goal status", b"no current goal")
+                self.assertEqual(checkpoint.read_bytes(), pending)
+
+                self.shell.send(b"agent resume\n")
+                retry = self.read_bridge_request(wire, bridge.CHECKPOINT_LOOKUP)
+                self.assertEqual(retry.operation, first.operation)
+                self.assertNotEqual(retry.request_id, first.request_id)
+                receipt = host_bridge.handle_checkpoint_request(db, session, retry)
+                self.finish_waiting_checkpoint(
+                    peer, retry, receipt, checkpoint, trace, b"agent checkpoint resumed", stale=stale[5:],
+                )
+                self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 1, 1)])
+            self.assertEqual(len(calls), 1)
 
     def test_recovered_host_checkpoint_status(self):
         with (

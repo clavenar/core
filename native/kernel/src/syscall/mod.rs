@@ -1,10 +1,11 @@
 mod network;
 
 use clv_abi::agent::{
-    AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, NO_DEFINITION,
-    RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RUN_CHECKPOINT, RUN_HTTPS_PROBE,
-    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
-    RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, decode_rename_pair,
+    AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError,
+    NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
+    RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
+    RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED,
+    decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS,
@@ -616,22 +617,32 @@ pub(crate) fn dispatch(
                 })
         }
         SYS_AGENT_SUSPEND | SYS_AGENT_RESUME => {
-            let result = if number == SYS_AGENT_RESUME && a0 == CURRENT_AGENT {
-                scheduler
-                    .resume_recovered_checkpoint(fs)
-                    .map(|(goal, launch)| {
-                        frame.registers[REG_A2] = goal;
-                        write_agent_launch(frame, Ok(launch))
-                    })
-            } else {
-                scheduler
-                    .set_agent_suspended(fs, a0, number == SYS_AGENT_SUSPEND)
-                    .map(|result| result as usize)
-            };
-            result.unwrap_or_else(|reason| {
-                frame.registers[REG_A3] = reason as usize;
-                SYSCALL_ERROR
-            })
+            let result =
+                match (number, a0) {
+                    (SYS_AGENT_RESUME, _) if !matches!(a1, 0 | RESUME_WAIT_FOR_RECEIPT) => {
+                        Err(CheckpointResumeError::Unavailable)
+                    }
+                    (SYS_AGENT_RESUME, CURRENT_AGENT) => scheduler
+                        .resume_recovered_checkpoint(fs)
+                        .map(|(goal, launch)| {
+                            frame.registers[REG_A2] = goal;
+                            write_agent_launch(frame, Ok(launch))
+                        }),
+                    _ => scheduler
+                        .set_agent_suspended(fs, a0, number == SYS_AGENT_SUSPEND)
+                        .map(|result| result as usize),
+                };
+            match result {
+                Ok(value) => value,
+                Err(CheckpointResumeError::Waiting) if a1 == RESUME_WAIT_FOR_RECEIPT => {
+                    scheduler.wait_for_host_reply(frame);
+                    return Outcome::Wait;
+                }
+                Err(reason) => {
+                    frame.registers[REG_A3] = reason as usize;
+                    SYSCALL_ERROR
+                }
+            }
         }
         SYS_AGENT_LAUNCH_SUPERVISOR => spawn_with_request(
             scheduler,

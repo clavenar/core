@@ -11,7 +11,7 @@ use clv_abi::goal::{
     RenameOptions,
 };
 use clv_abi::tool::TEXT_SEARCH_V1;
-use clv_abi::{LaunchParent, NO_CHILD_HANDLE, Program, ReplyKind, TaskCompletion};
+use clv_abi::{LaunchParent, Program, ReplyKind, TaskCompletion};
 
 use super::{CpuUsage, Goal, GoalReads, MemberRole, ReplyReservation};
 use crate::console::write_hex;
@@ -611,8 +611,7 @@ impl Scheduler {
         if journal.operation.is_some()
             && let Some(bridge) = self.host_bridge.as_mut()
         {
-            // A host receipt lookup belongs to the shell.
-            bridge.release(NO_CHILD_HANDLE);
+            bridge.release(LaunchParent::Shell);
         }
         Ok(())
     }

@@ -1,4 +1,4 @@
-use clv_abi::NO_CHILD_HANDLE;
+use clv_abi::LaunchParent;
 use clv_abi::agent::{
     CheckpointResumeError, DefinitionPin, EncodedDefinitionPin, FIND_GREETING_V7,
 };
@@ -153,9 +153,10 @@ impl Scheduler {
             .as_mut()
             .expect("host checkpoint launch requires a bridge");
         let deadline = monotonic_nanos().saturating_add(LOOKUP_TIMEOUT_NS);
-        if bridge.submit(child, child, request, deadline).is_ok() {
-            // Dispatch has no reply. The owner explicitly reconciles the durable receipt.
-            bridge.release(child);
+        let owner = LaunchParent::Agent(child);
+        if bridge.submit(owner, child, request, deadline).is_ok() {
+            // Dispatch has no reply. The shell looks up the durable receipt on resume.
+            bridge.release(owner);
             uart::write(b"agent host checkpoint saved (pending)\r\n");
         } else {
             uart::write(b"agent host checkpoint dispatch unavailable\r\n");
@@ -182,14 +183,14 @@ impl Scheduler {
             };
             let deadline = monotonic_nanos().saturating_add(LOOKUP_TIMEOUT_NS);
             bridge
-                .submit(NO_CHILD_HANDLE, id, request, deadline)
+                .submit(LaunchParent::Shell, id, request, deadline)
                 .map_err(|_| OutcomeUnknown)?;
             self.next_handle = next_handle;
             return Err(Waiting);
         }
         let mut receipt = Err(OutcomeUnknown);
         let length = bridge
-            .poll(NO_CHILD_HANDLE, |id, frame| {
+            .poll(LaunchParent::Shell, |id, frame| {
                 receipt = checkpoint_receipt(frame, id)
                     .map_err(|_| OutcomeUnknown)
                     .and_then(|receipt| receipt.ok_or(OutcomeUnknown));

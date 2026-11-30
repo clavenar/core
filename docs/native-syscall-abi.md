@@ -584,7 +584,7 @@ agent's reply-byte allowance.
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1` and write availability in `a2`. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
-| 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
+| 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
 | 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
@@ -1480,10 +1480,17 @@ and the optional result text. Before publishing a typed `Matches` or
 with the same fields and the receipt appended. Its byte charge is the
 length of the typed reply. A live or recovered resume rechecks the pinned
 definition and limited tool scope. After recovery the new goal can only
-finish the reply. Pending lookup and unknown outcome return -1 in `a0`
-with 1 or 2 in `a3`, respectively. Other errors use 0 in `a3`. An unknown
-outcome leaves the checkpoint pending and preserves any outstanding host
-reservation.
+finish the reply.
+
+Call 41 accepts two receipt modes for both live and recovered checkpoints.
+With `a1=0`, a pending lookup returns -1 in `a0` and 1 in `a3`. With
+`a1=1` (`RESUME_WAIT_FOR_RECEIPT`), the shell sleeps while the lookup is
+pending. A complete matching reply wakes it through the VirtIO-console
+receive interrupt. If the broker reports an unknown outcome or the ten-second
+lookup deadline expires, either mode returns -1 in `a0` and 2 in `a3`.
+The checkpoint stays pending. A later resume issues a fresh lookup for the
+same operation and preserves the original host-call accounting. Other errors,
+including an unsupported mode, return -1 with 0 in `a3`.
 
 Call 37 in checkpoint mode cancels a pending host checkpoint. The kernel
 flushes the terminal record (tag 4) and releases any guest receipt lookup.

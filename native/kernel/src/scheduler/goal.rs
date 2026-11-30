@@ -33,7 +33,7 @@ use clv_abi::goal::{
 };
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
-use clv_abi::{ChildCancelReason, ReplyKind, RequestKind, TaskCompletion};
+use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 
 use super::{AgentBinding, LaunchGrant, SHELL_TASK_INDEX, Scheduler, TaskState};
 use crate::arch::monotonic_nanos;
@@ -723,7 +723,7 @@ impl Scheduler {
         self.host_bridge
             .as_mut()
             .ok_or(BridgeFailure::Unavailable)?
-            .submit(launch, request_id, request, deadline)?;
+            .submit(LaunchParent::Agent(launch), request_id, request, deadline)?;
         self.next_handle = next_handle;
         if combined {
             *self.host_step_mut(launch) = if tool {
@@ -749,7 +749,7 @@ impl Scheduler {
             .host_bridge
             .as_mut()
             .ok_or(BridgeFailure::Unavailable)?
-            .poll(launch, |id, bytes| {
+            .poll(LaunchParent::Agent(launch), |id, bytes| {
                 let copied = copy(bytes);
                 search_approved =
                     copied && awaiting_decision && plan_action(bytes, id) == Some(SEARCH_GREETING);

@@ -33,6 +33,8 @@ pub const RECV_PROTECTED: usize = usize::MAX - 1;
 pub const CURRENT_AGENT: usize = 0;
 /// Selects local checkpoint status in a1 of SYS_AGENT_STATUS with a0 set to zero.
 pub const AGENT_STATUS_CHECKPOINT: usize = 1;
+/// Wait for a host checkpoint receipt in SYS_AGENT_RESUME (a1). Zero polls once.
+pub const RESUME_WAIT_FOR_RECEIPT: usize = 1;
 
 pub const DELEGATION_HEADER_BYTES: usize = 16;
 pub const DELEGATION_REQUEST_MAX_BYTES: usize = DELEGATION_HEADER_BYTES + MESSAGE_MAX_BYTES;

@@ -1,8 +1,8 @@
 use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT,
-    RECV_SHOW_PROTECTED, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST,
-    RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_SUSPENDED, encode_rename_pair,
+    RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
+    RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_REPLY_LIMIT,
+    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, encode_rename_pair,
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
@@ -337,17 +337,11 @@ pub fn resume_checkpoint() -> Result<(usize, AgentLaunch), CheckpointResumeError
 }
 
 fn resume_call(agent: usize) -> Result<(usize, usize, usize), CheckpointResumeError> {
-    loop {
-        let (value, child, goal, status) = ecall(SYS_AGENT_RESUME, agent, 0, 0, 0, 0);
-        if let Some(value) = syscall_result(value) {
-            return Ok((value, child, goal));
-        }
-        let reason = CheckpointResumeError::from_raw(status);
-        if reason != CheckpointResumeError::Waiting {
-            return Err(reason);
-        }
-        core::hint::spin_loop();
-    }
+    let (value, child, goal, status) =
+        ecall(SYS_AGENT_RESUME, agent, RESUME_WAIT_FOR_RECEIPT, 0, 0, 0);
+    syscall_result(value)
+        .map(|value| (value, child, goal))
+        .ok_or_else(|| CheckpointResumeError::from_raw(status))
 }
 
 /// Inspects the completed checkpoint reply and its final byte charges.

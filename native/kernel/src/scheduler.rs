@@ -431,11 +431,13 @@ impl Scheduler {
 
     pub(crate) fn wait_for_host_reply(&mut self, frame: &mut TrapFrame) {
         self.block_current_or_idle(frame, TaskState::WaitingForHostReply, true);
+        // A receipt can already be in the receive queue when its waiter first registers.
+        self.wake_host_reply(true);
     }
 
     fn host_reply_waiter(&self) -> Option<(usize, u64)> {
-        let (launch, deadline) = self.host_bridge.as_ref()?.pending_request()?;
-        let index = self.launch_index(launch)?;
+        let (owner, deadline) = self.host_bridge.as_ref()?.pending_request()?;
+        let index = self.live_parent(owner)?;
         (self.tasks[index].state == TaskState::WaitingForHostReply).then_some((index, deadline))
     }
 
@@ -443,11 +445,11 @@ impl Scheduler {
         self.host_reply_waiter().map(|(_, deadline)| deadline)
     }
 
-    pub(crate) fn wake_host_reply(&mut self, receive_interrupt: bool) {
+    pub(crate) fn wake_host_reply(&mut self, check_receive_queue: bool) {
         let Some((index, deadline)) = self.host_reply_waiter() else {
             return;
         };
-        if (receive_interrupt || monotonic_nanos() >= deadline)
+        if (check_receive_queue || monotonic_nanos() >= deadline)
             && self
                 .host_bridge
                 .as_mut()
@@ -919,6 +921,9 @@ impl Scheduler {
         self.stop_task(self.current, fs, completion);
         self.checkpoint_after_helper_exit(self.current, completion, fs);
         if self.current == SHELL_TASK_INDEX {
+            if let Some(bridge) = &mut self.host_bridge {
+                bridge.release(LaunchParent::Shell);
+            }
             self.release_shell_goal(fs);
             for task in &mut self.tasks {
                 if let Some(launch) = &mut task.launch {
@@ -947,7 +952,7 @@ impl Scheduler {
         task.fs.close_all(fs);
         if let Some(launch) = &mut task.launch {
             if let Some(bridge) = &mut self.host_bridge {
-                bridge.release(launch.handle);
+                bridge.release(LaunchParent::Agent(launch.handle));
             }
             launch.grant = None;
             launch.request = None;

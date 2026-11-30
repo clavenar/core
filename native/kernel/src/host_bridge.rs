@@ -1,3 +1,4 @@
+use clv_abi::LaunchParent;
 use clv_abi::bridge::{BridgeFailure, HEADER_BYTES, HostRequest, MAX_WIRE_BYTES, request_id};
 
 use crate::arch::monotonic_nanos;
@@ -5,7 +6,7 @@ use crate::drivers::virtio::console::Port;
 
 #[derive(Clone, Copy)]
 struct Exchange {
-    launch: usize,
+    owner: LaunchParent,
     request_id: usize,
     deadline: u64,
     reply: Option<Result<usize, BridgeFailure>>,
@@ -39,7 +40,7 @@ impl HostBridge {
 
     pub(crate) fn submit(
         &mut self,
-        launch: usize,
+        owner: LaunchParent,
         id: usize,
         request: HostRequest,
         deadline: u64,
@@ -61,7 +62,7 @@ impl HostBridge {
         }
         self.last_request_id = id;
         self.exchange = Some(Exchange {
-            launch,
+            owner,
             request_id: id,
             deadline,
             reply: None,
@@ -72,18 +73,18 @@ impl HostBridge {
     /// Advances at most one receive buffer and delivers a complete matching frame.
     pub(crate) fn poll(
         &mut self,
-        launch: usize,
+        owner: LaunchParent,
         copy: impl FnOnce(u64, &[u8]) -> bool,
     ) -> Result<usize, BridgeFailure> {
         let exchange = self
             .exchange
-            .filter(|exchange| exchange.launch == launch)
+            .filter(|exchange| exchange.owner == owner)
             .ok_or(BridgeFailure::Unavailable)?;
         let length = match self.prepare_reply() {
             Some(Ok(length)) => length,
             None => return Ok(0),
             Some(Err(error)) => {
-                self.release(launch);
+                self.release(owner);
                 return Err(error);
             }
         };
@@ -97,14 +98,14 @@ impl HostBridge {
             return Err(BridgeFailure::Unavailable);
         }
         self.consume(length);
-        self.release(launch);
+        self.release(owner);
         Ok(length)
     }
 
-    pub(crate) fn release(&mut self, launch: usize) {
+    pub(crate) fn release(&mut self, owner: LaunchParent) {
         if self
             .exchange
-            .is_some_and(|exchange| exchange.launch == launch)
+            .is_some_and(|exchange| exchange.owner == owner)
         {
             self.exchange = None;
         }
@@ -114,9 +115,9 @@ impl HostBridge {
         self.exchange.is_some()
     }
 
-    pub(crate) fn pending_request(&self) -> Option<(usize, u64)> {
+    pub(crate) fn pending_request(&self) -> Option<(LaunchParent, u64)> {
         self.exchange
-            .map(|exchange| (exchange.launch, exchange.deadline))
+            .map(|exchange| (exchange.owner, exchange.deadline))
     }
 
     /// Retain an on-time frame or terminal error until the owner retries its saved syscall.
