@@ -519,6 +519,7 @@ impl Scheduler {
         if let Some((entry, checkpoint)) = disk.latest_record().zip(record.as_ref())
             && !checkpoint.valid_history(entry, previous.as_ref())
         {
+            disk.reject_recovery();
             uart::write(b"agent checkpoint journal invalid generation\r\n");
             return;
         }

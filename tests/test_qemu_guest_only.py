@@ -2953,6 +2953,34 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal status", b"no current goal")
             self.assertEqual(journal.read_bytes(), completed, "The read-only queries changed the journal")
 
+    def test_rejected_checkpoint_journal_resets_block_transport(self):
+        def block_status(qmp):
+            def read_word(address):
+                reply = qmp("human-monitor-command", **{"command-line": f"xp /1wx {address:#x}"})
+                return int(reply.rsplit(":", 1)[1], 16)
+
+            windows = range(0x10001000, 0x10009000, 0x1000)
+            (block,) = [base for base in windows if read_word(base + 0x08) == 2]
+            return read_word(block + 0x70)
+
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_cancelled_checkpoint(journal)
+            trace = journal.with_suffix(".trace")
+            with self.boot_journal_with_network(journal, trace) as (_, qmp, boot):
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.assertEqual(block_status(qmp), 0x0F)
+
+            image = bytearray(journal.read_bytes())
+            sector = 512
+            image[sector:2 * sector] = bytes(sector)
+            journal.write_bytes(image)
+            with self.boot_journal_with_network(journal, trace) as (peer, qmp, boot):
+                self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
+                self.assertEqual(block_status(qmp), 0)
+                self.expect_checkpoint_unavailable()
+                check_ethernet_echo(peer)
+            self.assertEqual(journal.read_bytes(), image)
+
     def expect_checkpoint_unavailable(self):
         resumed = self.expect_line("agent resume", b"no current agent")
         self.assertNotIn(HELLO_TEXT, resumed)

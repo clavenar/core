@@ -3290,6 +3290,9 @@ reply reads are unavailable. Erasing the older pause while keeping the
 cancelled record intact produces `agent checkpoint journal invalid generation`.
 Both checks compare the image byte for byte after the requests and boot
 the intact image to verify cancellation.
+Another boot verifies that a rejected checkpoint history resets the
+VirtIO block transport. The shell still runs and `netd` answers an
+Ethernet echo.
 Local completion must match the preceding pause after settling its reply
 reservation. The QEMU recovery test also changes the completion's guest-only
 tag and recomputes its checksum. Boot rejects the mismatched policy and

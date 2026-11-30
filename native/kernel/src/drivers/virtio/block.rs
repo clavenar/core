@@ -225,6 +225,10 @@ pub(crate) enum JournalSaveError {
 }
 
 impl JournalDisk {
+    pub(crate) fn reject_recovery(self) {
+        self.block.device.reset(self.block.deadline);
+    }
+
     pub(crate) fn is_writable(&self) -> bool {
         !self.failed && self.block.write_restriction().is_none() && self.journal.can_append()
     }
