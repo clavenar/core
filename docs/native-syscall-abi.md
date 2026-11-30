@@ -1476,10 +1476,18 @@ launch or pending journal creation. The kernel holds the admitted agent
 suspended for the receipt.
 
 The disk header contains the eight-byte magic, the broker's 16-byte session
-ID and zero padding. Before dispatch, the kernel flushes a pending record
-(tag 5) with that ID, the 34-byte definition pin, the tool ID, reply limit
-and reservation. The last three fields are little-endian 64-bit words.
-The checkpoint is bound to one broker session for its lifetime.
+ID and zero padding. The pending record (tag 5) contains that ID, the
+34-byte definition pin, the tool ID, reply limit and reservation. The last
+three fields are little-endian 64-bit words. The checkpoint is bound to one
+broker session for its lifetime.
+
+Call 56 parks the shell while the pending record writes and flushes under
+the 500 ms storage deadline. The kernel submits the search after a
+confirmed flush. On a rejected or unconfirmed save, the kernel reports the
+storage outcome, exits the child with code 2 and releases its reply
+reservation. The call returns the admitted handles for collection.
+If a pending record survives a reboot, recovery looks up the saved
+operation ID. An absent broker receipt reports an unknown outcome.
 
 The dispatch frame is a 36-byte tool request with selector 6, the
 operation ID at offsets 12–27 and the little-endian goal handle at offsets

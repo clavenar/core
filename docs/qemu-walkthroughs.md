@@ -4071,6 +4071,28 @@ query above. It shows a single `in_flight` row with one reserved call.
 Repeated resumes preserve the pending checkpoint and the fixture log contains
 one call across both boots.
 
+#### Verify a host checkpoint launch disk wait
+
+From the Linux shell in `core`, run the three QEMU cases. They build the
+release kernel and use a local MCP fixture for the successful launch.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k host_checkpoint_launch_storage
+```
+
+The fixture holds the first write from
+`agent run --checkpoint hello --plan find-greeting@7`. The trace shows
+the shell asleep and `netd` answers an Ethernet echo with the write still
+pending. The broker sees zero search requests until the flush completes.
+It then records one call. After reboot, `agent resume` recovers the original
+result with `host_calls=1` and `reply_bytes=14`.
+
+The 500 ms timeout and injected flush error both report
+`agent checkpoint storage outcome unknown`. The child exits with code 2,
+all 20 reply bytes are available again and the broker journal stays
+empty of requests. After the failed flush, the written pending record is
+visible on reboot. Resuming it reports `host checkpoint outcome unknown`.
+
 #### Verify a blocking checkpoint receipt wait
 
 From the Linux shell in `core`, run the two QEMU cases. They start their own

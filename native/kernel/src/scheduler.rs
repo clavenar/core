@@ -469,7 +469,7 @@ impl Scheduler {
             self.checkpoint_disk
                 .as_mut()
                 .expect("a save without a rename commit belongs to the checkpoint journal")
-                .finish_resume_write(saved);
+                .finish_write(saved);
         }
         self.tasks[SHELL_TASK_INDEX]
             .state
@@ -564,7 +564,7 @@ impl Scheduler {
         goal: usize,
         program: usize,
         options: AgentRunOptions,
-    ) -> Result<AgentLaunch, AgentLaunchError> {
+    ) -> Result<Poll<AgentLaunch>, AgentLaunchError> {
         use AgentLaunchError::Unavailable;
 
         let agent = self.next_handle;
@@ -597,10 +597,13 @@ impl Scheduler {
         if checkpoint.is_some() {
             self.arm_checkpoint(child);
         }
-        if let Some(CheckpointLaunch::Host(pending)) = checkpoint {
-            self.dispatch_host_checkpoint(pending, goal, child, fs);
-        }
-        Ok(AgentLaunch { agent, child })
+        let launch = AgentLaunch { agent, child };
+        Ok(match checkpoint {
+            Some(CheckpointLaunch::Host(pending)) => {
+                self.begin_host_checkpoint_launch(pending, goal, launch, fs)
+            }
+            _ => Poll::Ready(launch),
+        })
     }
 
     fn prepare_launch(

@@ -370,12 +370,23 @@ enum ResumeTarget {
     Recovered(PreparedRecovery),
 }
 
-struct PendingResume {
-    target: ResumeTarget,
+enum CheckpointSaveAction {
+    HostLaunch {
+        goal: usize,
+        agent: usize,
+        child: usize,
+    },
+    Resume {
+        target: ResumeTarget,
+        reply: Message,
+        completion: TaskCompletion,
+    },
+}
+
+struct PendingCheckpointSave {
+    action: CheckpointSaveAction,
     record: CheckpointRecord,
-    reply: Message,
-    completion: TaskCompletion,
-    saved: Option<Result<JournalRecord, JournalSaveError>>,
+    result: Option<Result<JournalRecord, JournalSaveError>>,
 }
 
 pub(in crate::scheduler) enum CheckpointLaunch {
@@ -387,7 +398,7 @@ pub(in crate::scheduler) struct CheckpointJournal {
     pub(in crate::scheduler) disk: JournalDisk,
     operation: Option<CheckpointId>,
     record: Option<CheckpointRecord>,
-    resume: Option<PendingResume>,
+    pending_save: Option<PendingCheckpointSave>,
 }
 
 impl CheckpointJournal {
@@ -435,31 +446,56 @@ impl CheckpointJournal {
             ResumeTarget::Recovered(recovery) => recovery.launch.slot,
         };
         let (reply, completion) = record.message(slot)?;
+        self.begin_save(
+            record,
+            CheckpointSaveAction::Resume {
+                target,
+                reply,
+                completion,
+            },
+        )
+    }
+
+    fn begin_save(&mut self, record: CheckpointRecord, action: CheckpointSaveAction) -> Option<()> {
         assert!(
-            self.resume.is_none(),
-            "one checkpoint resume owns the journal"
+            self.pending_save.is_none(),
+            "one checkpoint operation owns the journal"
         );
         if let Err(error) = record.with_payload(|payload| self.disk.begin_save(payload)) {
             return self.finish_save(record, Err(error));
         }
-        self.resume = Some(PendingResume {
-            target,
+        self.pending_save = Some(PendingCheckpointSave {
+            action,
             record,
-            reply,
-            completion,
-            saved: None,
+            result: None,
         });
         Some(())
     }
 
-    pub(in crate::scheduler) fn finish_resume_write(
+    pub(in crate::scheduler) fn finish_write(
         &mut self,
         result: Result<JournalRecord, JournalSaveError>,
     ) {
-        self.resume
+        self.pending_save
             .as_mut()
-            .expect("checkpoint save belongs to a resume")
-            .saved = Some(result);
+            .expect("checkpoint write has a pending operation")
+            .result = Some(result);
+    }
+
+    fn collect_save(&mut self) -> Poll<(CheckpointSaveAction, bool)> {
+        let Some(pending) = self
+            .pending_save
+            .take_if(|pending| pending.result.is_some())
+        else {
+            return Poll::Pending;
+        };
+        let flushed = self
+            .finish_save(
+                pending.record,
+                pending.result.expect("checkpoint save has a result"),
+            )
+            .is_some();
+        Poll::Ready((pending.action, flushed))
     }
 
     fn finish_save(
@@ -540,7 +576,7 @@ impl Scheduler {
             disk,
             operation,
             record,
-            resume: None,
+            pending_save: None,
         });
     }
 
@@ -738,7 +774,8 @@ impl Scheduler {
     pub(super) fn has_pending_checkpoint_resume(&self) -> bool {
         self.checkpoint_disk
             .as_ref()
-            .is_some_and(|journal| journal.resume.is_some())
+            .and_then(|journal| journal.pending_save.as_ref())
+            .is_some_and(|save| matches!(save.action, CheckpointSaveAction::Resume { .. }))
     }
 
     pub(super) fn collect_checkpoint_resume(
@@ -752,27 +789,33 @@ impl Scheduler {
             return Err(Unavailable);
         }
         let journal = self.checkpoint_disk.as_mut().ok_or(Unavailable)?;
-        let resume = journal.resume.as_ref().ok_or(Unavailable)?;
-        let agent = match &resume.target {
+        let CheckpointSaveAction::Resume { target, .. } =
+            &journal.pending_save.as_ref().ok_or(Unavailable)?.action
+        else {
+            return Err(Unavailable);
+        };
+        let agent = match target {
             ResumeTarget::Live { agent, .. } => *agent,
             ResumeTarget::Recovered(_) => CURRENT_AGENT,
         };
         if handle != agent {
             return Err(Unavailable);
         }
-        if resume.saved.is_none() {
+        let Poll::Ready((action, flushed)) = journal.collect_save() else {
             return Ok(Poll::Pending);
+        };
+        if !flushed {
+            return Err(Unavailable);
         }
-        let resume = journal.resume.take().expect("checkpoint resume is present");
-        journal
-            .finish_save(
-                resume.record,
-                resume
-                    .saved
-                    .expect("checkpoint resume has a storage result"),
-            )
-            .ok_or(Unavailable)?;
-        let (slot, outcome) = match resume.target {
+        let CheckpointSaveAction::Resume {
+            target,
+            reply,
+            completion,
+        } = action
+        else {
+            unreachable!("the checkpoint save belongs to a resume");
+        };
+        let (slot, outcome) = match target {
             ResumeTarget::Live { slot, .. } => {
                 (slot, AgentControlOutcome::Control(ControlResult::Applied))
             }
@@ -781,7 +824,7 @@ impl Scheduler {
                 (slot, self.install_checkpoint_recovery(fs, recovery))
             }
         };
-        self.publish_checkpoint_reply(slot, fs, resume.reply, resume.completion);
+        self.publish_checkpoint_reply(slot, fs, reply, completion);
         Ok(Poll::Ready(outcome))
     }
 

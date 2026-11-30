@@ -471,80 +471,35 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A1] = usize::from(outcome.rename_discarded);
                 outcome.execution as usize
             }),
-        SYS_AGENT_RUN | SYS_AGENT_RUN_SUSPENDED => write_agent_launch(
-            frame,
-            scheduler.run_agent(
-                fs,
-                a0,
-                a1,
-                AgentRunOptions {
-                    suspended: number == SYS_AGENT_RUN_SUSPENDED,
-                    ..Default::default()
-                },
-            ),
-        ),
-        SYS_AGENT_RUN_WITH_REPLY_BUDGET if a3 <= 1 => write_agent_launch(
-            frame,
-            scheduler.run_agent(
-                fs,
-                a0,
-                a1,
-                AgentRunOptions {
-                    suspended: a3 == 1,
-                    reply_bytes: Some(a2),
-                    ..Default::default()
-                },
-            ),
-        ),
-        SYS_AGENT_RUN_WITH_REQUEST => {
-            let kind = match a2 & !(RUN_SUSPENDED | RUN_REPLY_LIMIT | RUN_CHECKPOINT) {
-                0 => Some(RequestKind::DelegateWithFile),
-                RUN_PLAN_INTENT => Some(RequestKind::PlanIntent),
-                RUN_PLAN_DEFINITION => Some(RequestKind::PlanDefinition),
-                RUN_STAGE_RENAME => Some(RequestKind::StageRename),
-                RUN_STAGE_RENAME_PAIR => Some(RequestKind::StageRenamePair),
-                RUN_HTTPS_PROBE if a1 == PROGRAM_HELLO && frame.registers[REG_A5] == 0 => {
-                    Some(RequestKind::HttpsProbe)
-                }
-                RUN_MCP_INIT if a1 == PROGRAM_HELLO && frame.registers[REG_A5] == 0 => {
-                    Some(RequestKind::McpInit)
-                }
-                RUN_MCP_LIST if a1 == PROGRAM_HELLO && frame.registers[REG_A5] == 0 => {
-                    Some(RequestKind::McpList)
-                }
-                RUN_MCP_CALL if a1 == PROGRAM_HELLO && frame.registers[REG_A5] == 0 => {
-                    Some(RequestKind::McpCall)
-                }
-                _ => None,
+        SYS_AGENT_RUN
+        | SYS_AGENT_RUN_SUSPENDED
+        | SYS_AGENT_RUN_WITH_REPLY_BUDGET
+        | SYS_AGENT_RUN_WITH_REQUEST
+            if number != SYS_AGENT_RUN_WITH_REPLY_BUDGET || a3 <= 1 =>
+        {
+            let launch = if number == SYS_AGENT_RUN_WITH_REQUEST {
+                run_requested_agent(scheduler, fs, frame)
+            } else {
+                let with_budget = number == SYS_AGENT_RUN_WITH_REPLY_BUDGET;
+                scheduler.run_agent(
+                    fs,
+                    a0,
+                    a1,
+                    AgentRunOptions {
+                        suspended: number == SYS_AGENT_RUN_SUSPENDED || (with_budget && a3 == 1),
+                        reply_bytes: with_budget.then_some(a2),
+                        ..Default::default()
+                    },
+                )
             };
-            let launch = kind
-                .and_then(|kind| {
-                    copy_request(
-                        scheduler,
-                        kind,
-                        frame.registers[REG_A4],
-                        frame.registers[REG_A5],
-                    )
-                })
-                .filter(|request| {
-                    request.kind != MessageKind::Request(RequestKind::StageRenamePair)
-                        || decode_rename_pair(request.bytes(false)).is_some()
-                })
-                .ok_or(AgentLaunchError::Unavailable)
-                .and_then(|request| {
-                    scheduler.run_agent(
-                        fs,
-                        a0,
-                        a1,
-                        AgentRunOptions {
-                            suspended: a2 & RUN_SUSPENDED != 0,
-                            reply_bytes: (a2 & RUN_REPLY_LIMIT != 0).then_some(a3),
-                            request: Some(request),
-                            checkpoint: a2 & RUN_CHECKPOINT != 0,
-                        },
-                    )
-                });
-            write_agent_launch(frame, launch)
+            match launch {
+                Ok(Poll::Ready(launch)) => write_agent_launch(frame, Ok(launch)),
+                Ok(Poll::Pending) => {
+                    scheduler.wait_for_journal_save(frame);
+                    return Outcome::Wait;
+                }
+                Err(reason) => write_agent_launch(frame, Err(reason)),
+            }
         }
         SYS_HOST_BRIDGE => {
             let result = match a0 {
@@ -888,6 +843,53 @@ fn write_agent_launch(
             SYSCALL_ERROR
         }
     }
+}
+
+fn run_requested_agent(
+    scheduler: &mut Scheduler,
+    fs: &mut RamFs,
+    frame: &TrapFrame,
+) -> Result<Poll<AgentLaunch>, AgentLaunchError> {
+    let goal = frame.registers[REG_A0];
+    let program = frame.registers[REG_A1];
+    let flags = frame.registers[REG_A2];
+    let checkpoint = flags & RUN_CHECKPOINT != 0;
+    if checkpoint && let Some(saving) = scheduler.collect_host_checkpoint_launch(goal, fs) {
+        // The saved ecall already admitted the child and reserved its budget.
+        return Ok(saving);
+    }
+
+    let length = frame.registers[REG_A5];
+    let empty_hello = program == PROGRAM_HELLO && length == 0;
+    let kind = match flags & !(RUN_SUSPENDED | RUN_REPLY_LIMIT | RUN_CHECKPOINT) {
+        0 => RequestKind::DelegateWithFile,
+        RUN_PLAN_INTENT => RequestKind::PlanIntent,
+        RUN_PLAN_DEFINITION => RequestKind::PlanDefinition,
+        RUN_STAGE_RENAME => RequestKind::StageRename,
+        RUN_STAGE_RENAME_PAIR => RequestKind::StageRenamePair,
+        RUN_HTTPS_PROBE if empty_hello => RequestKind::HttpsProbe,
+        RUN_MCP_INIT if empty_hello => RequestKind::McpInit,
+        RUN_MCP_LIST if empty_hello => RequestKind::McpList,
+        RUN_MCP_CALL if empty_hello => RequestKind::McpCall,
+        _ => return Err(AgentLaunchError::Unavailable),
+    };
+    let request = copy_request(scheduler, kind, frame.registers[REG_A4], length)
+        .filter(|request| {
+            kind != RequestKind::StageRenamePair
+                || decode_rename_pair(request.bytes(false)).is_some()
+        })
+        .ok_or(AgentLaunchError::Unavailable)?;
+    scheduler.run_agent(
+        fs,
+        goal,
+        program,
+        AgentRunOptions {
+            suspended: flags & RUN_SUSPENDED != 0,
+            reply_bytes: (flags & RUN_REPLY_LIMIT != 0).then_some(frame.registers[REG_A3]),
+            request: Some(request),
+            checkpoint,
+        },
+    )
 }
 
 fn spawn_with_request(
