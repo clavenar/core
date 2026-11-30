@@ -66,7 +66,9 @@ the timer frequency in hexadecimal, ELF entry addresses for `hello`,
 command reference. Press `Ctrl+a`, then `x`, to quit QEMU.
 
 The timer uses `/cpus/timebase-frequency` from the device tree passed by
-OpenSBI. The fallback is the QEMU `virt` default of 10 MHz.
+OpenSBI when the structure is complete and the property is unique.
+It falls back to the QEMU `virt` default of 10 MHz for a missing,
+invalid or ambiguous value.
 [RISC-V CPU binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/riscv/cpus.yaml)
 
 For an unoptimized build with debug symbols, replace `--release` in

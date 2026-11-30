@@ -10,7 +10,7 @@ from select import select
 from signal import SIGKILL
 import socket
 import sqlite3
-from struct import pack, unpack, unpack_from
+from struct import pack, pack_into, unpack, unpack_from
 from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
 import sys
 from tempfile import TemporaryDirectory
@@ -326,7 +326,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
             ], check=True, capture_output=True, timeout=5)
             blob = bytearray(dtb.read_bytes())
-            structure, strings = unpack_from(">II", blob, 8)
+            total, structure, strings = unpack_from(">III", blob, 4)
+            structure_size, = unpack_from(">I", blob, 36)
             name = blob.index(b"timebase-frequency\0", strings) - strings
             property_bytes = pack(">IIII", 3, 4, name, 10_000_000)
             offset = blob.index(property_bytes, structure, strings) + 12
@@ -339,6 +340,16 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.create_goal("--timeout-ms 150")
                 self.agent_child_handle(self.shell.command("agent run --suspended hello"))
                 self.expect_line("wait hello", b"hello cancelled reason=deadline")
+
+            # Keep the modified rate first and append a second property in the same node.
+            end = offset + 4
+            blob[end:end] = property_bytes
+            for position, length in ((4, total), (12, strings), (36, structure_size)):
+                pack_into(">I", blob, position, length + len(property_bytes))
+            dtb.write_bytes(blob)
+            with self.boot_shell(qemu_args=("-dtb", str(dtb))) as boot:
+                self.assertIn(b"timer timebase=0x0000000000989680 Hz", boot.splitlines())
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"

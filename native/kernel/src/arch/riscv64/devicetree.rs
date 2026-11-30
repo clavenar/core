@@ -7,6 +7,7 @@ const BEGIN_NODE: u32 = 1;
 const END_NODE: u32 = 2;
 const PROPERTY: u32 = 3;
 const NOP: u32 = 4;
+const END: u32 = 9;
 
 /// # Safety
 /// The pointer must be null or refer to the firmware's readable DTB in physical
@@ -41,36 +42,48 @@ pub(super) unsafe fn timebase_hz(blob: *const u8) -> Option<NonZeroU32> {
 
 fn cpus_timebase(mut structure: &[u8], strings: &[u8]) -> Option<NonZeroU32> {
     let mut depth = 0_usize;
+    let mut saw_root = false;
+    let mut saw_cpus = false;
     let mut in_cpus = false;
+    let mut timebase = None;
     loop {
         match take_word(&mut structure)? {
             BEGIN_NODE => {
                 let name = string_at(structure, 0)?;
                 structure = structure.get((name.len() + 1).checked_next_multiple_of(4)?..)?;
-                if depth == 0 && !name.is_empty() {
-                    return None;
+                if depth == 0 {
+                    if saw_root || !name.is_empty() {
+                        return None;
+                    }
+                    saw_root = true;
                 }
                 depth += 1;
                 if depth == 2 {
                     in_cpus = name == b"cpus";
+                    if in_cpus {
+                        if saw_cpus {
+                            return None;
+                        }
+                        saw_cpus = true;
+                    }
                 }
             }
-            END_NODE => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return None;
-                }
-            }
-            PROPERTY => {
+            END_NODE => depth = depth.checked_sub(1)?,
+            PROPERTY if depth != 0 => {
                 let length = take_word(&mut structure)? as usize;
                 let name = take_word(&mut structure)? as usize;
                 let value = structure.get(..length)?;
                 structure = structure.get(length.checked_next_multiple_of(4)?..)?;
-                if depth == 2 && in_cpus && string_at(strings, name)? == b"timebase-frequency" {
-                    return NonZeroU32::new(u32::from_be_bytes(value.try_into().ok()?));
+                let name = string_at(strings, name)?;
+                if depth == 2 && in_cpus && name == b"timebase-frequency" {
+                    if timebase.is_some() {
+                        return None;
+                    }
+                    timebase = Some(NonZeroU32::new(u32::from_be_bytes(value.try_into().ok()?))?);
                 }
             }
             NOP => {}
+            END if saw_root && depth == 0 && structure.is_empty() => return timebase,
             _ => return None,
         }
     }
