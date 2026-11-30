@@ -67,7 +67,7 @@ const REG_A5: usize = 15;
 const REG_A7: usize = 17;
 
 pub(crate) enum Outcome {
-    Resume,
+    Resume { deadline_ns: Option<u64> },
     Exit(usize),
     Wait,
     RestartNetd(NetError),
@@ -85,6 +85,7 @@ pub(crate) fn dispatch(
     let a3 = frame.registers[REG_A3];
     let number = frame.registers[REG_A7];
     let stack = scheduler.address_space().stack;
+    let mut deadline_ns = None;
     frame.registers[REG_A0] = match number {
         SYS_PROBE => {
             write_task(scheduler.current_id());
@@ -179,7 +180,10 @@ pub(crate) fn dispatch(
             .and_then(|request| {
                 scheduler.create_goal(request.policy, request.files, request.timeout_ms, fs)
             })
-            .unwrap_or(SYSCALL_ERROR),
+            .map_or(SYSCALL_ERROR, |handle| {
+                deadline_ns = scheduler.goal_deadline_ns();
+                handle
+            }),
         SYS_GOAL_RUN | SYS_GOAL_RUN_WITH_REPLY_BUDGET => {
             let scope = LaunchScope::Goal {
                 handle: a0,
@@ -782,7 +786,7 @@ pub(crate) fn dispatch(
     };
     // ECALL is a 32-bit instruction, including on cores with compressed code.
     frame.sepc += 4;
-    Outcome::Resume
+    Outcome::Resume { deadline_ns }
 }
 
 fn copy_rename_diff(

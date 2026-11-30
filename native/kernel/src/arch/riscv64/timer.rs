@@ -1,5 +1,7 @@
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::drivers::uart;
 
 pub(crate) const INTERRUPT_CAUSE: usize = (1 << (usize::BITS - 1)) | 5;
 
@@ -11,7 +13,7 @@ const QUANTUM_TICKS: u64 = 25_000;
 const MIN_CPU_SLICE_TICKS: u64 = 64;
 // QEMU virt advertises a 10 MHz timebase in /cpus/timebase-frequency.
 pub(super) const NANOS_PER_TICK: u64 = 100;
-static ARMED: AtomicBool = AtomicBool::new(false);
+static ARMED_DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn time_ticks() -> u64 {
     let now: u64;
@@ -24,8 +26,8 @@ pub(crate) fn monotonic_nanos() -> u64 {
     time_ticks().saturating_mul(NANOS_PER_TICK)
 }
 
-/// Arms the timer for the next quantum, CPU allowance or earlier service deadline.
-pub(crate) fn arm(service_deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64>) -> bool {
+/// Arms the timer for the next quantum, CPU allowance or earlier absolute deadline.
+pub(crate) fn arm(deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64>) {
     let slice_ticks = match cpu_remaining_ns {
         None => QUANTUM_TICKS,
         Some(0) => 0,
@@ -34,29 +36,41 @@ pub(crate) fn arm(service_deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64
             .clamp(MIN_CPU_SLICE_TICKS, QUANTUM_TICKS),
     };
     let slice_end = time_ticks().saturating_add(slice_ticks);
-    let next = service_deadline_ns.map_or(slice_end, |deadline| {
+    let next = deadline_ns.map_or(slice_end, |deadline| {
         slice_end.min(deadline.div_ceil(NANOS_PER_TICK))
     });
-    if !set_deadline(next) {
-        return false;
+    arm_at(next);
+}
+
+/// Brings the timer forward when a deadline falls before the armed tick.
+pub(crate) fn arm_earlier(deadline_ns: u64) {
+    let next = deadline_ns.div_ceil(NANOS_PER_TICK);
+    if next < ARMED_DEADLINE.load(Ordering::Relaxed) {
+        arm_at(next);
+    }
+}
+
+fn arm_at(deadline: u64) {
+    if !set_deadline(deadline) {
+        uart::write(b"SBI timer setup failed\r\n");
+        super::idle();
     }
 
-    ARMED.store(true, Ordering::Relaxed);
+    ARMED_DEADLINE.store(deadline, Ordering::Relaxed);
     // SAFETY: The user trap frame is installed and global supervisor
     // interrupts stay disabled until execution returns to user mode.
     unsafe { asm!("csrs sie, {mask}", mask = in(reg) SIE_STIE, options(nostack)) };
-    true
 }
 
 pub(crate) fn cancel() {
-    if !ARMED.load(Ordering::Relaxed) {
+    if ARMED_DEADLINE.load(Ordering::Relaxed) == u64::MAX {
         return;
     }
     // SAFETY: Only the supervisor timer source is masked.
     unsafe { asm!("csrc sie, {mask}", mask = in(reg) SIE_STIE, options(nostack)) };
     // The interrupt stays masked even if firmware cannot clear the deadline.
     let _ = set_deadline(u64::MAX);
-    ARMED.store(false, Ordering::Relaxed);
+    ARMED_DEADLINE.store(u64::MAX, Ordering::Relaxed);
 }
 
 fn set_deadline(deadline: u64) -> bool {

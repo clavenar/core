@@ -126,6 +126,9 @@ helper's read also charges its own allowance and a denial costs zero bytes.
 The finish monitor tests distinguish explicit cancellation, deadline expiry
 and CPU budget exhaustion. They verify one collection after goal close.
 [Collect a goal cancellation reason](docs/qemu-walkthroughs.md#collect-a-goal-cancellation-reason)
+The wall-deadline test stops a busy child before it records a full
+millisecond of CPU time and runs another goal in the same boot.
+[Preempt a busy child at the goal deadline](docs/qemu-walkthroughs.md#preempt-a-busy-child-at-the-goal-deadline)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit

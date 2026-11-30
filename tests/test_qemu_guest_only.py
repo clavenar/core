@@ -873,6 +873,38 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"deadline=expired", report.splitlines())
             self.expect_line(collect, b"no goal monitor to collect")
 
+    def test_goal_deadline_preempts_busy_child(self):
+        feature = "qemu-goal-cancel-reason-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        qemu_args = ("-icount", "shift=0,align=off,sleep=off")
+        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
+            commands = (
+                "goal create --timeout-ms 1 --cpu-ms 100",
+                "goal grant-file /hello.txt",
+                "goal run grep",
+                "wait grep",
+                "goal status",
+                "goal budget",
+            )
+            # Queue the setup so host prompt handling consumes none of the timeout.
+            self.shell.send(("\n".join(commands) + "\n").encode("ascii"))
+            created, granted, launched, waited, status, budget = (
+                self.shell.read_prompt(command) for command in commands
+            )
+            self.assertIn(b"goal created 0x", created)
+            self.assertIn(b"file granted", granted.splitlines())
+            self.assertIn(b"goal child=0x", launched)
+            self.assertIn(b"grep cancelled", waited.splitlines())
+            self.assertIn(b"reason=deadline", status.splitlines())
+            self.assertIn(b"deadline=expired", status.splitlines())
+            self.assertIn(b"cpu_ms=0", budget.splitlines(), budget)
+            self.expect_line("goal close", b"goal closed")
+
+            self.create_goal("")
+            self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("goal close", b"goal closed")
+
     def test_goal_cancel_reason_requested_and_deadline(self):
         with self.boot_shell():
             collect = "goal observe --collect"

@@ -30,6 +30,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Inspect the budget of a closed goal](#inspect-the-budget-of-a-closed-goal)
   - [Inspect RamFS read balances](#inspect-ramfs-read-balances)
   - [Collect a goal cancellation reason](#collect-a-goal-cancellation-reason)
+  - [Preempt a busy child at the goal deadline](#preempt-a-busy-child-at-the-goal-deadline)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
@@ -1222,6 +1223,21 @@ child at its CPU limit, checks that a later wall deadline preserves
 ```sh
 python3 -B -m unittest discover -s tests -k goal_cancel_reason -v
 ```
+
+### Preempt a busy child at the goal deadline
+
+Run the focused test from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_deadline_preempts_busy_child -v
+```
+
+The fixture queues setup and wait in one batch on the QEMU instruction
+clock. It runs a spinning `grep` with a 1 ms wall deadline and a 100 ms CPU
+budget. The wait returns `grep cancelled`, goal status reports
+`reason=deadline`, and `goal budget` shows `cpu_ms=0` because the child
+used less than one millisecond of CPU time. A fresh goal runs `hello`
+to a successful exit in the same boot.
 
 ### Restart a faulted goal monitor
 

@@ -337,7 +337,11 @@ extern "C" fn supervisor_user_trap(
     }
 
     match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {
-        syscall::Outcome::Resume => {}
+        syscall::Outcome::Resume { deadline_ns } => {
+            if let Some(deadline) = deadline_ns {
+                timer::arm_earlier(deadline);
+            }
+        }
         syscall::Outcome::RestartNetd(error) => {
             error.report();
             network.recover_netd(scheduler, fs);
@@ -435,17 +439,15 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
         .as_ref()
         .and_then(NetdRestart::deadline);
     let deadline = scheduler
-        .netd_deadline()
+        .goal_deadline_ns()
         .into_iter()
+        .chain(scheduler.netd_deadline())
         .chain(scheduler.netd_startup_deadline())
         .chain(scheduler.https_service_deadline())
         .chain(scheduler.denial_watch_deadline())
         .chain(restart_deadline)
         .min();
-    if !timer::arm(deadline, scheduler.current_cpu_remaining_ns()) {
-        uart::write(b"SBI timer setup failed\r\n");
-        idle();
-    }
+    timer::arm(deadline, scheduler.current_cpu_remaining_ns());
 }
 
 // SAFETY: The trap stub uses this unique symbol with the RISC-V C ABI.

@@ -738,6 +738,12 @@ Time spent ready, running, suspended or awaiting publication counts toward
 the same deadline. The kernel rejects a timeout whose absolute deadline in
 nanoseconds cannot be represented below `u64::MAX`.
 
+The RV64 timer uses the earliest of the goal deadline, service deadlines
+and the selected task's slice. Creating a timed goal can bring forward the
+interrupt already programmed for that slice. Once expiry is processed,
+timer selection drops the expired deadline.
+[Preempt a busy child at the goal deadline](qemu-walkthroughs.md#preempt-a-busy-child-at-the-goal-deadline)
+
 The kernel checks the clock on user trap entry. At or after the deadline,
 it processes expiry before dispatching a syscall or resuming a task on a
 timer interrupt. A syscall admitted before the deadline runs to completion.
@@ -1838,7 +1844,7 @@ When scheduling a capped member, the kernel starts with the smallest of
 the applicable CPU balances and the regular quantum. A positive CPU
 slice gets at least 64 timer ticks of lead, or 6.4 microseconds at the QEMU
 timebase, to allow for SBI timer setup and return to user mode. An earlier
-absolute service deadline can shorten that slice. The minimum lead and
+goal or service deadline can shorten that slice. The minimum lead and
 interrupt delivery latency can extend the last measured interval.
 
 The kernel charges measured nanoseconds on trap entry. At whole-goal

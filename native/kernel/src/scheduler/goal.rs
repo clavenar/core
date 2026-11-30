@@ -902,6 +902,13 @@ impl Scheduler {
         self.stop_goal_work(fs, GoalCancelReason::Requested)
     }
 
+    pub(crate) fn goal_deadline_ns(&self) -> Option<u64> {
+        match self.goal.as_ref()?.deadline {
+            GoalDeadline::At(at) => Some(at),
+            GoalDeadline::Unlimited | GoalDeadline::Expired => None,
+        }
+    }
+
     /// Check on trap entry, before admitting a syscall or scheduling more user work.
     /// Returns true when the interrupted task was itself stopped by the deadline.
     pub(crate) fn expire_goal_if_due(&mut self, fs: &mut RamFs) -> bool {
