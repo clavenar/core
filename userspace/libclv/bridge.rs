@@ -3,7 +3,7 @@ pub use clv_abi::bridge::{
 };
 use clv_abi::{
     SYS_HOST_BRIDGE,
-    bridge::{POLL, SUBMIT, SUBMIT_TOOL},
+    bridge::{POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY},
 };
 
 use super::{ecall, syscall_result};
@@ -25,19 +25,24 @@ fn exchange(
     submit: usize,
     frame: &mut [u8; MAX_FRAME_BYTES],
 ) -> Result<(&[u8], u64), BridgeFailure> {
-    let id = call(submit, 0, 0)? as u64;
-    loop {
-        let count = call(POLL, frame.as_mut_ptr().expose_provenance(), frame.len())?;
-        if count != 0 {
-            let bytes = frame.get(..count).ok_or(BridgeFailure::InvalidReply)?;
-            return Ok((bytes, id));
-        }
-        core::hint::spin_loop();
-    }
+    let id = call(submit, 0, 0, 0)? as u64;
+    let count = call(
+        POLL,
+        frame.as_mut_ptr().expose_provenance(),
+        frame.len(),
+        WAIT_FOR_REPLY,
+    )?;
+    let bytes = frame.get(..count).ok_or(BridgeFailure::InvalidReply)?;
+    Ok((bytes, id))
 }
 
-fn call(operation: usize, address: usize, capacity: usize) -> Result<usize, BridgeFailure> {
-    let (value, reason, ..) = ecall(SYS_HOST_BRIDGE, operation, address, capacity, 0, 0);
+fn call(
+    operation: usize,
+    address: usize,
+    capacity: usize,
+    mode: usize,
+) -> Result<usize, BridgeFailure> {
+    let (value, reason, ..) = ecall(SYS_HOST_BRIDGE, operation, address, capacity, mode, 0);
     syscall_result(value)
         .ok_or_else(|| BridgeFailure::from_raw(reason).unwrap_or(BridgeFailure::Unavailable))
 }

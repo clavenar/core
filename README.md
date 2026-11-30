@@ -216,8 +216,10 @@ route walkthrough uses TAP, dnsmasq and the MCP fixture served by Uvicorn.
 ## Run the QEMU host broker
 
 The broker starts QEMU with `-nic none` and connects a dedicated VirtIO
-console port. The guest submits bounded requests over that port. The broker
-calls Ollama and the MCP server over host loopback and journals requests in SQLite.
+console port. Agents submit bounded requests and sleep while the host handles
+them. A complete reply wakes the agent through a console receive interrupt.
+The broker calls Ollama and the MCP server over host loopback and journals
+requests in SQLite. [Verify a blocking host-bridge wait](docs/qemu-walkthroughs.md#verify-a-blocking-host-bridge-wait)
 After building the kernel, run this from `core` with Python 3.10 or later
 and its standard `sqlite3` module.
 

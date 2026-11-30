@@ -619,7 +619,7 @@ agent's reply-byte allowance.
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3) | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of renames in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
 | 75 `goal_review_batch_granted` | `a0` reviewer's stack destination, `a1` capacity in bytes | Total bytes in `a0`, number of renames in `a1`, verdict (1–4) in `a2`. Failure to deliver returns -1 in `a0`. |
-| 76 `host_bridge` | `a0` operations 0 submit plan, 1 poll, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Poll takes a stack address in `a1` and capacity 32 in `a2`. | Submit returns the request ID. Poll returns the length copied or zero while pending. An error returns -1 in `a0` with a reason in `a1`. |
+| 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a stack address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
 ### Host bridge requests
 
@@ -628,10 +628,17 @@ Call 76 accepts live agent launches pinned to revisions 5 through 8 of
 the kernel sends a bridge request. The kernel selects the request from
 the pin and the operation. Revisions 5–7 use the launch handle as the ID of their single
 host request. Revision 8 allocates a fresh ID for each of its two requests.
-There is one exchange at a time, and calls return without waiting for the
-host. Mock plans have a two-second deadline, model plans a 30-second
-deadline, and host tool calls a ten-second deadline. An earlier goal
-deadline takes priority. Stopping the launch releases the exchange.
+There is one exchange at a time. Submission returns immediately. Since kernel
+0.2.6, mode 1 of operation 1 parks the submitting launch until its reply or
+a terminal error is ready. Mode 0 polls once. Other modes return unavailable.
+On a VirtIO-console receive interrupt, the kernel stages the incoming bytes.
+Only a complete matching frame or an error wakes the waiter. The agent retries
+its saved call to copy and consume the reply once.
+
+Mock plans have a two-second deadline, model plans a 30-second deadline, and
+host tool calls a ten-second deadline. The timer wakes a blocked caller if the
+broker stays silent. An earlier goal deadline cancels the launch. Stopping
+the launch releases the exchange, and a later request discards its stale reply.
 
 The optional VirtIO console carries the following byte stream after the
 boot probe. Each frame starts with its total length in bytes.
@@ -788,9 +795,9 @@ timer selection drops the expired deadline.
 [Preempt a busy child at the goal deadline](qemu-walkthroughs.md#preempt-a-busy-child-at-the-goal-deadline)
 
 When a deadline wait leaves no runnable task, the timer arms for the
-earliest pending deadline. VirtIO-net queue completions wake the hart
-through the PLIC. During a NIC restart the timer also polls recovery
-progress at the regular 2.5 ms cadence.
+earliest pending deadline. VirtIO-net queue completions and host-bridge
+receive interrupts wake the hart through the PLIC. During a NIC restart
+the timer also polls recovery progress at the regular 2.5 ms cadence.
 [Wake at the earliest idle deadline](qemu-walkthroughs.md#wake-at-the-earliest-idle-deadline)
 
 The kernel checks the clock on user trap entry. At or after the deadline,

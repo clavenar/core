@@ -25,6 +25,10 @@ TARGET = "riscv64gc-unknown-none-elf"
 TARGET_DIR = ROOT / "target"
 KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
+sys.path.insert(0, str(HOST_BRIDGE.parent))
+import bridge_protocol as bridge
+import host_bridge
+
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
@@ -2665,15 +2669,137 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
                 self.expect_checkpoint_unavailable()
 
-    def launch_host_plan(self, *, guest_only=False):
-        policy = " --egress guest-only" if guest_only else ""
-        created = self.shell.command(
-            "goal create --children 2 --allow-tool text.search@1"
-            f" --read-bytes 18 --reply-bytes 1042{policy}"
+    def launch_host_plan(self, options=""):
+        self.create_goal(
+            f"--children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042 {options}".rstrip()
         )
-        self.assertIn(b"goal created 0x", created)
         self.expect_line("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
         return self.launch_agent("--mock find-greeting@5")
+
+    @contextmanager
+    def boot_controlled_bridge(self, directory, *, trace=None):
+        path = Path(directory) / "bridge.sock"
+        args = ("-global", "virtio-mmio.force-legacy=off", "-chardev", f"socket,id=bridge,path={path},server=off",
+                "-device", "virtio-serial-device,max_ports=1", "-device", "virtconsole,chardev=bridge,nr=0")
+        if trace is not None:
+            args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.settimeout(5)
+            listener.bind(str(path))
+            listener.listen(1)
+            with closing(QemuShell(qemu_args=args)) as self.shell:
+                peer, _ = listener.accept()
+                with peer, peer.makefile("rb") as wire:
+                    peer.settimeout(5)
+                    self.assertEqual(wire.read(4), b"PING")
+                    peer.sendall(b"PONG")
+                    self.assertIn(b"host bridge ready", self.shell.read_prompt("boot").splitlines())
+                    yield peer, wire
+
+    def read_bridge_request(self, wire, selector):
+        length = wire.read(1)
+        self.assertTrue(length, "The bridge closed before the guest sent its request")
+        request = bridge.decode_request(length + wire.read(length[0] - 1))
+        self.assertEqual(request.selector, selector)
+        return request
+
+    def test_host_bridge_wait_delayed_plan(self):
+        with TemporaryDirectory(prefix="clavenar-host-wait-") as directory:
+            trace = Path(directory) / "interrupts.log"
+            with self.boot_controlled_bridge(directory, trace=trace) as (peer, wire), closing(
+                sqlite3.connect(Path(directory) / "broker.sqlite3", isolation_level=None)
+            ) as db:
+                journal = host_bridge.Journal(db)
+                journal.create_session("wait", 2, None, None)
+                dispatched = []
+
+                def plan(operation):
+                    dispatched.append(operation)
+                    return host_bridge.RequestResult(bridge.Reply(bridge.SEARCH_GREETING), 1)
+
+                self.launch_host_plan("--cpu-ms 20")
+                request = self.read_bridge_request(wire, bridge.MOCK_GREETING)
+                reply = journal.handle_request("wait", request, host_bridge.Service(plan, 2))
+                frame = bridge.encode_reply(request, reply)
+                before = self.read_goal_cpu_time()
+                sleep(0.025)  # Let clsh finish writing its prompt and park.
+                with trace.open("rb") as interrupts:
+                    interrupts.seek(0, os.SEEK_END)
+                    sleep(0.1)
+                    self.assertNotIn(b"desc=user_ecall", interrupts.read())
+                    self.assertEqual(self.read_goal_cpu_time(), before)
+                    self.assertIn(b"desc=user_ecall", interrupts.read())
+
+                    self.shell.send(b"wait hello\n")
+                    self.shell.read_until(b"wait hello\r\n", "shell waiting for the host plan")
+                    sleep(0.025)
+                    interrupts.seek(0, os.SEEK_END)
+                    peer.sendall(frame[:5])
+                    sleep(0.025)
+                    self.assertNotIn(b"desc=user_ecall", interrupts.read(), "A partial frame woke the agent")
+                peer.sendall(frame[5:])
+                self.assertIn(b"hello exited 0x0000000000000000", self.shell.read_prompt("plan reply").splitlines())
+                self.expect_line("recv hello", HELLO_TEXT)
+                self.expect_line("goal close", b"goal closed")
+                self.assertEqual(len(dispatched), 1)
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 2, 1)])
+                self.assertFalse(select([peer], [], [], 0)[0], "Guest sent another request")
+
+    def test_host_bridge_wait_deadlines(self):
+        with TemporaryDirectory(prefix="clavenar-host-deadlines-") as directory:
+            with self.boot_controlled_bridge(directory) as (_, wire):
+                self.launch_host_plan("--cpu-ms 20")
+                self.read_bridge_request(wire, bridge.MOCK_GREETING)
+                self.expect_line("recv hello", b"host plan timed out")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+                self.assertLess(self.read_goal_cpu_time(), 20)
+                self.expect_line("goal close", b"goal closed")
+
+                self.launch_host_plan("--timeout-ms 250")
+                self.read_bridge_request(wire, bridge.MOCK_GREETING)
+                self.expect_line("wait hello", b"hello cancelled reason=deadline")
+                self.expect_line("recv hello", b"no message")
+                self.expect_line("goal close", b"goal closed")
+
+    def test_host_bridge_wait_discards_cancelled_tool_reply(self):
+        with TemporaryDirectory(prefix="clavenar-host-cancel-") as directory:
+            with self.boot_controlled_bridge(directory) as (peer, wire):
+                self.create_host_search_goal()
+                self.launch_agent("--plan find-greeting@7")
+                old = self.read_bridge_request(wire, bridge.MCP_SEARCH)
+                stale = bridge.encode_reply(old, bridge.Reply(bridge.TOOL_OK, b"old"))
+                peer.sendall(stale[:5])
+                self.expect_line("goal cancel", b"goal cancelled")
+                self.expect_line("wait hello", b"hello cancelled reason=requested")
+                self.expect_line("event", b"hello cancelled")
+                self.expect_line("recv hello", b"no message")
+                self.expect_line("goal close", b"goal closed")
+
+                self.create_host_search_goal()
+                self.launch_agent("--plan find-greeting@7")
+                current = self.read_bridge_request(wire, bridge.MCP_SEARCH)
+                self.assertNotEqual(old.request_id, current.request_id)
+                self.shell.send(b"event\n")
+                self.shell.read_until(b"event\r\n", "shell waiting for the tool")
+                # Both frames can complete in the same receive descriptor.
+                peer.sendall(stale[5:] + bridge.encode_reply(current, bridge.Reply(bridge.TOOL_OK, b"fresh")))
+                self.assertIn(b"hello exited", self.shell.read_prompt("tool reply").splitlines())
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("recv hello", b"fresh")
+                self.expect_line("recv hello", b"no message")
+                self.expect_line("goal close", b"goal closed")
+
+    def test_host_bridge_wait_invalid_frame(self):
+        with TemporaryDirectory(prefix="clavenar-host-frame-") as directory:
+            with self.boot_controlled_bridge(directory) as (peer, wire):
+                self.launch_host_plan()
+                self.read_bridge_request(wire, bridge.MOCK_GREETING)
+                self.shell.send(b"recv hello\n")
+                self.shell.read_until(b"recv hello\r\n", "shell waiting for the plan")
+                peer.sendall(b"\x01")
+                self.assertIn(b"invalid host plan reply", self.shell.read_prompt("invalid frame").splitlines())
+                self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+                self.expect_line("goal close", b"goal closed")
 
     def test_guest_only_host_plan_denial(self):
         with TemporaryDirectory(prefix="clavenar-host-plan-") as directory:
@@ -2682,7 +2808,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(broker_args=broker_args) as boot:
                 self.assertIn(b"host bridge ready", boot.splitlines())
                 with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
-                    child = self.launch_host_plan(guest_only=True)
+                    child = self.launch_host_plan("--egress guest-only")
                     self.expect_protected_wait()
                     self.expect_line(
                         "goal audit --egress",

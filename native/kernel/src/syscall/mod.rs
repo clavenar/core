@@ -10,7 +10,7 @@ use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS,
     GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView, ReadLimitScope,
 };
-use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
+use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
 use clv_abi::budget::{CPU_TIME_USAGE, GoalBudgetScope, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
@@ -544,8 +544,17 @@ pub(crate) fn dispatch(
                 SUBMIT | SUBMIT_TOOL if a1 == 0 && a2 == 0 => {
                     scheduler.submit_host_request(a0 == SUBMIT_TOOL)
                 }
-                POLL if a2 == MAX_FRAME_BYTES && stack.contains(a1, a2) => {
-                    scheduler.poll_host_reply(|bytes| stack.copy_to_user(bytes, a1, a2))
+                POLL if matches!(a3, 0 | WAIT_FOR_REPLY)
+                    && a2 == MAX_FRAME_BYTES
+                    && stack.contains(a1, a2) =>
+                {
+                    let reply =
+                        scheduler.poll_host_reply(|bytes| stack.copy_to_user(bytes, a1, a2));
+                    if matches!(reply, Ok(0)) && a3 == WAIT_FOR_REPLY {
+                        scheduler.wait_for_host_reply(frame);
+                        return Outcome::Wait;
+                    }
+                    reply
                 }
                 _ => Err(BridgeFailure::Unavailable),
             };

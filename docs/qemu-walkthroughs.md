@@ -67,6 +67,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Check the checkpoint read allowance](#check-the-checkpoint-read-allowance)
   - [Compare CPU balances after checkpoint recovery](#compare-cpu-balances-after-checkpoint-recovery)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
+    - [Verify a blocking host-bridge wait](#verify-a-blocking-host-bridge-wait)
   - [Run a model-backed plan](#run-a-model-backed-plan)
   - [Search a host MCP fixture](#search-a-host-mcp-fixture)
   - [Recover a host MCP search checkpoint](#recover-a-host-mcp-search-checkpoint)
@@ -3790,6 +3791,27 @@ above. An `in_flight` row for this session shows that the broker received the
 request and still holds its two units. Cancelling before dispatch leaves the
 session with no request row. Replaying an `in_flight` request preserves its
 reservation.
+
+#### Verify a blocking host-bridge wait
+
+Run this at the Linux prompt in `core`. The tests build the kernel, boot
+QEMU with a private VirtIO console and control when the broker replies.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k host_bridge_wait
+```
+
+The delayed-plan case gives `find-greeting@5` a 20 ms goal CPU budget.
+While the broker holds the reply for 100 ms, the QEMU trace records zero
+user-mode syscalls and `goal budget` reports the same `cpu_ms` before and
+after. The shell enters `wait hello` and the broker sends the reply in two
+pieces. The agent sleeps through the first piece. After the second,
+`recv hello` returns `Hello from RamFS` and the broker journal shows
+one settled request.
+
+The other cases check a silent broker and an earlier goal deadline, a
+framing error, and a cancelled host MCP call whose late reply shares a
+receive buffer with the next call's result.
 
 ### Run a model-backed plan
 

@@ -257,6 +257,9 @@ pub(crate) unsafe fn start(
     after_paging(scheduler, &mut state.ramfs);
     uart::set_receive_interrupt(false);
     plic::configure_uart();
+    if let Some(port) = scheduler.host_bridge_port() {
+        plic::enable(port.interrupt_source());
+    }
     if let Some(nic) = &state.network.nic {
         scheduler.start_netd(nic.mac(), net_seeds, false);
         nic.enable_interrupt();
@@ -437,24 +440,30 @@ fn service_interrupts(
     network: &mut Network,
 ) {
     if pending & interrupt::EXTERNAL != 0 {
-        match (plic::claim(), &network.nic) {
-            (0, _) => {}
-            (plic::UART_SOURCE, _) => {
+        match (plic::claim(), &network.nic, scheduler.host_bridge_port()) {
+            (0, ..) => {}
+            (plic::UART_SOURCE, ..) => {
                 // Keep the bytes queued until the shell retries its read.
                 uart::set_receive_interrupt(false);
                 plic::complete(plic::UART_SOURCE);
                 scheduler.wake_console();
             }
-            (source, Some(nic)) if source == nic.interrupt_source() => {
+            (source, Some(nic), _) if source == nic.interrupt_source() => {
                 nic.acknowledge_interrupt();
                 plic::complete(source);
                 // Check both queues after the acknowledgement to catch racing completions.
                 network.poll_nic(scheduler, fs);
             }
-            (source, _) => plic::complete(source),
+            (source, _, Some(port)) if source == port.interrupt_source() => {
+                port.acknowledge_interrupt();
+                plic::complete(source);
+                scheduler.wake_host_reply(true);
+            }
+            (source, ..) => plic::complete(source),
         }
     }
     if pending & interrupt::TIMER != 0 {
+        scheduler.wake_host_reply(false);
         network.poll_timer(scheduler, fs);
     }
 }
@@ -513,6 +522,7 @@ fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<u64> {
         .chain(scheduler.netd_deadline())
         .chain(scheduler.netd_startup_deadline())
         .chain(scheduler.https_service_deadline())
+        .chain(scheduler.host_reply_deadline())
         .chain(scheduler.denial_watch_deadline())
         .chain(network.nic.as_ref().and_then(Nic::deadline))
         .chain(restart_deadline)

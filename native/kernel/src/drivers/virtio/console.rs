@@ -70,10 +70,18 @@ pub(crate) struct Port {
 }
 
 impl Port {
+    pub(crate) fn interrupt_source(&self) -> u32 {
+        self.device.interrupt_source()
+    }
+
+    pub(crate) fn acknowledge_interrupt(&self) {
+        self.device.acknowledge_interrupt();
+    }
+
     fn start(&mut self) -> Result<(), ProbeError> {
         let device = &self.device;
         if device.negotiate(0).is_none()
-            || !self.receive.configure(device)
+            || !self.receive.configure_interrupting(device)
             || !self.transmit.configure(device)
         {
             return Err(ProbeError::Device);

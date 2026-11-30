@@ -5,6 +5,8 @@ use crate::ReplyKind;
 pub const SUBMIT: usize = 0;
 pub const POLL: usize = 1;
 pub const SUBMIT_TOOL: usize = 2;
+/// Mode in a3 of POLL. Zero polls, one waits for the submitting launch's reply.
+pub const WAIT_FOR_REPLY: usize = 1;
 
 /// The buffer size passed by an agent to call 76.
 pub const MAX_FRAME_BYTES: usize = 32;

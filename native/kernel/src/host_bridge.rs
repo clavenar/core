@@ -8,6 +8,7 @@ struct Exchange {
     launch: usize,
     request_id: usize,
     deadline: u64,
+    reply: Option<Result<usize, BridgeFailure>>,
 }
 
 pub(crate) struct HostBridge {
@@ -30,6 +31,10 @@ impl HostBridge {
             received: 0,
             failed: false,
         }
+    }
+
+    pub(crate) fn port(&self) -> &Port {
+        &self.port
     }
 
     pub(crate) fn submit(
@@ -59,6 +64,7 @@ impl HostBridge {
             launch,
             request_id: id,
             deadline,
+            reply: None,
         });
         Ok(())
     }
@@ -73,32 +79,21 @@ impl HostBridge {
             .exchange
             .filter(|exchange| exchange.launch == launch)
             .ok_or(BridgeFailure::Unavailable)?;
-        if monotonic_nanos() >= exchange.deadline {
-            self.release(launch);
-            return Err(BridgeFailure::TimedOut);
-        }
-        let length = match self.next_frame() {
-            Ok(Some(length)) => length,
-            Ok(None) => return Ok(0),
-            Err(error) => {
-                // A bad length loses framing on this byte stream. Keep the DMA
-                // storage reserved and retire the session.
-                self.failed = true;
+        let length = match self.prepare_reply() {
+            Some(Ok(length)) => length,
+            None => return Ok(0),
+            Some(Err(error)) => {
                 self.release(launch);
                 return Err(error);
             }
         };
-        if monotonic_nanos() >= exchange.deadline {
-            self.release(launch);
-            return Err(BridgeFailure::TimedOut);
-        }
         let frame = &self.incoming[..length];
-        let id = exchange.request_id as u64;
-        if request_id(frame) != Some(id) {
-            self.consume(length);
-            return Ok(0);
-        }
-        if !copy(id, frame) {
+        if !copy(exchange.request_id as u64, frame) {
+            // Keep the bytes for a retry within the original deadline.
+            self.exchange = Some(Exchange {
+                reply: None,
+                ..exchange
+            });
             return Err(BridgeFailure::Unavailable);
         }
         self.consume(length);
@@ -119,8 +114,37 @@ impl HostBridge {
         self.exchange.is_some()
     }
 
-    fn next_frame(&mut self) -> Result<Option<usize>, BridgeFailure> {
-        if let Some(length) = self.complete_length()? {
+    pub(crate) fn pending_request(&self) -> Option<(usize, u64)> {
+        self.exchange
+            .map(|exchange| (exchange.launch, exchange.deadline))
+    }
+
+    /// Retain an on-time frame or terminal error until the owner retries its saved syscall.
+    pub(crate) fn prepare_reply(&mut self) -> Option<Result<usize, BridgeFailure>> {
+        let mut exchange = self.exchange?;
+        if exchange.reply.is_none() {
+            exchange.reply = self.read_reply(exchange).transpose();
+            self.exchange = Some(exchange);
+        }
+        exchange.reply
+    }
+
+    fn read_reply(&mut self, exchange: Exchange) -> Result<Option<usize>, BridgeFailure> {
+        if monotonic_nanos() >= exchange.deadline {
+            return Err(BridgeFailure::TimedOut);
+        }
+        // A framing or device error retires the port for future submissions.
+        let length = self
+            .next_matching_frame(exchange.request_id as u64)
+            .inspect_err(|_| self.failed = true)?;
+        if monotonic_nanos() >= exchange.deadline {
+            return Err(BridgeFailure::TimedOut);
+        }
+        Ok(length)
+    }
+
+    fn next_matching_frame(&mut self, id: u64) -> Result<Option<usize>, BridgeFailure> {
+        if let Some(length) = self.buffered_reply(id)? {
             return Ok(Some(length));
         }
         let mut chunk = [0; MAX_WIRE_BYTES];
@@ -135,7 +159,18 @@ impl HostBridge {
         let end = self.received + count;
         self.incoming[self.received..end].copy_from_slice(&chunk[..count]);
         self.received = end;
-        self.complete_length()
+        self.buffered_reply(id)
+    }
+
+    fn buffered_reply(&mut self, id: u64) -> Result<Option<usize>, BridgeFailure> {
+        // Discard every stale frame already buffered. A matching frame can share its IRQ.
+        while let Some(length) = self.complete_length()? {
+            if request_id(&self.incoming[..length]) == Some(id) {
+                return Ok(Some(length));
+            }
+            self.consume(length);
+        }
+        Ok(None)
     }
 
     fn complete_length(&self) -> Result<Option<usize>, BridgeFailure> {

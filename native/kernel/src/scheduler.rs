@@ -46,6 +46,7 @@ enum TaskState {
     WaitingForPipeSpace(usize),
     WaitingForNetwork(FrameOperation, Option<u64>),
     WaitingForHttpsResult,
+    WaitingForHostReply,
     Stopped,
 }
 
@@ -74,17 +75,21 @@ impl TaskState {
         self == Self::WaitingForPipeData(handle) || self == Self::WaitingForPipeSpace(handle)
     }
 
-    // A child can make progress through a helper or netd while its parent waits.
+    fn waits_for_service(self) -> bool {
+        matches!(
+            self,
+            Self::WaitingForHttpsResult | Self::WaitingForHostReply
+        )
+    }
+
+    // A child can make progress through a helper or service while its parent waits.
     fn can_finish(self, launch: usize) -> bool {
         match self {
-            Self::Runnable
-            | Self::WaitingForChild(_)
-            | Self::WaitingForMessage(_)
-            | Self::WaitingForHttpsResult => true,
+            Self::Runnable | Self::WaitingForChild(_) | Self::WaitingForMessage(_) => true,
             Self::WaitingForPipeData(handle) | Self::WaitingForPipeSpace(handle) => {
                 handle != launch
             }
-            _ => false,
+            _ => self.waits_for_service(),
         }
     }
 }
@@ -279,6 +284,10 @@ impl Scheduler {
         self.host_bridge = port.map(HostBridge::new);
     }
 
+    pub(crate) fn host_bridge_port(&self) -> Option<&Port> {
+        self.host_bridge.as_ref().map(HostBridge::port)
+    }
+
     pub(crate) fn start_netd(&mut self, mac: [u8; 6], seeds: NetSeeds, restarted: bool) {
         let [a, b, c, d, e, f] = mac;
         let mut mac = u64::from_le_bytes([a, b, c, d, e, f, 0, 0]);
@@ -418,6 +427,35 @@ impl Scheduler {
         self.host_bridge
             .as_ref()
             .is_some_and(HostBridge::is_pending)
+    }
+
+    pub(crate) fn wait_for_host_reply(&mut self, frame: &mut TrapFrame) {
+        self.block_current_or_idle(frame, TaskState::WaitingForHostReply, true);
+    }
+
+    fn host_reply_waiter(&self) -> Option<(usize, u64)> {
+        let (launch, deadline) = self.host_bridge.as_ref()?.pending_request()?;
+        let index = self.launch_index(launch)?;
+        (self.tasks[index].state == TaskState::WaitingForHostReply).then_some((index, deadline))
+    }
+
+    pub(crate) fn host_reply_deadline(&self) -> Option<u64> {
+        self.host_reply_waiter().map(|(_, deadline)| deadline)
+    }
+
+    pub(crate) fn wake_host_reply(&mut self, receive_interrupt: bool) {
+        let Some((index, deadline)) = self.host_reply_waiter() else {
+            return;
+        };
+        if (receive_interrupt || monotonic_nanos() >= deadline)
+            && self
+                .host_bridge
+                .as_mut()
+                .and_then(HostBridge::prepare_reply)
+                .is_some()
+        {
+            self.tasks[index].state = TaskState::Runnable;
+        }
     }
 
     pub(crate) fn current_id(&self) -> usize {
@@ -857,7 +895,7 @@ impl Scheduler {
                     && self.block_current_or_idle(
                         frame,
                         TaskState::WaitingForMessage(handle),
-                        state == TaskState::WaitingForHttpsResult,
+                        state.waits_for_service(),
                     ) =>
             {
                 ReceiveResult::Blocked
@@ -992,7 +1030,7 @@ impl Scheduler {
     }
 
     fn child_can_wake_while_idle(&self, state: TaskState, handle: usize) -> bool {
-        state == TaskState::WaitingForHttpsResult
+        state.waits_for_service()
             || (state == TaskState::Suspended
                 && self.is_shell()
                 && self.child_has_goal_deadline(handle))
