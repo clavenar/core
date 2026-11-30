@@ -111,7 +111,9 @@ program registry. The build, shell and kernel use that registry for names
 and stable launch selectors. A versioned file tool maps an exact tool ID
 to one of those programs. [Program registry](../crates/clv-abi/src/program.rs) · [File tool registry](../crates/clv-abi/src/tool.rs)
 The loader accepts static, little-endian ELF64 executables with one
-read/execute segment at `0x00400000`. The kernel build takes the 64 KiB limit
+read/execute segment at `0x00400000`. The first instruction at the entry
+must be 16-bit aligned and entirely present in the file-backed segment.
+The kernel build takes the 64 KiB limit
 from `clv-abi` and allows up to 200 KiB for `netd` with `tls-probe`. When
 linking a shell program directly with `userspace/user.ld`, pass
 `--defsym=USER_IMAGE_MAX_BYTES=65536` to the linker. The loader allocates

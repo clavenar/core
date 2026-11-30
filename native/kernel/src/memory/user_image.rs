@@ -57,8 +57,14 @@ pub(crate) fn load<'a>(
     }
 
     let (bytes, memory_size) = segment?;
-    let entry_offset = entry.checked_sub(USER_TEXT_BASE)?;
-    if !entry.is_multiple_of(2) || entry_offset.checked_add(2)? > bytes.len() {
+    let entry_bytes = bytes.get(entry.checked_sub(USER_TEXT_BASE)?..)?;
+    // RV64GC supports 16-bit compressed and 32-bit instruction encodings.
+    let width = match *entry_bytes.first()? {
+        bits if bits & 0b11 != 0b11 => 2,
+        bits if bits & 0b1_1111 != 0b1_1111 => 4,
+        _ => return None,
+    };
+    if !entry.is_multiple_of(2) || entry_bytes.len() < width {
         return None;
     }
     let image_frames = frames.allocate_zeroed_frames(memory_size.div_ceil(FRAME_SIZE))?;
