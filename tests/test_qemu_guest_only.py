@@ -2206,14 +2206,20 @@ class GuestOnlyShellTest(unittest.TestCase):
     def stage_durable_pair(self, *, timeout_ms=None):
         self.shell.command("write /draft-a.txt alpha")
         self.shell.command("write /draft-b.txt beta")
-        options = "--durable --rename-limit 2 --preserve-file /draft-a.txt --preserve-file /draft-b.txt"
+        return self.review_durable_pair(
+            ("/draft-a.txt", "/draft-b.txt"), ("final-a.txt", "final-b.txt"), timeout_ms=timeout_ms,
+        )
+
+    def review_durable_pair(self, sources, targets, *, timeout_ms=None):
+        preserved = " ".join(f"--preserve-file {source}" for source in sources)
+        options = f"--durable --rename-limit 2 {preserved}"
         if timeout_ms is not None:
             options += f" --timeout-ms {timeout_ms}"
         self.create_goal(options)
         created_at = monotonic()
-        self.expect_line("goal grant-file --stage-rename /draft-a.txt", b"file granted")
-        self.expect_line("goal grant-file --stage-rename /draft-b.txt", b"file granted")
-        self.launch_agent("--stage-rename final-a.txt --stage-rename final-b.txt")
+        for source in sources:
+            self.expect_line(f"goal grant-file --stage-rename {source}", b"file granted")
+        self.launch_agent(" ".join(f"--stage-rename {target}" for target in targets))
         self.expect_line("wait hello", b"hello exited 0x0000000000000000")
         review = self.shell.command("goal diff --via echo")
         self.assertIn(b"ready to commit", review)
@@ -2300,6 +2306,52 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertEqual(audit.count(b"storage-outcome-unknown"), 2, audit)
                 self.expect_line("goal close", b"goal closed")
                 self.expect_line("goal create --durable --rename-limit 2", b"cannot create durable goal")
+
+    def test_durable_commit_crash_between_sectors(self):
+        with TemporaryDirectory(prefix="clavenar-durable-crash-") as directory:
+            journal = Path(directory) / "journal.img"
+            journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                receipt = re.search(rb"durable commit (generation=0x0+1 checksum=0x[0-9a-f]+)", committed)
+                self.assertIsNotNone(receipt, committed)
+            original = journal.read_bytes()
+
+            sources = ("/final-a.txt", "/final-b.txt")
+            targets = ("next-a.txt", "next-b.txt")
+            trace = journal.with_suffix(".log")
+            with self.boot_journal_with_network(journal, trace) as (_, qmp, boot):
+                self.assertIn(b"durable rename recovered " + receipt[1], boot.splitlines())
+                self.review_durable_pair(sources, targets)
+                self.start_slow_durable_commit(qmp)
+                deadline = monotonic() + 1
+                while trace.read_bytes().count(b"virtio_blk_handle_write") < 2:
+                    self.assertLess(monotonic(), deadline, "Missing second write submission")
+                    sleep(0.001)
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (1, 0), stats)
+                self.assertEqual(self.shell.stop_abruptly(), -SIGKILL)
+
+            partial = journal.read_bytes()
+            self.assertEqual(partial[:3 * 512], original[:3 * 512])
+            self.assertNotEqual(partial[3 * 512:4 * 512], original[3 * 512:4 * 512])
+            self.assertEqual(partial[4 * 512:], original[4 * 512:])
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename recovered " + receipt[1], boot.splitlines())
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+                self.expect_line("cat /next-a.txt", b"cannot open path")
+                self.expect_line("cat /next-b.txt", b"cannot open path")
+                self.review_durable_pair(sources, targets)
+                committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                retry = re.search(rb"durable commit (generation=0x0+2 checksum=0x[0-9a-f]+)", committed)
+                self.assertIsNotNone(retry, committed)
+
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + retry[1], boot.splitlines())
+                self.expect_line("cat /next-a.txt", b"alpha")
+                self.expect_line("cat /next-b.txt", b"beta")
 
     def test_guest_only_rename_publication(self):
         with TemporaryDirectory(prefix="clavenar-rename-") as directory:

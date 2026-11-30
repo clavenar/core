@@ -4918,6 +4918,20 @@ length, the basename bytes (1–64 bytes) and the file bytes (0–256 bytes).
 The basenames must be distinct. Recovery validates the entire slot before
 loading either file.
 
+#### Verify a durable rename interrupted between sectors
+
+From the Linux shell in `core`, run the QEMU regression.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k durable_commit_crash_between_sectors
+```
+
+The test commits two files, then holds the second sector of a new rename
+and stops its QEMU process. It checks that the journal contains just the
+first sector of the attempted update. The next boot restores both files
+from the previous generation. Retrying the rename commits both files under
+the next generation, which is readable after a second reboot.
+
 #### Verify a durable commit wait
 
 Run the focused cases from the Linux prompt in `core`.
