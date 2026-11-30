@@ -17,8 +17,8 @@ from uuid import uuid4
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
     HostRequest, INVALID_REPLY, MCP_SEARCH, MOCK_GREETING, MODEL_GREETING, OUTCOME_UNKNOWN,
-    REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK, decode_request,
-    encode_reply,
+    REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK, TOOL_RESULT_BYTES,
+    decode_request, encode_reply, valid_tool_text,
 )
 from mcp_backend import search_fixture
 from ollama_backend import MAX_TOKENS, TokenUsage, choose_action
@@ -304,18 +304,31 @@ def handle_live_request(
 def lookup_checkpoint(db: sqlite3.Connection, session: str) -> Reply:
     row = db.execute(
         """
-        SELECT reply, used_units, result
+        SELECT state, max_units, reply, used_units, result IS NULL,
+               CASE WHEN length(result) <= ? THEN result END
         FROM checkpoint_calls
         JOIN requests USING (session_id, request_id)
         JOIN mcp_calls USING (session_id, request_id)
         WHERE session_id = ?
         """,
-        (session,),
+        (TOOL_RESULT_BYTES, session),
     ).fetchone()
-    if row is None or row[0] is None:
+    if row is None:
         return Reply(OUTCOME_UNKNOWN)
-    status, used_calls, result = row
-    return Reply(status, bytes([used_calls]) + (result or b""))
+    state, limit, status, used_calls, absent, result = row
+    if limit != 1 or type(status) is not int or type(used_calls) is not int:
+        return Reply(OUTCOME_UNKNOWN)
+
+    outcome = (state, status, used_calls)
+    if absent and outcome in (
+        ("denied", BUDGET_EXHAUSTED, 0),
+        ("settled", SERVICE_UNAVAILABLE, 0),
+        ("settled", INVALID_REPLY, 1),
+    ):
+        return Reply(status, bytes([used_calls]))
+    if outcome == ("settled", TOOL_OK, 1) and isinstance(result, bytes) and valid_tool_text(result):
+        return Reply(status, b"\x01" + result)
+    return Reply(OUTCOME_UNKNOWN)
 
 
 def handle_checkpoint_request(

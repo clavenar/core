@@ -3969,6 +3969,41 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("agent resume", b"no current agent")
             self.assertEqual(checkpoint.read_bytes(), completed)
 
+    def test_host_checkpoint_invalid_receipt_stays_pending(self):
+        with (
+            TemporaryDirectory(prefix="clavenar-invalid-host-receipt-") as directory,
+            mcp_search_fixture() as (port, calls),
+        ):
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            recovery_args = ("--mode", "recover", "--checkpoint-disk", checkpoint, "--journal", journal)
+            self.prepare_host_checkpoint(journal, checkpoint, port, outcome=b" receipt recorded\n")
+            pending = checkpoint.read_bytes()
+
+            with closing(sqlite3.connect(journal, isolation_level=None)) as db:
+                db.execute("UPDATE mcp_calls SET result = ?", (b"\x1b[0m",))
+                with self.boot_shell(broker_args=recovery_args) as boot:
+                    self.assertIn(b"agent host checkpoint recovered (pending)", boot.splitlines())
+                    self.expect_line("agent resume", b"host checkpoint outcome unknown")
+                    self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                    self.expect_line("goal status", b"no current goal")
+                self.assertEqual(checkpoint.read_bytes(), pending)
+
+                db.execute("UPDATE mcp_calls SET result = ?", (HOST_SEARCH_TEXT,))
+                db.execute("UPDATE requests SET used_units = 0")
+                with self.boot_shell(broker_args=recovery_args):
+                    self.expect_line("agent resume", b"host checkpoint outcome unknown")
+                    self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                self.assertEqual(checkpoint.read_bytes(), pending)
+
+                db.execute("UPDATE requests SET used_units = 1")
+                with self.boot_shell(broker_args=recovery_args):
+                    self.expect_line("agent resume", b"agent checkpoint resumed")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("recv hello", HOST_SEARCH_TEXT)
+                    self.expect_line("goal budget", b"available=6 reserved=0 spent=14")
+            self.assertEqual(len(calls), 1)
+
     def test_recovered_host_checkpoint_status(self):
         with (
             TemporaryDirectory(prefix="clavenar-host-status-") as directory,

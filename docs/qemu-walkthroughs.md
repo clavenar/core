@@ -4211,6 +4211,11 @@ A subsequent read-only boot can display that completed record. Each case
 checks the recovery exchange over the VirtIO console and observes one MCP
 call in total.
 
+The broker also checks the stored receipt against the one-call reservation
+and bounded tool text format. Invalid text or accounting leaves the guest
+checkpoint pending with an unknown outcome. QEMU verifies that repairing
+the fixture receipt restores recovery of the original call.
+
 #### Cancel a recovered host checkpoint
 
 After the recovery boot reports `agent host checkpoint recovered (pending)`,
