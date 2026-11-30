@@ -14,9 +14,10 @@ from struct import pack, unpack, unpack_from
 from subprocess import PIPE, STDOUT, Popen, TimeoutExpired, run
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 from zlib import crc32
 
 
@@ -69,7 +70,7 @@ def build_kernel(target_dir, *, feature=None):
 
 
 @contextmanager
-def mcp_search_fixture(*, drop_reply=False):
+def mcp_search_fixture(*, drop_reply=False, before_tool_reply=None):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -81,6 +82,8 @@ def mcp_search_fixture(*, drop_reply=False):
             method = request["method"]
             if method == "tools/call":
                 calls.append((request["id"], request["params"]))
+                if before_tool_reply is not None:
+                    before_tool_reply()
                 if drop_reply:
                     self.close_connection = True
                     return
@@ -199,9 +202,14 @@ class QemuShell:
         self.send(command.encode("ascii") + b"\n")
         return self.read_prompt(repr(command))
 
+    def stop_abruptly(self):
+        # QEMU inherits the session owned by this test's broker.
+        os.killpg(self.guest.pid, SIGKILL)
+        return self.guest.wait(timeout=5)
+
     def close(self):
         # Ctrl+a, x lets the broker finish and reap its QEMU process.
-        exit_input = b"\x01x" if self.with_broker else None
+        exit_input = b"\x01x" if self.with_broker and self.guest.poll() is None else None
         try:
             if not self.with_broker:
                 self.guest.terminate()
@@ -3638,6 +3646,110 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
                 self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 1, 1)])
             self.assertEqual(len(calls), 1)
+
+    @contextmanager
+    def stopped_host_checkpoint(self, *, receipt_committed):
+        tool_called = Event()
+        release_reply = Event()
+
+        def hold_tool_reply():
+            tool_called.set()
+            release_reply.wait(SHELL_TIMEOUT)
+
+        with (
+            TemporaryDirectory(prefix="clavenar-host-crash-") as directory,
+            mcp_search_fixture(
+                drop_reply=not receipt_committed,
+                before_tool_reply=None if receipt_committed else hold_tool_reply,
+            ) as (port, calls),
+        ):
+            checkpoint = Path(directory) / "checkpoint.img"
+            journal = Path(directory) / "bridge.sqlite3"
+            db_uri = journal.as_uri() + "?mode=ro"
+            args = ("--mode", "mcp", "--mcp-port", str(port), "--budget-calls", "1",
+                    "--checkpoint-disk", checkpoint, "--journal", journal)
+            # Keep the broker's socket directory inside the test directory for cleanup.
+            with patch.dict(os.environ, TMPDIR=directory), self.boot_shell(broker_args=args) as boot:
+                try:
+                    self.assertIn(b"host bridge ready", boot.splitlines())
+                    self.create_host_search_goal()
+                    self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
+                    if receipt_committed:
+                        self.shell.read_until(b" receipt recorded\n", "committed MCP receipt", broker=True)
+                    else:
+                        self.assertTrue(tool_called.wait(SHELL_TIMEOUT), "MCP did not reach the held reply")
+                    self.assertEqual(len(calls), 1)
+                    with closing(sqlite3.connect(db_uri, uri=True)) as db:
+                        original = db.execute(CHECKPOINT_REQUESTS_SQL).fetchall()
+                    self.assertEqual(len(original), 1)
+                    session, request_id, state, reserved, used, _ = original[0]
+                    expected = ("settled", 1, 1) if receipt_committed else ("in_flight", 1, 0)
+                    self.assertEqual((state, reserved, used), expected)
+                    self.assertEqual(calls[0][0], f"{session}/{request_id}")
+                    self.assertEqual(self.shell.stop_abruptly(), -SIGKILL)
+                finally:
+                    release_reply.set()
+
+            with closing(sqlite3.connect(db_uri, uri=True)) as db:
+                self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
+                self.assertEqual(host_bridge.checkpoint_session(checkpoint), session)
+                yield checkpoint, db, session
+                self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
+            self.assertEqual(len(calls), 1)
+
+    def request_checkpoint_after_crash(self, peer, wire, db, session, status, expected):
+        self.shell.send(b"agent resume\n")
+        lookup = self.read_bridge_request(wire, bridge.CHECKPOINT_LOOKUP)
+        self.assertEqual(lookup.operation, bytes.fromhex(session))
+        receipt = host_bridge.handle_checkpoint_request(db, session, lookup)
+        self.assertEqual(receipt.status, status)
+        peer.sendall(bridge.encode_reply(lookup, receipt))
+        result = self.shell.read_prompt("resume after abrupt broker stop")
+        self.assertIn(expected, result.splitlines())
+        self.assertFalse(select([peer], [], [], 0)[0], "Guest sent another broker request")
+        return lookup.request_id
+
+    def test_host_checkpoint_crash_before_receipt(self):
+        with self.stopped_host_checkpoint(receipt_committed=False) as (checkpoint, db, session):
+            pending = checkpoint.read_bytes()
+            with self.boot_controlled_bridge(checkpoint.parent, checkpoint=checkpoint) as (peer, wire):
+                self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                unknown = b"host checkpoint outcome unknown"
+                first = self.request_checkpoint_after_crash(
+                    peer, wire, db, session, bridge.OUTCOME_UNKNOWN, unknown,
+                )
+                retry = self.request_checkpoint_after_crash(
+                    peer, wire, db, session, bridge.OUTCOME_UNKNOWN, unknown,
+                )
+                self.assertNotEqual(first, retry)
+                self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                self.expect_line("goal status", b"no current goal")
+                self.expect_line("recv --checkpoint hello", b"no completed checkpoint reply")
+                self.assertEqual(checkpoint.read_bytes(), pending)
+
+    def test_host_checkpoint_crash_after_receipt(self):
+        with self.stopped_host_checkpoint(receipt_committed=True) as (checkpoint, db, session):
+            charges = b"read_bytes=0 reply_bytes=14 host_calls=1"
+            with self.boot_controlled_bridge(checkpoint.parent, checkpoint=checkpoint) as (peer, wire):
+                self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                self.request_checkpoint_after_crash(
+                    peer, wire, db, session, bridge.TOOL_OK, b"agent checkpoint resumed",
+                )
+                self.expect_wait_once(0)
+                self.expect_line("recv hello", HOST_SEARCH_TEXT)
+                self.expect_line("recv hello", b"no message")
+                self.expect_line("goal budget", b"available=6 reserved=0 spent=14")
+                self.expect_line("goal close", b"goal closed")
+                self.expect_checkpoint_status(b"checkpoint=host-completed journal_writes=available")
+                self.assertFalse(select([peer], [], [], 0)[0], "Guest repeated the search")
+
+            completed = checkpoint.read_bytes()
+            with self.boot_shell(checkpoint, read_only=True) as boot:
+                self.assertIn(b"agent host checkpoint completed", boot.splitlines())
+                reply = self.expect_line("recv --checkpoint hello", HOST_SEARCH_TEXT)
+                self.assertIn(charges, reply.splitlines())
+                self.expect_line("agent resume", b"no current agent")
+            self.assertEqual(checkpoint.read_bytes(), completed)
 
     def test_recovered_host_checkpoint_status(self):
         with (

@@ -75,6 +75,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Search a host MCP fixture](#search-a-host-mcp-fixture)
   - [Recover a host MCP search checkpoint](#recover-a-host-mcp-search-checkpoint)
     - [Verify a blocking checkpoint receipt wait](#verify-a-blocking-checkpoint-receipt-wait)
+    - [Verify host checkpoint recovery after an abrupt stop](#verify-host-checkpoint-recovery-after-an-abrupt-stop)
   - [Run Ollama and both MCP searches in one goal](#run-ollama-and-both-mcp-searches-in-one-goal)
   - [Replay a combined goal offline](#replay-a-combined-goal-offline)
 - [Reviewed renames](#reviewed-renames)
@@ -4160,6 +4161,27 @@ Both cases check the QEMU interrupt trace for zero user-mode syscalls over
 100 ms while the receipt is withheld. Once the full receipt arrives, the
 shell returns `Hello from MCP`. Each case records one MCP call,
 `host_calls=1` and `reply_bytes=14`.
+
+#### Verify host checkpoint recovery after an abrupt stop
+
+From the Linux shell in `core`, run the two QEMU cases. They start a local
+MCP fixture and stop their own broker and QEMU processes with `SIGKILL`.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k host_checkpoint_crash
+```
+
+In the first case, the fixture records the tool call and holds its reply.
+The broker journal contains one `in_flight` request with one reserved call
+when the processes stop. After reboot, two `agent resume` attempts send
+receipt lookups for the same operation ID. Each reports an unknown outcome.
+The guest still sees a pending checkpoint and SQLite retains the reservation.
+
+The second case stops after the broker logs `receipt recorded`. Recovery
+delivers `Hello from MCP` once with `host_calls=1` and `reply_bytes=14`.
+A subsequent read-only boot can display that completed record. Each case
+checks the recovery exchange over the VirtIO console and observes one MCP
+call in total.
 
 #### Cancel a recovered host checkpoint
 
