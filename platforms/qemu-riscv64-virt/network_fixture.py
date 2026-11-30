@@ -1615,13 +1615,19 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             print(f"Host verified TLS rejected the {label} before HTTP", flush=True)
 
         def check_guest_only_then_get(host, guest, log):
+            tx_limit = 32768
             for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
-                check_guest_only_https(host, guest, log, operation=operation, tx_limit=32768)
+                check_guest_only_https(host, guest, log, operation=operation, tx_limit=tx_limit)
                 print(f"Host verified guest-only {operation} sent zero frames", flush=True)
-            check_tls_peer(host, guest, log, credentials=valid, case="complete")
+            link = CountingLink(host)
+            budget = check_tls_peer(link, guest, log, credentials=valid, case="complete", tx_limit=tx_limit)
+            require_transmit_balance(budget, link.guest_bytes, tx_limit)
+            saved = guest_command(guest, "goal budget --last-closed")
+            require_transmit_balance(saved, link.guest_bytes, tx_limit)
+            log.extend(saved)
 
         boot(image, extra_args=system_rng + rtc(now), verify=check_guest_only_then_get)
-        print("Host verified HTTPS response case complete", flush=True)
+        print("Host verified the HTTPS response and final transmit balance after goal close", flush=True)
 
         for case in ("malformed", "truncated", "wrong-body"):
             boot(image, extra_args=system_rng + rtc(now),

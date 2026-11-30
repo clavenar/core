@@ -11,7 +11,7 @@ use clv_abi::audit::{
     GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
-use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET};
+use clv_abi::budget::{CPU_TIME_USAGE, GoalBudgetScope, HTTPS_TX_BUDGET};
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
@@ -284,33 +284,29 @@ pub(crate) fn dispatch(
         SYS_GOAL_DISCARD => scheduler
             .discard_goal_rename(a0, fs)
             .map_or(SYSCALL_ERROR, |result| result as usize),
-        SYS_GOAL_BUDGET if a1 == HTTPS_TX_BUDGET => {
-            scheduler
-                .goal_https_tx_budget(a0)
-                .map_or(SYSCALL_ERROR, |budget| {
-                    let (flags, remaining, sent) = budget.registers();
+        SYS_GOAL_BUDGET => GoalBudgetScope::from_register(a2)
+            .and_then(|scope| scheduler.goal_budgets(a0, scope))
+            .map_or(SYSCALL_ERROR, |budgets| match a1 {
+                HTTPS_TX_BUDGET => {
+                    let (flags, remaining, sent) = budgets.https_tx.registers();
                     frame.registers[REG_A1] = remaining;
                     frame.registers[REG_A2] = sent;
                     flags
-                })
-        }
-        SYS_GOAL_BUDGET if a1 == CPU_TIME_USAGE => {
-            scheduler
-                .goal_cpu_budget(a0)
-                .map_or(SYSCALL_ERROR, |(total, helpers)| {
-                    frame.registers[REG_A1] = total.limit_ms.unwrap_or(0);
-                    frame.registers[REG_A2] = helpers.used_ms;
-                    frame.registers[REG_A3] = helpers.limit_ms.unwrap_or(0);
-                    total.used_ms
-                })
-        }
-        SYS_GOAL_BUDGET => scheduler.goal_budget(a0).map_or(SYSCALL_ERROR, |budget| {
-            let (flags, available, reserved, spent) = budget.registers();
-            frame.registers[REG_A1] = available;
-            frame.registers[REG_A2] = reserved;
-            frame.registers[REG_A3] = spent;
-            flags
-        }),
+                }
+                CPU_TIME_USAGE => {
+                    frame.registers[REG_A1] = budgets.cpu.limit_ms.unwrap_or(0);
+                    frame.registers[REG_A2] = budgets.helper_cpu.used_ms;
+                    frame.registers[REG_A3] = budgets.helper_cpu.limit_ms.unwrap_or(0);
+                    budgets.cpu.used_ms
+                }
+                _ => {
+                    let (flags, available, reserved, spent) = budgets.reply.registers();
+                    frame.registers[REG_A1] = available;
+                    frame.registers[REG_A2] = reserved;
+                    frame.registers[REG_A3] = spent;
+                    flags
+                }
+            }),
         SYS_GOAL_AUDIT => {
             let copy = |bytes: &[u8]| stack.copy_to_user(bytes, a1, a2);
             let snapshot = match a3 {

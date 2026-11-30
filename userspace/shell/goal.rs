@@ -5,8 +5,8 @@ use super::color;
 use super::command::{GoalFlag, Subcommand};
 use clv::goal::{
     self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DenialAction,
-    DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalCancelReason,
-    GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
+    DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalBudgetScope,
+    GoalCancelReason, GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
     RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
@@ -90,7 +90,11 @@ pub(super) fn command(
             children.last_closed_goal().map(|goal| goal.handle),
             arguments,
         ),
-        (Subcommand::Budget, b"") => with_current(current, |goal| show_budget(goal.handle)),
+        (Subcommand::Budget, b"") => show_budget(handle, GoalBudgetScope::Open),
+        (Subcommand::Budget, b"--last-closed") => show_budget(
+            children.last_closed_goal().map(|goal| goal.handle),
+            GoalBudgetScope::LastClosed,
+        ),
         (Subcommand::Status, b"") => with_current(current, |goal| show_status(goal.handle)),
         (Subcommand::Close, b"") => match handle.and_then(goal::close) {
             Some(CloseResult::Closed) => {
@@ -486,12 +490,20 @@ fn print_budget(budget: ReplyBudget) {
     line.finish(&[]);
 }
 
-fn show_budget(handle: usize) {
-    let Some(replies) = goal::budget(handle) else {
-        return print(b"no current goal\r\n");
+fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
+    let Some((handle, replies)) =
+        handle.and_then(|handle| Some((handle, goal::reply_budget(handle, scope)?)))
+    else {
+        return match scope {
+            GoalBudgetScope::Open => print(b"no current goal\r\n"),
+            GoalBudgetScope::LastClosed => print(b"no closed goal to inspect\r\n"),
+        };
     };
+    if scope == GoalBudgetScope::LastClosed {
+        print_handle(b"goal=", handle);
+    }
     print_budget(replies);
-    if let Some(https) = goal::https_tx_budget(handle) {
+    if let Some(https) = goal::https_tx_budget(handle, scope) {
         print_line(&[
             b"https_tx_sent=",
             decimal(https.sent, &mut [0; DIGITS]),
@@ -499,7 +511,7 @@ fn show_budget(handle: usize) {
             amount(https.remaining, &mut [0; DIGITS]),
         ]);
     }
-    if let Some((cpu, helpers)) = goal::cpu_budget(handle) {
+    if let Some((cpu, helpers)) = goal::cpu_budget(handle, scope) {
         print_line(&[b"cpu_ms=", decimal(cpu.used_ms, &mut [0; DIGITS])]);
         print_line(&[
             b"cpu_limit_ms=",

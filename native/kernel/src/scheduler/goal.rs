@@ -25,7 +25,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
-use clv_abi::budget::{CpuTimeBudget, HttpsTxBudget, ReplyBudget};
+use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReplyBudget};
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CloseResult, CreateOptions, CreatePolicy, DiscardResult,
     FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN,
@@ -144,8 +144,17 @@ pub(super) struct Goal {
     publication_audit: PublicationHistory,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GoalBudgets {
+    pub(crate) reply: ReplyBudget,
+    pub(crate) https_tx: HttpsTxBudget,
+    pub(crate) cpu: CpuTimeBudget,
+    pub(crate) helper_cpu: CpuTimeBudget,
+}
+
 pub(super) struct ClosedGoalAudit {
     handle: usize,
+    budgets: GoalBudgets,
     delegation_audit: AuditHistory<EncodedRecordWithTool>,
     reads: ReadHistory,
     reply_audit: ReplyHistory,
@@ -234,6 +243,15 @@ impl Goal {
             self.options.reply_limit,
             self.members().map(|member| &member.replies),
         )
+    }
+
+    fn budgets(&self) -> GoalBudgets {
+        GoalBudgets {
+            reply: self.budget(),
+            https_tx: self.https_tx,
+            cpu: self.cpu.balance(),
+            helper_cpu: self.helper_cpu.balance(),
+        }
     }
 
     fn observation(&self) -> GoalObservation {
@@ -460,17 +478,17 @@ impl Scheduler {
             .is_some_and(|goal| goal.guest_only && goal.live_member(handle).is_some())
     }
 
-    pub(crate) fn goal_budget(&self, handle: usize) -> Option<ReplyBudget> {
-        Some(self.shell_goal(handle)?.budget())
-    }
-
-    pub(crate) fn goal_https_tx_budget(&self, handle: usize) -> Option<HttpsTxBudget> {
-        Some(self.shell_goal(handle)?.https_tx)
-    }
-
-    pub(crate) fn goal_cpu_budget(&self, handle: usize) -> Option<(CpuTimeBudget, CpuTimeBudget)> {
-        let goal = self.shell_goal(handle)?;
-        Some((goal.cpu.balance(), goal.helper_cpu.balance()))
+    pub(crate) fn goal_budgets(
+        &self,
+        handle: usize,
+        scope: GoalBudgetScope,
+    ) -> Option<GoalBudgets> {
+        match scope {
+            GoalBudgetScope::Open => self.shell_goal(handle).map(Goal::budgets),
+            GoalBudgetScope::LastClosed => self
+                .shell_closed_goal_audit(handle)
+                .map(|audit| audit.budgets),
+        }
     }
 
     /// The tightest CPU allowance that applies to the current launch.
@@ -960,6 +978,7 @@ impl Scheduler {
                 .expect("a closing goal remains present after cleanup");
             self.last_closed_audit = Some(ClosedGoalAudit {
                 handle,
+                budgets: goal.budgets(),
                 delegation_audit: core::mem::take(&mut goal.delegation_audit),
                 reads: core::mem::take(&mut goal.reads.history),
                 reply_audit: core::mem::take(&mut goal.reply_audit),

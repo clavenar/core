@@ -39,6 +39,24 @@ impl ReplyBudget {
     }
 }
 
+/// Selects the open goal or the most recently closed goal in SYS_GOAL_BUDGET.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum GoalBudgetScope {
+    Open = 0,
+    LastClosed = 1,
+}
+
+impl GoalBudgetScope {
+    pub fn from_register(value: usize) -> Option<Self> {
+        match value {
+            0 => Some(Self::Open),
+            1 => Some(Self::LastClosed),
+            _ => None,
+        }
+    }
+}
+
 /// Selects the HTTPS transmit balance in SYS_GOAL_BUDGET.
 pub const HTTPS_TX_BUDGET: usize = 1;
 

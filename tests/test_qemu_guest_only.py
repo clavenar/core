@@ -693,6 +693,56 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("wait echo", b"echo cancelled reason=helper-cpu-budget")
             self.expect_line("wait echo", b"no pending launch")
 
+    def test_goal_budget_after_close(self):
+        feature = "qemu-goal-cpu-time-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        saved_command = "goal budget --last-closed"
+        prefixes = (b"available=", b"https_tx_sent=", b"cpu_ms=", b"cpu_limit_ms=", b"helper_cpu_ms=")
+
+        def balances(output):
+            return [line for line in output.splitlines() if line.startswith(prefixes)]
+
+        def expect_saved(handle, live):
+            saved = self.expect_line(saved_command, b"goal=" + handle)
+            self.assertEqual(balances(saved), balances(live), saved)
+
+        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
+            self.expect_line(saved_command, b"no closed goal to inspect")
+            first = self.create_goal(
+                "--children 2 --allow-helper echo --reply-bytes 32 "
+                "--https-tx-bytes 128 --cpu-ms 100 --helper-cpu-ms 20"
+            )
+            self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            launched = self.shell.command("agent delegate --reply-bytes 4 echo")
+            self.assertIn(b"delegated child=0x", launched)
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", b"hello ready")
+            final = self.shell.command("goal budget")
+            self.assertEqual(len(balances(final)), len(prefixes), final)
+            self.assertIn(b"available=21 reserved=0 spent=11", balances(final))
+            self.assertIn(b"https_tx_sent=0 https_tx_remaining=128", balances(final))
+            self.assertRegex(final, rb"(?m)^cpu_ms=[1-9][0-9]*\r?$")
+            self.assertIn(b"helper_cpu_ms=2 helper_cpu_limit_ms=20 helper_cpu_remaining_ms=18", balances(final))
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line("goal budget", b"no current goal")
+            expect_saved(first, final)
+
+            second = self.create_goal("--reply-bytes 7 --https-tx-bytes 256 --cpu-ms 50 --helper-cpu-ms 10")
+            self.expect_line("goal budget", b"available=7 reserved=0 spent=0")
+            expect_saved(first, final)
+            self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+            self.expect_line("goal close", b"goal busy")
+            expect_saved(first, final)
+
+            self.expect_line("goal cancel", b"goal cancelled")
+            self.expect_line("wait hello", b"hello cancelled")
+            final = self.expect_line("goal budget", b"available=7 reserved=0 spent=0")
+            self.expect_line("goal close", b"goal closed")
+            expect_saved(second, final)
+
     def test_goal_helper_cpu_budget_denial_and_goal_precedence(self):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)

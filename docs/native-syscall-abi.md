@@ -536,14 +536,14 @@ agent's reply-byte allowance.
 | 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
-| 36 `goal_close` | `a0` goal handle | 0 on release with a [saved audit snapshot](#replay-after-goal-close), 1 while running |
+| 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. Checkpoint cancellation errors return a reason in `a2`. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1` and write availability in `a2`. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time), `a2` scope (0 for open, 1 for most recently closed) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
@@ -1588,17 +1588,24 @@ against the denial total and reports the first retained match when available.
 
 On a successful call 36, the kernel keeps the delegation, read, reply,
 egress, reflex action, rename staging and publication histories in one
-read-only snapshot. Calls 50 (views 0–2), 51, 55, 65 and 73 accept the
-snapshot's original goal handle from the boot shell.
+read-only snapshot. It saves the final reply, HTTPS transmit, whole-goal
+CPU and helper CPU balances after cleanup. Calls 50 (views 0–2), 51, 55,
+65 and 73 accept the snapshot's original goal handle from the boot shell.
 The retained rows, overwritten counts and selected totals come from the
-same snapshot. Each successful close replaces the saved snapshot. The
-snapshot lives for the boot shell's session.
+same snapshot. Only a successful close replaces the saved snapshot during
+the boot shell's session.
 
 `--last-closed` selects the saved handle, including while another goal is
 open. Use it on a `goal observe --replay-*` command or on `goal audit`.
 Delegations are the default audit view. Select another view with
 `--reads`, `--replies`, `--egress`, `--reflexes`, `--renames` or `--publication`.
 [Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal) · [Inspect delegations](qemu-walkthroughs.md#inspect-delegation-and-reply-decisions) · [Trace a rename](qemu-walkthroughs.md#trace-a-rename-commit-to-its-reviewer)
+
+The boot shell uses scope 0 on call 43 with the open goal handle and scope
+1 with the original saved handle. Both scopes support all three views.
+An invalid scope, handle or caller returns -1. The shell command
+`goal budget --last-closed` prints the saved handle and final balances.
+[Closed-goal budget](qemu-walkthroughs.md#inspect-the-budget-of-a-closed-goal)
 
 ### Rename staging audit
 
@@ -1817,9 +1824,9 @@ parent can collect the same reason on its cancellation result through
 call 16.
 
 `goal budget` rounds used time down and remaining time up to whole
-milliseconds for both scopes. The shell can query both balances until it
-closes the goal. The finish monitor can still report CPU exhaustion after
-close.
+milliseconds for both CPU counters. The shell can query their final
+balances with `goal budget --last-closed`. The finish monitor can still
+report CPU exhaustion after close.
 Fresh goals start at zero. Local checkpoint recovery restores both CPU
 balances at nanosecond precision. Host checkpoint admission requires
 unlimited goal and helper CPU allowances. [Limit goal CPU time](qemu-walkthroughs.md#limit-goal-cpu-time) · [Limit CPU time for delegated helpers](qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers) · [Compare CPU balances after checkpoint recovery](qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)

@@ -140,7 +140,7 @@ entries! {
         "goal commit" => "Publish the rename before the review expires",
         "goal discard" => "Drop the staged rename",
         "goal status" => "Show goal state and cancellation reason",
-        "goal budget" => "Show reply, HTTPS transmit and CPU budgets",
+        "goal budget [--last-closed]" => "Show reply, HTTPS transmit and CPU budgets",
     },
     Audit {
         "goal audit [--replies | --reads | --renames | --publication | --egress | --reflexes]" =>

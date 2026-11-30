@@ -27,6 +27,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Inspect goal CPU time](#inspect-goal-cpu-time)
   - [Limit goal CPU time](#limit-goal-cpu-time)
   - [Limit CPU time for delegated helpers](#limit-cpu-time-for-delegated-helpers)
+  - [Inspect the budget of a closed goal](#inspect-the-budget-of-a-closed-goal)
   - [Collect a goal cancellation reason](#collect-a-goal-cancellation-reason)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
@@ -326,6 +327,8 @@ The fixture checks the DNS question at `192.0.2.1`, the TCP connection at
 `192.0.2.3` and the decrypted GET. It splits the response across TLS records.
 On success, `recv hello` prints `Hello from native HTTPS` and
 `goal budget` reports `available=0 reserved=0 spent=24`.
+The fixture compares the HTTPS transmit balance before and after close
+with the request's Ethernet bytes captured on the host.
 Omitting the grant returns `HTTPS probe grant required` before DNS.
 An `NXDOMAIN` reply, a DNS answer of `192.0.2.4`, and a silent resolver
 stop at DNS. The fixture tests certificate and HTTP errors as well as
@@ -1462,6 +1465,51 @@ slot available for an ordinary child, and that simultaneous exhaustion
 of both allowances cancels the whole goal. The shell collects its helper's
 reason once after close. A test agent delegates a separate busy helper and
 collects the typed reason once through `clv::wait`.
+
+### Inspect the budget of a closed goal
+
+At a fresh `clsh>` prompt, run an agent and compare its final budget before
+and after closing its goal.
+
+```text
+goal create --reply-bytes 32 --https-tx-bytes 128 --cpu-ms 100 --helper-cpu-ms 20
+agent run hello
+wait hello
+recv hello
+goal budget
+goal close
+goal budget --last-closed
+```
+
+The saved view prints `goal=<handle>` with the handle from `goal create`,
+then the same balances as the final open view. The reply line reads
+`available=21 reserved=0 spent=11` and the HTTPS line reads
+`https_tx_sent=0 https_tx_remaining=128`. The CPU lines show the final
+usage and limits for the whole goal and for delegated helpers.
+
+Open another goal to see how the saved budget is replaced.
+
+```text
+goal create --reply-bytes 7
+agent run --suspended hello
+goal close
+goal budget --last-closed
+goal cancel
+wait hello
+goal close
+goal budget --last-closed
+```
+
+The busy close leaves the first goal's saved balances available. After the
+successful close, the saved handle belongs to the second goal and the reply
+line reads `available=7 reserved=0 spent=0`. The snapshot is available
+within the current boot.
+
+The focused QEMU fixture also verifies a nonzero helper CPU charge.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_budget_after_close -v
+```
 
 ### Watch for a reply-budget denial
 

@@ -8,7 +8,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET};
-pub use clv_abi::budget::{CpuTimeBudget, HttpsTxBudget, ReplyBudget};
+pub use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
@@ -308,19 +308,24 @@ pub fn discard(goal: usize) -> Option<DiscardResult> {
 }
 
 pub fn budget(goal: usize) -> Option<ReplyBudget> {
-    let (flags, available, reserved, spent) = ecall(SYS_GOAL_BUDGET, goal, 0, 0, 0, 0);
+    reply_budget(goal, GoalBudgetScope::Open)
+}
+
+pub fn reply_budget(goal: usize, scope: GoalBudgetScope) -> Option<ReplyBudget> {
+    let (flags, available, reserved, spent) = ecall(SYS_GOAL_BUDGET, goal, 0, scope as usize, 0, 0);
     ReplyBudget::from_registers(flags, available, reserved, spent)
 }
 
-pub fn https_tx_budget(goal: usize) -> Option<HttpsTxBudget> {
-    let (flags, remaining, sent, _) = ecall(SYS_GOAL_BUDGET, goal, HTTPS_TX_BUDGET, 0, 0, 0);
+pub fn https_tx_budget(goal: usize, scope: GoalBudgetScope) -> Option<HttpsTxBudget> {
+    let (flags, remaining, sent, _) =
+        ecall(SYS_GOAL_BUDGET, goal, HTTPS_TX_BUDGET, scope as usize, 0, 0);
     HttpsTxBudget::from_registers(flags, remaining, sent)
 }
 
 /// Reads CPU balances for the whole goal and its delegated helpers, respectively.
-pub fn cpu_budget(goal: usize) -> Option<(CpuTimeBudget, CpuTimeBudget)> {
+pub fn cpu_budget(goal: usize, scope: GoalBudgetScope) -> Option<(CpuTimeBudget, CpuTimeBudget)> {
     let (used_ms, limit_ms, helper_used_ms, helper_limit_ms) =
-        ecall(SYS_GOAL_BUDGET, goal, CPU_TIME_USAGE, 0, 0, 0);
+        ecall(SYS_GOAL_BUDGET, goal, CPU_TIME_USAGE, scope as usize, 0, 0);
     Some((
         CpuTimeBudget {
             used_ms: syscall_result(used_ms)?,
