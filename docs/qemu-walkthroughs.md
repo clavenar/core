@@ -3286,8 +3286,10 @@ record and reports `agent checkpoint cancelled`.
 The damaged record test changes one checksum byte in a copy of a cancelled
 journal with a valid older pause. A writable boot reports
 `agent checkpoint journal invalid slots`, and resume and both checkpoint
-reply reads are unavailable. The test compares the damaged image byte for
-byte after those requests and boots the intact image to verify cancellation.
+reply reads are unavailable. Erasing the older pause while keeping the
+cancelled record intact produces `agent checkpoint journal invalid generation`.
+Both checks compare the image byte for byte after the requests and boot
+the intact image to verify cancellation.
 [Run the checkpoint cancellation tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 #### Verify a checkpoint cancellation disk wait
@@ -4239,7 +4241,8 @@ A flushed cancellation reports `host-cancelled`.
 The same view works on boots with the bridge offline. A read-only image
 reports `journal_writes=unavailable`. The QEMU checks compare the image bytes
 after status queries and verify that the resumed reply comes from the
-original broker receipt for a single MCP call.
+original broker receipt for a single MCP call. A completed host checkpoint
+with its preceding pending record erased is rejected at boot.
 [Run the host checkpoint status test](../README.md#test-the-guest-only-shell-in-qemu)
 
 ### Run Ollama and both MCP searches in one goal

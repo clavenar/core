@@ -271,16 +271,20 @@ impl CheckpointRecord {
         if entry.sector != sector {
             return false;
         }
+        // The journal verifies adjacency whenever both records are present.
+        let previous_tag = previous.map(|prior| prior.prefix[0]);
         if entry.generation == sector {
-            return true;
+            return matches!(
+                (sector, local, previous_tag),
+                (1, _, None)
+                    | (2, true, Some(PAUSED | GUEST_ONLY_PAUSED))
+                    | (2, false, Some(HOST_PENDING))
+            );
         }
         if !local || entry.generation % 2 != sector % 2 || entry.generation == u64::MAX {
             return false;
         }
         // A later local run leaves its predecessor cancellation or its own pause intact.
-        let previous_tag = previous
-            .filter(|prior| prior.generation == entry.generation - 1)
-            .map(|prior| prior.prefix[0]);
         matches!(
             (self, previous_tag),
             (Self::Paused(_), Some(CANCELLED))

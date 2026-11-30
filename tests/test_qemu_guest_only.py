@@ -3150,6 +3150,16 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_checkpoint_unavailable()
             self.assertEqual(damaged_journal.read_bytes(), damaged, "Recovery changed the damaged journal")
 
+            unpaired = bytearray(cancelled)
+            unpaired[sector_bytes:terminal_start] = bytes(sector_bytes)
+            unpaired_journal = journal.with_name("unpaired-cancellation.img")
+            unpaired_journal.write_bytes(unpaired)
+            with self.boot_shell(unpaired_journal) as boot:
+                self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
+                self.assertNotIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_unavailable()
+            self.assertEqual(unpaired_journal.read_bytes(), unpaired)
+
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
                 self.expect_checkpoint_unavailable()
@@ -3911,6 +3921,17 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_checkpoint_status(b"checkpoint=host-completed journal_writes=available")
                 self.assertNotEqual(completed, pending)
                 self.assertEqual(checkpoint.read_bytes(), completed)
+
+                sector_bytes = 512
+                unpaired = bytearray(completed)
+                unpaired[sector_bytes:2 * sector_bytes] = bytes(sector_bytes)
+                unpaired_checkpoint = checkpoint.with_name("unpaired-host-completion.img")
+                unpaired_checkpoint.write_bytes(unpaired)
+                with self.boot_shell(unpaired_checkpoint) as boot:
+                    self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
+                    self.assertNotIn(b"agent host checkpoint completed", boot.splitlines())
+                    self.expect_checkpoint_unavailable()
+                self.assertEqual(unpaired_checkpoint.read_bytes(), unpaired)
 
                 with self.boot_shell(checkpoint, read_only=True) as boot:
                     self.assertIn(b"agent host checkpoint completed", boot.splitlines())
