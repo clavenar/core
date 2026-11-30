@@ -7,6 +7,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 [Build and boot the kernel](../README.md#build-and-run-the-rv64-kernel)
 
 - [Boot and shell](#boot-and-shell)
+  - [Wait for UART input at the shell](#wait-for-uart-input-at-the-shell)
   - [Exchange an Ethernet frame over VirtIO-net](#exchange-an-ethernet-frame-over-virtio-net)
   - [Fetch an HTTP response over native TCP](#fetch-an-http-response-over-native-tcp)
   - [Seed TCP with VirtIO RNG](#seed-tcp-with-virtio-rng)
@@ -133,6 +134,26 @@ leaves the guard page immediately below the stack unmapped.
 OpenSBI timer interrupts drive round-robin scheduling. A `timer switch` line
 shows which task was interrupted and which task will run next. The kernel
 starts a fresh quantum when the timer fires or a stopped task is replaced.
+
+### Wait for UART input at the shell
+
+At `clsh>`, the shell parks on an empty UART input queue. The RV64 timer
+checks readiness at the regular 2.5 ms cadence, even if the shell is the
+only task that can resume. A queued byte wakes the saved console read.
+
+Run these focused tests from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k test_shell_parks_while_waiting_for_uart_input -k test_shell_only_uart_input -v
+```
+
+The default image records timer polls and zero user-mode syscalls in a quiet
+100 ms interval with the NIC disabled. A paste with CRLF endings wakes the
+shell and runs the commands in sequence. A protected write hides its text
+until an explicit `cat --show-protected`. The UART isolation fixture also
+checks that standalone and guest-only children cannot consume a queued byte
+with either console read mode. The shell reads both queued markers in full.
+[Console and timer calls](native-syscall-abi.md#console-and-timer-calls)
 
 ### Verify the supervisor stack guard
 
@@ -1258,11 +1279,10 @@ Run the focused test from the Core repository root.
 python3 -B -m unittest discover -s tests -k goal_deadline_preempts_busy_child -v
 ```
 
-The fixture queues setup and wait in one batch on the QEMU instruction
-clock. It runs a spinning `grep` with a 1 ms wall deadline and a 100 ms CPU
-budget. The wait returns `grep cancelled reason=deadline`, goal status reports
-`reason=deadline`, and `goal budget` shows `cpu_ms=0` because the child
-used less than one millisecond of CPU time. A fresh goal runs `hello`
+The fixture sets up a 1 ms wall deadline and launches a spinning `grep`
+directly in the guest using the QEMU instruction clock. The child confirms
+it ran. The wait and goal status report deadline cancellation, and the CPU
+balance shows less than one millisecond used. A fresh goal runs `hello`
 to a successful exit in the same boot.
 
 ### Wait for a suspended child at the goal deadline

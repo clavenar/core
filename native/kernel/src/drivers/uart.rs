@@ -35,7 +35,8 @@ pub(crate) fn read_byte() -> Option<u8> {
     Some(unsafe { receive.read_volatile() })
 }
 
-fn input_ready() -> bool {
+/// Checks receive readiness without consuming a byte.
+pub(crate) fn input_ready() -> bool {
     let line_status = without_provenance::<u8>(BASE + LINE_STATUS);
     // SAFETY: QEMU virt maps this byte-wide status register separately from receive data.
     unsafe { line_status.read_volatile() & RX_READY != 0 }

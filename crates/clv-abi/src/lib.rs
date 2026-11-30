@@ -98,6 +98,9 @@ pub const SYS_GOAL_REVIEW_BATCH_GRANTED: usize = 75;
 pub const SYS_HOST_BRIDGE: usize = 76;
 pub const SYS_NET_FRAME: usize = 77;
 
+/// Call 4 waits for a UART byte when `a0` has this value.
+pub const READ_CONSOLE_WAIT: usize = 1;
+
 /// Call 15 starts the child with stdin and stdout pipes when `a1` has this value.
 pub const SPAWN_STDIO: usize = 1;
 

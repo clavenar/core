@@ -11,6 +11,7 @@ use core::panic::PanicInfo;
 extern "C" fn _start(_task: usize, _file: usize, grant_kind: usize, pipe: usize) -> ! {
     // The delegated file selects the busy helper. It must be stopped by a timer.
     if grant_kind == GrantKind::File as usize && pipe == NO_CHILD_HANDLE {
+        clv::print(b"CPU fixture spinning\r\n");
         loop {
             spin_loop();
         }

@@ -345,9 +345,9 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal audit --reads", f"read_bytes={byte_count}".encode("ascii"))
             self.expect_line("goal close", b"goal closed")
 
-    def expect_shell_fixture_pass(self, feature, success_line, *, inputs=()):
+    def expect_shell_fixture_pass(self, feature, success_line, *, inputs=(), qemu_args=()):
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
-        with closing(QemuShell(kernel=kernel)) as shell:
+        with closing(QemuShell(kernel=kernel, qemu_args=qemu_args)) as shell:
             output = b""
             for ready, data in inputs:
                 output += shell.read_until(ready, feature)
@@ -358,6 +358,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             lines = output.splitlines()
             self.assertIn(success_line, lines, output)
             self.assertIn(b"task 2 user exit status=0x0000000000000000", lines, output)
+            return lines
 
     def test_retained_protected_handle_after_path_reuse(self):
         self.expect_shell_fixture_pass("qemu-retained-handle-test", b"retained handle test passed")
@@ -436,6 +437,30 @@ class GuestOnlyShellTest(unittest.TestCase):
             output = self.expect_line(f"ask --stdio echo {payload}", payload.encode("ascii"))
             self.assertNotIn(b"stdio exchange failed", output)
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+
+    def test_shell_parks_while_waiting_for_uart_input(self):
+        with TemporaryDirectory(prefix="clavenar-idle-shell-") as directory:
+            trace = Path(directory) / "interrupts.log"
+            with self.boot_shell(qemu_args=("-d", "int", "-D", str(trace))):
+                # Let the shell finish printing the prompt and enter the read call.
+                sleep(0.025)
+                with trace.open("rb") as interrupts:
+                    start = interrupts.seek(0, os.SEEK_END)
+                    sleep(0.1)
+                    sample = interrupts.read(trace.stat().st_size - start)
+                self.assertGreater(sample.count(b"desc=supervisor_ecall"), 0, "No idle timer polls in the trace")
+                self.assertEqual(sample.count(b"desc=user_ecall"), 0, "The idle shell kept making syscalls")
+
+                prefix = f"write --guest-only {PROTECTED_PATH} ".encode("ascii")
+                display = f"cat --show-protected {PROTECTED_PATH}".encode("ascii")
+                commands = (b"pwd", b"cat /hello.txt", prefix + PROTECTED_TEXT, display)
+                self.shell.send(b"\r\n".join(commands) + b"\r\n")
+                self.assertIn(b"/", self.shell.read_prompt("pasted pwd").splitlines())
+                self.assertIn(HELLO_TEXT, self.shell.read_prompt("pasted cat").splitlines())
+                written = self.shell.read_prompt("pasted protected write")
+                self.assertIn(prefix, written.splitlines())
+                self.assertNotIn(PROTECTED_TEXT, written)
+                self.assertIn(PROTECTED_TEXT, self.shell.read_prompt("pasted protected cat").splitlines())
 
     def test_reply_and_wait_after_goal_close(self):
         with self.boot_shell():
@@ -876,36 +901,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(collect, b"no goal monitor to collect")
 
     def test_goal_deadline_preempts_busy_child(self):
-        feature = "qemu-goal-cancel-reason-test"
-        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
-        qemu_args = ("-icount", "shift=0,align=off,sleep=off")
-        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
-            commands = (
-                "goal create --timeout-ms 1 --cpu-ms 100",
-                "goal grant-file /hello.txt",
-                "goal run grep",
-                "wait grep",
-                "goal status",
-                "goal budget",
-            )
-            # Queue the setup so host prompt handling consumes none of the timeout.
-            self.shell.send(("\n".join(commands) + "\n").encode("ascii"))
-            created, granted, launched, waited, status, budget = (
-                self.shell.read_prompt(command) for command in commands
-            )
-            self.assertIn(b"goal created 0x", created)
-            self.assertIn(b"file granted", granted.splitlines())
-            self.assertIn(b"goal child=0x", launched)
-            self.assertIn(b"grep cancelled reason=deadline", waited.splitlines())
-            self.assertIn(b"reason=deadline", status.splitlines())
-            self.assertIn(b"deadline=expired", status.splitlines())
-            self.assertIn(b"cpu_ms=0", budget.splitlines(), budget)
-            self.expect_line("goal close", b"goal closed")
-
-            self.create_goal("")
-            self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
-            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
-            self.expect_line("goal close", b"goal closed")
+        lines = self.expect_shell_fixture_pass(
+            "qemu-goal-deadline-test",
+            b"goal deadline test passed",
+            qemu_args=("-icount", "shift=0,align=off,sleep=off"),
+        )
+        self.assertIn(b"CPU fixture spinning", lines, lines)
 
     def test_wait_suspended_child_until_goal_deadline(self):
         qemu_args = ("-icount", "shift=0,align=off,sleep=off")

@@ -306,6 +306,7 @@ extern "C" fn supervisor_user_trap(
         return;
     }
     if scause == timer::INTERRUPT_CAUSE {
+        poll_console(scheduler);
         if network.poll_timer(scheduler, fs) && scheduler.is_netd() {
             resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
             return;
@@ -398,17 +399,24 @@ fn wait_for_runnable(
     frame: &mut TrapFrame,
 ) {
     while !scheduler.resume_runnable(frame) {
-        if !timer::arm_idle(
-            next_deadline(scheduler, network),
-            network.nic.is_some() || network.pending_restart.is_some(),
-        ) {
+        let poll_devices = scheduler.shell_waits_for_console()
+            || network.nic.is_some()
+            || network.pending_restart.is_some();
+        if !timer::arm_idle(next_deadline(scheduler, network), poll_devices) {
             uart::write(b"all tasks exited\r\n");
             idle();
         }
         timer::wait_for_interrupt();
         scheduler.expire_goal_if_due(fs);
         scheduler.expire_denial_watch_if_due(fs);
+        poll_console(scheduler);
         network.poll_timer(scheduler, fs);
+    }
+}
+
+fn poll_console(scheduler: &mut Scheduler) {
+    if scheduler.shell_waits_for_console() && uart::input_ready() {
+        scheduler.wake_console();
     }
 }
 

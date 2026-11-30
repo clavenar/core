@@ -36,6 +36,7 @@ use crate::programs::{
 enum TaskState {
     Runnable,
     Suspended,
+    WaitingForConsole,
     WaitingForChild(usize),
     WaitingForEvent,
     /// A monitor waits for a goal event or a newer denial snapshot.
@@ -316,6 +317,20 @@ impl Scheduler {
 
     pub(crate) fn is_shell(&self) -> bool {
         self.current == SHELL_TASK_INDEX
+    }
+
+    pub(crate) fn wait_for_console(&mut self, frame: &mut TrapFrame) {
+        self.block_current_or_idle(frame, TaskState::WaitingForConsole, true);
+    }
+
+    pub(crate) fn shell_waits_for_console(&self) -> bool {
+        self.tasks[SHELL_TASK_INDEX].state == TaskState::WaitingForConsole
+    }
+
+    pub(crate) fn wake_console(&mut self) {
+        self.tasks[SHELL_TASK_INDEX]
+            .state
+            .wake_from(TaskState::WaitingForConsole);
     }
 
     pub(crate) fn is_netd(&self) -> bool {
@@ -960,8 +975,8 @@ impl Scheduler {
         // Keep the ECALL's PC so the task retries its syscall after waking.
         let current = self.current;
         self.tasks[current].frame = *frame;
-        // Timer-driven work can wake a waiter even without a runnable successor.
-        if !self.switch(frame) && !can_wake_while_idle {
+        // A parked shell can still wake on input and drive pipe and monitor progress.
+        if !self.switch(frame) && !can_wake_while_idle && !self.shell_waits_for_console() {
             return false;
         }
         self.tasks[current].state = state;

@@ -7,7 +7,8 @@ use core::panic::PanicInfo;
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start() -> ! {
-    clv::exit(usize::from(clv::read_console().is_some()));
+    let denied = clv::read_console().is_none() && clv::read_console_blocking().is_none();
+    clv::exit(usize::from(!denied));
 }
 
 #[panic_handler]

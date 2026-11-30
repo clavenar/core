@@ -34,9 +34,8 @@ extern "C" fn _start() -> ! {
     print(color::PROMPT);
 
     loop {
-        let Some(byte) = clv::read_console() else {
-            core::hint::spin_loop();
-            continue;
+        let Some(byte) = clv::read_console_blocking() else {
+            clv::exit(1);
         };
         if byte == b'\n' && previous_was_cr {
             previous_was_cr = false;

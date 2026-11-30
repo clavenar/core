@@ -91,9 +91,11 @@ The egress audit is empty after the ordinary write. The suite checks
 child in a guest-only goal.
 The UART-input test builds a shell and a console-read probe in
 `target/qemu-uart-input-test`. Each probe starts with a byte pending. The
-test checks denial for standalone and guest-only children and verifies that
-the shell receives each marker in full. The default image exercises
-`ask --stdio echo` as the launch-pipe control.
+test checks denial in both read modes for standalone and guest-only
+children. The shell receives each marker in full. The default image checks
+that the prompt stays parked on a quiet UART and wakes for pasted commands.
+It also exercises `ask --stdio echo` as the launch-pipe control.
+[UART input checks](docs/qemu-walkthroughs.md#wait-for-uart-input-at-the-shell)
 The fault test uses the `qemu-fault-test` feature to build a breakpoint image
 in `target/qemu-fault-test`. It checks trap register visibility in ordinary
 and guest-only goals, including the deferred report after close.

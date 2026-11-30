@@ -92,6 +92,9 @@ fn main() {
             "shell" if cfg!(feature = "qemu-uart-input-test") => {
                 root.join("tests/fixtures/uart_input_shell.rs")
             }
+            "shell" if cfg!(feature = "qemu-goal-deadline-test") => {
+                root.join("tests/fixtures/goal_deadline_shell.rs")
+            }
             _ => program.join("main.rs"),
         };
         println!("cargo:rerun-if-changed={}", source.display());

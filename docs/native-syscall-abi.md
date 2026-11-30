@@ -1,7 +1,7 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi` 0.0.51,
-numbered from 0 through 77.
+The RV64 prototype implements the 78 calls defined by `clv-abi`, numbered
+from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`.
 [Shared call numbers](../crates/clv-abi/src/lib.rs) · [User-space wrappers](../userspace/libclv/lib.rs)
@@ -53,10 +53,14 @@ omit exit status and trap registers. The trusted shell uses
 `wait --show-protected` to collect the completion detail and
 `recv --show-protected` to display the reply. [Egress denial audit](#egress-denial-audit) · [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
 
-Call 4 lets the boot shell poll the console. It returns one UART byte in
-`a0` when input is ready and -1 when the queue is empty. For every other task,
-the call returns -1 before polling the UART. Workloads receive stdin through
-their launch pipes. [Pipes and completion events](#pipes-and-completion-events)
+Call 4 lets the boot shell read the UART. It takes a mode in `a0` and returns
+one byte in `a0` when input is ready. Mode 0 polls and returns -1 on an empty
+queue. Mode 1 (`READ_CONSOLE_WAIT`) waits when the queue is empty. The timer
+checks readiness and wakes the shell to retry the saved call. The check
+leaves queued bytes in the UART for the shell to read. An invalid mode or a
+caller other than the boot shell receives -1 before the kernel accesses the
+UART. Workloads receive stdin through their launch pipes.
+[Wait for UART input at the shell](qemu-walkthroughs.md#wait-for-uart-input-at-the-shell) · [Pipes and completion events](#pipes-and-completion-events)
 
 ## RamFS
 

@@ -36,13 +36,10 @@ fn create_guest_only_goal() -> usize {
 
 fn expect_input(expected: &[u8]) {
     for &expected_byte in expected {
-        let byte = loop {
-            if let Some(byte) = clv::read_console() {
-                break byte;
-            }
-            core::hint::spin_loop();
-        };
-        assert!(byte == expected_byte, "preserve the queued UART input");
+        assert!(
+            clv::read_console_blocking() == Some(expected_byte),
+            "preserve the queued UART input"
+        );
     }
 }
 
@@ -50,6 +47,10 @@ fn expect_input(expected: &[u8]) {
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start() -> ! {
+    assert!(
+        clv::read_console().is_none(),
+        "poll an empty UART without blocking"
+    );
     clv::print(b"UART test ready for standalone input\r\n");
     let child =
         clv::spawn(Program::Echo as usize, None, None).expect("launch standalone UART probe");

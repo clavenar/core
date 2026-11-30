@@ -13,12 +13,13 @@ pub mod pipe;
 
 use clv_abi::agent::{RECV_PROTECTED, RECV_SHOW_PROTECTED};
 use clv_abi::{
-    ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, ReplyKind,
-    RequestKind, SPAWN_STDIO, SYS_EVENT_WAIT, SYS_EXIT, SYS_MESSAGE_RECV, SYS_MESSAGE_SEND,
-    SYS_READ_CONSOLE, SYS_REPLY_RECV, SYS_REPLY_SEND, SYS_REQUEST_RECV, SYS_SPAWN, SYS_SPAWN_AT,
-    SYS_SPAWN_AT_WITH_MESSAGE, SYS_SPAWN_REQUEST, SYS_SPAWN_WITH_FILE, SYS_SPAWN_WITH_FILE_ARG,
-    SYS_SPAWN_WITH_FILE_PIPE, SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED, SYS_WAIT, SYS_WRITE_CONSOLE,
-    SYSCALL_ERROR, WAIT_SHOW_PROTECTED, WaitCompletion,
+    ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT,
+    READ_CONSOLE_WAIT, ReplyKind, RequestKind, SPAWN_STDIO, SYS_EVENT_WAIT, SYS_EXIT,
+    SYS_MESSAGE_RECV, SYS_MESSAGE_SEND, SYS_READ_CONSOLE, SYS_REPLY_RECV, SYS_REPLY_SEND,
+    SYS_REQUEST_RECV, SYS_SPAWN, SYS_SPAWN_AT, SYS_SPAWN_AT_WITH_MESSAGE, SYS_SPAWN_REQUEST,
+    SYS_SPAWN_WITH_FILE, SYS_SPAWN_WITH_FILE_ARG, SYS_SPAWN_WITH_FILE_PIPE, SYS_SPAWN_WITH_MESSAGE,
+    SYS_TIMER_FIRED, SYS_WAIT, SYS_WRITE_CONSOLE, SYSCALL_ERROR, WAIT_SHOW_PROTECTED,
+    WaitCompletion,
 };
 use core::arch::asm;
 
@@ -115,6 +116,11 @@ pub fn timer_fired() -> bool {
 
 pub fn read_console() -> Option<u8> {
     u8::try_from(syscall(SYS_READ_CONSOLE, 0, 0, 0)).ok()
+}
+
+/// Waits for one UART byte on the boot shell. Other callers receive `None`.
+pub fn read_console_blocking() -> Option<u8> {
+    u8::try_from(syscall(SYS_READ_CONSOLE, READ_CONSOLE_WAIT, 0, 0)).ok()
 }
 
 /// Writes from a caller-owned stack buffer in one syscall.
