@@ -470,15 +470,18 @@ pub(crate) fn dispatch(
             }
         }
         SYS_GOAL_CANCEL => match scheduler.cancel_goal(a0, fs) {
-            Some(Poll::Ready(outcome)) => {
+            Ok(Poll::Ready(outcome)) => {
                 frame.registers[REG_A1] = usize::from(outcome.rename_discarded);
                 outcome.execution as usize
             }
-            Some(Poll::Pending) => {
+            Ok(Poll::Pending) => {
                 scheduler.wait_for_journal_save(frame);
                 return Outcome::Wait;
             }
-            None => SYSCALL_ERROR,
+            Err(error) => {
+                frame.registers[REG_A2] = error as usize;
+                SYSCALL_ERROR
+            }
         },
         SYS_AGENT_RUN
         | SYS_AGENT_RUN_SUSPENDED

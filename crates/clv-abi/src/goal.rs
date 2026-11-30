@@ -1172,7 +1172,7 @@ pub enum CancelResult {
     AlreadyFinished = 1,
 }
 
-/// Call 37 returns this in a2 when cancellation of a recovered checkpoint fails.
+/// Call 37 returns this in a2 when goal or checkpoint cancellation fails.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum CheckpointCancelError {

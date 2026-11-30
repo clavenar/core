@@ -579,7 +579,7 @@ agent's reply-byte allowance.
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
-| 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. Errors in recovered checkpoint mode also return a reason in `a2`. |
+| 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1` and write availability in `a2`. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
@@ -1460,9 +1460,10 @@ same wait for a live checkpoint and stops the goal's children after the
 flush. An unconfirmed save preserves the prior checkpoint and any live
 child in the running guest.
 
-On failure the recovered mode returns -1 in `a0`. The reason in `a2` is 0
-for an unavailable checkpoint or caller, 1 for an open goal, 2 when journal
-writes are unavailable, or 3 when cancellation could not be confirmed.
+On failure both modes return -1 in `a0`. The reason in `a2` is 0 for an
+unavailable goal, checkpoint or caller, 1 when an open goal prevents
+recovered cancellation, 2 when journal writes are unavailable, or 3
+when cancellation could not be confirmed.
 [Checkpoint cancellation disk wait](qemu-walkthroughs.md#verify-a-checkpoint-cancellation-disk-wait)
 
 To read a completed checkpoint, the shell uses call 27 with mode 1 or 3

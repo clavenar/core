@@ -336,8 +336,9 @@ fn discard(goal: &mut CurrentGoal) {
 }
 
 fn cancel(goal: &mut CurrentGoal) {
-    let Some(outcome) = goal::cancel_with_outcome(goal.handle) else {
-        return print(b"no current goal\r\n");
+    let outcome = match goal::try_cancel_with_outcome(goal.handle) {
+        Ok(outcome) => outcome,
+        Err(error) => return print(cancel_error_message(error, b"no current goal\r\n")),
     };
     goal.review = None;
     print(match outcome.execution {
@@ -352,15 +353,19 @@ fn cancel(goal: &mut CurrentGoal) {
 fn cancel_recovered_checkpoint() {
     print(match goal::cancel_recovered_checkpoint() {
         Ok(()) => b"agent checkpoint cancelled\r\n",
-        Err(CheckpointCancelError::Unavailable) => b"no pending checkpoint\r\n",
-        Err(CheckpointCancelError::GoalOpen) => {
+        Err(error) => cancel_error_message(error, b"no pending checkpoint\r\n"),
+    });
+}
+
+fn cancel_error_message(error: CheckpointCancelError, unavailable: &'static [u8]) -> &'static [u8] {
+    match error {
+        CheckpointCancelError::Unavailable => unavailable,
+        CheckpointCancelError::GoalOpen => {
             b"close the current goal before cancelling a checkpoint\r\n"
         }
-        Err(CheckpointCancelError::WritesUnavailable) => {
-            b"checkpoint journal writes unavailable\r\n"
-        }
-        Err(CheckpointCancelError::Unconfirmed) => b"checkpoint cancellation unconfirmed\r\n",
-    });
+        CheckpointCancelError::WritesUnavailable => b"checkpoint journal writes unavailable\r\n",
+        CheckpointCancelError::Unconfirmed => b"checkpoint cancellation unconfirmed\r\n",
+    }
 }
 
 fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {

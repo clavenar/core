@@ -29,9 +29,9 @@ use clv_abi::audit::{
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReadBudget, ReplyBudget};
 use clv_abi::goal::{
-    CancelOutcome, CancelResult, CloseResult, CreateOptions, CreatePolicy, DiscardResult,
-    FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN,
-    MAX_GOAL_RENAMES,
+    CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CreateOptions, CreatePolicy,
+    DiscardResult, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus,
+    MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
@@ -918,20 +918,23 @@ impl Scheduler {
         &mut self,
         handle: usize,
         fs: &mut RamFs,
-    ) -> Option<Poll<CancelOutcome>> {
-        if let Some(child) = self.shell_goal(handle)?.checkpoint_child {
+    ) -> Result<Poll<CancelOutcome>, CheckpointCancelError> {
+        use CheckpointCancelError::Unavailable;
+
+        if let Some(child) = self.shell_goal(handle).ok_or(Unavailable)?.checkpoint_child {
             if self
                 .launch_index(child)
                 .is_some_and(|slot| self.tasks[slot].state == TaskState::SavingCheckpoint)
             {
-                return Some(Poll::Pending);
+                return Ok(Poll::Pending);
             }
-            if self.has_live_checkpoint(child) && self.cancel_checkpoint().ok()?.is_pending() {
-                return Some(Poll::Pending);
+            if self.has_live_checkpoint(child) && self.cancel_checkpoint()?.is_pending() {
+                return Ok(Poll::Pending);
             }
         }
         self.stop_goal_work(fs, GoalCancelReason::Requested)
             .map(Poll::Ready)
+            .ok_or(Unavailable)
     }
 
     pub(crate) fn goal_deadline_ns(&self) -> Option<u64> {

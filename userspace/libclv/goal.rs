@@ -901,11 +901,17 @@ pub fn cancel(goal: usize) -> Option<CancelResult> {
 
 /// Reports the execution status and whether this cancellation removed a staged rename.
 pub fn cancel_with_outcome(goal: usize) -> Option<CancelOutcome> {
-    let (execution, rename_discarded, ..) = ecall(SYS_GOAL_CANCEL, goal, 0, 0, 0, 0);
-    CancelOutcome::from_registers(execution, rename_discarded)
+    try_cancel_with_outcome(goal).ok()
 }
 
-/// Cancels the paused local checkpoint recovered on this boot.
+/// Cancels the goal and reports journal errors for a live checkpoint.
+pub fn try_cancel_with_outcome(goal: usize) -> Result<CancelOutcome, CheckpointCancelError> {
+    let (execution, rename_discarded, reason, _) = ecall(SYS_GOAL_CANCEL, goal, 0, 0, 0, 0);
+    CancelOutcome::from_registers(execution, rename_discarded)
+        .ok_or_else(|| CheckpointCancelError::from_raw(reason))
+}
+
+/// Cancels the paused local or pending host checkpoint recovered on this boot.
 pub fn cancel_recovered_checkpoint() -> Result<(), CheckpointCancelError> {
     let (result, _, reason, _) = ecall(SYS_GOAL_CANCEL, 0, GOAL_CANCEL_CHECKPOINT, 0, 0, 0);
     if result == CancelResult::Cancelled as usize {

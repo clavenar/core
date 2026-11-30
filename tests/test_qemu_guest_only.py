@@ -2950,6 +2950,23 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal cancel --checkpoint", b"checkpoint journal writes unavailable")
                 self.expect_checkpoint_unavailable()
 
+    def test_live_checkpoint_cancel_reports_storage_failure(self):
+        with self.local_checkpoint_journal() as journal:
+            trace = journal.with_suffix(".log")
+            with self.boot_journal_with_network(journal, trace) as (nic, qmp, _):
+                self.set_journal_write_rate(qmp, 1)
+                self.save_guest_only_checkpoint()
+                before = self.shell.command("agent status")
+                self.assertIn(b"Suspended child=", before)
+                self.shell.send(b"goal cancel\n")
+                self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=2)
+                result = self.shell.read_prompt("live checkpoint cancellation timeout")
+                self.assertIn(b"checkpoint cancellation unconfirmed", result.splitlines())
+                self.assertNotIn(b"goal cancelled", result.splitlines())
+                self.assertEqual(self.shell.command("agent status"), before)
+                self.expect_line("goal budget", b"available=0 reserved=18 spent=18")
+                self.expect_line("goal cancel", b"checkpoint journal writes unavailable")
+
     def test_cancel_recovered_guest_only_checkpoint(self):
         with self.local_checkpoint_journal() as journal:
             self.prepare_paused_checkpoint(journal)
