@@ -3290,6 +3290,10 @@ reply reads are unavailable. Erasing the older pause while keeping the
 cancelled record intact produces `agent checkpoint journal invalid generation`.
 Both checks compare the image byte for byte after the requests and boot
 the intact image to verify cancellation.
+Local completion must match the preceding pause after settling its reply
+reservation. The QEMU recovery test also changes the completion's guest-only
+tag and recomputes its checksum. Boot rejects the mismatched policy and
+keeps the reply private.
 [Run the checkpoint cancellation tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 #### Verify a checkpoint cancellation disk wait
@@ -4241,8 +4245,10 @@ A flushed cancellation reports `host-cancelled`.
 The same view works on boots with the bridge offline. A read-only image
 reports `journal_writes=unavailable`. The QEMU checks compare the image bytes
 after status queries and verify that the resumed reply comes from the
-original broker receipt for a single MCP call. A completed host checkpoint
-with its preceding pending record erased is rejected at boot.
+original broker receipt for a single MCP call. Boot requires a completed
+host checkpoint to match the original pending operation, definition and
+reply budget. The fixture checks rejection after erasing the pending
+record or changing the completed record's reply limit and checksum.
 [Run the host checkpoint status test](../README.md#test-the-guest-only-shell-in-qemu)
 
 ### Run Ollama and both MCP searches in one goal

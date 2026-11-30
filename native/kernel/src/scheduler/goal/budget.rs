@@ -2,7 +2,7 @@ use clv_abi::budget::{CpuTimeBudget, ReplyBudget};
 
 const NANOS_PER_MILLISECOND: u64 = 1_000_000;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct CpuUsage {
     used_ns: u64,
     limit_ns: Option<u64>,

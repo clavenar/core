@@ -47,7 +47,7 @@ const CPU_BUDGET_BYTES: usize = 4 * size_of::<u64>();
 const BUDGET_SUFFIX_BYTES: usize = CPU_BUDGET_BYTES + size_of::<u64>();
 const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES + BUDGET_SUFFIX_BYTES;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct CheckpointCpu {
     goal: CpuUsage,
     helpers: CpuUsage,
@@ -80,7 +80,7 @@ impl CheckpointCpu {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct GreetingCheckpoint {
     definition: EncodedDefinitionPin,
     guest_only: bool,
@@ -258,41 +258,22 @@ impl CheckpointRecord {
         }
     }
 
-    fn valid_history(
-        &self,
-        entry: JournalRecord,
-        previous: Option<JournalRecord>,
-        local: bool,
-    ) -> bool {
-        let sector = match self {
-            Self::Paused(_) | Self::Host(_, None) => 1,
-            _ => 2,
-        };
-        if entry.sector != sector {
-            return false;
+    fn valid_history(&self, entry: JournalRecord, previous: Option<&Self>) -> bool {
+        // The journal verifies slot parity and adjacency before checking the transition.
+        match (self, previous, entry.sector, entry.generation) {
+            (Self::Paused(_) | Self::Host(_, None), None, 1, 1) => true,
+            (Self::Paused(_), Some(Self::Cancelled), 1, generation) => generation != u64::MAX,
+            (Self::Completed(completed), Some(Self::Paused(paused)), 2, _) => {
+                *completed == paused.completed()
+            }
+            (Self::Cancelled, Some(Self::Paused(_)), 2, _)
+            | (Self::Consumed, Some(Self::Paused(_)), 2, 2)
+            | (Self::Cancelled, Some(Self::Host(_, None)), 2, 2) => true,
+            (Self::Host(completed, Some(_)), Some(Self::Host(pending, None)), 2, 2) => {
+                completed == pending
+            }
+            _ => false,
         }
-        // The journal verifies adjacency whenever both records are present.
-        let previous_tag = previous.map(|prior| prior.prefix[0]);
-        if entry.generation == sector {
-            return matches!(
-                (sector, local, previous_tag),
-                (1, _, None)
-                    | (2, true, Some(PAUSED | GUEST_ONLY_PAUSED))
-                    | (2, false, Some(HOST_PENDING))
-            );
-        }
-        if !local || entry.generation % 2 != sector % 2 || entry.generation == u64::MAX {
-            return false;
-        }
-        // A later local run leaves its predecessor cancellation or its own pause intact.
-        matches!(
-            (self, previous_tag),
-            (Self::Paused(_), Some(CANCELLED))
-                | (
-                    Self::Completed(_) | Self::Cancelled,
-                    Some(PAUSED | GUEST_ONLY_PAUSED)
-                )
-        )
     }
 
     fn reply(&self) -> Option<CheckpointReply<'_>> {
@@ -536,7 +517,7 @@ impl Scheduler {
             }
         };
         if let Some((entry, checkpoint)) = disk.latest_record().zip(record.as_ref())
-            && !checkpoint.valid_history(entry, previous, operation.is_none())
+            && !checkpoint.valid_history(entry, previous.as_ref())
         {
             uart::write(b"agent checkpoint journal invalid generation\r\n");
             return;

@@ -23,7 +23,7 @@ const FIELDS_BYTES: usize = 1 + OPERATION_BYTES + PIN_BYTES + 3 * size_of::<u64>
 const RECORD_BYTES: usize = FIELDS_BYTES + 2 + TOOL_TEXT_BYTES;
 const LOOKUP_TIMEOUT_NS: u64 = 10_000_000_000;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scheduler) struct HostCheckpoint {
     operation: CheckpointId,
     definition: EncodedDefinitionPin,

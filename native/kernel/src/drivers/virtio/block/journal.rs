@@ -187,7 +187,7 @@ impl Journal {
         format: Format,
         require_intact_slots: bool,
         decode: impl Fn(&[u8]) -> Option<T>,
-    ) -> Result<(Self, Option<T>, Option<JournalRecord>), JournalLoadError> {
+    ) -> Result<(Self, Option<T>, Option<T>), JournalLoadError> {
         if block.sectors < 1 + 2 * format.file_count() as u64 {
             return Err(JournalLoadError::TooSmall);
         }
@@ -228,7 +228,7 @@ impl Journal {
                     latest: Some(record),
                 },
                 Some(value),
-                previous.map(|(record, _)| record),
+                previous.map(|(_, value)| value),
             ))
         } else if slots == [[0; MAX_SLOT_BYTES]; 2] {
             Ok((

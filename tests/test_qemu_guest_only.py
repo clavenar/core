@@ -2864,6 +2864,16 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
                 self.resume_guest_only_checkpoint()
             completed = journal.read_bytes()
+            changed = bytearray(completed)
+            sector_bytes = 512
+            terminal = memoryview(changed)[2 * sector_bytes:3 * sector_bytes]
+            self.assertEqual(terminal[16], 0x83)  # Completed with guest-only policy.
+            terminal[16] = 3
+            terminal[-4:] = pack("<I", crc32(terminal[:-4]))
+            changed_journal = journal.with_name("changed-completion-policy.img")
+            changed_journal.write_bytes(changed)
+            self.expect_checkpoint_history_rejected(changed_journal)
+
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertIn(b"agent checkpoint completed", boot.splitlines())
                 self.expect_checkpoint_status(b"checkpoint=completed egress=guest-only journal_writes=unavailable")
@@ -2879,6 +2889,13 @@ class GuestOnlyShellTest(unittest.TestCase):
         for command in ("recv --checkpoint hello", "recv --show-protected --checkpoint hello"):
             reply = self.expect_line(command, b"no completed checkpoint reply")
             self.assertNotIn(HELLO_TEXT, reply)
+
+    def expect_checkpoint_history_rejected(self, journal):
+        image = journal.read_bytes()
+        with self.boot_shell(journal) as boot:
+            self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
+            self.expect_checkpoint_unavailable()
+        self.assertEqual(journal.read_bytes(), image)
 
     def test_guest_only_checkpoint_cancellation(self):
         with self.local_checkpoint_journal() as journal:
@@ -3154,11 +3171,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             unpaired[sector_bytes:terminal_start] = bytes(sector_bytes)
             unpaired_journal = journal.with_name("unpaired-cancellation.img")
             unpaired_journal.write_bytes(unpaired)
-            with self.boot_shell(unpaired_journal) as boot:
-                self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
-                self.assertNotIn(b"agent checkpoint cancelled", boot.splitlines())
-                self.expect_checkpoint_unavailable()
-            self.assertEqual(unpaired_journal.read_bytes(), unpaired)
+            self.expect_checkpoint_history_rejected(unpaired_journal)
 
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
@@ -3927,11 +3940,19 @@ class GuestOnlyShellTest(unittest.TestCase):
                 unpaired[sector_bytes:2 * sector_bytes] = bytes(sector_bytes)
                 unpaired_checkpoint = checkpoint.with_name("unpaired-host-completion.img")
                 unpaired_checkpoint.write_bytes(unpaired)
-                with self.boot_shell(unpaired_checkpoint) as boot:
-                    self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
-                    self.assertNotIn(b"agent host checkpoint completed", boot.splitlines())
-                    self.expect_checkpoint_unavailable()
-                self.assertEqual(unpaired_checkpoint.read_bytes(), unpaired)
+                self.expect_checkpoint_history_rejected(unpaired_checkpoint)
+
+                changed = bytearray(completed)
+                terminal = memoryview(changed)[2 * sector_bytes:3 * sector_bytes]
+                # The reply limit follows the header, tag, operation, definition pin and tool ID.
+                limit_offset = 16 + 1 + 16 + 34 + 8
+                limit, = unpack_from("<Q", terminal, limit_offset)
+                self.assertEqual(limit, 20)
+                terminal[limit_offset:limit_offset + 8] = pack("<Q", limit + 1)
+                terminal[-4:] = pack("<I", crc32(terminal[:-4]))
+                changed_checkpoint = checkpoint.with_name("changed-host-reply-limit.img")
+                changed_checkpoint.write_bytes(changed)
+                self.expect_checkpoint_history_rejected(changed_checkpoint)
 
                 with self.boot_shell(checkpoint, read_only=True) as boot:
                     self.assertIn(b"agent host checkpoint completed", boot.splitlines())

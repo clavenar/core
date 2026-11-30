@@ -184,7 +184,7 @@ impl JournalDevice {
     pub(crate) fn open_journal<T>(
         mut self,
         decode: impl Fn(&[u8]) -> Option<T>,
-    ) -> Result<(JournalDisk, Option<T>, Option<JournalRecord>), JournalLoadError> {
+    ) -> Result<(JournalDisk, Option<T>, Option<T>), JournalLoadError> {
         self.block.deadline = io_deadline();
         let require_intact_slots = self.is_checkpoint();
         let (journal, recovered, previous) = match Journal::load(
