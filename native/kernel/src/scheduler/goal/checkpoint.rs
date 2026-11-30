@@ -39,7 +39,8 @@ const BUDGET_BYTES: usize = 5 * size_of::<u64>();
 const REPLY_BYTES: usize = HELLO_FILE_CONTENTS.len();
 const PLAN_REPLY_BUDGET: usize = 2 * REPLY_BYTES;
 const CPU_BUDGET_BYTES: usize = 4 * size_of::<u64>();
-const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES + CPU_BUDGET_BYTES;
+const BUDGET_SUFFIX_BYTES: usize = CPU_BUDGET_BYTES + size_of::<u64>();
+const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES + BUDGET_SUFFIX_BYTES;
 
 #[derive(Clone, Copy, Default)]
 struct CheckpointCpu {
@@ -80,6 +81,7 @@ struct GreetingCheckpoint {
     guest_only: bool,
     read_limit: usize,
     read_spent: usize,
+    helper_read_limit: Option<usize>,
     reply_limit: usize,
     reply_spent: usize,
     reply_reserved: usize,
@@ -92,13 +94,18 @@ impl GreetingCheckpoint {
         if message.kind != MessageKind::Reply(ReplyKind::Matches) {
             return None;
         }
-        let (read_limit, read_spent) = goal.reads.checkpoint_counts()?;
+        let (reads, helper_reads) = goal.reads.balances();
+        // The local checkpoint stores one read count for the pinned helper search.
+        if reads.spent != helper_reads.spent {
+            return None;
+        }
         let budget = goal.budget();
         let checkpoint = Self {
             definition: *binding.definition?,
             guest_only: goal.guest_only,
-            read_limit,
-            read_spent,
+            read_limit: reads.limit?,
+            read_spent: reads.spent,
+            helper_read_limit: helper_reads.limit,
             reply_limit: goal.options.reply_limit?,
             reply_spent: budget.spent,
             reply_reserved: budget.reserved?,
@@ -116,6 +123,9 @@ impl GreetingCheckpoint {
             && self.reply == HELLO_FILE_CONTENTS
             && self.read_spent == REPLY_BYTES
             && self.read_spent <= self.read_limit
+            && self
+                .helper_read_limit
+                .is_none_or(|limit| self.read_spent <= limit)
             && self
                 .reply_spent
                 .checked_add(self.reply_reserved)
@@ -150,16 +160,19 @@ impl GreetingCheckpoint {
         ]) {
             field.copy_from_slice(&(value as u64).to_le_bytes());
         }
-        let (reply, cpu) = rest.split_at_mut(REPLY_BYTES);
+        let (reply, suffix) = rest.split_at_mut(REPLY_BYTES);
         reply.copy_from_slice(&self.reply);
+        let (cpu, helper_read_limit) = suffix.split_at_mut(CPU_BUDGET_BYTES);
         cpu.copy_from_slice(self.cpu.encode().as_flattened());
+        helper_read_limit
+            .copy_from_slice(&(self.helper_read_limit.unwrap_or(0) as u64).to_le_bytes());
         bytes
     }
 
     fn decode(bytes: &[u8], guest_only: bool) -> Option<Self> {
         let (definition, rest) = bytes.split_first_chunk::<PIN_BYTES>()?;
         let (budget, rest) = rest.split_at_checked(BUDGET_BYTES)?;
-        let (reply, cpu) = rest.split_first_chunk::<REPLY_BYTES>()?;
+        let (reply, suffix) = rest.split_first_chunk::<REPLY_BYTES>()?;
         let (
             [
                 read_limit,
@@ -174,11 +187,21 @@ impl GreetingCheckpoint {
             return None;
         };
         let count = |bytes: &[u8; 8]| usize::try_from(u64::from_le_bytes(*bytes)).ok();
+        let (cpu, helper_read_limit) = match suffix.len() {
+            0 | CPU_BUDGET_BYTES => (suffix, None),
+            BUDGET_SUFFIX_BYTES => {
+                let (cpu, limit) = suffix.split_last_chunk::<8>()?;
+                let limit = count(limit)?;
+                (cpu, (limit != 0).then_some(limit))
+            }
+            _ => return None,
+        };
         let checkpoint = Self {
             definition: *definition,
             guest_only,
             read_limit: count(read_limit)?,
             read_spent: count(read_spent)?,
+            helper_read_limit,
             reply_limit: count(reply_limit)?,
             reply_spent: count(reply_spent)?,
             reply_reserved: count(reply_reserved)?,
@@ -308,7 +331,7 @@ impl CheckpointRecord {
 struct RecoveredGoal {
     definition: &'static EncodedDefinitionPin,
     guest_only: bool,
-    read_limit: usize,
+    read_limits: ReadLimits,
     reply_limit: usize,
     reply_reserved: usize,
     cpu: CheckpointCpu,
@@ -699,7 +722,10 @@ impl Scheduler {
                 RecoveredGoal {
                     definition: FIND_GREETING_V7_PIN,
                     guest_only: false,
-                    read_limit: 0,
+                    read_limits: ReadLimits {
+                        goal: Some(0),
+                        helpers: None,
+                    },
                     reply_limit: pending.reply_limit,
                     reply_reserved: pending.reply_reserved,
                     cpu: CheckpointCpu::default(),
@@ -712,7 +738,10 @@ impl Scheduler {
                 RecoveredGoal {
                     definition: FIND_GREETING_V2_PIN,
                     guest_only: saved.guest_only,
-                    read_limit: saved.read_limit,
+                    read_limits: ReadLimits {
+                        goal: Some(saved.read_limit),
+                        helpers: saved.helper_read_limit,
+                    },
                     reply_limit: saved.reply_limit,
                     reply_reserved: saved.reply_reserved,
                     cpu: saved.cpu,
@@ -748,7 +777,7 @@ impl Scheduler {
                 allowed_helper: None,
             },
             allowed_tools: [None, None],
-            read_limits: ReadLimits::default(),
+            read_limits: recovered.read_limits,
             durable: false,
             require_rename_review: false,
             rename_limit: 1,
@@ -773,7 +802,7 @@ impl Scheduler {
             CheckpointRecord::Completed(_) => saved.read_spent,
             _ => 0,
         };
-        let reads = GoalReads::restored(recovered.read_limit, saved.read_spent, helper_read_spent);
+        let reads = GoalReads::restored(recovered.read_limits, saved.read_spent, helper_read_spent);
         let mut goal = Goal::new(
             handle,
             policy,

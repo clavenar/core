@@ -1305,8 +1305,8 @@ Either CPU allowance can be finite. Exhaustion before the pause aborts
 the save.
 
 When the helper exits successfully, the kernel saves its `Matches` reply
-with the whole-goal read balance, reply balance and both CPU balances,
-then suspends the parent before forwarding.
+with the goal and helper read limits, read and reply spending and both CPU
+balances, then suspends the parent before forwarding.
 An owner waiting for the child can issue another command when the child
 parks. The owner resumes the checkpoint. Call 41 with the live agent
 handle saves the completed reply and final budget counts before it queues
@@ -1318,24 +1318,29 @@ After reboot the shell can use call 41 with `a0` set to zero and no open
 goal. The kernel validates the saved definition pin and the reply reservation,
 flushes the completion record, and completes the reply step under fresh
 handles. On success `a0`, `a1` and `a2` contain the agent, child and goal handles
-respectively. The new goal carries forward the recorded goal read limit,
-read and reply spending, both CPU balances and the guest-only policy. The
-read bytes also count toward the helper balance because `grep` performed
-the saved search's read. The recovered goal has an unlimited helper read
-allowance. The kernel charges reply bytes for forwarding the saved result.
-Forwarding uses zero user-mode CPU time. The continuation has reply
-authority and fresh audit histories.
+respectively. The new goal carries forward the recorded read limits, read
+and reply spending, both CPU balances and the guest-only policy. Both read
+balances include the recorded bytes because the `grep` helper performed the
+search's read. The kernel charges reply bytes for forwarding the saved
+result. Forwarding uses zero user-mode CPU time. The continuation has
+reply authority and fresh audit histories.
 Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
 and 0x83 represent the corresponding guest-only records. A failed or
 unconfirmed write leaves the reply private in the running guest.
 
-Local result payloads carry a 32-byte CPU suffix after the legacy 93-byte
-payload. It contains four little-endian 64-bit nanosecond fields in order.
-The first pair is the goal limit and used time. The second pair is the
-helper limit and used time. Zero limits mean unlimited. A finite limit
-reflects a whole number of milliseconds and exceeds the recorded usage.
-Helper usage cannot exceed total usage. The legacy 93-byte payload decodes
-with unlimited CPU allowances and zero recorded usage.
+The 125- and 133-byte local result formats carry four little-endian 64-bit
+CPU fields after the original 93 bytes. The first pair is the goal limit
+and used nanoseconds. The second pair is the helper limit and used
+nanoseconds. Zero limits mean unlimited. A finite limit reflects a whole
+number of milliseconds and exceeds the recorded usage. Helper usage
+cannot exceed total usage. The 93-byte format decodes with unlimited CPU
+allowances and zero recorded usage.
+
+The 133-byte format appends one little-endian 64-bit helper read limit in
+bytes. Zero means unlimited. A finite limit must cover the recorded read
+bytes. Both older formats decode with an unlimited helper read allowance.
+Kernel 0.1.90 writes the 133-byte format for new paused and completed local
+results. [Compare budgets after checkpoint recovery](qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
 
 With no open goal, the boot shell can query the saved checkpoint using
 call 39 with `a0=0` and `a1=AGENT_STATUS_CHECKPOINT` (1). The read-only

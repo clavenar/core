@@ -40,6 +40,7 @@ HOST_SEARCH_TEXT = b"Hello from MCP"
 LOCAL_CHECKPOINT_COMMAND = "agent run --checkpoint hello --mock find-greeting@2"
 HOST_CHECKPOINT_COMMAND = "agent run --checkpoint hello --plan find-greeting@7"
 LOCAL_CHECKPOINT_LEGACY_BYTES = 93
+LOCAL_CHECKPOINT_CPU_BYTES = 32
 
 
 def build_kernel(target_dir, *, feature=None):
@@ -2100,7 +2101,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         shown = self.expect_line("recv --show-protected --checkpoint hello", HELLO_TEXT)
         self.assertIn(b"read_bytes=18 reply_bytes=36", shown.splitlines())
 
-    def resume_guest_only_checkpoint(self):
+    def resume_guest_only_checkpoint(self, *, helper_read_limit=None):
         self.expect_line("agent resume", b"agent checkpoint resumed")
         self.expect_line("goal status", b"egress=guest-only")
         self.expect_protected_wait()
@@ -2118,12 +2119,15 @@ class GuestOnlyShellTest(unittest.TestCase):
         budget = self.expect_line("goal budget", b"available=0 reserved=0 spent=36")
         self.expect_line("goal close", b"goal closed")
         saved_budget = self.shell.command("goal budget --last-closed")
+        if helper_read_limit is None:
+            limit = remaining = b"unlimited"
+        else:
+            limit = b"%d" % helper_read_limit
+            remaining = b"%d" % (helper_read_limit - 18)
+        helper_budget = b"helper_read_bytes=18 helper_read_limit_bytes=%s helper_read_remaining_bytes=%s"
         for output in (budget, saved_budget):
             self.assertIn(b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0", output.splitlines())
-            self.assertIn(
-                b"helper_read_bytes=18 helper_read_limit_bytes=unlimited helper_read_remaining_bytes=unlimited",
-                output.splitlines(),
-            )
+            self.assertIn(helper_budget % (limit, remaining), output.splitlines())
         self.expect_line("agent resume", b"no current agent")
         return budget
 
@@ -2140,14 +2144,16 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.local_checkpoint_journal() as journal:
             with self.boot_shell(journal, qemu_args=qemu_args):
                 before = self.save_guest_only_checkpoint(
-                    extra_options="--cpu-ms 100 --helper-cpu-ms 20 --helper-read-bytes 18"
+                    extra_options="--cpu-ms 100 --helper-cpu-ms 20 --helper-read-bytes 20"
                 )
                 self.assertIn(
-                    b"helper_read_bytes=18 helper_read_limit_bytes=18 helper_read_remaining_bytes=0",
+                    b"helper_read_bytes=18 helper_read_limit_bytes=20 helper_read_remaining_bytes=2",
                     before.splitlines(),
                 )
             paused = self.local_checkpoint_payload(journal, 1)
-            saved_cpu = paused[LOCAL_CHECKPOINT_LEGACY_BYTES:]
+            saved_budgets = paused[LOCAL_CHECKPOINT_LEGACY_BYTES:]
+            saved_cpu = saved_budgets[:LOCAL_CHECKPOINT_CPU_BYTES]
+            self.assertEqual(saved_budgets[LOCAL_CHECKPOINT_CPU_BYTES:], pack("<Q", 20))
             goal_limit, goal_used, helper_limit, helper_used = unpack("<4Q", saved_cpu)
             self.assertEqual((goal_limit, helper_limit), (100_000_000, 20_000_000))
             self.assertGreater(helper_used, 0)
@@ -2167,35 +2173,40 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
-                recovered = self.resume_guest_only_checkpoint()
+                recovered = self.resume_guest_only_checkpoint(helper_read_limit=20)
                 for line in expected:
                     self.assertIn(line, recovered.splitlines())
 
             completed = self.local_checkpoint_payload(journal, 2)
-            self.assertEqual(completed[LOCAL_CHECKPOINT_LEGACY_BYTES:], saved_cpu)
+            self.assertEqual(completed[LOCAL_CHECKPOINT_LEGACY_BYTES:], saved_budgets)
 
     def test_local_checkpoint_cpu_legacy_and_record_validation(self):
         with self.local_checkpoint_journal() as journal:
             self.prepare_paused_checkpoint(journal)
             initial = journal.read_bytes()
             legacy = self.local_checkpoint_payload(journal, 1)[:LOCAL_CHECKPOINT_LEGACY_BYTES]
+            finite_cpu = pack("<4Q", 30_000_000, 3_500_123, 7_000_000, 1_200_456)
+            finite_report = (
+                b"cpu_ms=3",
+                b"cpu_limit_ms=30 cpu_remaining_ms=27",
+                b"helper_cpu_ms=1 helper_cpu_limit_ms=7 helper_cpu_remaining_ms=6",
+            )
             scenarios = (
-                ("legacy", b"", (
+                ("legacy", b"", None, (
                     b"cpu_ms=0",
                     b"cpu_limit_ms=unlimited cpu_remaining_ms=unlimited",
                     b"helper_cpu_ms=0 helper_cpu_limit_ms=unlimited helper_cpu_remaining_ms=unlimited",
                 )),
-                ("finite", pack("<4Q", 30_000_000, 3_500_123, 7_000_000, 1_200_456), (
-                    b"cpu_ms=3",
-                    b"cpu_limit_ms=30 cpu_remaining_ms=27",
-                    b"helper_cpu_ms=1 helper_cpu_limit_ms=7 helper_cpu_remaining_ms=6",
-                )),
-                ("inconsistent usage", pack("<4Q", 30_000_000, 1_000_000, 7_000_000, 2_000_000), None),
-                ("exhausted helper", pack("<4Q", 30_000_000, 8_000_000, 7_000_000, 7_000_000), None),
+                ("CPU only", finite_cpu, None, finite_report),
+                ("exact helper read limit", finite_cpu + pack("<Q", 18), 18, finite_report),
+                ("helper read limit below usage", finite_cpu + pack("<Q", 17), None, None),
+                ("short helper read limit", finite_cpu + b"\x12", None, None),
+                ("inconsistent CPU usage", pack("<4Q", 30_000_000, 1_000_000, 7_000_000, 2_000_000), None, None),
+                ("exhausted helper CPU", pack("<4Q", 30_000_000, 8_000_000, 7_000_000, 7_000_000), None, None),
             )
-            for name, cpu, expected in scenarios:
+            for name, suffix, helper_read_limit, expected in scenarios:
                 with self.subTest(record=name):
-                    payload = legacy + cpu
+                    payload = legacy + suffix
                     body = (pack("<IIQ", 1, len(payload), 1) + payload).ljust(508, b"\0")
                     journal.write_bytes(initial[:512] + body + pack("<I", crc32(body)) + initial[1024:])
                     with self.boot_shell(journal) as boot:
@@ -2204,7 +2215,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                             self.expect_checkpoint_unavailable()
                         else:
                             self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
-                            recovered = self.resume_guest_only_checkpoint()
+                            recovered = self.resume_guest_only_checkpoint(helper_read_limit=helper_read_limit)
                             for line in expected:
                                 self.assertIn(line, recovered.splitlines())
 

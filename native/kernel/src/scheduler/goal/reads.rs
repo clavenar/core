@@ -93,14 +93,8 @@ impl GoalReads {
         Some((self.balance.limit?, self.balance.spent))
     }
 
-    pub(super) fn restored(limit: usize, spent: usize, helper_spent: usize) -> Self {
-        let mut reads = Self::new(
-            ReadLimits {
-                goal: Some(limit),
-                helpers: None,
-            },
-            None,
-        );
+    pub(super) fn restored(limits: ReadLimits, spent: usize, helper_spent: usize) -> Self {
+        let mut reads = Self::new(limits, None);
         reads.balance.spent = spent;
         reads.helper_balance.spent = helper_spent;
         reads

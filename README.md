@@ -197,9 +197,10 @@ It verifies the four-entry egress audit and its reset when a new goal opens.
 Both ordinary controls reach the broker's zero-call budget check, and the
 ordinary checkpoint launch writes a pending record. The local checkpoint
 recovery test checks reply protection and byte charges after resume and
-verifies that completion prevents a second resume. The CPU recovery tests
-check both limits and exact usage after reboot, legacy records and
-exhaustion before pause. [Compare CPU balances after checkpoint recovery](docs/qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
+verifies that completion prevents a second resume. The budget recovery tests
+compare both CPU balances and the helper read balance across reboot. They
+cover both older payload layouts, a saved helper limit below recorded usage
+and CPU exhaustion before pause. [Compare budgets after checkpoint recovery](docs/qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
 The cancellation test checks the released reply reservation and verifies
 that resume and both checkpoint reply reads are unavailable after a writable
 reboot. It compares
