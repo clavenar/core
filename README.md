@@ -60,9 +60,14 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic n
 ```
 
 After OpenSBI, look for `Clavenar kernel booted` with the package version,
-ELF entry addresses for `hello`, `shell`, `echo`, `grep` and `netd`, then
+the timer frequency in hexadecimal, ELF entry addresses for `hello`,
+`shell`, `echo`, `grep` and `netd`, then
 `Sv39 paging enabled` and the green `clsh>` prompt. Type `help` for the
 command reference. Press `Ctrl+a`, then `x`, to quit QEMU.
+
+The timer uses `/cpus/timebase-frequency` from the device tree passed by
+OpenSBI. The fallback is the QEMU `virt` default of 10 MHz.
+[RISC-V CPU binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/riscv/cpus.yaml)
 
 For an unoptimized build with debug symbols, replace `--release` in
 the Cargo command with `--profile dev`. Pass

@@ -247,6 +247,28 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIn(line, output.splitlines(), f"{command!r} returned {output!r}")
         return output
 
+    def test_timer_uses_firmware_timebase(self):
+        with TemporaryDirectory(prefix="clavenar-timebase-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            run([
+                "qemu-system-riscv64", "-machine", f"virt,dumpdtb={dtb}", "-smp", "1",
+                "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
+            ], check=True, capture_output=True, timeout=5)
+            blob = bytearray(dtb.read_bytes())
+            structure, strings = unpack_from(">II", blob, 8)
+            name = blob.index(b"timebase-frequency\0", strings) - strings
+            property_bytes = pack(">IIII", 3, 4, name, 10_000_000)
+            offset = blob.index(property_bytes, structure, strings) + 12
+            hz = 12_345_678
+            blob[offset:offset + 4] = pack(">I", hz)
+            dtb.write_bytes(blob)
+
+            with self.boot_shell(qemu_args=("-dtb", str(dtb))) as boot:
+                self.assertIn(f"timer timebase=0x{hz:016x} Hz".encode("ascii"), boot.splitlines())
+                self.create_goal("--timeout-ms 150")
+                self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+                self.expect_line("wait hello", b"hello cancelled reason=deadline")
+
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"
         output = self.shell.command(command)

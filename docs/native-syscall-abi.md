@@ -1111,8 +1111,10 @@ contains one of these verdicts.
 | 5 | Supervisor review required. A passing delegated review issues or renews approval. |
 
 The first passing review starts a 60-second token lifetime on the kernel's monotonic
-clock. QEMU `virt` provides a 10 MHz RISC-V time counter, so each tick is
-100 nanoseconds. A passing review reuses a live token. For a
+clock. The RV64 kernel scales the RISC-V time counter using
+`/cpus/timebase-frequency` from the firmware device tree. At the QEMU
+`virt` default of 10 MHz, each tick is 100 nanoseconds. A passing review
+reuses a live token. For a
 timed goal, the owner review and delegated receipt report the earlier of
 the token and goal deadlines. When the review token
 expires before the goal deadline, a passing review
@@ -1954,8 +1956,8 @@ which accumulates across launches for the life of the goal.
 
 When scheduling a capped member, the kernel starts with the smallest of
 the applicable CPU balances and the regular quantum. A positive CPU
-slice gets at least 64 timer ticks of lead, or 6.4 microseconds at the QEMU
-timebase, to allow for SBI timer setup and return to user mode. An earlier
+slice gets at least 6.4 microseconds of lead, rounded up to a timer tick,
+to allow for SBI timer setup and return to user mode. An earlier
 goal or service deadline can shorten that slice. The minimum lead and
 interrupt delivery latency can extend the last measured interval.
 

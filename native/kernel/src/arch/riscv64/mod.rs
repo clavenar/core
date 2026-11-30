@@ -1,3 +1,4 @@
+mod devicetree;
 mod interrupt;
 pub(super) mod timer;
 pub(crate) mod trap;
@@ -5,6 +6,14 @@ pub(crate) mod trap;
 use core::arch::{asm, global_asm};
 
 global_asm!(include_str!("boot.S"));
+
+/// # Safety
+/// Called once on the boot hart with the DTB address passed in by OpenSBI.
+pub(crate) unsafe fn initialize_timer(dtb: *const u8) -> u32 {
+    // SAFETY: The caller supplies the firmware-owned DTB before paging.
+    let timebase = unsafe { devicetree::timebase_hz(dtb) };
+    timer::initialize(timebase)
+}
 
 pub(crate) fn order_device_accesses() {
     // SAFETY: This orders coherent DMA memory and MMIO accesses on the RV64 hart.

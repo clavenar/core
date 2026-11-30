@@ -342,8 +342,7 @@ extern "C" fn supervisor_user_trap(
         }
         _ => 0,
     };
-    let cpu_stopped =
-        scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK), fs);
+    let cpu_stopped = scheduler.charge_goal_cpu_time(timer::ticks_to_nanos(user_ticks), fs);
     // A helper can stop on its CPU allowance while the goal's wall deadline is also due.
     if scheduler.expire_goal_if_due(fs) || scheduler.expire_denial_watch_if_due(fs) || cpu_stopped {
         // The frame belongs to a stopped task. Skip its pending syscall or interrupted PC.

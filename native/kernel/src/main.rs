@@ -13,7 +13,7 @@ mod programs;
 mod scheduler;
 mod syscall;
 
-use arch::riscv64::{idle, trap};
+use arch::riscv64::{idle, initialize_timer, trap};
 use clv_abi::net::NO_UNIX_TIME_OFFSET;
 use console::write_hex;
 use core::panic::PanicInfo;
@@ -31,13 +31,18 @@ const _: &str = include_str!("../../linker/riscv64.ld");
 
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
-extern "C" fn kernel_main() -> ! {
+extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     let banner = concat!(
         "Clavenar kernel booted (v",
         env!("CARGO_PKG_VERSION"),
         ")\r\n"
     );
     uart::write(banner.as_bytes());
+    // SAFETY: The boot stub preserves the OpenSBI arguments and paging is disabled.
+    let hz = unsafe { initialize_timer(dtb) };
+    uart::write(b"timer timebase=");
+    write_hex(hz as usize);
+    uart::write(b" Hz\r\n");
 
     let journal = probe_block();
     // SAFETY: QEMU virt supplies the MMIO windows, and paging is still disabled.
