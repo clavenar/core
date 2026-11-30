@@ -511,8 +511,8 @@ initialization at `https://probe.clavenar.test:8443/mcp`. The guest reuses
 the pinned DNS address and certificate checks from the HTTPS walkthrough.
 One goal-bound deadline covers both TLS connections. The first POST
 requests protocol version `2025-11-25` and expects an HTTP `200` response
-with JSON or a bounded server-sent event containing one JSON-RPC
-message. `netd` checks the JSON-RPC ID, version,
+with JSON or a bounded server-sent stream containing one JSON-RPC
+reply. `netd` checks the JSON-RPC ID, version,
 tools capability and server information before sending
 `notifications/initialized` with the negotiated `MCP-Protocol-Version`
 header. It expects HTTP `202 Accepted` with an empty fixed-length
@@ -638,9 +638,10 @@ UTF-8 byte length. It rejects control characters and embedded line breaks. A
 catalog with other tools still permits one pinned search. The paginated
 case finds the descriptor on the second page and retains the negotiated
 session. Other boots exercise chunked JSON and chunked server-sent events
-with comments, an empty priming event and a multiline message. Server-sent
-event responses use the same 1 KiB decoded-body limit and end after a
-single complete message. Duplicate or incomplete messages fail discovery.
+with comments, an empty priming event and a multiline reply. Server-sent
+event responses use the same 1 KiB decoded-body limit. The guest ignores
+notifications and requires one complete reply. Duplicate or incomplete
+replies and server-initiated requests fail discovery.
 A duplicate `text.search` descriptor in one page or across pages stops
 the exchange before invocation. Expiration fixtures verify one renewal
 after setup expires, a terminal result after repeated expiry, and one

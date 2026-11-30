@@ -1143,14 +1143,20 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         result["result"]["content"][0]["text"] = profile.result_text
         reply = json.dumps(result).encode()
 
-    if ((case == "sse" and not notification) or
-            (case in ("sse-duplicate", "sse-incomplete") and method == "tools/list")):
+    if ((case in ("sse", "sse-notifications") and not notification) or
+            (case in ("sse-duplicate", "sse-incomplete", "sse-request") and method == "tools/list")):
         content_type = "text/event-stream; charset=utf-8"
         event = b"event: message\r\ndata: {\ndata: " + reply.lstrip()[1:] + b"\r\r"
         reply = b"\xef\xbb\xbf:fixture\n\nid: fixture-1\r\ndata:\r\n\r\n"
         if case == "sse-duplicate":
             reply += event
+        elif case == "sse-notifications":
+            reply += b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n'
+        elif case == "sse-request":
+            reply += b'data: {"jsonrpc":"2.0","id":9,"method":"ping"}\n\n'
         reply += event[:-1] if case == "sse-incomplete" else event
+        if case == "sse-notifications":
+            reply += b'data: {"jsonrpc":"2.0","method":"notifications/message","params":{}}\n\n'
 
     if content_type is not None:
         status_line += f"Content-Type: {content_type}\r\n"
@@ -1159,7 +1165,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         status_line += f"MCP-Session-Id: {returned}\r\n"
     elif case == "duplicate-session" and method == "initialize":
         status_line += f"MCP-Session-Id: {session}\r\nMCP-Session-Id: {session}\r\n"
-    if case in ("chunked", "sse"):
+    if case in ("chunked", "sse", "sse-notifications"):
         chunks = chunked_response(status_line.encode(), reply)
     else:
         head = f"{status_line}Content-Length: {len(reply)}\r\nConnection: close\r\n\r\n".encode()
@@ -1208,6 +1214,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "missing-search": "tools/list",
             "sse-duplicate": "tools/list",
             "sse-incomplete": "tools/list",
+            "sse-request": "tools/list",
             **MCP_NOT_FOUND,
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
@@ -1265,7 +1272,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" session expired", 1
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
-        elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse",
+        elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
                      "session-restored-list", "session-restored-notification", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
@@ -1881,7 +1888,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "invalid-cursor", "oversized-cursor"),
                 "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
                              "paginated", "cross-page-duplicate", "chunked",
-                             "sse", "sse-duplicate", "sse-incomplete",
+                             "sse", "sse-duplicate", "sse-incomplete", "sse-notifications", "sse-request",
                              "session-restored-list", "session-expired-list", "session-expired-call",
                              "stateless-not-found",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",

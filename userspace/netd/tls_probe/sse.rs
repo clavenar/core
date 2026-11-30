@@ -1,4 +1,6 @@
-//! Extract one message from a bounded MCP server-sent event response.
+//! Extract the reply from a bounded MCP server-sent event response.
+
+use clv::mcp::Request;
 
 use super::Failure;
 
@@ -21,15 +23,22 @@ pub(super) fn message(bytes: &mut [u8]) -> Result<usize, Failure> {
         let end = start + line_len;
         read = end + 1 + usize::from(bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n'));
         if line_len == 0 {
-            match written - delivered {
-                0 | 1 => written = delivered,
-                _ if message_event && delivered == 0 => {
-                    // A blank line dispatches the data with its final newline removed.
-                    written -= 1;
-                    delivered = written;
+            if written - delivered > 1 {
+                if !message_event {
+                    return Err(Failure::InvalidResponse);
                 }
-                _ => return Err(Failure::InvalidResponse),
+                // A blank line dispatches the data with its final newline removed.
+                let end = written - 1;
+                let notification = Request::parse(&bytes[delivered..end])
+                    .is_ok_and(|request| request.id.is_none());
+                if !notification {
+                    if delivered != 0 {
+                        return Err(Failure::InvalidResponse);
+                    }
+                    delivered = end;
+                }
             }
+            written = delivered;
             message_event = true;
             continue;
         }
