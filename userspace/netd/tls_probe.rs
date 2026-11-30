@@ -26,7 +26,9 @@ use smoltcp::wire::{
 };
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 
-use super::http_response::{ExpectedResponse, RESPONSE_BYTES, Response, ResponseDecoder};
+use super::http_response::{
+    ExpectedResponse, RESPONSE_BYTES, Response, ResponseDecoder, ResponseError,
+};
 use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
 use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
 
@@ -43,6 +45,8 @@ enum Failure {
     DnsAddress,
     Tls(TlsError),
     InvalidResponse,
+    HttpNotFound,
+    SessionExpired,
     TruncatedResponse,
     UnexpectedBody,
 }
@@ -125,9 +129,13 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
             b"netd TLS probe transport failed\r\n",
         ),
         Err(Failure::Tls(_)) => (HttpsStatus::TlsFailed, b"netd TLS probe failed\r\n"),
-        Err(Failure::InvalidResponse) => (
+        Err(Failure::InvalidResponse | Failure::HttpNotFound) => (
             HttpsStatus::InvalidResponse,
             b"netd HTTPS probe invalid response\r\n",
+        ),
+        Err(Failure::SessionExpired) => (
+            HttpsStatus::McpSessionExpired,
+            b"netd MCP session expired\r\n",
         ),
         Err(Failure::TruncatedResponse) => (
             HttpsStatus::InvalidResponse,
@@ -414,9 +422,13 @@ fn read_response(
             .ok_or(Failure::InvalidResponse)?
             .copy_from_slice(chunk);
         received = end;
-        if let Some(response) = decoder
-            .advance(&mut bytes[..received])
-            .map_err(|_| Failure::InvalidResponse)?
+        if let Some(response) =
+            decoder
+                .advance(&mut bytes[..received])
+                .map_err(|error| match error {
+                    ResponseError::InvalidResponse => Failure::InvalidResponse,
+                    ResponseError::NotFound => Failure::HttpNotFound,
+                })?
         {
             return Ok(response);
         }

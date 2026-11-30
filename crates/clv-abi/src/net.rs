@@ -94,6 +94,7 @@ pub enum HttpsStatus {
     InvalidResponse = 8,
     TransmitBudgetExhausted = 9,
     EgressDenied = 10,
+    McpSessionExpired = 11,
 }
 
 impl HttpsStatus {
@@ -109,6 +110,7 @@ impl HttpsStatus {
             8 => Some(Self::InvalidResponse),
             9 => Some(Self::TransmitBudgetExhausted),
             10 => Some(Self::EgressDenied),
+            11 => Some(Self::McpSessionExpired),
             _ => None,
         }
     }

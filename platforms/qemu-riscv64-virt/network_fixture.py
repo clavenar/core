@@ -1001,6 +1001,11 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
 MCP_PAGE_IDS = (2, 4, 5)
 MCP_CURSORS = ('page "two" π \\', "page three", "page four")
 MCP_PAGE_COUNTS = {"paginated": 2, "cross-page-duplicate": 2, "page-limit": 3}
+MCP_NOT_FOUND = {
+    "session-expired-list": "tools/list",
+    "session-expired-call": "tools/call",
+    "stateless-not-found": "tools/list",
+}
 
 
 def relay_mcp(server, request, *, method, case, page=1, profile=default_https, hold_reply=None):
@@ -1014,7 +1019,8 @@ def relay_mcp(server, request, *, method, case, page=1, profile=default_https, h
     version = "2025-11-25"
     protocol_header = None if method == "initialize" else version
     session = "clavenar-qemu-session"
-    stateful = case in ("stateful", "session-changed", "paginated", "chunked", "sse")
+    stateful = (case in ("stateful", "session-changed", "paginated", "chunked", "sse")
+                or case.startswith("session-expired-"))
     expected_session = [session] if stateful and method != "initialize" else []
     if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
@@ -1041,6 +1047,10 @@ def relay_mcp(server, request, *, method, case, page=1, profile=default_https, h
         message.update(id=3, params={"name": "text.search", "arguments": {"pattern": "Hello"}})
     if json.loads(body) != message:
         raise RuntimeError(f"Unexpected MCP message {body!r}")
+
+    if method == MCP_NOT_FOUND.get(case):
+        server.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        return True
 
     if page > 1:
         # Ask the loopback server for its fixture descriptor, then construct the page below.
@@ -1187,6 +1197,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "missing-search": "tools/list",
             "sse-duplicate": "tools/list",
             "sse-incomplete": "tools/list",
+            **MCP_NOT_FOUND,
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
         steps = [(method, 1) for method in methods[:count]]
@@ -1209,6 +1220,9 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "duplicate-session": b"netd HTTPS probe invalid response",
                 "late-response": b"netd HTTPS probe cancelled",
             }.get(case) if last else None
+            if last and case in MCP_NOT_FOUND:
+                terminal = (b"netd MCP session expired" if case.startswith("session-expired-")
+                            else b"netd HTTPS probe invalid response")
             respond = partial(relay_mcp, method=method, case=case, page=page, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
             peer.exchange(guest, log, respond, terminal=terminal,
@@ -1226,6 +1240,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_reason = "requested"
         elif case == "short-budget":
             reply, spent = b"no message", 0
+        elif case.startswith("session-expired-"):
+            reply, spent = label + b" session expired", 1
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
@@ -1834,6 +1850,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
                              "paginated", "cross-page-duplicate", "chunked",
                              "sse", "sse-duplicate", "sse-incomplete",
+                             "session-expired-list", "session-expired-call", "stateless-not-found",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "short-budget", "cancelled", "late-response"),

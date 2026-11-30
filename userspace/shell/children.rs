@@ -911,6 +911,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(TlsFailed) => b" TLS failed",
                 Some(TransmitBudgetExhausted) => b" transmit budget exhausted",
                 Some(EgressDenied) => b" denied by guest-only egress policy",
+                Some(McpSessionExpired) => b" session expired",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);

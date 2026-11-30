@@ -8,7 +8,12 @@ pub(super) const RESPONSE_BYTES: usize = MAX_HEAD_BYTES + MAX_CHUNKED_BYTES;
 #[cfg(feature = "tls-probe")]
 pub(super) const MAX_SESSION_ID_BYTES: usize = 128;
 
-pub(super) struct InvalidResponse;
+pub(super) enum ResponseError {
+    InvalidResponse,
+    NotFound,
+}
+
+use ResponseError::InvalidResponse;
 
 pub(super) struct Response {
     pub body: Range<usize>,
@@ -34,7 +39,7 @@ impl ResponseDecoder {
     }
 
     /// Advances over the populated prefix of the same response buffer.
-    pub fn advance(&mut self, bytes: &mut [u8]) -> Result<Option<Response>, InvalidResponse> {
+    pub fn advance(&mut self, bytes: &mut [u8]) -> Result<Option<Response>, ResponseError> {
         if self.head.is_none() {
             self.head = response_head(bytes, self.expected)?;
         }
@@ -118,7 +123,7 @@ struct ResponseHead {
 fn response_head(
     bytes: &[u8],
     expected: ExpectedResponse,
-) -> Result<Option<ResponseHead>, InvalidResponse> {
+) -> Result<Option<ResponseHead>, ResponseError> {
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut response = httparse::Response::new(&mut headers);
     let head = &bytes[..bytes.len().min(MAX_HEAD_BYTES)];
@@ -127,8 +132,13 @@ fn response_head(
         Ok(httparse::Status::Partial) if head.len() < MAX_HEAD_BYTES => return Ok(None),
         _ => return Err(InvalidResponse),
     };
-    if response.version != Some(1) || response.code != Some(expected.status()) {
+    if response.version != Some(1) {
         return Err(InvalidResponse);
+    }
+    match response.code {
+        Some(code) if code == expected.status() => {}
+        Some(404) => return Err(ResponseError::NotFound),
+        _ => return Err(InvalidResponse),
     }
 
     let mut framing = None;
@@ -206,11 +216,7 @@ struct ChunkedBody {
 }
 
 impl ChunkedBody {
-    fn advance(
-        &mut self,
-        bytes: &mut [u8],
-        limit: usize,
-    ) -> Result<Option<usize>, InvalidResponse> {
+    fn advance(&mut self, bytes: &mut [u8], limit: usize) -> Result<Option<usize>, ResponseError> {
         if bytes.len() > MAX_CHUNKED_BYTES {
             return Err(InvalidResponse);
         }

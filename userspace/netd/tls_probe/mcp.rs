@@ -152,7 +152,12 @@ impl HttpsConnection<'_, '_> {
             write!(header, "MCP-Session-Id: {id}\r\n")?;
         }
         write!(header, "Content-Length: {}\r\n\r\n", body.len())?;
-        let mut head = self.request(header.into_bytes(), body, expected, response)?;
+        let mut head = match self.request(header.into_bytes(), body, expected, response) {
+            Err(Failure::HttpNotFound) if request_session.is_some() => {
+                return Err(Failure::SessionExpired);
+            }
+            result => result?,
+        };
         if head.event_stream {
             let length = sse::message(&mut response[head.body.clone()])?;
             head.body.end = head.body.start + length;

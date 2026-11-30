@@ -110,7 +110,7 @@ and stable launch selectors. A versioned file tool maps an exact tool ID
 to one of those programs. [Program registry](../crates/clv-abi/src/program.rs) · [File tool registry](../crates/clv-abi/src/tool.rs)
 The loader accepts static, little-endian ELF64 executables with one
 read/execute segment at `0x00400000`. The kernel build takes the 64 KiB limit
-from `clv-abi` and allows up to 196 KiB for `netd` with `tls-probe`. When
+from `clv-abi` and allows up to 200 KiB for `netd` with `tls-probe`. When
 linking a shell program directly with `userspace/user.ld`, pass
 `--defsym=USER_IMAGE_MAX_BYTES=65536` to the linker. The loader allocates
 frames based on the segment's memory size (`p_memsz`) and zero-fills any
@@ -516,6 +516,9 @@ or chunked body.
 If initialization assigns an `MCP-Session-Id`, the guest accepts up to
 128 visible ASCII bytes and sends that ID on subsequent POSTs for the
 same operation. Repeated response headers must match the assigned ID.
+An authenticated HTTP `404` for a POST carrying a session ID ends the
+operation with `session expired`. A stateless `404` reports an invalid
+response.
 [MCP session management](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management)
 [MCP lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
 
@@ -630,7 +633,8 @@ with comments, an empty priming event and a multiline message. Server-sent
 event responses use the same 1 KiB decoded-body limit and end after a
 single complete message. Duplicate or incomplete messages fail discovery.
 A duplicate `text.search` descriptor in one page or across pages stops
-the exchange before invocation. A
+the exchange before invocation. Expiration fixtures verify a terminal
+result during both discovery and invocation. A
 guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for
 `operation=mcp-call denied=guest-only` with the calling child handle and
