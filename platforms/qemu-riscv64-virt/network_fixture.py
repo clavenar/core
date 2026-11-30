@@ -391,7 +391,7 @@ def build_kernel(target, *, feature=None, ca=None, profile=None, netd_test_case=
 
 
 def boot(image, *, exercise_network=False, http_case=None, response_delay=0, extra_args=(),
-         extra_fds=(), verify=None):
+         extra_fds=(), verify=None, shell_exits=False):
     host, nic = socketpair(type=SOCK_DGRAM)
     with host, nic:
         fd = nic.fileno()
@@ -407,18 +407,21 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
         ], stdin=PIPE, stdout=PIPE, stderr=STDOUT, pass_fds=(fd, *extra_fds))
         nic.close()
         try:
-            boot_log = wait_for_shell(guest)
+            ready = b"task 2 user exit status=0x0000000000000000\r\n" if shell_exits else prompt
+            boot_log = wait_for_serial(guest, ready)
             if b"virtio net ready mac=52:54:00:12:34:56" not in boot_log:
                 raise RuntimeError("VirtIO-net did not report the configured MAC")
             host.settimeout(2)
-            boot_log += check_shell(guest)
+            if not shell_exits:
+                boot_log += check_shell(guest)
             connection = None
             if http_case is not None:
                 connection, http_log = check_http(host, guest, http_case, response_delay)
                 boot_log += http_log + check_shell(guest)
             elif verify is not None:
                 verify(host, guest, boot_log)
-                check_shell(guest)
+                if not shell_exits:
+                    check_shell(guest)
             elif exercise_network:
                 for _ in range(3):
                     check_ethernet_echo(host)
@@ -439,7 +442,8 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
             guest.wait(timeout=5)
 
 
-def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), verify=None, on_request=None):
+def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), verify=None,
+                      on_request=None, shell_exits=False):
     peer, source = socketpair(type=SOCK_STREAM)
     with peer, source, ThreadPoolExecutor(max_workers=1) as workers:
         peer.settimeout(7 if verify is not None else 2)
@@ -465,7 +469,7 @@ def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), veri
             "-device", f"virtio-rng-device,rng=rng0,max-bytes={quota},period={period_ms}",
         )
         result = boot(image, http_case="complete" if verify is None else None,
-                      extra_args=args + extra_args, extra_fds=(fd,), verify=verify)
+                      extra_args=args + extra_args, extra_fds=(fd,), verify=verify, shell_exits=shell_exits)
         pending.result()
         return result
 
@@ -1388,6 +1392,69 @@ def check_netd_entropy_wait(host, guest, log, *, credentials, requested, release
     check_tls_peer(host, guest, log, credentials=credentials, case="complete")
 
 
+def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release):
+    if b"retained handle test passed" not in boot_log:
+        raise RuntimeError("The test shell did not finish before recovery")
+    initial_exit = b"task 1 user exit status=0x0000000000000000\r\n"
+    if initial_exit not in boot_log:
+        wait_for_serial(guest, initial_exit)
+    check_ethernet_echo(host)
+    host.send(ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVRESET"))
+    pending = wait_for_serial(guest, b"netd restart pending\r\n")
+    if b"virtio net device requested reset\r\n" not in pending:
+        raise RuntimeError("The frame syscall did not request recovery")
+
+    try:
+        if not requested.wait(timeout=2):
+            raise RuntimeError("The restart did not request transport entropy")
+        with trace.open("rb") as interrupts:
+            interrupts.seek(0, os.SEEK_END)
+            sleep(0.1)
+            sample = interrupts.read()
+        if sample.count(b"desc=m_timer") < 2 or b"desc=user_ecall" in sample:
+            raise RuntimeError("The hart did not park between restart polls")
+    finally:
+        if release is not None:
+            release.set()
+
+    if release is not None:
+        wait_for_serial(guest, b"netd restarted\r\n")
+        check_ethernet_echo(host)
+        return
+
+    terminal = wait_for_serial(guest, b"all tasks exited\r\n")
+    if b"virtio rng timed out\r\n" not in terminal or b"netd restart unavailable\r\n" not in terminal:
+        raise RuntimeError("The restart did not reach terminal idle after the entropy deadline")
+    sleep(0.025)
+    with trace.open("rb") as interrupts:
+        interrupts.seek(0, os.SEEK_END)
+        host.send(ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVNET01"))
+        if select([host], [], [], 0.1)[0] or interrupts.read():
+            raise RuntimeError("The expired restart did not leave networking offline and the hart idle")
+
+
+def boot_idle_netd_restart(image, chunks, trace, *, completes):
+    requested = Event()
+    release = Event() if completes else None
+
+    def hold_seed(index):
+        if index != 2:
+            return True
+        requested.set()
+        if release is None:
+            return False
+        if not release.wait(timeout=5):
+            raise RuntimeError("The fixture did not release the restart seed")
+        return True
+
+    boot_with_entropy(
+        image, chunks if completes else chunks[:3], 80, period_ms=2000,
+        extra_args=("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace)),
+        verify=partial(check_idle_netd_restart, trace=trace, requested=requested, release=release),
+        on_request=hold_seed, shell_exits=True,
+    )
+
+
 def check_https_transmit_limit(host, guest, log, *, credentials, profile):
     link = CountingLink(host)
     # A cached gateway lets the DNS query and TCP SYN fit. The next frame exceeds the balance.
@@ -1480,6 +1547,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
         image = files / "clavenar-kernel"
+        idle_restart_image = files / "clavenar-kernel-idle-restart"
         netd_test_images = {}
         with (target / ".fixture.lock").open("a") as lock:
             flock(lock, LOCK_EX)
@@ -1494,6 +1562,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                     test_image = files / f"clavenar-kernel-{case}"
                     copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case=case), test_image)
                     netd_test_images[case] = test_image
+                copyfile(build_kernel(target, feature=f"{feature},qemu-retained-handle-test",
+                                      ca=ca, netd_test_case="device-reset-syscall"), idle_restart_image)
 
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
         system_rng = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
@@ -1559,6 +1629,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                   on_request=hold_restart_seed)
                 outcome = "resumed after release" if completes else "went offline at the deadline"
                 print(f"Host verified clsh responds during entropy wait and netd {outcome}", flush=True)
+            for completes in (True, False):
+                boot_idle_netd_restart(idle_restart_image, chunks, files / "idle-restart.log", completes=completes)
+                outcome = "echoed after release" if completes else "left the hart idle at the deadline"
+                print(f"Host verified the hart parks during restart entropy wait and netd {outcome}", flush=True)
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
             print("Host verified networking stays offline after a clean netd exit", flush=True)
             return

@@ -436,6 +436,13 @@ authorized request. A separate boot holds the transport seed past the
 500 ms deadline, checks `netd restart unavailable` and reads the file
 again with networking offline.
 
+Two more boots exit the test shell before requesting reset from the frame
+syscall. The hart sleeps between timer polls while restart entropy is held.
+Releasing the seed starts the replacement, which answers an Ethernet
+probe. Withholding the seed past its deadline produces
+`netd restart unavailable` and `all tasks exited`. The fixture checks that
+the timer and link stay quiet after that point.
+
 A restart requires an acknowledged NIC reset, a stable MAC configuration and
 a fresh transport seed from VirtIO RNG. The TLS build also reads a fresh
 cryptographic sample for HTTPS. A failed NIC setup or a missing transport

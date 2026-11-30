@@ -377,13 +377,6 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn netd_waits_for_network(&self) -> bool {
-        matches!(
-            self.tasks[NETD_TASK_INDEX].state,
-            TaskState::WaitingForNetwork(..)
-        )
-    }
-
     pub(crate) fn wait_for_network(
         &mut self,
         frame: &mut TrapFrame,
@@ -984,14 +977,6 @@ impl Scheduler {
                         && self.can_wait_for_monitor(launch.handle)
                 })
         })
-    }
-
-    pub(crate) fn shell_waits_for_goal_deadline(&self) -> bool {
-        match self.tasks[SHELL_TASK_INDEX].state {
-            TaskState::WaitingForChild(handle) => self.child_has_goal_deadline(handle),
-            TaskState::WaitingForEvent => self.has_timed_suspended_shell_child(),
-            _ => false,
-        }
     }
 
     pub(crate) fn current_is_runnable(&self) -> bool {

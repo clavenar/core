@@ -148,9 +148,9 @@ impl Network {
         uart::write(b"netd restart unavailable\r\n");
     }
 
-    fn poll_restart(&mut self, scheduler: &mut Scheduler) -> bool {
+    fn poll_restart(&mut self, scheduler: &mut Scheduler) {
         let Some(restart) = self.pending_restart.take() else {
-            return false;
+            return;
         };
         self.pending_restart = match restart {
             NetdRestart::StartingNic {
@@ -171,7 +171,7 @@ impl Network {
                 Poll::Ready(Some(seeds)) => {
                     scheduler.start_netd(nic.mac(), seeds, true);
                     self.nic = Some(nic);
-                    return true;
+                    return;
                 }
                 Poll::Ready(None) => {
                     nic.shutdown();
@@ -182,7 +182,6 @@ impl Network {
         if self.pending_restart.is_none() {
             uart::write(b"netd restart unavailable\r\n");
         }
-        false
     }
 }
 
@@ -390,24 +389,7 @@ fn resume_after_stop(
     reason: SwitchReason,
 ) {
     let previous = scheduler.current_id();
-    while !scheduler.switch(frame) {
-        if scheduler.shell_waits_for_goal_deadline()
-            || (network.nic.is_some() && scheduler.netd_waits_for_network())
-        {
-            wait_for_runnable(scheduler, fs, network, frame);
-            break;
-        }
-        if network.pending_restart.is_none() {
-            uart::write(b"all tasks exited\r\n");
-            idle();
-        }
-        // With no runnable user task, finish polling here before the timer is disarmed.
-        if network.poll_restart(scheduler) && scheduler.is_netd() {
-            *frame = *scheduler.current_frame();
-            break;
-        }
-        core::hint::spin_loop();
-    }
+    wait_for_runnable(scheduler, fs, network, frame);
     switch_task(scheduler, previous, reason);
     arm_timer(scheduler, network);
 }
@@ -419,10 +401,13 @@ fn wait_for_runnable(
     frame: &mut TrapFrame,
 ) {
     while !scheduler.resume_runnable(frame) {
-        timer::arm_idle(
+        if !timer::arm_idle(
             next_deadline(scheduler, network),
             network.nic.is_some() || network.pending_restart.is_some(),
-        );
+        ) {
+            uart::write(b"all tasks exited\r\n");
+            idle();
+        }
         timer::wait_for_interrupt();
         scheduler.expire_goal_if_due(fs);
         scheduler.expire_denial_watch_if_due(fs);

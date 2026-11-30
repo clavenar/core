@@ -149,8 +149,9 @@ directory in use. Attempts to remove `/` or a path ending in `.` or `..` return 
 
 Call 1 takes an exit status in `a0` and removes the calling task from the
 schedule. A task that exits successfully reports
-`user exit status=0x0000000000000000`. When the last task stops, the kernel
-prints `all tasks exited` and idles. Unknown call numbers return -1 in `a0`.
+`user exit status=0x0000000000000000`. With no runnable task and no pending
+timer or device work, the kernel prints `all tasks exited` and idles.
+Unknown call numbers return -1 in `a0`.
 
 Call 15 (`spawn`) takes a program selector in `a0` and a launch mode in `a1`.
 Selectors 0, 1 and 2 choose `hello`, `echo` and `grep`, respectively. Mode 0 is
@@ -419,8 +420,10 @@ networking offline.
 Since 0.1.45, the timer polls the entropy queue and its reset acknowledgements
 after rebuilding the NIC. Since 0.1.46, it also polls the NIC reset
 acknowledgement and retries unstable MAC configuration reads. Recovery
-starts `netd` with a fresh transport seed. If recovery fails, networking
-stays offline for the rest of the boot.
+starts `netd` with a fresh transport seed and startup frame. When recovery
+is the only pending work, the hart sleeps between timer polls. If recovery
+fails, networking stays offline for the rest of the boot. The kernel
+disarms the timer when no wake source remains.
 Since 0.1.47, a VirtIO-net transmit completion timeout shares the same
 restart attempt. Since 0.1.48, the `DEVICE_NEEDS_RESET` status bit also
 triggers bounded recovery. An interrupted HTTPS exchange reports
@@ -1906,7 +1909,8 @@ User exceptions print `task N fault` with `scause` (trap cause), `sepc`
 (instruction address), and `stval` (additional information, when provided).
 The kernel removes the faulting task from the schedule and prints
 `fault switch` if another task is runnable. Once the last task stops, the
-kernel prints `all tasks exited` and idles.
+kernel continues pending timer or device work. When no wake source remains,
+it prints `all tasks exited` and idles.
 
 Each user stack has an unmapped 4 KiB guard immediately below it. A direct
 read there takes a user load page fault and records the guard address in

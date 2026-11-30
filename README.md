@@ -293,10 +293,11 @@ cancellation drops the queued request and preserves the restart allowance.
 For claimed work, the goal keeps its transmit charges and `netd` gets 250 ms
 to clean up its DNS and TCP state before a restart.
 Restart uses an attached VirtIO-net device and fresh entropy.
-The timer advances the NIC reset, MAC configuration and entropy read while
-`clsh` runs. The QEMU fixture verifies shell reads during reset, entropy
-and startup waits and a fresh HTTPS request after restart. Networking
-stays offline after a recovery timeout, a later fault or a clean exit.
+The timer advances NIC reset, MAC configuration and entropy reads. When
+recovery is the only pending work, the hart sleeps between polls. QEMU
+verifies shell reads during recovery, fresh requests after restart and
+terminal idle when recovery times out with no tasks left. Networking stays
+offline after a recovery timeout, a later fault or a clean exit.
 [Restart walkthrough](docs/qemu-walkthroughs.md#restart-netd-after-a-fault)
 
 ### Configure a native network profile
