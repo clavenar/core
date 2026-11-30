@@ -1433,7 +1433,7 @@ def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release)
             raise RuntimeError("The expired restart did not leave networking offline and the hart idle")
 
 
-def boot_idle_netd_restart(image, chunks, trace, *, completes):
+def boot_with_held_restart_seed(image, chunks, *, completes, verify, extra_args=(), shell_exits=False):
     requested = Event()
     release = Event() if completes else None
 
@@ -1447,11 +1447,11 @@ def boot_idle_netd_restart(image, chunks, trace, *, completes):
             raise RuntimeError("The fixture did not release the restart seed")
         return True
 
+    # Supply both starts before the rate limiter can repeat a held request.
     boot_with_entropy(
         image, chunks if completes else chunks[:3], 80, period_ms=2000,
-        extra_args=("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace)),
-        verify=partial(check_idle_netd_restart, trace=trace, requested=requested, release=release),
-        on_request=hold_seed, shell_exits=True,
+        extra_args=extra_args, verify=partial(verify, requested=requested, release=release),
+        on_request=hold_seed, shell_exits=shell_exits,
     )
 
 
@@ -1608,29 +1608,19 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 outcome = "went offline at the deadline" if times_out else "restarted after acknowledgement"
                 print(f"Host verified clsh responds during NIC reset and netd {outcome}", flush=True)
             for completes in (True, False):
-                requested = Event()
-                release = Event() if completes else None
-
-                def hold_restart_seed(index):
-                    if index != 2:
-                        return True
-                    requested.set()
-                    if release is None:
-                        return False
-                    if not release.wait(timeout=5):
-                        raise RuntimeError("The fixture did not release the restart seed")
-                    return True
-
-                # Supply both starts before the rate limiter can repeat a held backend request.
-                boot_with_entropy(image, chunks if completes else chunks[:3], 80, period_ms=2000,
-                                  extra_args=rtc(now),
-                                  verify=partial(check_netd_entropy_wait, credentials=valid,
-                                                 requested=requested, release=release),
-                                  on_request=hold_restart_seed)
+                boot_with_held_restart_seed(
+                    image, chunks, completes=completes, extra_args=rtc(now),
+                    verify=partial(check_netd_entropy_wait, credentials=valid),
+                )
                 outcome = "resumed after release" if completes else "went offline at the deadline"
                 print(f"Host verified clsh responds during entropy wait and netd {outcome}", flush=True)
+            trace = files / "idle-restart.log"
             for completes in (True, False):
-                boot_idle_netd_restart(idle_restart_image, chunks, files / "idle-restart.log", completes=completes)
+                boot_with_held_restart_seed(
+                    idle_restart_image, chunks, completes=completes, shell_exits=True,
+                    extra_args=("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace)),
+                    verify=partial(check_idle_netd_restart, trace=trace),
+                )
                 outcome = "echoed after release" if completes else "left the hart idle at the deadline"
                 print(f"Host verified the hart parks during restart entropy wait and netd {outcome}", flush=True)
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))

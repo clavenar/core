@@ -139,22 +139,19 @@ pub(super) fn dispatch(
             transmit(nic, stack, address, length, budget)
         }
     };
-    let result = match result? {
-        Some(length) => WaitResult::Ready(length),
-        None if deadline.is_some_and(|at| monotonic_nanos() >= at) => WaitResult::Ready(0),
+    let length = match result? {
+        Some(length) => length,
+        None if deadline.is_some_and(|at| monotonic_nanos() >= at) => 0,
         None => {
             scheduler.wait_for_network(frame, operation, deadline);
-            WaitResult::Blocked
+            return Ok(WaitResult::Blocked);
         }
     };
-    if let WaitResult::Ready(length) = result
-        && operation == FrameOperation::Receive
-        && length != SYSCALL_ERROR
-    {
-        // A parked syscall retries with its original buffer pointer in a1.
+    if operation == FrameOperation::Receive && length != SYSCALL_ERROR {
+        // Return the time only on completion. A parked call keeps its buffer pointer in a1.
         frame.registers[REG_A1] = monotonic_nanos() as usize;
     }
-    Ok(result)
+    Ok(WaitResult::Ready(length))
 }
 
 fn receive(nic: &mut Nic, stack: UserStack, address: usize) -> Result<Option<usize>, NetError> {

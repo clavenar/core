@@ -186,9 +186,9 @@ deadline. A pending receive or transmit can park the hart when `netd` is the
 last runnable task. A receive copies a ready frame to the service's stack
 and reposts the buffer, or returns zero bytes at the deadline. Both results
 carry the current monotonic time.
-A transmit still pending at its 500 ms deadline causes the driver to request
-reset and wake `netd` so its call can fail. DMA buffers remain in supervisor
-memory.
+A transmit still pending at its 500 ms deadline stops `netd` and triggers
+bounded recovery. DMA buffers remain in supervisor memory.
+[Restart netd after a fault](#restart-netd-after-a-fault)
 
 `netd` uses smoltcp to answer ARP and IPv4 ICMP echo requests at
 `192.0.2.2/24`. It echoes unicast UDP datagrams sent to `192.0.2.2:49152`.
@@ -859,7 +859,7 @@ disk="$(mktemp -d)/probe.img"
 truncate -s 1M "$disk"
 printf 'CLVBLK01' | dd of="$disk" conv=notrunc status=none
 
-qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic none \
   -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
   -global virtio-mmio.force-legacy=off \
   -drive "file=$disk,format=raw,if=none,id=probe,readonly=on" \
@@ -892,7 +892,7 @@ disk="$(mktemp -t clavenar-demo.XXXXXX)"
 truncate -s 1M "$disk"
 printf 'CLVDEMO1' | dd of="$disk" conv=notrunc status=none
 
-qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic none \
   -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
   -global virtio-mmio.force-legacy=off \
   -drive "file=$disk,format=raw,if=none,id=demo,cache=writeback,readonly=off" \
@@ -909,7 +909,7 @@ Quit QEMU with `Ctrl+a`, then `x`. In the same Linux terminal, boot with
 the existing `$disk` attached read-only.
 
 ```sh
-qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic none \
   -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
   -global virtio-mmio.force-legacy=off \
   -drive "file=$disk,format=raw,if=none,id=demo,readonly=on" \
@@ -933,7 +933,7 @@ truncate -s 1M "$journal_disk"
 printf 'CLVJNL01' | dd of="$journal_disk" conv=notrunc status=none
 
 boot_journal() {
-  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic none \
     -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
     -global virtio-mmio.force-legacy=off \
     -drive "file=$journal_disk,format=raw,if=none,id=journal,cache=writeback,readonly=$1" \
@@ -2955,7 +2955,7 @@ truncate -s 1M "$checkpoint_disk"
 printf 'CLVCHK01' | dd of="$checkpoint_disk" conv=notrunc status=none
 
 boot_checkpoint() {
-  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic none \
     -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
     -global virtio-mmio.force-legacy=off \
     -drive "file=$checkpoint_disk,format=raw,if=none,id=checkpoint,cache=writeback,readonly=${1:-off}" \
@@ -4528,7 +4528,7 @@ truncate -s 1M "$durable_disk"
 printf 'CLVRNM01' | dd of="$durable_disk" conv=notrunc status=none
 
 boot_durable() {
-  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic none \
     -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
     -global virtio-mmio.force-legacy=off \
     -drive "file=${2:-$durable_disk},format=raw,if=none,id=durable,cache=writeback,readonly=$1,rerror=report,werror=report" \
@@ -4610,7 +4610,7 @@ truncate -s 1M "$pair_disk"
 printf 'CLVRNM02' | dd of="$pair_disk" conv=notrunc status=none
 
 boot_pair() {
-  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+  qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic -nic none \
     -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
     -global virtio-mmio.force-legacy=off \
     -drive "file=${2:-$pair_disk},format=raw,if=none,id=pair,cache=writeback,readonly=$1,rerror=report,werror=report" \

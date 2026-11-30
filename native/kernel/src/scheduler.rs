@@ -992,7 +992,7 @@ impl Scheduler {
         }
     }
 
-    pub(crate) fn switch(&mut self, frame: &mut TrapFrame) -> bool {
+    fn switch(&mut self, frame: &mut TrapFrame) -> bool {
         let Some(next) = (1..TASK_COUNT)
             .map(|offset| (self.current + offset) % TASK_COUNT)
             .find(|&index| self.tasks[index].state == TaskState::Runnable)

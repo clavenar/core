@@ -4,7 +4,8 @@ Clavenar is a Rust operating system for running programs and agents with
 explicit authority and resource limits. The native RV64 prototype boots on
 QEMU `virt` with OpenSBI. It runs isolated ELF programs, a shell and RamFS.
 The boot shell owns raw serial input. Launch pipes supply stdin to workloads.
-The goal owner can grant a file, set a deadline and limit reads and replies.
+The goal owner can grant file access, set a deadline and limit CPU time,
+RamFS reads, replies and native HTTPS transmit bytes.
 At goal creation the owner can require a separate supervisor to review a
 staged rename. The owner decides whether to publish it.
 A durable goal can save one or two root-level files to a dedicated VirtIO

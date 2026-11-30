@@ -111,25 +111,22 @@ impl Network {
             self.recover_netd(scheduler, fs);
             return true;
         }
-        match self.nic.as_mut().map(Nic::poll).transpose() {
-            Ok(readiness) => {
-                let (receive, transmit) =
-                    readiness.map_or((false, false), |ready| (ready.receive, ready.transmit));
-                scheduler.wake_netd(receive, transmit);
-                false
-            }
+        let (receive, transmit) = match self.nic.as_mut().map(Nic::poll).transpose() {
+            Ok(Some(ready)) => (ready.receive, ready.transmit),
+            Ok(None) => (false, false),
             Err(error) if error.requires_restart() => {
                 error.report();
                 self.recover_netd(scheduler, fs);
-                true
+                return true;
             }
             Err(error) => {
                 net::retire(&mut self.nic, error);
                 // Wake the service so its pending call can return an error.
-                scheduler.wake_netd(true, true);
-                false
+                (true, true)
             }
-        }
+        };
+        scheduler.wake_netd(receive, transmit);
+        false
     }
 
     fn begin_restart(&mut self) {
