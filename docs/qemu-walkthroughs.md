@@ -462,8 +462,8 @@ keeps the frame charge. The link stays quiet through recovery, and a fresh
 authorized HTTPS request succeeds. A second reset request in each boot
 leaves networking offline.
 
-A restart logs `netd restart pending` before the timer polls NIC reset,
-reads a stable MAC configuration and collects entropy. Two fixture images
+A restart logs `netd restart pending` before the timer checks NIC reset
+and reads a stable MAC configuration. Two fixture images
 delay or withhold observation of QEMU's NIC reset acknowledgement. Both
 verify that `cat /hello.txt` works while reset is pending. In the delayed
 case, an HTTPS goal reports unavailable with zero transmitted bytes during
@@ -479,11 +479,13 @@ authorized request. A separate boot holds the transport seed past the
 again with networking offline.
 
 Two more boots exit the test shell before requesting reset from the frame
-syscall. The hart sleeps between timer polls while restart entropy is held.
-Releasing the seed starts the replacement, which answers an Ethernet
-probe. Withholding the seed past its deadline produces
-`netd restart unavailable` and `all tasks exited`. The fixture checks that
-the timer and link stay quiet after that point.
+syscall. With the RNG buffer pending and no runnable tasks, the QEMU
+interrupt trace records zero timer interrupts and zero user-mode syscalls
+over 100 ms. Releasing the seed wakes recovery through the PLIC. The
+replacement `netd` answers an Ethernet probe. Withholding the seed past
+the 500 ms deadline produces `netd restart unavailable` and `all tasks
+exited`. The fixture checks that the timer and link stay quiet after that
+point.
 
 A restart requires an acknowledged NIC reset, a stable MAC configuration and
 a fresh transport seed from VirtIO RNG. The TLS build also reads a fresh
@@ -1363,7 +1365,8 @@ In a one-second wait with no NIC, QEMU tracing with `-cpu rv64,sstc=false -d int
 shows one machine timer interrupt while the hart is parked. With a healthy
 NIC, queue completions wake the hart through the PLIC. The timer still serves
 receive deadlines and the 500 ms transmit watchdog. During a `netd` restart,
-it also polls for reset acknowledgement, stable MAC configuration and fresh entropy.
+it also checks reset acknowledgements, stable MAC configuration and the
+seed deadline. A VirtIO RNG interrupt wakes the waiting seed read.
 [Ethernet fixture](#exchange-an-ethernet-frame-over-virtio-net) · [Restart fixture](#restart-netd-after-a-fault)
 
 ### Restart a faulted goal monitor

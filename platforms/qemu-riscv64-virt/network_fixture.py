@@ -1451,11 +1451,15 @@ def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release)
         if not requested.wait(timeout=2):
             raise RuntimeError("The restart did not request transport entropy")
         with trace.open("rb") as interrupts:
-            interrupts.seek(0, os.SEEK_END)
+            start = interrupts.seek(0, os.SEEK_END)
             sleep(0.1)
-            sample = interrupts.read()
-        if sample.count(b"desc=m_timer") < 2 or b"desc=user_ecall" in sample:
-            raise RuntimeError("The hart did not park between restart polls")
+            sample = interrupts.read(trace.stat().st_size - start)
+        if b"desc=m_timer" in sample or b"desc=s_timer" in sample:
+            raise RuntimeError("The timer woke the idle hart while restart entropy was pending")
+        if b"desc=user_ecall" in sample:
+            raise RuntimeError("A task ran before the entropy device completed")
+        print("Host verified zero timer interrupts and user-mode syscalls over 100 ms of entropy wait",
+              flush=True)
     finally:
         if release is not None:
             release.set()
@@ -1664,8 +1668,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                     extra_args=("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace)),
                     verify=partial(check_idle_netd_restart, trace=trace),
                 )
-                outcome = "echoed after release" if completes else "left the hart idle at the deadline"
-                print(f"Host verified the hart parks during restart entropy wait and netd {outcome}", flush=True)
+                outcome = ("the entropy interrupt restarted netd and an Ethernet echo succeeded"
+                           if completes else "the seed deadline left networking offline and the hart idle")
+                print(f"Host verified {outcome}", flush=True)
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
             print("Host verified networking stays offline after a clean netd exit", flush=True)
             return

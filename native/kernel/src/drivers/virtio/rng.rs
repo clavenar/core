@@ -4,7 +4,7 @@ use core::task::Poll;
 use super::mmio::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
-use crate::drivers::uart;
+use crate::drivers::{plic, uart};
 
 const ENTROPY_DEVICE: u32 = 4;
 const REQUEST_QUEUE: u32 = 0;
@@ -55,8 +55,16 @@ impl Rng {
         self.device.base()
     }
 
+    pub(crate) fn interrupt_source(&self) -> u32 {
+        self.device.interrupt_source()
+    }
+
+    pub(crate) fn acknowledge_interrupt(&self) {
+        self.device.acknowledge_interrupt();
+    }
+
     pub(crate) fn net_seeds(&mut self) -> Option<NetSeeds> {
-        self.begin_net_seeds();
+        self.begin_net_seeds(false);
         loop {
             if let Poll::Ready(seeds) = self.poll_net_seeds() {
                 return seeds;
@@ -65,13 +73,17 @@ impl Rng {
         }
     }
 
-    pub(crate) fn begin_net_seeds(&mut self) {
+    pub(crate) fn begin_net_seeds(&mut self, interrupting: bool) {
         assert!(self.request.is_none());
         let deadline = monotonic_nanos().saturating_add(PROBE_TIMEOUT_NS);
         self.device.request_reset();
+        if interrupting {
+            plic::enable(self.interrupt_source());
+        }
         self.request = Some(SeedRequest {
             phase: SeedPhase::ResetBeforeRead,
             deadline,
+            interrupting,
         });
     }
 
@@ -79,11 +91,20 @@ impl Rng {
         self.request.as_ref().map(|request| request.deadline)
     }
 
+    pub(crate) fn waiting_for_seed(&self) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|request| matches!(request.phase, SeedPhase::Read(_)))
+    }
+
     pub(crate) fn poll_net_seeds(&mut self) -> Poll<Option<NetSeeds>> {
         let request = self.request.as_mut().expect("seed read started");
         let Poll::Ready(result) = request.poll(&self.device) else {
             return Poll::Pending;
         };
+        if request.interrupting {
+            plic::disable(self.interrupt_source());
+        }
         self.request = None;
         Poll::Ready(match result {
             Ok(seeds) => {
@@ -106,6 +127,7 @@ impl Rng {
 struct SeedRequest {
     phase: SeedPhase,
     deadline: u64,
+    interrupting: bool,
 }
 
 enum SeedPhase {
@@ -130,7 +152,7 @@ impl SeedRequest {
                 if expired {
                     Err(ProbeError::Timeout)
                 } else {
-                    match SeedReader::start(device) {
+                    match SeedReader::start(device, self.interrupting) {
                         Ok(reader) => {
                             self.phase = SeedPhase::Read(reader);
                             return Poll::Pending;
@@ -174,10 +196,18 @@ struct SeedReader {
 }
 
 impl SeedReader {
-    fn start(device: &Device) -> Result<Self, ProbeError> {
+    fn start(device: &Device, interrupting: bool) -> Result<Self, ProbeError> {
+        if device.negotiate(0).is_none() {
+            return Err(ProbeError::Device);
+        }
         // SAFETY: The device acknowledged reset before this read was started.
-        let queue = unsafe { Queue::new(&raw mut ENTROPY, REQUEST_QUEUE) };
-        if device.negotiate(0).is_none() || !queue.configure(device) || !device.start() {
+        let mut queue = unsafe { Queue::new(&raw mut ENTROPY, REQUEST_QUEUE) };
+        let configured = if interrupting {
+            queue.configure_interrupting(device)
+        } else {
+            queue.configure(device)
+        };
+        if !configured || !device.start() {
             return Err(ProbeError::Device);
         }
         let mut reader = Self {

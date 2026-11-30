@@ -428,13 +428,12 @@ the MMIO and DMA mappings in supervisor memory.
 Since 0.1.44, a user-mode fault and a nonzero exit with an attached NIC
 share one restart attempt per boot. A clean exit or a retired NIC leaves
 networking offline.
-Since 0.1.45, the timer polls the entropy queue and its reset acknowledgements
-after rebuilding the NIC. Since 0.1.46, it also polls the NIC reset
-acknowledgement and retries unstable MAC configuration reads. Recovery
-starts `netd` with a fresh transport seed and startup frame. When recovery
-is the only pending work, the hart sleeps between timer polls. If recovery
-fails, networking stays offline for the rest of the boot. The kernel
-disarms the timer when no wake source remains.
+During recovery, the timer checks NIC and RNG reset acknowledgements and
+retries unstable MAC configuration reads. Since 0.2.8, the VirtIO RNG
+receive interrupt advances seed reads. A single 500 ms deadline bounds RNG
+reset and seed collection. Recovery starts `netd` with a fresh transport
+seed and startup frame. If recovery fails, networking stays offline for
+the rest of the boot. The kernel disarms the timer when no wake source remains.
 Since 0.1.47, a VirtIO-net transmit completion timeout shares the same
 restart attempt. Since 0.1.48, the `DEVICE_NEEDS_RESET` status bit also
 triggers bounded recovery. An interrupted HTTPS exchange reports

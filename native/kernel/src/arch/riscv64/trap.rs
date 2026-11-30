@@ -82,6 +82,14 @@ impl NetdRestart {
             Self::ReadingEntropy { entropy, .. } => entropy.seed_deadline(),
         }
     }
+
+    fn needs_timer_poll(&self) -> bool {
+        // Reset acknowledgement and NIC configuration need explicit checks.
+        match self {
+            Self::StartingNic { .. } => true,
+            Self::ReadingEntropy { entropy, .. } => !entropy.waiting_for_seed(),
+        }
+    }
 }
 
 impl Network {
@@ -92,7 +100,14 @@ impl Network {
 
     /// Advances recovery and checks deadlines on a timer wake.
     fn poll_timer(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
-        self.poll_restart(scheduler);
+        if self.pending_restart.as_ref().is_some_and(|restart| {
+            restart.needs_timer_poll()
+                || restart
+                    .deadline()
+                    .is_some_and(|deadline| timer::monotonic_nanos() >= deadline)
+        }) {
+            self.poll_restart(scheduler);
+        }
         let startup_expired = scheduler
             .netd_startup_deadline()
             .is_some_and(|deadline| timer::monotonic_nanos() >= deadline);
@@ -152,6 +167,13 @@ impl Network {
         uart::write(b"netd restart unavailable\r\n");
     }
 
+    fn restart_rng(&self) -> Option<&Rng> {
+        match self.pending_restart.as_ref()? {
+            NetdRestart::ReadingEntropy { entropy, .. } => Some(entropy),
+            NetdRestart::StartingNic { .. } => None,
+        }
+    }
+
     fn poll_restart(&mut self, scheduler: &mut Scheduler) {
         let Some(restart) = self.pending_restart.take() else {
             return;
@@ -165,7 +187,7 @@ impl Network {
                     Some(NetdRestart::StartingNic { startup, entropy })
                 }
                 ControlFlow::Break(Some(nic)) => {
-                    entropy.begin_net_seeds();
+                    entropy.begin_net_seeds(true);
                     Some(NetdRestart::ReadingEntropy { nic, entropy })
                 }
                 ControlFlow::Break(None) => None,
@@ -420,7 +442,10 @@ fn wait_for_runnable(
     frame: &mut TrapFrame,
 ) {
     while !scheduler.resume_runnable(frame) {
-        let poll_restart = network.pending_restart.is_some();
+        let poll_restart = network
+            .pending_restart
+            .as_ref()
+            .is_some_and(NetdRestart::needs_timer_poll);
         let timer_armed = timer::arm_idle(next_deadline(scheduler, network), poll_restart);
         if !timer_armed && !scheduler.shell_waits_for_console() && network.nic.is_none() {
             uart::write(b"all tasks exited\r\n");
@@ -440,7 +465,12 @@ fn service_interrupts(
     network: &mut Network,
 ) {
     if pending & interrupt::EXTERNAL != 0 {
-        match (plic::claim(), &network.nic, scheduler.host_bridge_port()) {
+        match (
+            plic::claim(),
+            &network.nic,
+            scheduler.host_bridge_port(),
+            network.restart_rng(),
+        ) {
             (0, ..) => {}
             (plic::UART_SOURCE, ..) => {
                 // Keep the bytes queued until the shell retries its read.
@@ -448,16 +478,21 @@ fn service_interrupts(
                 plic::complete(plic::UART_SOURCE);
                 scheduler.wake_console();
             }
-            (source, Some(nic), _) if source == nic.interrupt_source() => {
+            (source, Some(nic), ..) if source == nic.interrupt_source() => {
                 nic.acknowledge_interrupt();
                 plic::complete(source);
                 // Check both queues after the acknowledgement to catch racing completions.
                 network.poll_nic(scheduler, fs);
             }
-            (source, _, Some(port)) if source == port.interrupt_source() => {
+            (source, _, Some(port), _) if source == port.interrupt_source() => {
                 port.acknowledge_interrupt();
                 plic::complete(source);
                 scheduler.wake_host_reply(true);
+            }
+            (source, .., Some(entropy)) if source == entropy.interrupt_source() => {
+                entropy.acknowledge_interrupt();
+                plic::complete(source);
+                network.poll_restart(scheduler);
             }
             (source, ..) => plic::complete(source),
         }
