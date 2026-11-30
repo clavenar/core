@@ -391,7 +391,9 @@ fn resume_after_stop(
 ) {
     let previous = scheduler.current_id();
     while !scheduler.switch(frame) {
-        if scheduler.shell_waits_for_goal_deadline() {
+        if scheduler.shell_waits_for_goal_deadline()
+            || (network.nic.is_some() && scheduler.netd_waits_for_network())
+        {
             wait_for_runnable(scheduler, fs, network, frame);
             break;
         }

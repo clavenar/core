@@ -182,9 +182,10 @@ both faults with `wait`, runs `hello` and reads `/hello.txt` in the same boot.
 The kernel reads the MAC address from an attached modern VirtIO-net device,
 posts a receive buffer and starts the dedicated `netd` task. The timer wakes
 the service on receive or transmit readiness or at its requested receive
-deadline. A receive copies a ready frame to the service's stack and reposts
-the buffer, or returns zero bytes at the deadline. Both results carry
-the current monotonic time.
+deadline. A pending receive or transmit can park the hart when `netd` is the
+last runnable task. A receive copies a ready frame to the service's stack
+and reposts the buffer, or returns zero bytes at the deadline. Both results
+carry the current monotonic time.
 A transmit still pending at its 500 ms deadline causes the driver to request
 reset and wake `netd` so its call can fail. DMA buffers remain in supervisor
 memory.
@@ -214,6 +215,14 @@ The fixture withholds one TCP acknowledgement and checks that the guest
 retransmits the same bytes and sequence number while the link is silent. It
 reads `/hello.txt` during that wait and between the other exchanges.
 The second boot reads the same file with the peer silent.
+
+A third boot starts a suspended `hello` with a one-second goal deadline and
+blocks the shell in `event`. Two Ethernet probes wake `netd` and receive
+replies before the goal expires. The QEMU interrupt trace shows timer polls
+and zero user-mode syscalls during a quiet 100 ms interval between the probes.
+At expiry, the shell's `event` reports `hello cancelled` and `wait hello`
+collects `hello cancelled reason=deadline`.
+
 Run the regular boot command with `-nic none` to check the shell on its
 own. [Build and boot the kernel](../README.md#build-and-run-the-rv64-kernel)
 

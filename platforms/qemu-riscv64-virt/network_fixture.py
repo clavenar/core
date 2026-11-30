@@ -66,6 +66,12 @@ def ethernet_frame(destination, source, ethertype, payload):
     return (destination + source + pack("!H", ethertype) + payload).ljust(60, b"\0")
 
 
+def check_ethernet_echo(host):
+    host.send(ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVNET01"))
+    if host.recv(2048) != ethernet_frame(host_mac, guest_mac, 0x88b5, b"CLVNET02"):
+        raise RuntimeError("The Ethernet reply differs from the expected frame")
+
+
 def checksum(data):
     if len(data) % 2:
         data += b"\0"
@@ -326,6 +332,44 @@ def check_shell(guest):
     return log
 
 
+def check_parked_netd(host, guest, _log, *, trace):
+    for command, expected in (
+        ("goal create --timeout-ms 1000 --cpu-ms 1", b"goal created 0x"),
+        ("agent run --suspended hello", b"child=0x"),
+        ("agent status", b"Suspended child="),
+    ):
+        if expected not in guest_command(guest, command):
+            raise RuntimeError(f"Could not set up a timed wait with {command!r}")
+
+    guest.stdin.write(b"event\n")
+    guest.stdin.flush()
+    wait_for_serial(guest, b"event\r\n")
+    if select([guest.stdout], [], [], 0.025)[0]:
+        raise RuntimeError("The shell returned before the host sent an echo")
+    check_ethernet_echo(host)
+
+    # Let netd finish the echo before sampling a quiet interval on the link.
+    sleep(0.025)
+    start = trace.stat().st_size
+    if select([guest.stdout], [], [], 0.1)[0]:
+        raise RuntimeError("The shell returned during the idle network wait")
+    with trace.open("rb") as interrupts:
+        interrupts.seek(start)
+        sample = interrupts.read(trace.stat().st_size - start)
+    if b"desc=supervisor_ecall" not in sample:
+        raise RuntimeError("The QEMU trace did not record idle timer polling")
+    if b"desc=user_ecall" in sample:
+        raise RuntimeError("netd kept making syscalls on a silent link")
+    check_ethernet_echo(host)
+
+    if b"hello cancelled" not in wait_for_shell(guest).splitlines():
+        raise RuntimeError("The goal deadline did not wake the shell")
+    if b"hello cancelled reason=deadline" not in guest_command(guest, "wait hello").splitlines():
+        raise RuntimeError("The child did not report deadline cancellation")
+    if b"goal closed" not in guest_command(guest, "goal close").splitlines():
+        raise RuntimeError("Could not close the expired goal")
+
+
 def build_kernel(target, *, feature=None, ca=None, profile=None, netd_test_case=None):
     command = ["cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
                "--target", target_triple, "--target-dir", target, "--release"]
@@ -376,12 +420,8 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
                 verify(host, guest, boot_log)
                 check_shell(guest)
             elif exercise_network:
-                request = ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVNET01")
-                expected = ethernet_frame(host_mac, guest_mac, 0x88b5, b"CLVNET02")
                 for _ in range(3):
-                    host.send(request)
-                    if host.recv(2048) != expected:
-                        raise RuntimeError("The Ethernet reply differs from the expected frame")
+                    check_ethernet_echo(host)
                     check_shell(guest)
                 check_arp(host)
                 check_shell(guest)
@@ -1686,6 +1726,11 @@ def main():
         print("Host verified Ethernet probes, ARP, ICMP, UDP and TCP echo after clsh>", flush=True)
         boot(image)
         print("Silent peer reached clsh>", flush=True)
+        with TemporaryDirectory(prefix="clavenar-netd-idle-") as directory:
+            trace = Path(directory) / "interrupts.log"
+            boot(image, extra_args=("-d", "int", "-D", str(trace)),
+                 verify=partial(check_parked_netd, trace=trace))
+        print("Host verified netd echoes and parks while the shell waits for deadline cancellation", flush=True)
     elif mode == "netd-restart":
         check_tls(restart=True)
     elif mode == "mcp-routed":

@@ -377,18 +377,25 @@ impl Scheduler {
         }
     }
 
+    pub(crate) fn netd_waits_for_network(&self) -> bool {
+        matches!(
+            self.tasks[NETD_TASK_INDEX].state,
+            TaskState::WaitingForNetwork(..)
+        )
+    }
+
     pub(crate) fn wait_for_network(
         &mut self,
         frame: &mut TrapFrame,
         operation: FrameOperation,
         deadline: Option<u64>,
-    ) -> WaitResult<usize> {
-        if self.block_current(frame, TaskState::WaitingForNetwork(operation, deadline)) {
-            WaitResult::Blocked
-        } else {
-            // The service can retry when no other task can run in its place.
-            WaitResult::Ready(0)
-        }
+    ) {
+        // A frame wait starts with an attached NIC, which the idle timer polls.
+        self.block_current_or_idle(
+            frame,
+            TaskState::WaitingForNetwork(operation, deadline),
+            true,
+        );
     }
 
     pub(crate) fn attach_durable_disk(&mut self, disk: Option<JournalDisk>) {
@@ -704,7 +711,7 @@ impl Scheduler {
             && self.child_has_goal_deadline(handle);
         if (state.can_finish(handle) || timed_suspension)
             && self.can_wait_for_monitor(handle)
-            && self.block_current_with_deadline(
+            && self.block_current_or_idle(
                 frame,
                 TaskState::WaitingForChild(handle),
                 timed_suspension,
@@ -746,7 +753,7 @@ impl Scheduler {
                 })
             });
         if can_finish
-            && self.block_current_with_deadline(frame, TaskState::WaitingForEvent, timed_suspension)
+            && self.block_current_or_idle(frame, TaskState::WaitingForEvent, timed_suspension)
         {
             WaitResult::Blocked
         } else {
@@ -948,20 +955,20 @@ impl Scheduler {
     }
 
     fn block_current(&mut self, frame: &mut TrapFrame, state: TaskState) -> bool {
-        self.block_current_with_deadline(frame, state, false)
+        self.block_current_or_idle(frame, state, false)
     }
 
-    fn block_current_with_deadline(
+    fn block_current_or_idle(
         &mut self,
         frame: &mut TrapFrame,
         state: TaskState,
-        deadline_can_wake: bool,
+        can_wake_while_idle: bool,
     ) -> bool {
         // Keep the ECALL's PC so the task retries its syscall after waking.
         let current = self.current;
         self.tasks[current].frame = *frame;
-        // The goal timer can wake a waiter even when there is no runnable successor.
-        if !self.switch(frame) && !deadline_can_wake {
+        // Timer-driven work can wake a waiter even without a runnable successor.
+        if !self.switch(frame) && !can_wake_while_idle {
             return false;
         }
         self.tasks[current].state = state;

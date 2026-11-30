@@ -435,20 +435,21 @@ A missed startup deadline uses the shared restart allowance.
 
 | Operation in `a0` | Stack buffer in `a1` | Size in `a2` | Deadline in `a3` | Result in `a0` | Result in `a1` |
 | --- | --- | --- | --- | --- | --- |
-| 0 receive | Writable destination | 1,514-byte capacity | Absolute guest monotonic nanoseconds, or 0 to wait for a frame | Actual frame length, or 0 on deadline or retry | Current guest monotonic nanoseconds |
+| 0 receive | Writable destination | 1,514-byte capacity | Absolute guest monotonic nanoseconds, or 0 to wait for a frame | Actual frame length, or 0 on deadline or queued HTTPS work | Current guest monotonic nanoseconds |
 | 1 transmit | Readable source | Frame length from 14 through 1,514 bytes | Unused | Length accepted into the transmit queue | Unspecified |
 | 2 read Unix time | Unused | Unused | Unused | Current Unix seconds, or -1 if the clock is unavailable | Unspecified |
 | 7 acknowledge startup | Unused | Unused | Unused | 0 on acceptance or -1 on rejection | Unspecified |
 
 Frame operations use Ethernet bytes without a VirtIO header or FCS. An empty
 receive queue or a busy transmitter parks the service until the timer observes
-readiness or the applicable deadline elapses. When the kernel polls the NIC,
-it delivers a ready frame before checking the receive deadline in `a3`.
-If no other task can run, the call returns zero and the service can retry.
+readiness or the applicable deadline elapses. When no other task can run,
+the hart stays parked and the timer polls the NIC. The service retries the
+saved frame call on wake. The receive path checks for a ready frame before
+applying the requested receive deadline in `a3`.
 Each successful receive returns the current time, including a zero-length
-result. Invalid arguments, ordinary
-tasks and unavailable devices return -1. A queue failure stops the device
-path and wakes a pending service call with an error. If the timer or a
+result. Invalid arguments, ordinary tasks and unavailable devices return -1.
+A queue failure stops the device path and wakes a pending service call with
+an error. If the timer or a
 frame call detects a transmit completion timeout or a device reset request,
 the kernel stops `netd` and applies the bounded restart policy.
 Since kernel 0.0.92, operation 2 reads the RTC-backed clock without accessing

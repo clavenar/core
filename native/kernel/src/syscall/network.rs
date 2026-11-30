@@ -142,7 +142,10 @@ pub(super) fn dispatch(
     let result = match result? {
         Some(length) => WaitResult::Ready(length),
         None if deadline.is_some_and(|at| monotonic_nanos() >= at) => WaitResult::Ready(0),
-        None => scheduler.wait_for_network(frame, operation, deadline),
+        None => {
+            scheduler.wait_for_network(frame, operation, deadline);
+            WaitResult::Blocked
+        }
     };
     if let WaitResult::Ready(length) = result
         && operation == FrameOperation::Receive
