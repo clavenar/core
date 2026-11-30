@@ -79,6 +79,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Require a supervisor review before commit](#require-a-supervisor-review-before-commit)
   - [Persist a reviewed rename](#persist-a-reviewed-rename)
   - [Persist two renames in one commit](#persist-two-renames-in-one-commit)
+    - [Verify a durable commit wait](#verify-a-durable-commit-wait)
   - [Trace a rename commit to its reviewer](#trace-a-rename-commit-to-its-reviewer)
   - [Publish two renames in one commit](#publish-two-renames-in-one-commit)
   - [Observe a reviewed publication](#observe-a-reviewed-publication)
@@ -4798,6 +4799,28 @@ Each file entry contains a 16-bit basename length, a 16-bit content
 length, the basename bytes (1–64 bytes) and the file bytes (0–256 bytes).
 The basenames must be distinct. Recovery validates the entire slot before
 loading either file.
+
+#### Verify a durable commit wait
+
+Run the focused cases from the Linux prompt in `core`.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k durable_commit
+```
+
+The fixture throttles the journal's second write while the shell waits in
+`goal commit`. QEMU sees zero user-mode syscalls and no timer re-arms in a
+quiet 100 ms interval. `netd` then answers an Ethernet echo while the
+second write is still pending.
+
+The fixture releases the write after the goal deadline has passed. The
+accepted commit settles under its storage deadline. After the flush,
+`goal commit` publishes both names and reports their generation and
+checksum. A read-only reboot recovers both files with that same receipt.
+
+In the timeout case, the disk stays throttled through the 500 ms storage
+deadline. The shell reports `durable commit outcome unknown`, the audit
+records both affected files and the original names remain visible.
 
 ### Revoke a rename grant after review
 

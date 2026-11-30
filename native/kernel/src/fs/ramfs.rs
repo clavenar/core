@@ -6,7 +6,7 @@ use clv_abi::goal::MAX_GOAL_RENAMES;
 
 pub(crate) use durable::SavedFiles;
 pub(crate) use handles::{FileGrant, FileGrantMode, GrantArgument, TaskFs};
-pub(crate) use rename::{RenamePolicy, StagedRename, StagedRenames};
+pub(crate) use rename::{PreparedRenames, RenamePolicy, StagedRename, StagedRenames};
 
 const WRITABLE_FILE_COUNT: usize = 4;
 const DIRECTORY_COUNT: usize = 4;

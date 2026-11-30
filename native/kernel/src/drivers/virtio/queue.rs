@@ -114,6 +114,11 @@ impl<const SIZE: usize> Ring<SIZE> {
         device.set_queue(self.index, SIZE as u32, descriptor, available, used)
     }
 
+    pub(super) fn enable_interrupts(&self) {
+        // SAFETY: The driver owns the available flags.
+        unsafe { (&raw mut (*self.memory).available.flags).write_volatile(0) };
+    }
+
     /// # Safety
     /// The descriptors must form one valid chain starting at index zero. Its buffers
     /// must stay resident and device-owned until completion or device reset.
@@ -228,8 +233,7 @@ impl<const BUFFER_BYTES: usize> Queue<BUFFER_BYTES> {
     }
 
     pub(super) fn configure_interrupting(&mut self, device: &Device) -> bool {
-        // SAFETY: The driver owns the available flags. Enable notifications before publishing the queue.
-        unsafe { (&raw mut (*self.ring.memory).available.flags).write_volatile(0) };
+        self.ring.enable_interrupts();
         self.configure(device)
     }
 

@@ -288,14 +288,18 @@ pub(crate) fn dispatch(
                 (frame.registers[REG_A2], frame.registers[REG_A3]) = review.registers();
                 count
             }),
-        SYS_GOAL_COMMIT => ReviewToken::new(a1)
-            .and_then(|token| scheduler.commit_goal(a0, token, fs))
-            .map_or(SYSCALL_ERROR, |outcome| {
+        SYS_GOAL_COMMIT => match ReviewToken::new(a1).map_or(WaitResult::Unavailable, |token| {
+            scheduler.commit_goal(a0, token, fs, frame)
+        }) {
+            WaitResult::Unavailable => SYSCALL_ERROR,
+            WaitResult::Blocked => return Outcome::Wait,
+            WaitResult::Ready(outcome) => {
                 let (result, generation, checksum) = outcome.registers();
                 frame.registers[REG_A2] = generation;
                 frame.registers[REG_A3] = checksum;
                 result
-            }),
+            }
+        },
         SYS_GOAL_DISCARD => scheduler
             .discard_goal_rename(a0, fs)
             .map_or(SYSCALL_ERROR, |result| result as usize),
@@ -744,7 +748,12 @@ pub(crate) fn dispatch(
         SYS_REPLY_SEND => {
             let copy = |bytes: &mut [u8]| stack.copy_from_user(a0, bytes);
             match ReplyKind::from_raw(a2) {
-                Some(ReplyKind::DenialAlert) => scheduler.send_denial_alert(fs, a1, copy),
+                Some(ReplyKind::DenialAlert) => {
+                    if scheduler.wait_for_file_revocation(frame) {
+                        return Outcome::Wait;
+                    }
+                    scheduler.send_denial_alert(fs, a1, copy)
+                }
                 Some(
                     ReplyKind::GoalObservation
                     | ReplyKind::PublicationObserved

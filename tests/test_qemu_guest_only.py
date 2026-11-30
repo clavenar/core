@@ -28,6 +28,7 @@ HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 sys.path.insert(0, str(HOST_BRIDGE.parent))
 import bridge_protocol as bridge
 import host_bridge
+from network_fixture import check_ethernet_echo
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
@@ -128,7 +129,8 @@ def mcp_search_fixture(*, drop_reply=False):
 
 
 class QemuShell:
-    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL, qemu_args=()):
+    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL,
+                 qemu_args=(), pass_fds=()):
         self.pending = bytearray()
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
@@ -155,6 +157,7 @@ class QemuShell:
             stdin=PIPE,
             stdout=PIPE,
             stderr=PIPE if self.with_broker else STDOUT,
+            pass_fds=pass_fds,
             start_new_session=True,
         )
 
@@ -220,9 +223,11 @@ class GuestOnlyShellTest(unittest.TestCase):
         build_kernel(TARGET_DIR)
 
     @contextmanager
-    def boot_shell(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL, qemu_args=()):
+    def boot_shell(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL,
+                   qemu_args=(), pass_fds=()):
         with closing(QemuShell(
             journal, read_only=read_only, broker_args=broker_args, kernel=kernel, qemu_args=qemu_args,
+            pass_fds=pass_fds,
         )) as self.shell:
             boot = self.shell.read_prompt("boot")
             self.assertIn(b"Clavenar kernel booted", boot)
@@ -2150,6 +2155,135 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_transaction_audit(fresh, "renames", 0, last_closed=True)
         self.expect_transaction_audit(fresh, "publication", 0, last_closed=True)
         return receipt[1]
+
+    @contextmanager
+    def boot_durable_commit(self, journal, trace):
+        path = journal.with_suffix(".sock")
+        peer, link = socket.socketpair(type=socket.SOCK_DGRAM)
+        with peer, link, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
+            peer.settimeout(1)
+            control.settimeout(2)
+            fd = link.fileno()
+            args = (
+                "-qmp", f"unix:{path},server=on,wait=off",
+                "-netdev", f"dgram,id=net0,local.type=fd,local.str={fd}",
+                "-device", "virtio-net-device,netdev=net0,mac=52:54:00:12:34:56",
+                "-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace),
+            )
+            with self.boot_shell(journal, qemu_args=args, pass_fds=(fd,)) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                link.close()
+                control.connect(str(path))
+                with control.makefile("rb") as stream:
+                    self.assertIn("QMP", json.loads(stream.readline()))
+
+                    def qmp(command, **arguments):
+                        message = {"execute": command, "arguments": arguments}
+                        control.sendall(json.dumps(message).encode() + b"\n")
+                        while True:
+                            reply = json.loads(stream.readline())
+                            self.assertNotIn("error", reply, f"{command}: {reply}")
+                            if "return" in reply:
+                                return reply["return"]
+
+                    qmp("qmp_capabilities")
+                    yield peer, qmp
+
+    def stage_durable_pair(self, *, timeout_ms=None):
+        self.shell.command("write /draft-a.txt alpha")
+        self.shell.command("write /draft-b.txt beta")
+        options = "--durable --rename-limit 2 --preserve-file /draft-a.txt --preserve-file /draft-b.txt"
+        if timeout_ms is not None:
+            options += f" --timeout-ms {timeout_ms}"
+        self.create_goal(options)
+        created_at = monotonic()
+        self.expect_line("goal grant-file --stage-rename /draft-a.txt", b"file granted")
+        self.expect_line("goal grant-file --stage-rename /draft-b.txt", b"file granted")
+        self.launch_agent("--stage-rename final-a.txt --stage-rename final-b.txt")
+        self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+        review = self.shell.command("goal diff --via echo")
+        self.assertIn(b"ready to commit", review)
+        return created_at
+
+    def set_journal_write_rate(self, qmp, rate):
+        qmp("block_set_io_throttle", device="journal", bps=0, bps_rd=0, bps_wr=0,
+            iops=0, iops_rd=0, iops_wr=rate)
+
+    def journal_stats(self, qmp):
+        return next(node["stats"] for node in qmp("query-blockstats") if node.get("device") == "journal")
+
+    def start_slow_durable_commit(self, qmp):
+        # The first write completes, and the next is delayed past the guest deadline.
+        self.set_journal_write_rate(qmp, 1)
+        self.shell.send(b"goal commit\n")
+        deadline = monotonic() + 1
+        while self.journal_stats(qmp)["wr_operations"] == 0:
+            self.assertLess(monotonic(), deadline, "The commit never wrote a sector")
+            sleep(0.001)
+        self.assertEqual(self.journal_stats(qmp)["wr_operations"], 1)
+
+    def test_durable_commit_waits_for_disk_and_recovers(self):
+        with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
+            journal = Path(directory) / "journal.img"
+            journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            trace = journal.with_suffix(".log")
+            with self.boot_durable_commit(journal, trace) as (peer, qmp):
+                check_ethernet_echo(peer)
+                created_at = self.stage_durable_pair(timeout_ms=350)
+                self.start_slow_durable_commit(qmp)
+                sleep(0.025)  # Give the scheduler time to arm the storage deadline.
+                with trace.open("rb") as interrupts:
+                    start = interrupts.seek(0, os.SEEK_END)
+                    sleep(0.1)
+                    sample = interrupts.read(trace.stat().st_size - start)
+                self.assertNotIn(b"desc=user_ecall", sample)
+                self.assertNotIn(b"desc=m_timer", sample)
+                self.assertNotIn(b"desc=supervisor_ecall", sample)
+                check_ethernet_echo(peer)
+                self.assertEqual(self.journal_stats(qmp)["wr_operations"], 1)
+                self.assertEqual(self.journal_stats(qmp)["flush_operations"], 0)
+                # Let the goal deadline pass while the approved commit owns the batch.
+                sleep(max(0, created_at + 0.37 - monotonic()))
+                self.assertEqual(self.journal_stats(qmp)["wr_operations"], 1)
+                self.set_journal_write_rate(qmp, 0)
+                result = self.shell.read_prompt("durable commit")
+                self.assertIn(b"rename committed", result)
+                receipt = re.search(rb"durable commit (generation=0x[0-9a-f]+ checksum=0x[0-9a-f]+)", result)
+                self.assertIsNotNone(receipt, result)
+                self.assertEqual(self.journal_stats(qmp)["wr_operations"], 2)
+                self.assertEqual(self.journal_stats(qmp)["flush_operations"], 1)
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+                self.expect_line("cat /draft-a.txt", b"cannot open path")
+                self.expect_line("cat /draft-b.txt", b"cannot open path")
+                self.assertIn(b"deadline=expired", self.shell.command("goal status"))
+
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + receipt[1], boot.splitlines())
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+
+    def test_durable_commit_timeout_keeps_original_names(self):
+        with TemporaryDirectory(prefix="clavenar-durable-timeout-") as directory:
+            journal = Path(directory) / "journal.img"
+            journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            with self.boot_durable_commit(journal, journal.with_suffix(".log")) as (peer, qmp):
+                self.stage_durable_pair()
+                start = monotonic()
+                self.start_slow_durable_commit(qmp)
+                check_ethernet_echo(peer)
+                output = self.shell.read_prompt("durable commit storage timeout")
+                self.assertGreaterEqual(monotonic() - start, 0.45)
+                self.assertIn(b"durable commit outcome unknown", output)
+                self.assertRegex(output, rb"durable commit generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.expect_line("cat /draft-a.txt", b"alpha")
+                self.expect_line("cat /draft-b.txt", b"beta")
+                self.expect_line("cat /final-a.txt", b"cannot open path")
+                self.expect_line("cat /final-b.txt", b"cannot open path")
+                audit = self.shell.command("goal audit --publication")
+                self.assertEqual(audit.count(b"storage-outcome-unknown"), 2, audit)
+                self.expect_line("goal close", b"goal closed")
+                self.expect_line("goal create --durable --rename-limit 2", b"cannot create durable goal")
 
     def test_guest_only_rename_publication(self):
         with TemporaryDirectory(prefix="clavenar-rename-") as directory:

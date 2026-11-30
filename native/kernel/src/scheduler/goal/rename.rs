@@ -7,12 +7,14 @@ use clv_abi::goal::{
 };
 use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
+use core::task::Poll;
 
 use super::{Goal, Scheduler};
-use crate::arch::monotonic_nanos;
-use crate::drivers::virtio::block::JournalSaveError;
-use crate::fs::ramfs::{RamFs, RenamePolicy, StagedRenames, TaskFs};
-use crate::scheduler::LaunchGrant;
+use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
+use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
+use crate::fs::ramfs::{PreparedRenames, RamFs, RenamePolicy, StagedRenames, TaskFs};
+use crate::programs::{GOAL_MONITOR_TASK_INDEX, SHELL_TASK_INDEX};
+use crate::scheduler::{LaunchGrant, TaskState, WaitResult};
 
 const REVIEW_LIFETIME_NS: u64 = 60 * 1_000_000_000;
 
@@ -25,6 +27,13 @@ fn review_is_live(review: TimedReviewToken, now_ns: u64) -> bool {
 struct RenameApproval {
     review: TimedReviewToken,
     reviewer: PublicationReviewer,
+}
+
+pub(in crate::scheduler) struct DurableCommit {
+    token: ReviewToken,
+    reviewer: PublicationReviewer,
+    prepared: PreparedRenames,
+    saved: Option<Result<JournalRecord, JournalSaveError>>,
 }
 
 pub(super) struct PendingRenames {
@@ -341,8 +350,50 @@ impl Scheduler {
         handle: usize,
         token: ReviewToken,
         fs: &mut RamFs,
-    ) -> Option<CommitOutcome> {
+        frame: &mut TrapFrame,
+    ) -> WaitResult<CommitOutcome> {
+        match self.commit_step(handle, token, fs) {
+            Some(Poll::Ready(outcome)) => WaitResult::Ready(outcome),
+            Some(Poll::Pending) => {
+                self.block_current_or_idle(frame, TaskState::WaitingForDurableCommit, true);
+                WaitResult::Blocked
+            }
+            None => WaitResult::Unavailable,
+        }
+    }
+
+    fn commit_step(
+        &mut self,
+        handle: usize,
+        token: ReviewToken,
+        fs: &mut RamFs,
+    ) -> Option<Poll<CommitOutcome>> {
         let goal = self.shell_goal(handle)?;
+        if let Some(commit) = &self.durable_commit {
+            if commit.token != token {
+                return None;
+            }
+            if commit.saved.is_none() {
+                return Some(Poll::Pending);
+            }
+            let commit = self.durable_commit.take().expect("commit is present");
+            let (result, record) = match commit.saved.expect("commit has a storage result") {
+                Ok(record) => {
+                    commit.prepared.publish(fs);
+                    (CommitResult::Committed, Some(record))
+                }
+                Err(JournalSaveError::OutcomeUnknown(record)) => {
+                    (CommitResult::StorageOutcomeUnknown, Some(record))
+                }
+                Err(JournalSaveError::Failed) => (CommitResult::StorageFailed, None),
+            };
+            let outcome = self.record_commit(fs, commit.reviewer, Some(result), record);
+            self.expire_goal_if_due(fs);
+            self.tasks[GOAL_MONITOR_TASK_INDEX]
+                .state
+                .wake_from(TaskState::WaitingForDurableCommit);
+            return outcome.map(Poll::Ready);
+        }
         if goal.guest_only || !matches!(goal.status(), GoalStatus::Completed { .. }) {
             return None;
         }
@@ -353,47 +404,85 @@ impl Scheduler {
                 && (!goal.require_rename_review
                     || matches!(approval.reviewer, PublicationReviewer::Supervisor(_)))
         })?;
-        let (result, record) = if review_is_live(approval.review, monotonic_nanos()) {
+        let result = if review_is_live(approval.review, monotonic_nanos()) {
             match pending.changes.prepare(fs, &goal.rename_policy) {
                 Ok(prepared) => {
-                    let saved = prepared
-                        .durable_files(fs)
-                        .map(|files| {
-                            self.durable_disk
-                                .as_mut()
-                                .ok_or(JournalSaveError::Failed)?
-                                .save(files.payload())
-                        })
-                        .transpose();
-                    match saved {
-                        Ok(record) => {
-                            prepared.publish(fs);
-                            (Some(CommitResult::Committed), record)
+                    if let Some(files) = prepared.durable_files(fs) {
+                        if self
+                            .durable_disk
+                            .as_mut()
+                            .is_some_and(|disk| disk.begin_save(files.payload()).is_ok())
+                        {
+                            // The shell is the sole RamFS writer and all goal members have exited.
+                            self.durable_commit = Some(DurableCommit {
+                                token,
+                                reviewer: approval.reviewer,
+                                prepared,
+                                saved: None,
+                            });
+                            return Some(Poll::Pending);
                         }
-                        Err(JournalSaveError::Failed) => (Some(CommitResult::StorageFailed), None),
-                        Err(JournalSaveError::OutcomeUnknown(record)) => {
-                            (Some(CommitResult::StorageOutcomeUnknown), Some(record))
-                        }
+                        Some(CommitResult::StorageFailed)
+                    } else {
+                        prepared.publish(fs);
+                        Some(CommitResult::Committed)
                     }
                 }
-                Err(PublicationError::Conflict) => (Some(CommitResult::Conflict), None),
+                Err(PublicationError::Conflict) => Some(CommitResult::Conflict),
                 Err(PublicationError::PostconditionFailed) => {
-                    (Some(CommitResult::PostconditionFailed), None)
+                    Some(CommitResult::PostconditionFailed)
                 }
-                Err(PublicationError::Unavailable) => (None, None),
+                Err(PublicationError::Unavailable) => None,
             }
         } else {
-            (Some(CommitResult::ReviewExpired), None)
+            Some(CommitResult::ReviewExpired)
         };
+        self.record_commit(fs, approval.reviewer, result, None)
+            .map(Poll::Ready)
+    }
+
+    pub(crate) fn durable_commit_deadline(&self) -> Option<u64> {
+        self.durable_disk.as_ref()?.save_deadline()
+    }
+
+    pub(crate) fn wake_durable_commit(&mut self, check_queue: bool) {
+        let Some(disk) = &mut self.durable_disk else {
+            return;
+        };
+        let Some(deadline) = disk.save_deadline() else {
+            return;
+        };
+        if (check_queue || monotonic_nanos() >= deadline)
+            && let Poll::Ready(saved) = disk.poll_save()
+        {
+            self.durable_commit
+                .as_mut()
+                .expect("append belongs to a commit")
+                .saved = Some(saved);
+            self.tasks[SHELL_TASK_INDEX]
+                .state
+                .wake_from(TaskState::WaitingForDurableCommit);
+        }
+    }
+
+    fn record_commit(
+        &mut self,
+        fs: &mut RamFs,
+        reviewer: PublicationReviewer,
+        result: Option<CommitResult>,
+        record: Option<JournalRecord>,
+    ) -> Option<CommitOutcome> {
+        let goal = self.goal.as_mut()?;
+        let pending = goal.rename.as_ref()?;
         let outcome = result.map_or(PublicationOutcome::Unavailable, PublicationOutcome::Commit);
         for change in pending.changes.iter() {
             goal.publication_audit
-                .record(fs, change, outcome, Some(approval.reviewer));
+                .record(fs, change, outcome, Some(reviewer));
         }
         if result == Some(CommitResult::Committed) {
             let renames = pending.changes.len();
             goal.release_transaction(fs, None);
-            goal.record_publication(outcome, Some(approval.reviewer), renames);
+            goal.record_publication(outcome, Some(reviewer), renames);
             self.wake_goal_monitor();
         }
         Some(CommitOutcome {

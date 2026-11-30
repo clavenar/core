@@ -1136,12 +1136,18 @@ revision once and clears the diff.
 For a durable goal, call 62 validates the approval and prepares the batch
 before writing the new basenames and current file bytes to the alternate
 journal slot. All sector writes and the flush share a 500 ms guest deadline.
-After the flush completes, the call publishes the entire batch and returns 0.
+Since 0.2.9, the shell sleeps while VirtIO block interrupts advance the
+append. Other tasks can run. The kernel retains the prepared batch until
+the storage result is known. A competing file revocation or preview waits
+for the commit to settle. If the goal deadline passes during the append,
+goal expiry is applied after recording the commit outcome.
+After a confirmed flush, the call publishes the entire batch and returns 0.
 If storage fails before any sector is submitted, the call returns 9. Once
 a sector has been submitted, a failure before the flush is confirmed
-returns 10 for an unknown storage outcome. Both outcomes consume the
-approval and leave the batch staged in the running guest. A journal I/O
-error disables further journal writes for that boot.
+returns 10 for an unknown storage outcome. Both failures consume the
+approval and preserve the original names in the running guest. The batch
+remains staged for review or discard until goal cleanup. A journal I/O error
+disables further journal writes for that boot.
 
 For a flushed durable commit or an unknown outcome, `a2` returns the
 nonzero journal generation and `a3` returns the slot's 32-bit CRC-32,

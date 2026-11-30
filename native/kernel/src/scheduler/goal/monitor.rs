@@ -357,6 +357,18 @@ impl Scheduler {
                 .is_none_or(DenialWatch::threshold_met)
     }
 
+    pub(crate) fn wait_for_file_revocation(&mut self, frame: &mut TrapFrame) -> bool {
+        // A revocation or preview observes the batch after the admitted commit settles.
+        if self.durable_commit.is_some()
+            && self
+                .active_denial_watch()
+                .is_some_and(|watch| watch.rule.action != DenialAction::Notify)
+        {
+            return self.block_current_or_idle(frame, TaskState::WaitingForDurableCommit, true);
+        }
+        false
+    }
+
     pub(crate) fn send_denial_alert(
         &mut self,
         fs: &mut RamFs,

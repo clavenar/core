@@ -181,7 +181,8 @@ impl PreparedRenames {
     }
 
     pub(crate) fn publish(self, fs: &mut RamFs) {
-        // The commit syscall holds exclusive access from preparation through publication.
+        // The owner holds the RamFS revision stable from preparation through publication.
+        debug_assert!(fs.revision.next() == Some(self.revision));
         for (index, name) in self.names.into_iter().flatten() {
             fs.writable[index]
                 .as_mut()

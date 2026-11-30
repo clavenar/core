@@ -4,8 +4,8 @@ mod pipe;
 
 use self::definition::AgentBinding;
 use self::goal::{
-    CheckpointJournal, CheckpointLaunch, ClosedGoalAudit, DenialWatch, Goal, HttpsState,
-    MonitorReport,
+    CheckpointJournal, CheckpointLaunch, ClosedGoalAudit, DenialWatch, DurableCommit, Goal,
+    HttpsState, MonitorReport,
 };
 pub(crate) use self::goal::{DelegationTarget, HttpsServiceTimeout};
 use self::pipe::LaunchPipes;
@@ -47,6 +47,7 @@ enum TaskState {
     WaitingForNetwork(FrameOperation, Option<u64>),
     WaitingForHttpsResult,
     WaitingForHostReply,
+    WaitingForDurableCommit,
     Stopped,
 }
 
@@ -238,6 +239,7 @@ pub(crate) struct Scheduler {
     goal: Option<Goal>,
     last_closed_audit: Option<ClosedGoalAudit>,
     durable_disk: Option<JournalDisk>,
+    durable_commit: Option<DurableCommit>,
     checkpoint_disk: Option<CheckpointJournal>,
     host_bridge: Option<HostBridge>,
     https: HttpsState,
@@ -267,6 +269,7 @@ impl Scheduler {
             goal: None,
             last_closed_audit: None,
             durable_disk: None,
+            durable_commit: None,
             checkpoint_disk: None,
             host_bridge: None,
             https: HttpsState::default(),
@@ -421,6 +424,10 @@ impl Scheduler {
 
     pub(crate) fn attach_durable_disk(&mut self, disk: Option<JournalDisk>) {
         self.durable_disk = disk;
+    }
+
+    pub(crate) fn durable_disk(&self) -> Option<&JournalDisk> {
+        self.durable_disk.as_ref()
     }
 
     pub(crate) fn host_request_pending(&self) -> bool {

@@ -1,5 +1,7 @@
+use core::task::Poll;
+
 use super::{
-    Block, ProbeError, SECTOR_BYTES, Sector, TransferError, WriteRestriction, padded_sector,
+    Block, ProbeError, Request, SECTOR_BYTES, Sector, Transfer, WriteRestriction, padded_sector,
 };
 
 pub(super) const HEADER: Sector = padded_sector(b"CLVJNL01");
@@ -171,6 +173,14 @@ pub(super) struct Journal {
     pub(super) latest: Option<JournalRecord>,
 }
 
+pub(super) struct Append {
+    record: JournalRecord,
+    slot: Slot,
+    // The slot's sectors are written in order, followed by one flush.
+    offset: usize,
+    transfer: Transfer,
+}
+
 impl Journal {
     pub(super) fn load<T>(
         block: &mut Block,
@@ -239,32 +249,75 @@ impl Journal {
         )
     }
 
-    pub(super) fn append(&mut self, block: &mut Block, payload: &[u8]) -> JournalUpdate {
+    pub(super) fn begin_append(
+        &self,
+        block: &mut Block,
+        payload: &[u8],
+    ) -> Result<Append, JournalUpdate> {
         if let Some(restriction) = block.write_restriction() {
-            return JournalUpdate::Blocked(restriction);
+            return Err(JournalUpdate::Blocked(restriction));
         }
         let generation = self.latest.map_or(0, |record| record.generation);
         let Some(generation) = generation.checked_add(1) else {
-            return JournalUpdate::GenerationExhausted;
+            return Err(JournalUpdate::GenerationExhausted);
         };
         let record = Record {
             generation,
             payload,
         };
-        let (bytes, checksum) = record
+        let (slot, checksum) = record
             .encode(self.format)
             .expect("the journal caller bounds the payload");
         let sector = self.format.slot_start(self.next_slot());
         let record = record.report(sector, checksum);
-        let (sectors, _) = bytes[..self.format.slot_bytes()].as_chunks::<SECTOR_BYTES>();
-        if let Err(error) = block.write_and_flush(sector, sectors) {
-            return match error {
-                TransferError::BeforeSubmission(error) => JournalUpdate::Failed(error),
-                TransferError::AfterSubmission(error) => JournalUpdate::Unconfirmed(error, record),
-            };
+        let first = slot
+            .first_chunk()
+            .expect("a slot contains at least one sector");
+        let transfer = block
+            .submit(Request::Write(sector, first))
+            .map_err(JournalUpdate::Failed)?;
+        Ok(Append {
+            record,
+            slot,
+            offset: 0,
+            transfer,
+        })
+    }
+
+    pub(super) fn poll_append(
+        &mut self,
+        block: &mut Block,
+        append: &mut Append,
+    ) -> Poll<JournalUpdate> {
+        let Poll::Ready(result) = block.poll_transfer(&append.transfer) else {
+            return Poll::Pending;
+        };
+        if let Err(error) = result {
+            return Poll::Ready(JournalUpdate::Unconfirmed(error, append.record));
         }
-        self.latest = Some(record);
-        JournalUpdate::Flushed(record)
+        let sector_count = self.format.file_count();
+        if append.offset == sector_count {
+            self.latest = Some(append.record);
+            return Poll::Ready(JournalUpdate::Flushed(append.record));
+        }
+
+        append.offset += 1;
+        let request = if append.offset == sector_count {
+            Request::Flush
+        } else {
+            let (sectors, _) = append.slot.as_chunks::<SECTOR_BYTES>();
+            Request::Write(
+                append.record.sector + append.offset as u64,
+                &sectors[append.offset],
+            )
+        };
+        match block.submit(request) {
+            Ok(transfer) => {
+                append.transfer = transfer;
+                Poll::Pending
+            }
+            Err(error) => Poll::Ready(JournalUpdate::Unconfirmed(error, append.record)),
+        }
     }
 }
 
@@ -272,6 +325,14 @@ pub(super) fn run(block: &mut Block) -> Result<JournalProbe, JournalLoadError> {
     let (mut journal, _, _) = Journal::load(block, Format::Single, false, |_| Some(()))?;
     let recovered = journal.latest;
     let payload = DEMO_PAYLOADS[journal.next_slot()];
-    let update = journal.append(block, payload);
+    let update = match journal.begin_append(block, payload) {
+        Ok(mut append) => loop {
+            if let Poll::Ready(update) = journal.poll_append(block, &mut append) {
+                break update;
+            }
+            core::hint::spin_loop();
+        },
+        Err(update) => update,
+    };
     Ok(JournalProbe { recovered, update })
 }

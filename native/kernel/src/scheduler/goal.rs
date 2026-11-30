@@ -14,6 +14,7 @@ pub(crate) use self::https::HttpsServiceTimeout;
 pub(super) use self::https::HttpsState;
 pub(super) use self::monitor::{DenialWatch, MonitorReport};
 use self::reads::{GoalReads, ReadHistory};
+pub(super) use self::rename::DurableCommit;
 use self::rename::PendingRenames;
 use clv_abi::agent::{
     AgentStatus, CheckpointResumeError, ControlResult, DefinitionPin, EncodedDefinitionPin,
@@ -903,6 +904,10 @@ impl Scheduler {
     }
 
     pub(crate) fn goal_deadline_ns(&self) -> Option<u64> {
+        // A commit admitted before expiry holds its batch until storage settles.
+        if self.durable_commit.is_some() {
+            return None;
+        }
         match self.goal.as_ref()?.deadline {
             GoalDeadline::At(at) => Some(at),
             GoalDeadline::Unlimited | GoalDeadline::Expired => None,
@@ -918,16 +923,16 @@ impl Scheduler {
     /// Check on trap entry, before admitting a syscall or scheduling more user work.
     /// Returns true when the interrupted task was itself stopped by the deadline.
     pub(crate) fn expire_goal_if_due(&mut self, fs: &mut RamFs) -> bool {
-        let Some(goal) = &mut self.goal else {
-            return false;
-        };
-        let GoalDeadline::At(at) = goal.deadline else {
+        let Some(at) = self.goal_deadline_ns() else {
             return false;
         };
         if monotonic_nanos() < at {
             return false;
         }
-        goal.deadline = GoalDeadline::Expired;
+        self.goal
+            .as_mut()
+            .expect("deadline belongs to a goal")
+            .deadline = GoalDeadline::Expired;
         self.stop_goal_work(fs, GoalCancelReason::Deadline)
             .expect("every live goal member has its original task slot");
         self.tasks[self.current].state == TaskState::Stopped

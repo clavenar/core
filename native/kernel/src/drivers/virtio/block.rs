@@ -3,9 +3,11 @@ mod journal;
 use super::mmio::Device;
 use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
+use crate::drivers::plic;
 use clv_abi::bridge::CheckpointId;
+use core::task::Poll;
 
-use journal::{Format, Journal};
+use journal::{Append, Format, Journal};
 pub(crate) use journal::{JournalLoadError, JournalProbe, JournalRecord, JournalUpdate};
 
 const BLOCK_DEVICE: u32 = 2;
@@ -114,6 +116,7 @@ pub(crate) enum WriteRestriction {
     FlushUnavailable,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ProbeError {
     Device,
     Empty,
@@ -124,17 +127,9 @@ pub(crate) enum ProbeError {
     Timeout,
 }
 
-enum TransferError {
-    BeforeSubmission(ProbeError),
-    AfterSubmission(ProbeError),
-}
-
-impl TransferError {
-    fn cause(self) -> ProbeError {
-        match self {
-            Self::BeforeSubmission(error) | Self::AfterSubmission(error) => error,
-        }
-    }
+struct Transfer {
+    expected_length: usize,
+    io_error: ProbeError,
 }
 
 struct Block {
@@ -208,6 +203,7 @@ impl JournalDevice {
             JournalDisk {
                 block: self.block,
                 journal,
+                append: None,
                 failed: false,
             },
             recovered,
@@ -219,6 +215,7 @@ impl JournalDevice {
 pub(crate) struct JournalDisk {
     block: Block,
     journal: Journal,
+    append: Option<Append>,
     failed: bool,
 }
 
@@ -232,6 +229,19 @@ impl JournalDisk {
         !self.failed && self.block.write_restriction().is_none() && self.journal.can_append()
     }
 
+    pub(crate) fn interrupt_source(&self) -> u32 {
+        self.block.device.interrupt_source()
+    }
+
+    pub(crate) fn enable_interrupt(&self) {
+        self.block.queue.enable_interrupts();
+        plic::enable(self.interrupt_source());
+    }
+
+    pub(crate) fn acknowledge_interrupt(&self) {
+        self.block.device.acknowledge_interrupt();
+    }
+
     pub(crate) fn supports_renames(&self, count: usize) -> bool {
         count == self.journal.format.file_count() && self.is_writable()
     }
@@ -241,20 +251,61 @@ impl JournalDisk {
     }
 
     pub(crate) fn save(&mut self, payload: &[u8]) -> Result<JournalRecord, JournalSaveError> {
-        if !self.is_writable() || payload.len() > self.journal.format.payload_capacity() {
+        self.begin_save(payload)?;
+        loop {
+            if let Poll::Ready(result) = self.poll_save() {
+                return result;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub(crate) fn begin_save(&mut self, payload: &[u8]) -> Result<(), JournalSaveError> {
+        if self.append.is_some()
+            || !self.is_writable()
+            || payload.len() > self.journal.format.payload_capacity()
+        {
             return Err(JournalSaveError::Failed);
         }
         self.block.deadline = io_deadline();
-        let error = match self.journal.append(&mut self.block, payload) {
-            JournalUpdate::Flushed(record) => return Ok(record),
-            JournalUpdate::Unconfirmed(_, record) => JournalSaveError::OutcomeUnknown(record),
-            _ => JournalSaveError::Failed,
+        match self.journal.begin_append(&mut self.block, payload) {
+            Ok(append) => {
+                self.append = Some(append);
+                Ok(())
+            }
+            Err(_) => {
+                self.retire();
+                Err(JournalSaveError::Failed)
+            }
+        }
+    }
+
+    pub(crate) fn save_deadline(&self) -> Option<u64> {
+        self.append.as_ref().map(|_| self.block.deadline)
+    }
+
+    pub(crate) fn poll_save(&mut self) -> Poll<Result<JournalRecord, JournalSaveError>> {
+        let append = self.append.as_mut().expect("journal append has started");
+        let Poll::Ready(outcome) = self.journal.poll_append(&mut self.block, append) else {
+            return Poll::Pending;
         };
+        self.append = None;
+        Poll::Ready(match outcome {
+            JournalUpdate::Flushed(record) => Ok(record),
+            JournalUpdate::Unconfirmed(_, record) => {
+                self.retire();
+                Err(JournalSaveError::OutcomeUnknown(record))
+            }
+            _ => unreachable!("a submitted append either flushed or has an unknown outcome"),
+        })
+    }
+
+    fn retire(&mut self) {
         // A timed-out request may still own the DMA buffers. Stop using the
         // journal for this boot and keep the buffers reserved even if reset fails.
         self.failed = true;
-        self.block.device.reset(self.block.deadline);
-        Err(error)
+        plic::disable(self.interrupt_source());
+        self.block.device.request_reset();
     }
 }
 
@@ -339,8 +390,7 @@ impl Block {
     }
 
     fn read_sector(&mut self, sector: u64) -> Result<Sector, ProbeError> {
-        self.transfer(Request::Read(sector))
-            .map_err(TransferError::cause)?;
+        self.transfer(Request::Read(sector))?;
         // SAFETY: The completion covers the full sector and returns ownership of the buffer.
         Ok(unsafe { (&raw const (*self.request).data).read_volatile() })
     }
@@ -360,8 +410,8 @@ impl Block {
             return Ok(DemoOutcome::Blocked(restriction));
         }
 
-        self.write_and_flush(DEMO_SECTOR, core::slice::from_ref(&DEMO_MARKER))
-            .map_err(TransferError::cause)?;
+        self.transfer(Request::Write(DEMO_SECTOR, &DEMO_MARKER))?;
+        self.transfer(Request::Flush)?;
         Ok(DemoOutcome::Flushed)
     }
 
@@ -375,37 +425,30 @@ impl Block {
         }
     }
 
-    fn write_and_flush(&mut self, first_sector: u64, data: &[Sector]) -> Result<(), TransferError> {
-        for (offset, bytes) in data.iter().enumerate() {
-            self.transfer(Request::Write(first_sector + offset as u64, bytes))
-                .map_err(|error| {
-                    if offset == 0 {
-                        error
-                    } else {
-                        TransferError::AfterSubmission(error.cause())
-                    }
-                })?;
+    fn transfer(&mut self, request: Request<'_>) -> Result<(), ProbeError> {
+        let transfer = self.submit(request)?;
+        loop {
+            if let Poll::Ready(result) = self.poll_transfer(&transfer) {
+                return result;
+            }
+            core::hint::spin_loop();
         }
-        // All sector writes have already been submitted when we attempt the flush.
-        self.transfer(Request::Flush)
-            .map_err(|error| TransferError::AfterSubmission(error.cause()))
     }
 
-    fn transfer(&mut self, request: Request<'_>) -> Result<(), TransferError> {
-        use TransferError::{AfterSubmission, BeforeSubmission};
+    fn submit(&mut self, request: Request<'_>) -> Result<Transfer, ProbeError> {
         let (kind, sector, io_error) = match request {
             Request::Read(sector) => (READ, sector, ProbeError::Read),
             Request::Write(sector, _) => (WRITE, sector, ProbeError::Write),
             Request::Flush => (FLUSH, 0, ProbeError::Flush),
         };
         if sector >= self.sectors {
-            return Err(BeforeSubmission(io_error));
+            return Err(io_error);
         }
         if monotonic_nanos() >= self.deadline {
-            return Err(BeforeSubmission(ProbeError::Timeout));
+            return Err(ProbeError::Timeout);
         }
         if self.queue.is_pending() || !self.device.operational() {
-            return Err(BeforeSubmission(ProbeError::Device));
+            return Err(ProbeError::Device);
         }
 
         // SAFETY: No request is pending, so the driver owns the resident DMA buffer.
@@ -435,32 +478,38 @@ impl Block {
                 ])
             }
         };
-        submitted.map_err(|_| BeforeSubmission(ProbeError::Device))?;
+        submitted.map_err(|_| ProbeError::Device)?;
         self.queue.notify(&self.device);
 
-        let expected = if kind == READ { SECTOR_BYTES + 1 } else { 1 };
-        while monotonic_nanos() < self.deadline {
-            if !self.device.operational() {
-                return Err(AfterSubmission(ProbeError::Device));
-            }
-            let Some(length) = self
-                .queue
-                .complete()
-                .map_err(|_| AfterSubmission(ProbeError::InvalidCompletion))?
-            else {
-                core::hint::spin_loop();
-                continue;
-            };
-            if length == 0 {
-                return Err(AfterSubmission(ProbeError::InvalidCompletion));
-            }
-            // SAFETY: The used entry returns ownership to the driver. A fresh status is required.
-            return match unsafe { status.read_volatile() } {
-                STATUS_OK if length == expected => Ok(()),
-                STATUS_IO_ERROR | STATUS_UNSUPPORTED => Err(AfterSubmission(io_error)),
-                _ => Err(AfterSubmission(ProbeError::InvalidCompletion)),
-            };
+        Ok(Transfer {
+            expected_length: if kind == READ { SECTOR_BYTES + 1 } else { 1 },
+            io_error,
+        })
+    }
+
+    fn poll_transfer(&mut self, transfer: &Transfer) -> Poll<Result<(), ProbeError>> {
+        if monotonic_nanos() >= self.deadline {
+            return Poll::Ready(Err(ProbeError::Timeout));
         }
-        Err(AfterSubmission(ProbeError::Timeout))
+        if !self.device.operational() {
+            return Poll::Ready(Err(ProbeError::Device));
+        }
+        let Some(length) = self
+            .queue
+            .complete()
+            .map_err(|_| ProbeError::InvalidCompletion)?
+        else {
+            return Poll::Pending;
+        };
+        if length == 0 {
+            return Poll::Ready(Err(ProbeError::InvalidCompletion));
+        }
+        // SAFETY: The used entry returns the resident buffer with a fresh status.
+        let status = unsafe { (&raw const (*self.request).status).read_volatile() };
+        Poll::Ready(match status {
+            STATUS_OK if length == transfer.expected_length => Ok(()),
+            STATUS_IO_ERROR | STATUS_UNSUPPORTED => Err(transfer.io_error),
+            _ => Err(ProbeError::InvalidCompletion),
+        })
     }
 }
