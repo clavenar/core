@@ -1196,8 +1196,9 @@ cat /draft.txt
 goal close
 ```
 
-The monitor reports `Cancelled` for that child with `reason=requested`. The
-wait prints `hello cancelled`, the diff is empty and the original file contains `keep`.
+The monitor reports `Cancelled` for that child with `reason=requested`.
+The wait prints `hello cancelled reason=requested`. The diff is empty and
+the original file contains `keep`.
 A deadline that expires while the agent is suspended also wakes the monitor
 and the report includes `reason=deadline` and `deadline=expired`.
 
@@ -1208,17 +1209,23 @@ a cancelled goal.
 
 ```text
 goal create
+agent run --suspended hello
 goal observe --on-finish echo
 goal cancel
 goal close
+wait hello
+wait hello
 goal observe --collect
 goal observe --collect
 ```
 
-The first collection prints `Cancelled` and `reason=requested`. The second
-prints `no goal monitor to collect`. The QEMU regression also stops a busy
-child at its CPU limit, checks that a later wall deadline preserves
-`reason=cpu-budget` and collects the original report after close.
+The first wait prints `hello cancelled reason=requested` and the second
+prints `no pending launch`. The first monitor collection prints
+`Cancelled` and `reason=requested`. The second prints
+`no goal monitor to collect`. The QEMU regressions also collect
+`reason=deadline` and `reason=cpu-budget` through `wait` after close.
+A later wall deadline preserves a child result already recorded at CPU
+exhaustion.
 
 ```sh
 python3 -B -m unittest discover -s tests -k goal_cancel_reason -v
@@ -1234,7 +1241,7 @@ python3 -B -m unittest discover -s tests -k goal_deadline_preempts_busy_child -v
 
 The fixture queues setup and wait in one batch on the QEMU instruction
 clock. It runs a spinning `grep` with a 1 ms wall deadline and a 100 ms CPU
-budget. The wait returns `grep cancelled`, goal status reports
+budget. The wait returns `grep cancelled reason=deadline`, goal status reports
 `reason=deadline`, and `goal budget` shows `cpu_ms=0` because the child
 used less than one millisecond of CPU time. A fresh goal runs `hello`
 to a successful exit in the same boot.
@@ -1481,8 +1488,7 @@ cancels a busy helper from the timer during the next launch. The tests check
 that the agent resumes and reads its file and that a refusal leaves a free
 slot available for an ordinary child. The 1 ms cutoff runs with QEMU
 instruction clock shifts 0 and 3. It verifies that the wait completes and
-reports the correct cause, including whole-goal precedence when both
-allowances are exhausted on the same trap.
+reports `reason=cpu-budget` when both allowances exhaust on the same trap.
 
 The shell collects its helper's reason once after close. A test agent
 delegates a separate busy helper and collects the typed reason once through
@@ -1880,8 +1886,8 @@ cat /draft.txt
 goal close
 ```
 
-`wait hello` prints `hello cancelled`. The goal status shows `Cancelled`
-and `deadline=expired`. The diff is empty and the audit contains one row
+`wait hello` prints `hello cancelled reason=deadline`. The goal status
+shows `Cancelled` and `deadline=expired`. The diff is empty and the audit contains one row
 with `base=2 revision=2 outcome=discarded-by-expiry`. The source still
 contains `keep`.
 
@@ -1939,8 +1945,8 @@ goal close
 
 The second report shows `Cancelled` for the same child, `deadline=expired`
 and `available=24 reserved=0 spent=0`. The reply audit shows `entries=0`
-and `wait hello` reports `hello cancelled`. Each observation launches a
-fresh `echo` and collects its reply and exit status. A running ordinary
+and `wait hello` reports `hello cancelled reason=deadline`. Each observation
+launches a fresh `echo` and collects its reply and exit status. A running ordinary
 `echo` can continue while the observer runs. Immediate observations,
 delegated resumes and rename reviews share task 5. A background monitor
 can wait in task 6 while any of them runs.
@@ -2982,7 +2988,7 @@ After a crash in that interval, boot with the same image and use
 boot that saved a paused checkpoint, `agent resume` can finish directly
 and `goal cancel` can record cancellation and discard the reply.
 
-The guest-only cancellation case checks `hello cancelled` and
+The guest-only cancellation case checks `hello cancelled reason=requested` and
 `available=18 reserved=0 spent=18`, then boots the same journal writable.
 It expects `agent checkpoint cancelled` and checks that resume and both
 checkpoint reply reads are unavailable. The test compares the journal
@@ -3660,8 +3666,8 @@ after two seconds. In both cases, the delegation history is empty,
 To observe cancellation after dispatch, start a fresh `silent-plan` boot.
 Enter the first three guest commands above. Give `hello` a moment to send
 the request (about half a second), then enter `goal cancel` before the
-two-second timeout. `wait hello` prints `hello cancelled`, and the delegation
-and read histories are empty. After exiting QEMU, use the journal query
+two-second timeout. `wait hello` prints `hello cancelled reason=requested`,
+and the delegation and read histories are empty. After exiting QEMU, use the journal query
 above. An `in_flight` row for this session shows that the broker received the
 request and still holds its two units. Cancelling before dispatch leaves the
 session with no request row. Replaying an `in_flight` request preserves its

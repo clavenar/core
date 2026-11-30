@@ -124,7 +124,8 @@ The read budget test checks that two successful reads charge the goal, the
 helper's read also charges its own allowance and a denial costs zero bytes.
 [Inspect RamFS read balances](docs/qemu-walkthroughs.md#inspect-ramfs-read-balances)
 The finish monitor tests distinguish explicit cancellation, deadline expiry
-and CPU budget exhaustion. They verify one collection after goal close.
+and CPU budget exhaustion. The QEMU tests collect each cause once through
+`wait` after goal close and also collect the finish monitor report.
 [Collect a goal cancellation reason](docs/qemu-walkthroughs.md#collect-a-goal-cancellation-reason)
 The wall-deadline test stops a busy child before it records a full
 millisecond of CPU time and runs another goal in the same boot.

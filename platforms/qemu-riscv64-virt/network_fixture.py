@@ -554,8 +554,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     return allowance
 
 
-def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, expected_denial=None,
-                      log=None):
+def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
+                      expected_denial=None, log=None):
     guest_only = expected_denial is not None
     status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
@@ -575,9 +575,11 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         if goal is None or expected_alert % (goal[1], expected_denial) not in alert.splitlines():
             raise RuntimeError("Unexpected HTTPS egress denial alert")
     closed = guest_command(guest, "goal close")
-    outcome = (b"hello cancelled" if exit_status is None else
-               f"hello exited 0x{exit_status:016x}".encode())
-    if (outcome not in status or expected not in reply.splitlines() or
+    if cancel_reason is None:
+        outcome = f"hello exited 0x{exit_status:016x}".encode()
+    else:
+        outcome = f"hello cancelled reason={cancel_reason}".encode()
+    if (outcome not in status.splitlines() or expected not in reply.splitlines() or
             f"available={allowance - spent} reserved=0 spent={spent}".encode() not in budget or
             b"goal closed" not in closed):
         raise RuntimeError("Unexpected goal result, reply budget or close")
@@ -819,12 +821,12 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         if on_stop is not None:
             on_stop(guest, log)
         if case == "netd-hung-expiry":
-            return finish_https_goal(guest, b"no message", spent=0, exit_status=None, log=log)
+            return finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline", log=log)
         reply = b"HTTPS probe timed out" if case == "netd-hung" else b"HTTPS probe unavailable"
         return finish_https_goal(guest, reply, log=log)
 
     if case == "cancelled":
-        finish_https_goal(guest, b"no message", spent=0, exit_status=None)
+        finish_https_goal(guest, b"no message", spent=0, cancel_reason="requested")
         # Deliver the old connection's result after its goal closes.
         peer.send_late_reply(b"".join(chunks))
         check_tls_peer(host, guest, bytearray(), credentials=credentials,
@@ -857,7 +859,7 @@ def check_https_authority(host, guest, log, *, grant):
         answer_guest_arp(host)
         read_dns_query(host)
         start = monotonic()
-        finish_https_goal(guest, b"no message", spent=0, exit_status=None)
+        finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline")
         if monotonic() - start > 2:
             raise RuntimeError("The probe did not stop at the earlier goal deadline")
     else:
@@ -1005,6 +1007,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
     exit_status = 1
+    cancel_reason = None
     if case == "missing-grant":
         reply, spent = label + b" grant required", 1
     else:
@@ -1050,7 +1053,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
 
         if case in ("cancelled", "late-response"):
             reply, spent = b"no message", 0
-            exit_status = None
+            cancel_reason = "requested"
         elif case == "short-budget":
             reply, spent = b"no message", 0
         elif case in ("complete", "max-result"):
@@ -1062,7 +1065,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             spent, exit_status = allowance, 0
         else:
             reply, spent = label + b" invalid response", 1
-    budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status)
+    budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
+                               cancel_reason=cancel_reason)
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -1218,14 +1222,14 @@ def check_netd_claim_timeout(host, guest, log, *, credentials):
         log.extend(wait_for_serial(guest, stalled))
 
     start_https_goal(guest, log, timeout_ms=600, tx_limit=tx_limit)
-    budget = finish_https_goal(guest, b"no message", spent=0, exit_status=None, log=log)
+    budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline", log=log)
     require_transmit_balance(budget, 0, tx_limit)
 
     start_https_goal(guest, log, tx_limit=tx_limit)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError("An unclaimed HTTPS goal sent a frame")
     cancel_https_goal(guest, log)
-    budget = finish_https_goal(guest, b"no message", spent=0, exit_status=None, log=log)
+    budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="requested", log=log)
     require_transmit_balance(budget, 0, tx_limit)
     if timed_out in log or b"netd restart pending\r\n" in log:
         raise RuntimeError("A cancelled queued request used the restart allowance")

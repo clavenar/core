@@ -306,6 +306,9 @@ impl CompletionKind {
 pub enum ChildCancelReason {
     Unspecified = 0,
     HelperCpuBudget = 1,
+    Requested = 2,
+    Deadline = 3,
+    CpuBudget = 4,
 }
 
 impl ChildCancelReason {
@@ -313,6 +316,9 @@ impl ChildCancelReason {
         match value {
             0 => Some(Self::Unspecified),
             1 => Some(Self::HelperCpuBudget),
+            2 => Some(Self::Requested),
+            3 => Some(Self::Deadline),
+            4 => Some(Self::CpuBudget),
             _ => None,
         }
     }

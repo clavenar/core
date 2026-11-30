@@ -615,7 +615,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             sleep(0.1)
             self.assertEqual(self.read_goal_cpu_time(), blocked_time)
             self.expect_line("goal cancel", b"goal cancelled")
-            self.expect_line("wait grep", b"grep cancelled")
+            self.expect_line("wait grep", b"grep cancelled reason=requested")
             self.expect_line("goal close", b"goal closed")
 
     def test_goal_cpu_budget_stops_all_members(self):
@@ -642,9 +642,9 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             launched = self.shell.command("agent delegate --with-file --reply-bytes 4 echo")
             self.assertIn(b"delegated child=0x", launched)
-            self.expect_line("wait echo", b"echo cancelled")
-            self.expect_line("wait grep", b"grep cancelled")
-            self.expect_line("wait hello", b"hello cancelled")
+            self.expect_line("wait echo", b"echo cancelled reason=cpu-budget")
+            self.expect_line("wait grep", b"grep cancelled reason=cpu-budget")
+            self.expect_line("wait hello", b"hello cancelled reason=cpu-budget")
             self.expect_line("goal status", b"reason=cpu-budget")
             budget = self.expect_line("goal budget", b"cpu_limit_ms=3 cpu_remaining_ms=0")
             self.assertIn(b"available=12 reserved=0 spent=0", budget.splitlines())
@@ -742,10 +742,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             expect_saved(first, final)
 
             self.expect_line("goal cancel", b"goal cancelled")
-            self.expect_line("wait hello", b"hello cancelled")
             final = self.expect_line("goal budget", b"available=7 reserved=0 spent=0")
             self.expect_line("goal close", b"goal closed")
             expect_saved(second, final)
+            self.expect_line("wait hello", b"hello cancelled reason=requested")
+            self.expect_line("wait hello", b"no pending launch")
 
     def test_goal_read_budgets_after_close(self):
         prefixes = (b"read_bytes=", b"helper_read_bytes=")
@@ -802,15 +803,14 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.agent_child_handle(self.shell.command("agent run --suspended hello"))
                     delegate = "agent delegate --with-file --reply-bytes 4 echo"
                     self.assertIn(b"delegated child=0x", self.shell.command(delegate))
-                    expected = b"echo cancelled"
-                    if not goal_limit:
-                        expected += b" reason=helper-cpu-budget"
+                    reason = b"cpu-budget" if goal_limit else b"helper-cpu-budget"
+                    expected = b"echo cancelled reason=" + reason
                     self.expect_line("wait echo", expected)
                     exhausted = b"helper_cpu_ms=1 helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0"
                     self.expect_line("goal budget", exhausted)
                     self.assertEqual(self.read_goal_cpu_time(), 1)
                     if goal_limit:
-                        self.expect_line("wait hello", b"hello cancelled")
+                        self.expect_line("wait hello", b"hello cancelled reason=cpu-budget")
                         self.expect_line("goal status", b"reason=cpu-budget")
                     else:
                         self.expect_line(delegate, b"cannot delegate child")
@@ -822,8 +822,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("goal budget", exhausted)
                         self.assertGreater(self.read_goal_cpu_time(), 1)
                         self.expect_line("goal cancel", b"goal cancelled")
-                        self.expect_line("wait grep", b"grep cancelled")
-                        self.expect_line("wait hello", b"hello cancelled")
+                        self.expect_line("wait grep", b"grep cancelled reason=requested")
+                        self.expect_line("wait hello", b"hello cancelled reason=requested")
                     self.expect_line("goal close", b"goal closed")
 
     def test_goal_helper_cpu_budget_reason_for_agent_parent(self):
@@ -862,12 +862,14 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(collect, b"pending")
 
             self.assertIn(b"goal child=0x", self.shell.command("goal run grep"))
-            self.expect_line("wait grep", b"grep cancelled")
+            self.expect_line("event", b"grep cancelled")
             self.expect_line("goal status", reason)
             self.expect_line("goal observe echo", reason)
             self.expect_line("goal cancel", b"goal cancelled")
             self.assertIn(reason, self.wait_for_goal_expiry().splitlines())
             self.expect_line("goal close", b"goal closed")
+            self.expect_line("wait grep", b"grep cancelled reason=cpu-budget")
+            self.expect_line("wait grep", b"no pending launch")
 
             report = self.expect_line(collect, reason)
             self.assertNotIn(b"deadline=expired", report.splitlines())
@@ -894,7 +896,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertIn(b"goal created 0x", created)
             self.assertIn(b"file granted", granted.splitlines())
             self.assertIn(b"goal child=0x", launched)
-            self.assertIn(b"grep cancelled", waited.splitlines())
+            self.assertIn(b"grep cancelled reason=deadline", waited.splitlines())
             self.assertIn(b"reason=deadline", status.splitlines())
             self.assertIn(b"deadline=expired", status.splitlines())
             self.assertIn(b"cpu_ms=0", budget.splitlines(), budget)
@@ -919,12 +921,14 @@ class GuestOnlyShellTest(unittest.TestCase):
                     if options:
                         self.agent_child_handle(self.shell.command("agent run --suspended hello"))
                         self.assertIn(reason, self.wait_for_goal_expiry().splitlines())
-                        self.expect_line("wait hello", b"hello cancelled")
                     else:
                         self.expect_line("goal cancel", b"goal cancelled")
                         status = self.expect_line("goal status", reason)
                         self.assertIn(b"Cancelled", status.splitlines())
                     self.expect_line("goal close", b"goal closed")
+                    if options:
+                        self.expect_line("wait hello", b"hello cancelled reason=deadline")
+                        self.expect_line("wait hello", b"no pending launch")
                     self.expect_line(collect, reason)
                     self.expect_line(collect, b"no goal monitor to collect")
 
@@ -2114,7 +2118,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         feature = "qemu-goal-cancel-reason-test"
         busy_helper = build_kernel(TARGET_DIR / feature, feature=feature)
         scenarios = (
-            (KERNEL, "--cpu-ms 1", "wait hello", b"hello cancelled"),
+            (KERNEL, "--cpu-ms 1", "wait hello", b"hello cancelled reason=cpu-budget"),
             (busy_helper, "--helper-cpu-ms 1", "wait --show-protected hello", b"hello exited 0x0000000000000002"),
         )
         for kernel, option, wait, completion in scenarios:
@@ -2330,11 +2334,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
                 self.save_guest_only_checkpoint()
                 self.expect_line("goal cancel", b"goal cancelled")
-                self.expect_line("wait hello", b"hello cancelled")
                 self.expect_line("goal budget", b"available=18 reserved=0 spent=18")
                 reply = self.expect_line("recv --show-protected hello", b"no message")
                 self.assertNotIn(HELLO_TEXT, reply)
                 self.expect_line("goal close", b"goal closed")
+                self.expect_line("wait hello", b"hello cancelled reason=requested")
+                self.expect_line("wait hello", b"no pending launch")
 
             cancelled = journal.read_bytes()
             # Give resume a writable journal, as in the successful recovery case.

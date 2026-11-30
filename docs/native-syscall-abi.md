@@ -165,9 +165,20 @@ Call 16 (`wait`) takes the child handle in `a0` and flags in `a1` (0 for
 default or 1 to collect protected detail). On collection, `a0` contains the
 result kind, `a1` holds the full exit status for exit (0) or fault cause for
 fault (1), and `a2` is zero. For cancellation (2), `a1` contains the
-kernel-supplied reason. Zero means unspecified and 1 means the shared helper
-CPU allowance was exhausted. `clv::wait` exposes the typed reason, and
-`clsh` prints `reason=helper-cpu-budget` for reason 1.
+kernel-supplied reason. `clv::wait` exposes the typed reason and `clsh`
+displays it on the cancellation line.
+
+| `a1` | Cause | Shell suffix |
+| --- | --- | --- |
+| 0 | Unspecified | Plain `cancelled` line |
+| 1 | Shared helper CPU allowance exhausted | `reason=helper-cpu-budget` |
+| 2 | Owner cancelled the goal | `reason=requested` |
+| 3 | Goal deadline expired | `reason=deadline` |
+| 4 | Whole-goal CPU allowance exhausted | `reason=cpu-budget` |
+
+A whole-goal stop attaches its reason to every live member it cancels.
+When both CPU allowances expire on the same trap, the whole-goal stop
+records reason 4 on the affected members.
 
 For a guest-only launch owned by the shell, a default wait reports the exit
 or fault kind in `a0`, zero in `a1` and 1 in `a2`. The completion stays

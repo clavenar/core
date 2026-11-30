@@ -707,6 +707,9 @@ impl Children {
                 let detail: &[u8] = match reason {
                     ChildCancelReason::Unspecified => b"",
                     ChildCancelReason::HelperCpuBudget => b" reason=helper-cpu-budget",
+                    ChildCancelReason::Requested => b" reason=requested",
+                    ChildCancelReason::Deadline => b" reason=deadline",
+                    ChildCancelReason::CpuBudget => b" reason=cpu-budget",
                 };
                 return print_line(&[name, b" cancelled", detail]);
             }

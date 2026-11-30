@@ -936,7 +936,13 @@ impl Scheduler {
         let execution = match status {
             GoalStatus::Ready | GoalStatus::Cancelled { .. } => CancelResult::Cancelled,
             GoalStatus::Running { .. } => {
-                self.cancel_running_children(fs, ChildCancelReason::Unspecified, |_| true)?;
+                let child_reason = match reason {
+                    GoalCancelReason::Unspecified => ChildCancelReason::Unspecified,
+                    GoalCancelReason::Requested => ChildCancelReason::Requested,
+                    GoalCancelReason::Deadline => ChildCancelReason::Deadline,
+                    GoalCancelReason::CpuBudget => ChildCancelReason::CpuBudget,
+                };
+                self.cancel_running_children(fs, child_reason, |_| true)?;
                 CancelResult::Cancelled
             }
             GoalStatus::Completed { .. } | GoalStatus::Failed { .. } => {
