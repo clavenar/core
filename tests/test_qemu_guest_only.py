@@ -2258,7 +2258,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         return receipt[1]
 
     @contextmanager
-    def boot_journal_with_network(self, journal, trace, *, broker=False):
+    def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False):
         path = journal.with_suffix(".sock")
         peer, link = socket.socketpair(type=socket.SOCK_DGRAM)
         with peer, link, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
@@ -2277,7 +2277,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 )
             else:
                 args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
-                session = self.boot_shell(journal, qemu_args=args, pass_fds=(fd,))
+                drive = f"blkdebug::{journal}" if blkdebug else journal
+                session = self.boot_shell(drive, qemu_args=args, pass_fds=(fd,))
             with session as guest:
                 link.close()
                 control.connect(str(path))
@@ -2445,6 +2446,48 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"durable rename recovered " + retry[1], boot.splitlines())
                 self.expect_line("cat /next-a.txt", b"alpha")
                 self.expect_line("cat /next-b.txt", b"beta")
+
+    def test_durable_commit_crash_before_flush(self):
+        with TemporaryDirectory(prefix="clavenar-durable-crash-flush-") as directory:
+            journal = Path(directory) / "journal.img"
+            journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            original = journal.read_bytes()
+
+            with self.boot_journal_with_network(journal, journal.with_suffix(".log"), blkdebug=True) as (_, qmp, boot):
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.review_durable_pair(("/final-a.txt", "/final-b.txt"), ("next-a.txt", "next-b.txt"))
+
+                command = 'qemu-io journal "break flush_to_disk commit-flush"'
+                result = qmp("human-monitor-command", **{"command-line": command})
+                self.assertEqual(result.strip(), "")
+                self.shell.send(b"goal commit\n")
+                output = self.shell.read_until(
+                    b"blkdebug: Suspended request 'commit-flush'\n", "durable commit flush breakpoint",
+                )
+                self.assertNotIn(b"rename committed", output)
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (2, 0), stats)
+                self.assertEqual(self.shell.stop_abruptly(), -SIGKILL)
+
+            image = journal.read_bytes()
+            self.assertEqual(image[:3 * 512], original[:3 * 512])
+            record, checksum = image[3 * 512:-4], image[-4:]
+            generation, = unpack_from("<Q", record, 8)
+            self.assertEqual(generation, 2)
+            expected_crc, = unpack("<I", checksum)
+            self.assertEqual(crc32(record), expected_crc)
+
+            with self.boot_shell(journal, read_only=True) as boot:
+                recovery = f"durable rename recovered generation={generation:#018x} checksum={expected_crc:#018x}"
+                self.assertIn(recovery.encode("ascii"), boot.splitlines())
+                self.expect_line("cat /next-a.txt", b"alpha")
+                self.expect_line("cat /next-b.txt", b"beta")
+                self.expect_line("cat /final-a.txt", b"cannot open path")
+                self.expect_line("cat /final-b.txt", b"cannot open path")
+            self.assertEqual(journal.read_bytes(), image)
 
     def test_durable_commit_rejects_inconsistent_slot_history(self):
         with TemporaryDirectory(prefix="clavenar-durable-history-") as directory:

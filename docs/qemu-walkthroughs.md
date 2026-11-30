@@ -83,6 +83,8 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Require a supervisor review before commit](#require-a-supervisor-review-before-commit)
   - [Persist a reviewed rename](#persist-a-reviewed-rename)
   - [Persist two renames in one commit](#persist-two-renames-in-one-commit)
+    - [Verify a durable rename interrupted between sectors](#verify-a-durable-rename-interrupted-between-sectors)
+    - [Verify abrupt stops during a durable rename](#verify-abrupt-stops-during-a-durable-rename)
     - [Verify a durable commit wait](#verify-a-durable-commit-wait)
   - [Trace a rename commit to its reviewer](#trace-a-rename-commit-to-its-reviewer)
   - [Publish two renames in one commit](#publish-two-renames-in-one-commit)
@@ -4984,6 +4986,20 @@ and stops its QEMU process. It checks that the journal contains just the
 first sector of the attempted update. The next boot restores both files
 from the previous generation. Retrying the rename commits both files under
 the next generation, which is readable after a second reboot.
+
+#### Verify abrupt stops during a durable rename
+
+Run both crash cases from the Linux shell in `core`.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k durable_commit_crash
+```
+
+The second case uses a QEMU block breakpoint to hold the flush after
+both sector writes complete. It stops the QEMU process with the host
+running and observes both sectors in the backing image. A read-only
+boot recovers the newer generation and both new names together.
+[QEMU block breakpoints](https://www.qemu.org/docs/master/devel/testing/blkdebug.html#suspend-and-resume)
 
 #### Verify a durable commit wait
 
