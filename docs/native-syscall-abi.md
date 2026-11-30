@@ -55,8 +55,8 @@ omit exit status and trap registers. The trusted shell uses
 
 Call 4 lets the boot shell read the UART. It takes a mode in `a0` and returns
 one byte in `a0` when input is ready. Mode 0 polls and returns -1 on an empty
-queue. Mode 1 (`READ_CONSOLE_WAIT`) waits when the queue is empty. The timer
-checks readiness and wakes the shell to retry the saved call. The check
+queue. Mode 1 (`READ_CONSOLE_WAIT`) waits when the queue is empty. A UART
+receive interrupt wakes the shell to retry the saved call. The handler
 leaves queued bytes in the UART for the shell to read. An invalid mode or a
 caller other than the boot shell receives -1 before the kernel accesses the
 UART. Workloads receive stdin through their launch pipes.

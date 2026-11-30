@@ -1,13 +1,11 @@
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use super::interrupt;
 use crate::drivers::uart;
-
-pub(crate) const INTERRUPT_CAUSE: usize = (1 << (usize::BITS - 1)) | 5;
 
 const SBI_TIME: usize = 0x5449_4d45;
 const SBI_SET_TIMER: usize = 0;
-const TIMER_INTERRUPT_BIT: usize = 1 << 5;
 const QUANTUM_TICKS: u64 = 25_000;
 // A positive CPU slice needs enough lead for the SBI call and return to user mode.
 const MIN_CPU_SLICE_TICKS: u64 = 64;
@@ -43,13 +41,16 @@ pub(crate) fn arm(deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64>) {
 }
 
 /// Arms the timer for the next deadline or device poll while no task can run.
-/// Returns false if there is no pending wake source.
+/// Returns whether the timer is armed.
 pub(super) fn arm_idle(deadline_ns: Option<u64>, poll_devices: bool) -> bool {
     match (poll_devices, deadline_ns) {
         // Poll device progress at the usual scheduler cadence.
         (true, _) => arm(deadline_ns, None),
         (false, Some(deadline)) => arm_at(deadline.div_ceil(NANOS_PER_TICK)),
-        (false, None) => return false,
+        (false, None) => {
+            cancel();
+            return false;
+        }
     }
     true
 }
@@ -69,34 +70,16 @@ fn arm_at(deadline: u64) {
     }
 
     ARMED_DEADLINE.store(deadline, Ordering::Relaxed);
-    // SAFETY: The user trap frame is installed and global supervisor
-    // interrupts stay disabled until execution returns to user mode.
-    unsafe { asm!("csrs sie, {mask}", mask = in(reg) TIMER_INTERRUPT_BIT, options(nostack)) };
-}
-
-/// Waits inside the supervisor trap handler with the timer interrupt armed.
-pub(super) fn wait_for_interrupt() {
-    loop {
-        let pending: usize;
-        // SAFETY: SIE is clear in this handler. A locally enabled timer interrupt
-        // wakes WFI, and execution continues here to check the pending bit.
-        unsafe {
-            asm!("wfi", "csrr {pending}, sip", pending = out(reg) pending, options(nomem, nostack));
-        }
-        if pending & TIMER_INTERRUPT_BIT != 0 {
-            return;
-        }
-    }
+    interrupt::enable(interrupt::TIMER);
 }
 
 pub(crate) fn cancel() {
     if ARMED_DEADLINE.load(Ordering::Relaxed) == u64::MAX {
         return;
     }
-    // SAFETY: Only the supervisor timer source is masked.
-    unsafe { asm!("csrc sie, {mask}", mask = in(reg) TIMER_INTERRUPT_BIT, options(nostack)) };
-    // The interrupt stays masked even if firmware cannot clear the deadline.
-    let _ = set_deadline(u64::MAX);
+    // The next arm supplies a deadline and clears the pending interrupt before enabling STIE.
+    // A distant SBI deadline can advance the QEMU instruction clock during WFI.
+    interrupt::disable(interrupt::TIMER);
     ARMED_DEADLINE.store(u64::MAX, Ordering::Relaxed);
 }
 

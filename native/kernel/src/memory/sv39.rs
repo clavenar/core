@@ -10,9 +10,11 @@ const MIN_USER_STACK_BASE: usize = USER_TEXT_BASE + 2 * FRAME_SIZE;
 
 const PAGE_SHIFT: usize = 12;
 const VPN_BITS: usize = 9;
-const SUPERPAGE_SHIFT: usize = PAGE_SHIFT + VPN_BITS;
 const PTE_PPN_SHIFT: usize = 10;
 const SATP_SV39: usize = 8 << 60;
+// QEMU virt places the UART and VirtIO transports in one region and the PLIC registers in two.
+const MMIO_TABLE_COUNT: usize = 3;
+pub(super) const SHARED_TABLE_COUNT: usize = 2 + MMIO_TABLE_COUNT;
 
 const VALID: u64 = 1 << 0;
 const READ: u64 = 1 << 1;
@@ -36,22 +38,19 @@ pub(crate) fn supervisor_stack_guard_address() -> usize {
 
 pub(crate) struct BootMappings<const PROGRAMS: usize> {
     text: usize,
-    uart: usize,
     user_code: [[Option<usize>; MAX_USER_IMAGE_PAGES]; PROGRAMS],
     kernel_middle: usize,
-    mmio_leaves: usize,
+    mmio_tables: [Option<(usize, usize)>; MMIO_TABLE_COUNT],
 }
 
 impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
     pub(crate) fn new(
         frames: &mut FrameAllocator<'_>,
         user_code: [[Option<&Frame>; MAX_USER_IMAGE_PAGES]; PROGRAMS],
-        uart: usize,
         windows: impl IntoIterator<Item = usize>,
     ) -> Option<Self> {
         let kernel_middle = frames.allocate_zeroed()?;
         let kernel_leaves = frames.allocate_zeroed()?;
-        let mmio_leaves = frames.allocate_zeroed()?;
 
         // The linker symbols mark page boundaries. Only their addresses are used.
         let text = (&raw const __text_start).addr();
@@ -70,30 +69,36 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         for &code in user_code.iter().flatten().flatten() {
             kernel_leaves.words_mut()[vpn_index(code, 0)] = 0;
         }
-        map_range(mmio_leaves, uart, uart + FRAME_SIZE, READ | WRITE | DIRTY);
+
+        let mut mmio_tables: [Option<(usize, &mut Frame)>; MMIO_TABLE_COUNT] =
+            core::array::from_fn(|_| None);
         for window in windows {
-            // The selected transport must fit in the UART's supervisor leaf table.
-            if window >> SUPERPAGE_SHIFT != uart >> SUPERPAGE_SHIFT
-                || !window.is_multiple_of(FRAME_SIZE)
+            let region = vpn_index(window, 1);
+            // MMIO shares the low root entry with user memory and uses separate leaf tables.
+            if !window.is_multiple_of(FRAME_SIZE)
+                || vpn_index(window, 2) != vpn_index(USER_TEXT_BASE, 2)
+                || region == vpn_index(USER_TEXT_BASE, 1)
             {
                 return None;
             }
-            map_range(
-                mmio_leaves,
-                window,
-                window + FRAME_SIZE,
-                READ | WRITE | DIRTY,
-            );
+            let entry = mmio_tables
+                .iter_mut()
+                .find(|entry| entry.as_ref().is_none_or(|(index, _)| *index == region))?;
+            let (_, leaves) = match entry {
+                Some(existing) => existing,
+                None => entry.insert((region, frames.allocate_zeroed()?)),
+            };
+            map_range(leaves, window, window + FRAME_SIZE, READ | WRITE | DIRTY);
         }
         kernel_middle.words_mut()[vpn_index(text, 1)] =
             pte(kernel_leaves.physical_address(), VALID);
 
         Some(Self {
             text,
-            uart,
             user_code,
             kernel_middle: kernel_middle.physical_address(),
-            mmio_leaves: mmio_leaves.physical_address(),
+            mmio_tables: mmio_tables
+                .map(|entry| entry.map(|(index, frame)| (index, frame.physical_address()))),
         })
     }
 
@@ -109,8 +114,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         let user_leaves = frames.allocate_zeroed()?;
         let stack_frames = frames.allocate_zeroed_frames(stack_pages)?;
 
-        // The user image and stack share a leaf table. MMIO uses a separate
-        // supervisor leaf table under the same low root entry on QEMU virt.
+        // The user image and stack have a private leaf table under the low root entry.
         let entries = user_leaves.words_mut();
         let mut stack_base = MIN_USER_STACK_BASE;
         for (index, page) in user_code.into_iter().enumerate() {
@@ -129,11 +133,13 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
             );
         }
 
-        low_middle.words_mut()[vpn_index(self.uart, 1)] = pte(self.mmio_leaves, VALID);
+        for &(index, leaves) in self.mmio_tables.iter().flatten() {
+            low_middle.words_mut()[index] = pte(leaves, VALID);
+        }
         low_middle.words_mut()[vpn_index(USER_TEXT_BASE, 1)] =
             pte(user_leaves.physical_address(), VALID);
         root.words_mut()[vpn_index(self.text, 2)] = pte(self.kernel_middle, VALID);
-        root.words_mut()[vpn_index(self.uart, 2)] = pte(low_middle.physical_address(), VALID);
+        root.words_mut()[vpn_index(USER_TEXT_BASE, 2)] = pte(low_middle.physical_address(), VALID);
         Some(AddressSpace {
             root: root.physical_address(),
             stack: UserStack {

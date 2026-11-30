@@ -117,6 +117,8 @@ pub(crate) fn dispatch(
                 Some(byte) => usize::from(byte),
                 None if a0 == READ_CONSOLE_WAIT => {
                     scheduler.wait_for_console(frame);
+                    // The UART asserts RX even if a byte arrived after the empty check.
+                    uart::set_receive_interrupt(true);
                     return Outcome::Wait;
                 }
                 None => SYSCALL_ERROR,

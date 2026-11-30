@@ -43,6 +43,12 @@ LOCAL_CHECKPOINT_LEGACY_BYTES = 93
 LOCAL_CHECKPOINT_CPU_BYTES = 32
 
 
+def shell_instruction_clock(shift):
+    # Pace idle time while the guest waits for host input. With sleep=off, QEMU
+    # can jump to the far-future machine timer when the prompt parks.
+    return "-icount", f"shift={shift},align=off,sleep=on"
+
+
 def build_kernel(target_dir, *, feature=None):
     env = os.environ.copy()
     env.pop("CLV_NET_PROFILE", None)
@@ -448,19 +454,43 @@ class GuestOnlyShellTest(unittest.TestCase):
                     start = interrupts.seek(0, os.SEEK_END)
                     sleep(0.1)
                     sample = interrupts.read(trace.stat().st_size - start)
-                self.assertGreater(sample.count(b"desc=supervisor_ecall"), 0, "No idle timer polls in the trace")
+                self.assertEqual(sample.count(b"desc=supervisor_ecall"), 0, "The idle timer kept rearming")
                 self.assertEqual(sample.count(b"desc=user_ecall"), 0, "The idle shell kept making syscalls")
 
+                self.expect_line("pwd", b"/")
                 prefix = f"write --guest-only {PROTECTED_PATH} ".encode("ascii")
                 display = f"cat --show-protected {PROTECTED_PATH}".encode("ascii")
-                commands = (b"pwd", b"cat /hello.txt", prefix + PROTECTED_TEXT, display)
+                commands = (b"cat /hello.txt", prefix + PROTECTED_TEXT, display)
                 self.shell.send(b"\r\n".join(commands) + b"\r\n")
-                self.assertIn(b"/", self.shell.read_prompt("pasted pwd").splitlines())
                 self.assertIn(HELLO_TEXT, self.shell.read_prompt("pasted cat").splitlines())
                 written = self.shell.read_prompt("pasted protected write")
                 self.assertIn(prefix, written.splitlines())
                 self.assertNotIn(PROTECTED_TEXT, written)
                 self.assertIn(PROTECTED_TEXT, self.shell.read_prompt("pasted protected cat").splitlines())
+
+    def test_shell_wakes_for_uart_interrupt_while_goal_child_runs(self):
+        feature = "qemu-goal-cancel-reason-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with TemporaryDirectory(prefix="clavenar-busy-uart-") as directory:
+            trace = Path(directory) / "interrupts.log"
+            with self.boot_shell(kernel=kernel, qemu_args=("-d", "int", "-D", str(trace))):
+                self.create_goal("")
+                self.expect_line("goal grant-file /hello.txt", b"file granted")
+                launched = self.shell.command("goal run grep")
+                self.assertIn(b"goal child=0x", launched)
+                spinning = b"CPU fixture spinning\r\n"
+                if spinning not in launched:
+                    self.shell.read_until(spinning, "busy goal child")
+                sleep(0.025)
+
+                with trace.open("rb") as interrupts:
+                    interrupts.seek(0, os.SEEK_END)
+                    self.expect_line("pwd", b"/")
+                    self.assertIn(b"desc=s_external", interrupts.read())
+
+                self.expect_line("goal cancel", b"goal cancelled")
+                self.expect_line("wait grep", b"grep cancelled reason=requested")
+                self.expect_line("goal close", b"goal closed")
 
     def test_reply_and_wait_after_goal_close(self):
         with self.boot_shell():
@@ -647,7 +677,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
         # Measure a shortened timer slice independently of host scheduling delays.
-        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        qemu_args = shell_instruction_clock(3)
         with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
             self.expect_line("goal create --cpu-ms 18446744073710", b"cannot create goal")
             self.create_goal("--children 3 --allow-helper echo --reply-bytes 12 --cpu-ms 3")
@@ -688,7 +718,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_goal_helper_cpu_budget_is_shared(self):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
-        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        qemu_args = shell_instruction_clock(3)
         with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
             self.expect_line("goal create --helper-cpu-ms 18446744073710", b"cannot create goal")
             self.create_goal("--children 3 --allow-helper echo --reply-bytes 32 --cpu-ms 100 --helper-cpu-ms 3")
@@ -722,7 +752,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_goal_budget_after_close(self):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
-        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        qemu_args = shell_instruction_clock(3)
         saved_command = "goal budget --last-closed"
         prefixes = (
             b"available=", b"https_tx_sent=", b"cpu_ms=", b"cpu_limit_ms=", b"helper_cpu_ms=",
@@ -816,7 +846,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
         for shift in (0, 3):
-            qemu_args = ("-icount", f"shift={shift},align=off,sleep=off")
+            qemu_args = shell_instruction_clock(shift)
             for goal_limit in ("", "--cpu-ms 1"):
                 with self.subTest(shift=shift, goal_limit=goal_limit), self.boot_shell(
                     kernel=kernel, qemu_args=qemu_args,
@@ -854,7 +884,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_goal_helper_cpu_budget_reason_for_agent_parent(self):
         feature = "qemu-helper-cpu-wait-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
-        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
+        qemu_args = shell_instruction_clock(3)
         with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
             goal = self.create_goal("--children 2 --allow-helper grep --reply-bytes 24 --helper-cpu-ms 1")
             self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
@@ -909,7 +939,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIn(b"CPU fixture spinning", lines, lines)
 
     def test_wait_suspended_child_until_goal_deadline(self):
-        qemu_args = ("-icount", "shift=0,align=off,sleep=off")
+        qemu_args = shell_instruction_clock(0)
         for companion in ("", "run echo"):
             with self.subTest(companion=companion), self.boot_shell(qemu_args=qemu_args):
                 commands = [
@@ -944,7 +974,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
 
     def test_event_waits_for_suspended_child_until_goal_deadline(self):
-        qemu_args = ("-icount", "shift=0,align=off,sleep=off")
+        qemu_args = shell_instruction_clock(0)
         for queued_echo in (False, True):
             with self.subTest(queued_echo=queued_echo), self.boot_shell(qemu_args=qemu_args):
                 if queued_echo:
@@ -985,7 +1015,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
 
     def test_idle_timer_wakes_for_denial_watch_before_goal_deadline(self):
-        with self.boot_shell(qemu_args=("-icount", "shift=0,align=off,sleep=off")):
+        with self.boot_shell(qemu_args=shell_instruction_clock(0)):
             create = "goal create --timeout-ms 50 --cpu-ms 1"
             launch = "agent run --suspended hello"
             watch = "goal observe --on-read-budget-denial echo --timeout-ms 10"
@@ -2224,7 +2254,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         for kernel, option, wait, completion in scenarios:
             with self.subTest(option=option), self.local_checkpoint_journal() as journal:
                 original = journal.read_bytes()
-                qemu_args = ("-icount", "shift=10,align=off,sleep=off")
+                qemu_args = shell_instruction_clock(10)
                 with self.boot_shell(journal, kernel=kernel, qemu_args=qemu_args):
                     self.open_guest_only_checkpoint_goal(extra_options=option)
                     self.agent_child_handle(self.shell.command(LOCAL_CHECKPOINT_COMMAND))
@@ -2306,7 +2336,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         return slot[16:16 + length]
 
     def test_local_checkpoint_cpu_balances_survive_reboot(self):
-        qemu_args = ("-icount", "shift=10,align=off,sleep=off")
+        qemu_args = shell_instruction_clock(10)
         with self.local_checkpoint_journal() as journal:
             with self.boot_shell(journal, qemu_args=qemu_args):
                 before = self.save_guest_only_checkpoint(

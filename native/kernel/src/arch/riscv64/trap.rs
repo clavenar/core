@@ -3,11 +3,11 @@ use core::arch::{asm, global_asm};
 use core::ops::ControlFlow;
 use core::task::Poll;
 
-use super::{idle, timer};
+use super::{idle, interrupt, timer};
 use crate::console::{write_hex, write_task};
-use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, Nic, NicStartup};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
+use crate::drivers::{plic, uart};
 use crate::fs::ramfs::RamFs;
 use crate::memory::sv39::AddressSpace;
 use crate::memory::usercopy::SSTATUS_SUM;
@@ -27,7 +27,6 @@ global_asm!(
 );
 
 const USER_ECALL: usize = 8;
-const INTERRUPT_FLAG: usize = 1 << (usize::BITS - 1);
 // Clear SUM, FS, VS, SPP, SPIE and SIE for a new user context.
 const USER_STATUS_CLEAR: usize =
     SSTATUS_SUM | (3 << 13) | (3 << 9) | (1 << 8) | (1 << 5) | (1 << 1);
@@ -206,7 +205,7 @@ fn supervisor_status() -> usize {
 /// # Safety
 ///
 /// Only the boot hart may start the scheduler, after installing the trap
-/// vector and preparing all user address spaces. The NIC and entropy device
+/// vector and preparing all user address spaces. The PLIC and other device
 /// MMIO and DMA storage must remain mapped in supervisor mode.
 pub(crate) unsafe fn start(
     tasks: [(AddressSpace, usize); TASK_COUNT],
@@ -250,6 +249,9 @@ pub(crate) unsafe fn start(
     if let Some(nic) = &state.network.nic {
         scheduler.start_netd(nic.mac(), net_seeds, false);
     }
+    uart::set_receive_interrupt(false);
+    plic::configure_uart();
+    interrupt::enable(interrupt::EXTERNAL);
     let first_frame = *scheduler.current_frame();
     arm_timer(scheduler, &state.network);
     // SAFETY: The first task's code and stack are mapped in the active space.
@@ -294,8 +296,14 @@ extern "C" fn supervisor_user_trap(
     let fs = &mut state.ramfs;
     let network = &mut state.network;
     let current = scheduler.current_id();
-    if scause & INTERRUPT_FLAG != 0 && scause != timer::INTERRUPT_CAUSE {
+    if scause & interrupt::INTERRUPT_FLAG != 0
+        && !matches!(scause, interrupt::TIMER_CAUSE | interrupt::EXTERNAL_CAUSE)
+    {
         supervisor_trap_fatal(scause, frame.sepc, stval);
+    }
+    let external = scause == interrupt::EXTERNAL_CAUSE;
+    if external {
+        handle_console_interrupt(scheduler);
     }
     let cpu_stopped =
         scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK), fs);
@@ -305,8 +313,11 @@ extern "C" fn supervisor_user_trap(
         resume_after_stop(scheduler, fs, network, frame, SwitchReason::Expiry);
         return;
     }
-    if scause == timer::INTERRUPT_CAUSE {
-        poll_console(scheduler);
+    if external {
+        // The shell is runnable and can take its turn without resetting the current slice.
+        return;
+    }
+    if scause == interrupt::TIMER_CAUSE {
         if network.poll_timer(scheduler, fs) && scheduler.is_netd() {
             resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
             return;
@@ -399,24 +410,34 @@ fn wait_for_runnable(
     frame: &mut TrapFrame,
 ) {
     while !scheduler.resume_runnable(frame) {
-        let poll_devices = scheduler.shell_waits_for_console()
-            || network.nic.is_some()
-            || network.pending_restart.is_some();
-        if !timer::arm_idle(next_deadline(scheduler, network), poll_devices) {
+        let poll_network = network.nic.is_some() || network.pending_restart.is_some();
+        let timer_armed = timer::arm_idle(next_deadline(scheduler, network), poll_network);
+        if !timer_armed && !scheduler.shell_waits_for_console() {
             uart::write(b"all tasks exited\r\n");
             idle();
         }
-        timer::wait_for_interrupt();
+        let pending = interrupt::wait();
         scheduler.expire_goal_if_due(fs);
         scheduler.expire_denial_watch_if_due(fs);
-        poll_console(scheduler);
-        network.poll_timer(scheduler, fs);
+        if pending & interrupt::EXTERNAL != 0 {
+            handle_console_interrupt(scheduler);
+        }
+        if pending & interrupt::TIMER != 0 {
+            network.poll_timer(scheduler, fs);
+        }
     }
 }
 
-fn poll_console(scheduler: &mut Scheduler) {
-    if scheduler.shell_waits_for_console() && uart::input_ready() {
-        scheduler.wake_console();
+fn handle_console_interrupt(scheduler: &mut Scheduler) {
+    match plic::claim() {
+        0 => {}
+        plic::UART_SOURCE => {
+            // Keep the bytes queued until the shell retries its read.
+            uart::set_receive_interrupt(false);
+            plic::complete(plic::UART_SOURCE);
+            scheduler.wake_console();
+        }
+        source => plic::complete(source),
     }
 }
 

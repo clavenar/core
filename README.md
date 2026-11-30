@@ -93,8 +93,10 @@ The UART-input test builds a shell and a console-read probe in
 `target/qemu-uart-input-test`. Each probe starts with a byte pending. The
 test checks denial in both read modes for standalone and guest-only
 children. The shell receives each marker in full. The default image checks
-that the prompt stays parked on a quiet UART and wakes for pasted commands.
-It also exercises `ask --stdio echo` as the launch-pipe control.
+that a quiet prompt with the NIC disabled waits with the timer interrupt
+masked and wakes for input. A busy-child fixture verifies a supervisor
+external interrupt while a goal member runs. The default image also exercises
+`ask --stdio echo` as the launch-pipe control.
 [UART input checks](docs/qemu-walkthroughs.md#wait-for-uart-input-at-the-shell)
 The fault test uses the `qemu-fault-test` feature to build a breakpoint image
 in `target/qemu-fault-test`. It checks trap register visibility in ordinary

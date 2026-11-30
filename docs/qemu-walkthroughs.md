@@ -137,22 +137,30 @@ starts a fresh quantum when the timer fires or a stopped task is replaced.
 
 ### Wait for UART input at the shell
 
-At `clsh>`, the shell parks on an empty UART input queue. The RV64 timer
-checks readiness at the regular 2.5 ms cadence, even if the shell is the
-only task that can resume. A queued byte wakes the saved console read.
+At `clsh>`, the shell parks on an empty UART input queue. On single-hart
+QEMU `virt`, UART receive interrupt 10 reaches the hart through the PLIC.
+The kernel masks the receive interrupt, completes the claim and wakes the
+saved console read. If UART input is the only wake source, the hart masks
+its timer interrupt before waiting. The timer serves scheduling, deadlines and
+VirtIO polling.
 
 Run these focused tests from the Core repository root.
 
 ```sh
-python3 -B -m unittest discover -s tests -k test_shell_parks_while_waiting_for_uart_input -k test_shell_only_uart_input -v
+python3 -B -m unittest discover -s tests \
+  -k test_shell_parks_while_waiting_for_uart_input \
+  -k test_shell_wakes_for_uart_interrupt_while_goal_child_runs \
+  -k test_shell_only_uart_input -v
 ```
 
-The default image records timer polls and zero user-mode syscalls in a quiet
-100 ms interval with the NIC disabled. A paste with CRLF endings wakes the
-shell and runs the commands in sequence. A protected write hides its text
-until an explicit `cat --show-protected`. The UART isolation fixture also
-checks that standalone and guest-only children cannot consume a queued byte
-with either console read mode. The shell reads both queued markers in full.
+The default image records zero timer re-arms and zero user-mode syscalls in
+a quiet 100 ms interval with the NIC disabled. `pwd` and a paste with CRLF
+endings wake the shell. A protected write hides its text until an explicit
+`cat --show-protected`. A second boot records a supervisor external
+interrupt when `pwd` arrives while a goal child spins, then cancels the
+child. The UART isolation fixture checks that both read modes deny queued
+input to standalone and guest-only children. The shell reads both markers
+in full.
 [Console and timer calls](native-syscall-abi.md#console-and-timer-calls)
 
 ### Verify the supervisor stack guard

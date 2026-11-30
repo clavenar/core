@@ -19,7 +19,7 @@ use console::write_hex;
 use core::panic::PanicInfo;
 use drivers::virtio::console::{Console, Port, ProbeError};
 use drivers::virtio::{block, net, rng};
-use drivers::{rtc, uart};
+use drivers::{plic, rtc, uart};
 use fs::ramfs::{RamFs, SavedFiles};
 use memory::frame::FrameAllocator;
 use memory::sv39;
@@ -60,20 +60,18 @@ extern "C" fn kernel_main() -> ! {
     let mut frames = unsafe { FrameAllocator::from_boot_pool() };
     let images = programs::BOOT_IMAGES.map(|image| load_user_program(&mut frames, image));
     let pages = images.each_ref().map(|image| image.pages);
-    let mappings = sv39::BootMappings::new(
-        &mut frames,
-        pages,
-        uart::BASE,
-        [
-            bridge.as_ref().map(Console::base),
-            journal.as_ref().map(block::JournalDevice::base),
-            nic.as_ref().map(net::Nic::base),
-            entropy.as_ref().map(rng::Rng::base),
-        ]
+    let transports = [
+        bridge.as_ref().map(Console::base),
+        journal.as_ref().map(block::JournalDevice::base),
+        nic.as_ref().map(net::Nic::base),
+        entropy.as_ref().map(rng::Rng::base),
+    ];
+    let windows = [uart::BASE]
         .into_iter()
-        .flatten(),
-    )
-    .expect("could not build supervisor mappings");
+        .chain(plic::MMIO_PAGES)
+        .chain(transports.into_iter().flatten());
+    let mappings = sv39::BootMappings::new(&mut frames, pages, windows)
+        .expect("could not build supervisor mappings");
     let tasks = core::array::from_fn(|task| {
         let image = programs::task_image_index(task);
         (
