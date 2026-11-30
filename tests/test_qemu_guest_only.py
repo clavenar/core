@@ -789,10 +789,12 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_goal_helper_cpu_budget_denial_and_goal_precedence(self):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
-        qemu_args = ("-icount", "shift=3,align=off,sleep=off")
-        with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
+        for shift in (0, 3):
+            qemu_args = ("-icount", f"shift={shift},align=off,sleep=off")
             for goal_limit in ("", "--cpu-ms 1"):
-                with self.subTest(goal_limit=goal_limit):
+                with self.subTest(shift=shift, goal_limit=goal_limit), self.boot_shell(
+                    kernel=kernel, qemu_args=qemu_args,
+                ):
                     goal = self.create_goal(
                         f"--children 3 --allow-helper echo --reply-bytes 32 --helper-cpu-ms 1 {goal_limit}"
                     )

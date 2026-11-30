@@ -1834,15 +1834,19 @@ around each interval, including active user-mode polling. All members charge
 the goal counter. Delegated helpers also charge their own shared counter,
 which accumulates across launches for the life of the goal.
 
-When scheduling a capped member, the kernel arms the timer for the earliest
-of its applicable remaining allowances, the regular quantum and service
-deadlines. It charges accumulated nanoseconds on trap entry. At whole-goal
+When scheduling a capped member, the kernel starts with the smallest of
+the applicable CPU balances and the regular quantum. A positive CPU
+slice gets at least 64 timer ticks of lead, or 6.4 microseconds at the QEMU
+timebase, to allow for SBI timer setup and return to user mode. An earlier
+absolute service deadline can shorten that slice. The minimum lead and
+interrupt delivery latency can extend the last measured interval.
+
+The kernel charges measured nanoseconds on trap entry. At whole-goal
 exhaustion it cancels every live member before syscall dispatch, releases
-grants and discards staged changes. At helper exhaustion it cancels the
-live helpers, returns their unused reply reservations and lets the agent
+grants and discards staged changes. At helper exhaustion it cancels live
+helpers, returns their unused reply reservations and lets the agent
 and ordinary children continue. Whole-goal exhaustion takes precedence
-when both allowances expire on the same trap. Timer delivery latency can
-extend the last measured interval.
+when both allowances expire on the same trap.
 
 After helper exhaustion, the kernel declines an otherwise admissible
 delegation before reserving reply bytes or opening descriptors. The

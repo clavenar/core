@@ -111,8 +111,10 @@ all live members are cancelled and that staged changes are discarded.
 [Limit goal CPU time](docs/qemu-walkthroughs.md#limit-goal-cpu-time)
 The helper cap tests check cumulative charges across helper launches, a
 timer cutoff, audited refusal of later delegation and continued agent
-execution. The shell and an agent collect the helper's cancellation reason
-through their own wait results. [Limit CPU time for delegated helpers](docs/qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
+execution. The 1 ms case checks the cutoff and whole-goal precedence at
+two QEMU instruction clock rates. The shell and an agent collect the
+helper's cancellation reason through their own wait results.
+[Limit CPU time for delegated helpers](docs/qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
 The closed-goal budget test compares reply, HTTPS transmit, CPU and RamFS
 read balances before and after close. It verifies that a new goal and a
 busy close leave the saved balances readable and that the next successful

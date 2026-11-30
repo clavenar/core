@@ -1462,11 +1462,15 @@ python3 -B -m unittest discover -s tests -k goal_helper_cpu_budget -v
 
 The fixture spends part of a 3 ms helper allowance in one launch, then
 cancels a busy helper from the timer during the next launch. The tests check
-that the agent resumes and reads its file, that a refusal leaves a free
-slot available for an ordinary child, and that simultaneous exhaustion
-of both allowances cancels the whole goal. The shell collects its helper's
-reason once after close. A test agent delegates a separate busy helper and
-collects the typed reason once through `clv::wait`.
+that the agent resumes and reads its file and that a refusal leaves a free
+slot available for an ordinary child. The 1 ms cutoff runs with QEMU
+instruction clock shifts 0 and 3. It verifies that the wait completes and
+reports the correct cause, including whole-goal precedence when both
+allowances are exhausted on the same trap.
+
+The shell collects its helper's reason once after close. A test agent
+delegates a separate busy helper and collects the typed reason once through
+`clv::wait`.
 
 ### Inspect the budget of a closed goal
 

@@ -7,6 +7,8 @@ const SBI_TIME: usize = 0x5449_4d45;
 const SBI_SET_TIMER: usize = 0;
 const SIE_STIE: usize = 1 << 5;
 const QUANTUM_TICKS: u64 = 25_000;
+// A positive CPU slice needs enough lead for the SBI call and return to user mode.
+const MIN_CPU_SLICE_TICKS: u64 = 64;
 // QEMU virt advertises a 10 MHz timebase in /cpus/timebase-frequency.
 pub(super) const NANOS_PER_TICK: u64 = 100;
 static ARMED: AtomicBool = AtomicBool::new(false);
@@ -24,9 +26,13 @@ pub(crate) fn monotonic_nanos() -> u64 {
 
 /// Arms the timer for the next quantum, CPU allowance or earlier service deadline.
 pub(crate) fn arm(service_deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64>) -> bool {
-    let slice_ticks = cpu_remaining_ns.map_or(QUANTUM_TICKS, |remaining| {
-        QUANTUM_TICKS.min(remaining.div_ceil(NANOS_PER_TICK))
-    });
+    let slice_ticks = match cpu_remaining_ns {
+        None => QUANTUM_TICKS,
+        Some(0) => 0,
+        Some(remaining) => remaining
+            .div_ceil(NANOS_PER_TICK)
+            .clamp(MIN_CPU_SLICE_TICKS, QUANTUM_TICKS),
+    };
     let slice_end = time_ticks().saturating_add(slice_ticks);
     let next = service_deadline_ns.map_or(slice_end, |deadline| {
         slice_end.min(deadline.div_ceil(NANOS_PER_TICK))
