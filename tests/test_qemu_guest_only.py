@@ -2353,6 +2353,39 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /next-a.txt", b"alpha")
                 self.expect_line("cat /next-b.txt", b"beta")
 
+    def test_durable_commit_rejects_inconsistent_slot_history(self):
+        with TemporaryDirectory(prefix="clavenar-durable-history-") as directory:
+            journal = Path(directory) / "journal.img"
+            journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                first = journal.read_bytes()
+                sources = ("/final-a.txt", "/final-b.txt")
+                for label in ("second", "third", "fourth"):
+                    self.expect_line("goal close", b"goal closed")
+                    targets = (f"{label}-a.txt", f"{label}-b.txt")
+                    self.review_durable_pair(sources, targets)
+                    self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                    sources = tuple(f"/{name}" for name in targets)
+
+            completed = journal.read_bytes()
+            header = completed[:512]
+            odd, even = completed[512:3 * 512], completed[3 * 512:]
+            for label, image in (
+                ("swapped", header + even + odd),
+                ("gap", first[:3 * 512] + even),
+            ):
+                with self.subTest(label=label):
+                    inconsistent = journal.with_name(f"{label}.img")
+                    inconsistent.write_bytes(image)
+                    with self.boot_shell(inconsistent) as boot:
+                        self.assertIn(b"durable rename journal invalid slots", boot.splitlines())
+                        self.expect_line("cat /fourth-a.txt", b"cannot open path")
+                        self.expect_line("cat /fourth-b.txt", b"cannot open path")
+                        self.expect_line("goal create --durable --rename-limit 2", b"cannot create durable goal")
+                    self.assertEqual(inconsistent.read_bytes(), image)
+
     def test_guest_only_rename_publication(self):
         with TemporaryDirectory(prefix="clavenar-rename-") as directory:
             journal = Path(directory) / "rename.img"

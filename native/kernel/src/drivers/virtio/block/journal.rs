@@ -206,14 +206,22 @@ impl Journal {
         {
             return Err(JournalLoadError::InvalidSlots);
         }
-        if matches!(&records, [Some((first, _)), Some((second, _))]
-            if first.generation == second.generation)
-        {
+        // Appends alternate between an odd generation in slot zero and an even one in slot one.
+        if records.iter().enumerate().any(|(slot, entry)| {
+            entry
+                .as_ref()
+                .is_some_and(|(record, _)| record.generation % 2 == slot as u64)
+        }) {
             return Err(JournalLoadError::InvalidSlots);
         }
         records.sort_unstable_by_key(|entry| entry.as_ref().map(|(record, _)| record.generation));
         let [previous, latest] = records;
         if let Some((record, value)) = latest {
+            if let Some((prior, _)) = &previous
+                && prior.generation.checked_add(1) != Some(record.generation)
+            {
+                return Err(JournalLoadError::InvalidSlots);
+            }
             Ok((
                 Self {
                     format,

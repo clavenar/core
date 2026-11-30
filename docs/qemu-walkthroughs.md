@@ -4916,7 +4916,9 @@ Integers in the 1,024-byte slot are little-endian.
 Each file entry contains a 16-bit basename length, a 16-bit content
 length, the basename bytes (1–64 bytes) and the file bytes (0–256 bytes).
 The basenames must be distinct. Recovery validates the entire slot before
-loading either file.
+loading either file. Odd generations occupy the first slot and even
+generations occupy the second. When both slots decode successfully, the
+generations must be consecutive.
 
 #### Verify a durable rename interrupted between sectors
 
