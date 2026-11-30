@@ -67,6 +67,7 @@ class Journal:
             CREATE TABLE IF NOT EXISTS requests (
                 session_id TEXT NOT NULL REFERENCES sessions(id),
                 request_id TEXT NOT NULL,
+                selector INTEGER,
                 state TEXT NOT NULL,
                 max_units INTEGER NOT NULL CHECK (max_units > 0),
                 used_units INTEGER NOT NULL DEFAULT 0
@@ -117,6 +118,14 @@ class Journal:
                 FOREIGN KEY (session_id, request_id) REFERENCES mcp_calls(session_id, request_id)
             );
         """)
+        # Older recordings remain readable with a NULL selector on existing rows.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            column = db.execute(
+                "SELECT 1 FROM pragma_table_info('requests') WHERE name = 'selector'"
+            ).fetchone()
+            if column is None:
+                db.execute("ALTER TABLE requests ADD COLUMN selector INTEGER")
 
     def create_session(
         self, session: str, budget_units: int, model: str | None, budget_calls: int | None
@@ -160,7 +169,8 @@ class Journal:
                 return None
             stored = self.db.execute(
                 """
-                SELECT reply, result, mcp_calls.goal_id, request_owners.goal_id, launch_id FROM requests
+                SELECT selector, reply, result, mcp_calls.goal_id, request_owners.goal_id, launch_id
+                FROM requests
                 LEFT JOIN mcp_calls USING (session_id, request_id)
                 LEFT JOIN request_owners USING (session_id, request_id)
                 WHERE requests.session_id = ? AND requests.request_id = ?
@@ -168,8 +178,8 @@ class Journal:
                 key,
             ).fetchone()
             if stored is not None:
-                status, data, *stored_owner = stored
-                if stored_owner != [tool_goal, owner_goal, launch]:
+                selector, status, data, *stored_owner = stored
+                if selector != request.selector or stored_owner != [tool_goal, owner_goal, launch]:
                     raise ValueError("repeated host request changed its owner or service")
                 return None if status is None else Reply(status, data or b"")
 
@@ -195,10 +205,10 @@ class Journal:
             state, status = ("in_flight", None) if can_dispatch else ("denied", BUDGET_EXHAUSTED)
             self.db.execute(
                 """
-                INSERT INTO requests (session_id, request_id, state, max_units, reply)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO requests (session_id, request_id, selector, state, max_units, reply)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (*key, state, max_units, status),
+                (*key, request.selector, state, max_units, status),
             )
             if tool_goal is not None:
                 self.db.execute(

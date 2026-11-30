@@ -148,9 +148,15 @@ def load_goal_replay(path: Path, session: str, goal: str) -> GoalReplay:
     uri = path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        column = db.execute(
+            "SELECT 1 FROM pragma_table_info('requests') WHERE name = 'selector'"
+        ).fetchone()
+        selector = "r.selector" if column is not None else "NULL"
         # Track result presence separately from the bounded payload projection.
-        rows = db.execute("""
+        rows = db.execute(f"""
             SELECT o.request_id, o.launch_id, r.state, r.max_units, r.used_units, r.reply,
+                   {selector} AS selector,
                    t.prompt_tokens, t.generation_tokens, c.goal_id AS tool_goal,
                    c.result IS NOT NULL AS has_result,
                    CASE WHEN length(c.result) <= ? THEN c.result END AS result
@@ -189,6 +195,8 @@ def load_goal_replay(path: Path, session: str, goal: str) -> GoalReplay:
 
 
 def recorded_plan_reply(plan: sqlite3.Row) -> Reply:
+    if plan["selector"] not in (None, COMBINED_PLAN):
+        raise ValueError("recorded model request has the wrong service selector")
     if plan["state"] != "settled":
         raise ValueError("replay requires a settled model request")
     prompt = plan["prompt_tokens"]
@@ -207,6 +215,8 @@ def recorded_plan_reply(plan: sqlite3.Row) -> Reply:
 
 
 def recorded_tool_reply(tool: sqlite3.Row, goal: str) -> Reply:
+    if tool["selector"] not in (None, COMBINED_TOOL):
+        raise ValueError("recorded MCP request has the wrong service selector")
     state = tool["state"]
     if state not in ("settled", "denied"):
         raise ValueError("replay requires a resolved MCP request")

@@ -4353,6 +4353,10 @@ goal and launch before booting the VM. It opens the source journal
 read-only and serves its saved host replies. You can stop both providers
 before replay.
 The default receipt journal is `target/host-bridge-replay.sqlite3`.
+New broker rows store the original service selector with each request.
+Receipt reuse checks the selector and owner. Offline replay checks the
+recorded selectors for the combined model and MCP tool. Earlier
+recordings remain readable through the ownership and accounting checks.
 
 At the new `clsh>` prompt, give the new goal both tool grants and its
 local file grant.

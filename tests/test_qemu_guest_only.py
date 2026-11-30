@@ -225,6 +225,77 @@ class QemuShell:
                 self.guest.stderr.close()
 
 
+class HostJournalTest(unittest.TestCase):
+    def test_host_request_receipt_requires_same_service(self):
+        with TemporaryDirectory(prefix="clavenar-host-selector-") as directory:
+            path = Path(directory) / "broker.sqlite3"
+            session = "1" * 32
+            request = bridge.HostRequest(5, bridge.MOCK_GREETING)
+            reply = bridge.Reply(bridge.SEARCH_GREETING)
+            dispatched = []
+
+            def dispatch(operation):
+                dispatched.append(operation)
+                return host_bridge.RequestResult(reply, 1)
+
+            service = host_bridge.Service(dispatch, 2)
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                journal = host_bridge.Journal(db)
+                journal.create_session(session, 2, None, None)
+                self.assertEqual(journal.handle_request(session, request, service), reply)
+
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                journal = host_bridge.Journal(db)
+                self.assertEqual(journal.handle_request(session, request, service), reply)
+                changed = request._replace(selector=bridge.MODEL_GREETING)
+                with self.assertRaisesRegex(ValueError, "changed its owner or service"):
+                    journal.handle_request(session, changed, service)
+                self.assertEqual(db.execute("SELECT selector, used_units FROM requests").fetchall(),
+                                 [(bridge.MOCK_GREETING, 1)])
+            self.assertEqual(dispatched, [f"{session}/0000000000000005"])
+
+    def test_host_replay_checks_service_and_reads_legacy_recording(self):
+        with TemporaryDirectory(prefix="clavenar-replay-selector-") as directory:
+            path = Path(directory) / "broker.sqlite3"
+            session = "2" * 32
+            plan = bridge.HostRequest(3, bridge.COMBINED_PLAN, 1, 2)
+            tool = bridge.HostRequest(4, bridge.COMBINED_TOOL, 1, 2)
+            plan_reply = bridge.Reply(bridge.SEARCH_GREETING)
+            tool_reply = bridge.Reply(bridge.TOOL_OK, HOST_SEARCH_TEXT)
+
+            def dispatch(_operation):
+                return host_bridge.RequestResult(plan_reply, host_bridge.TokenUsage(3, 1))
+
+            service = host_bridge.Service(dispatch, host_bridge.MAX_TOKENS)
+            search = host_bridge.Service(lambda _: host_bridge.RequestResult(tool_reply, 1), 1)
+
+            def expect_replay():
+                replay = host_bridge.load_goal_replay(path, session, "1")
+                self.assertEqual(replay.plan.reply, plan_reply)
+                self.assertEqual(replay.tool.reply, tool_reply)
+
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                journal = host_bridge.Journal(db)
+                journal.create_session(session, host_bridge.MAX_TOKENS, "fixture", 1)
+                self.assertEqual(journal.handle_request(session, plan, service), plan_reply)
+                self.assertEqual(journal.handle_request(session, tool, search), tool_reply)
+                expect_replay()
+
+                update_selector = "UPDATE requests SET selector = ? WHERE request_id = ?"
+                for request in (plan, tool):
+                    request_id = f"{request.request_id:016x}"
+                    db.execute(update_selector, (bridge.MODEL_GREETING, request_id))
+                    with self.assertRaisesRegex(ValueError, "wrong service selector"):
+                        host_bridge.load_goal_replay(path, session, "1")
+                    db.execute(update_selector, (request.selector, request_id))
+
+                db.execute("ALTER TABLE requests DROP COLUMN selector")
+                expect_replay()
+                host_bridge.Journal(db)
+                self.assertEqual(db.execute("SELECT selector FROM requests").fetchall(), [(None,), (None,)])
+                expect_replay()
+
+
 class GuestOnlyShellTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
