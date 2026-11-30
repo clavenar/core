@@ -455,9 +455,13 @@ pub(crate) fn dispatch(
             .map_or(SYSCALL_ERROR, |result| result as usize),
         SYS_GOAL_CANCEL if a0 == 0 && a1 == GOAL_CANCEL_CHECKPOINT => {
             match scheduler.cancel_recovered_checkpoint() {
-                Ok(()) => {
+                Ok(Poll::Ready(())) => {
                     frame.registers[REG_A1] = 0;
                     CancelResult::Cancelled as usize
+                }
+                Ok(Poll::Pending) => {
+                    scheduler.wait_for_journal_save(frame);
+                    return Outcome::Wait;
                 }
                 Err(error) => {
                     frame.registers[REG_A2] = error as usize;
@@ -465,12 +469,17 @@ pub(crate) fn dispatch(
                 }
             }
         }
-        SYS_GOAL_CANCEL => scheduler
-            .cancel_goal(a0, fs)
-            .map_or(SYSCALL_ERROR, |outcome| {
+        SYS_GOAL_CANCEL => match scheduler.cancel_goal(a0, fs) {
+            Some(Poll::Ready(outcome)) => {
                 frame.registers[REG_A1] = usize::from(outcome.rename_discarded);
                 outcome.execution as usize
-            }),
+            }
+            Some(Poll::Pending) => {
+                scheduler.wait_for_journal_save(frame);
+                return Outcome::Wait;
+            }
+            None => SYSCALL_ERROR,
+        },
         SYS_AGENT_RUN
         | SYS_AGENT_RUN_SUSPENDED
         | SYS_AGENT_RUN_WITH_REPLY_BUDGET

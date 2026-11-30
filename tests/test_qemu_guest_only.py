@@ -2697,6 +2697,56 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_checkpoint_unavailable()
             self.assertEqual(journal.read_bytes(), cancelled, "Cancelled checkpoint requests changed the journal")
 
+    def test_checkpoint_cancellation_storage_wait_live_local(self):
+        with self.local_checkpoint_journal() as journal:
+            trace = journal.with_suffix(".log")
+            with self.boot_journal_with_network(journal, trace) as (nic, qmp, boot):
+                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                self.set_journal_write_rate(qmp, 1)
+                self.save_guest_only_checkpoint()
+                paused = journal.read_bytes()
+                self.shell.send(b"goal cancel\n")
+                self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=2)
+                self.assertEqual(journal.read_bytes(), paused)
+
+                self.set_journal_write_rate(qmp, 0)
+                result = self.shell.read_prompt("live checkpoint cancellation flush")
+                self.assertIn(b"goal cancelled", result.splitlines())
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (2, 2))
+                self.expect_line("goal budget", b"available=18 reserved=0 spent=18")
+                self.expect_line("wait hello", b"hello cancelled reason=requested")
+                self.expect_line("wait hello", b"no pending launch")
+                self.expect_line("recv --show-protected hello", b"no message")
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=available")
+                self.expect_checkpoint_unavailable()
+
+    def test_checkpoint_cancellation_storage_timeout(self):
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_paused_checkpoint(journal)
+            trace = journal.with_suffix(".log")
+            with self.boot_journal_with_network(journal, trace) as (nic, qmp, boot):
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.hold_first_checkpoint_write(journal, qmp)
+                start = monotonic()
+                self.shell.send(b"goal cancel --checkpoint\n")
+                self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=1)
+                result = self.shell.read_prompt("checkpoint cancellation storage deadline")
+                self.assertGreaterEqual(monotonic() - start, 0.45)
+                self.assertRegex(
+                    result,
+                    rb"(?m)^agent checkpoint storage outcome unknown "
+                    rb"generation=0x0000000000000002 checksum=0x[0-9a-f]{16}\r?$",
+                )
+                self.assertIn(b"checkpoint cancellation unconfirmed", result.splitlines())
+                self.assertNotIn(b"agent checkpoint cancelled", result.splitlines())
+                self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable")
+                self.expect_line("goal cancel --checkpoint", b"checkpoint journal writes unavailable")
+                self.expect_checkpoint_unavailable()
+
     def test_cancel_recovered_guest_only_checkpoint(self):
         with self.local_checkpoint_journal() as journal:
             self.prepare_paused_checkpoint(journal)
@@ -3545,6 +3595,45 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertIn(b"read_bytes=0 reply_bytes=14 host_calls=1", reply.splitlines())
                     self.expect_line("goal status", b"no current goal")
                 self.assertEqual(checkpoint.read_bytes(), completed)
+                self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
+            self.assertEqual(len(calls), 1)
+
+    def test_checkpoint_cancellation_storage_wait_recovered_host(self):
+        with (
+            TemporaryDirectory(prefix="clavenar-host-cancel-disk-") as directory,
+            mcp_search_fixture(drop_reply=True) as (port, calls),
+        ):
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            trace = checkpoint.with_suffix(".log")
+            self.prepare_host_checkpoint(journal, checkpoint, port, outcome=b" outcome unknown\n")
+            with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                original = db.execute(CHECKPOINT_REQUESTS_SQL).fetchall()
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("in_flight", 1, 0)])
+                with self.boot_journal_with_network(checkpoint, trace, broker=True) as (nic, qmp, connection):
+                    peer, _ = connection
+                    self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                    self.hold_first_checkpoint_write(checkpoint, qmp)
+                    pending = checkpoint.read_bytes()
+                    self.shell.send(b"goal cancel --checkpoint\n")
+                    self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=1)
+                    self.assertEqual(checkpoint.read_bytes(), pending)
+                    self.assertFalse(select([peer], [], [], 0)[0], "Guest sent a broker request during cancellation")
+
+                    self.set_journal_write_rate(qmp, 0)
+                    result = self.shell.read_prompt("host checkpoint cancellation flush")
+                    self.assertIn(b"agent checkpoint cancelled", result.splitlines())
+                    stats = self.journal_stats(qmp)
+                    self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (1, 1))
+                    self.expect_checkpoint_status(b"checkpoint=host-cancelled journal_writes=available")
+                    self.expect_checkpoint_unavailable()
+                    self.assertFalse(select([peer], [], [], 0)[0], "Guest sent a broker request after cancellation")
+
+                recovery_args = ("--mode", "recover", "--checkpoint-disk", checkpoint, "--journal", journal)
+                with self.boot_shell(broker_args=recovery_args) as boot:
+                    self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                    self.expect_checkpoint_status(b"checkpoint=host-cancelled journal_writes=available")
+                    self.expect_checkpoint_unavailable()
                 self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
             self.assertEqual(len(calls), 1)
 

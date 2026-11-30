@@ -381,6 +381,7 @@ enum CheckpointSaveAction {
         reply: Message,
         completion: TaskCompletion,
     },
+    Cancel,
 }
 
 struct PendingCheckpointSave {
@@ -703,7 +704,7 @@ impl Scheduler {
                 .is_some_and(CheckpointJournal::is_pending)
     }
 
-    pub(super) fn cancel_checkpoint(&mut self) -> Result<(), CheckpointCancelError> {
+    pub(super) fn cancel_checkpoint(&mut self) -> Result<Poll<()>, CheckpointCancelError> {
         use CheckpointCancelError::{Unavailable, Unconfirmed, WritesUnavailable};
 
         let journal = self
@@ -711,21 +712,36 @@ impl Scheduler {
             .as_mut()
             .filter(|journal| journal.is_pending())
             .ok_or(Unavailable)?;
-        if !journal.disk.is_writable() {
-            return Err(WritesUnavailable);
+        match journal.pending_save.as_ref().map(|save| &save.action) {
+            None => {
+                if !journal.disk.is_writable() {
+                    return Err(WritesUnavailable);
+                }
+                journal
+                    .begin_save(CheckpointRecord::Cancelled, CheckpointSaveAction::Cancel)
+                    .ok_or(Unconfirmed)?;
+                return Ok(Poll::Pending);
+            }
+            Some(CheckpointSaveAction::Cancel) => {}
+            Some(_) => return Err(Unavailable),
         }
-        journal
-            .save(CheckpointRecord::Cancelled)
-            .ok_or(Unconfirmed)?;
+        let Poll::Ready((_, flushed)) = journal.collect_save() else {
+            return Ok(Poll::Pending);
+        };
+        if !flushed {
+            return Err(Unconfirmed);
+        }
         if journal.operation.is_some()
             && let Some(bridge) = self.host_bridge.as_mut()
         {
             bridge.release(LaunchParent::Shell);
         }
-        Ok(())
+        Ok(Poll::Ready(()))
     }
 
-    pub(crate) fn cancel_recovered_checkpoint(&mut self) -> Result<(), CheckpointCancelError> {
+    pub(crate) fn cancel_recovered_checkpoint(
+        &mut self,
+    ) -> Result<Poll<()>, CheckpointCancelError> {
         use CheckpointCancelError::{GoalOpen, Unavailable};
 
         if !self.is_shell() {

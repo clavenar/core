@@ -911,15 +911,21 @@ impl Scheduler {
         Some(CloseResult::Closed)
     }
 
-    pub(crate) fn cancel_goal(&mut self, handle: usize, fs: &mut RamFs) -> Option<CancelOutcome> {
+    pub(crate) fn cancel_goal(
+        &mut self,
+        handle: usize,
+        fs: &mut RamFs,
+    ) -> Option<Poll<CancelOutcome>> {
         if self
             .shell_goal(handle)?
             .checkpoint_child
             .is_some_and(|child| self.has_live_checkpoint(child))
+            && self.cancel_checkpoint().ok()?.is_pending()
         {
-            self.cancel_checkpoint().ok()?;
+            return Some(Poll::Pending);
         }
         self.stop_goal_work(fs, GoalCancelReason::Requested)
+            .map(Poll::Ready)
     }
 
     pub(crate) fn goal_deadline_ns(&self) -> Option<u64> {

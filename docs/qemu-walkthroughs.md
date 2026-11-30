@@ -67,6 +67,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
     - [Verify a checkpoint resume disk wait](#verify-a-checkpoint-resume-disk-wait)
   - [Check the checkpoint read allowance](#check-the-checkpoint-read-allowance)
   - [Compare CPU balances after checkpoint recovery](#compare-cpu-balances-after-checkpoint-recovery)
+  - [Verify a checkpoint cancellation disk wait](#verify-a-checkpoint-cancellation-disk-wait)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
     - [Verify a blocking host-bridge wait](#verify-a-blocking-host-bridge-wait)
   - [Run a model-backed plan](#run-a-model-backed-plan)
@@ -3241,6 +3242,28 @@ journal with a valid older pause. A writable boot reports
 reply reads are unavailable. The test compares the damaged image byte for
 byte after those requests and boots the intact image to verify cancellation.
 [Run the checkpoint cancellation tests](../README.md#test-the-guest-only-shell-in-qemu)
+
+#### Verify a checkpoint cancellation disk wait
+
+From the Linux shell in `core`, run the three QEMU cases. They build the
+release kernel and use a local MCP fixture for the host checkpoint.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k checkpoint_cancellation_storage
+```
+
+The fixture delays the cancellation write for `goal cancel` on a live
+local checkpoint and `goal cancel --checkpoint` on a recovered host
+checkpoint. `netd` answers an Ethernet echo while the write is pending.
+Releasing the write allows the record to flush. The live child reports
+`cancelled reason=requested` and releases its unused reply reservation.
+Both cancellations survive reboot. The host broker retains one original
+call and its reservation while the outcome is unknown.
+
+The timeout case holds the write through the 500 ms deadline. The shell
+reports `checkpoint cancellation unconfirmed`. In that boot, `agent status`
+still shows a paused checkpoint with journal writes unavailable. On
+reboot, the kernel validates the on-disk records again.
 
 #### Reuse a cancelled local journal
 
