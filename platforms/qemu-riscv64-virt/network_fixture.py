@@ -837,7 +837,7 @@ class TlsPeer:
 
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
-                   tx_limit=None, on_stop=None, before_dns_answer=None):
+                   tx_limit=None, on_stop=None, before_dns_answer=None, alpn=False):
     fault = b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
@@ -911,7 +911,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     goal_timeout = 1500 if case == "netd-hung-expiry" else None
     start_https_goal(guest, log, peer=profile.selection, tx_limit=tx_limit, timeout_ms=goal_timeout)
     resolve_tls_peer(host, profile=profile, cached=cached, before_dns_answer=before_dns_answer)
-    peer = TlsPeer(host, tls_context(credentials, profile), profile)
+    context = tls_context(credentials, profile)
+    if alpn:
+        context.set_alpn_protocols(["h2", "http/1.1"])
+    peer = TlsPeer(host, context, profile)
     peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
     if expected not in log:
         log.extend(wait_for_serial(guest, expected))
@@ -919,6 +922,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     authenticated = case != "rejected"
     if peer.authenticated != authenticated or (authenticated and peer.server.version() != "TLSv1.3"):
         raise RuntimeError("Unexpected TLS handshake result")
+    if alpn and peer.server.selected_alpn_protocol() != "http/1.1":
+        raise RuntimeError("Expected HTTP/1.1 application protocol negotiation")
     if peer.request != (expected_request if authenticated else b""):
         raise RuntimeError(f"Unexpected decrypted request bytes {peer.request!r}")
     if case == "complete":
@@ -1972,6 +1977,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)
+
+        boot(image, extra_args=system_rng + rtc(now),
+             verify=partial(check_tls_peer, credentials=valid, case="complete", alpn=True))
+        print("Host verified HTTP/1.1 application protocol negotiation", flush=True)
 
         def check_stalled_then_get(host, guest, log):
             check_tls_peer(host, guest, log, credentials=valid, case="stalled")

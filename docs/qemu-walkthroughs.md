@@ -361,7 +361,11 @@ dates, server-auth usage, DNS subject alternative name and the peer's TLS
 signature. The fixture accepts a chain issued by the configured CA and
 rejects a chain issued by another CA. After authenticating the peer, `netd` sends
 `GET /probe` with `Host: probe.clavenar.test:8443` over TLS.
-It accepts an HTTP/1.1 `200` response under the same framing limits
+`netd` advertises `http/1.1` during TLS negotiation. The fixture
+verifies that a server offering HTTP/2 and HTTP/1.1 selects HTTP/1.1.
+[TLS application protocol negotiation](https://www.rfc-editor.org/rfc/rfc7301.html#section-3)
+
+The HTTP parser accepts a `200` response under the same framing limits
 as the plain HTTP probe. The fixture rejects conflicting length and
 transfer headers, an oversized chunk and an invalid chunk delimiter.
 One deadline covers DNS resolution, TCP, TLS, the HTTP exchange and

@@ -284,7 +284,9 @@ impl HttpsConnection<'_, '_> {
         let mut read_buffer = [0; READ_RECORD_BYTES];
         let mut write_buffer = [0; WRITE_RECORD_BYTES];
         let mut tls = TlsConnection::new(stream, &mut read_buffer, &mut write_buffer);
-        let config = TlsConfig::new().with_server_name(self.endpoint.hostname);
+        let config = TlsConfig::new()
+            .with_server_name(self.endpoint.hostname)
+            .with_alpn(&[b"http/1.1"]);
         let mut provider = Provider {
             rng: self.rng,
             peer: PeerVerifier {
