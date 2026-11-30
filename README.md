@@ -134,6 +134,9 @@ The timed wait test blocks the shell on its suspended child and collects
 deadline cancellation with zero CPU charged, even when there are no
 runnable tasks.
 [Wait for a suspended child at the goal deadline](docs/qemu-walkthroughs.md#wait-for-a-suspended-child-at-the-goal-deadline)
+The timed event test checks earlier queued notifications, cancellation at
+the deadline and separate collection of the child's wait result.
+[Wait for a child event at the goal deadline](docs/qemu-walkthroughs.md#wait-for-a-child-event-at-the-goal-deadline)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit

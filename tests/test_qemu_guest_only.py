@@ -942,6 +942,47 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                 self.expect_line("goal close", b"goal closed")
 
+    def test_event_waits_for_suspended_child_until_goal_deadline(self):
+        qemu_args = ("-icount", "shift=0,align=off,sleep=off")
+        for queued_echo in (False, True):
+            with self.subTest(queued_echo=queued_echo), self.boot_shell(qemu_args=qemu_args):
+                if queued_echo:
+                    self.shell.command("run echo")
+                    self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+
+                create = "goal create --timeout-ms 20 --cpu-ms 1"
+                launch = "agent run --suspended hello"
+                commands = [create, launch, "agent status"]
+                if queued_echo:
+                    commands.extend(("event", "agent status"))
+                commands.extend(("event", "event", "wait hello", "goal budget"))
+                # Queue the event waits while the timed child is still suspended.
+                self.shell.send(("\n".join(commands) + "\n").encode("ascii"))
+                self.assertIn(b"goal created 0x", self.shell.read_prompt(create))
+                self.agent_child_handle(self.shell.read_prompt(launch))
+                self.assertIn(b"Suspended child=", self.shell.read_prompt("agent status"))
+                if queued_echo:
+                    self.assertIn(b"echo exited", self.shell.read_prompt("event").splitlines())
+                    self.assertIn(b"Suspended child=", self.shell.read_prompt("agent status"))
+                cancelled = self.shell.read_prompt("event")
+                self.assertIn(b"hello cancelled", cancelled.splitlines(), cancelled)
+                self.assertIn(b"no child event", self.shell.read_prompt("event").splitlines())
+                self.assertIn(
+                    b"hello cancelled reason=deadline", self.shell.read_prompt("wait hello").splitlines()
+                )
+                self.assertIn(b"cpu_ms=0", self.shell.read_prompt("goal budget").splitlines())
+                self.expect_line("goal status", b"deadline=expired")
+                self.expect_line("goal close", b"goal closed")
+                self.expect_line("wait hello", b"no pending launch")
+
+                self.create_goal("")
+                self.agent_child_handle(self.shell.command(launch))
+                self.expect_line("event", b"no child event")
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("event", b"hello exited")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("goal close", b"goal closed")
+
     def test_goal_cancel_reason_requested_and_deadline(self):
         with self.boot_shell():
             collect = "goal observe --collect"

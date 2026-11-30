@@ -32,6 +32,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Collect a goal cancellation reason](#collect-a-goal-cancellation-reason)
   - [Preempt a busy child at the goal deadline](#preempt-a-busy-child-at-the-goal-deadline)
   - [Wait for a suspended child at the goal deadline](#wait-for-a-suspended-child-at-the-goal-deadline)
+  - [Wait for a child event at the goal deadline](#wait-for-a-child-event-at-the-goal-deadline)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
@@ -1265,6 +1266,25 @@ In both cases the original wait returns `hello cancelled reason=deadline`,
 The result can be collected once. A fresh goal in the same boot checks that
 waiting on an untimed suspended child returns `no pending launch` and that
 resuming the child allows a successful exit.
+
+### Wait for a child event at the goal deadline
+
+Run the focused test from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k event_waits_for_suspended_child_until_goal_deadline -v
+```
+
+The fixture starts `hello` suspended with a 20 ms goal deadline and issues
+`event` while the child is still suspended. The timer wakes the shell at
+expiry, and `event` prints `hello cancelled`. The next `event` prints
+`no child event`. `wait hello` independently reports
+`hello cancelled reason=deadline`, and `goal budget` shows `cpu_ms=0`.
+
+In a second boot, a completed `echo` already has a queued event. The first
+`event` prints `echo exited` while `hello` is still suspended, and the next
+`event` waits for deadline cancellation. For a fresh untimed goal, `event`
+prints `no child event` immediately while the child is suspended.
 
 ### Restart a faulted goal monitor
 

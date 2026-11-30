@@ -380,11 +380,14 @@ up to five at a time. Agent-launched helpers deliver replies and wait results
 to their agent. The boot greeting has no parent launch and produces no event.
 Other callers receive -1 in `a0`.
 
-With an empty queue, the call sleeps while a shell-owned child can make progress.
+With an empty queue, the call sleeps while a shell-owned child can make
+progress or a suspended shell-owned goal member has a pending deadline. If
+no task can run in the latter case, the kernel waits on the RV64 timer.
+Expiry queues the child's cancellation event and wakes the shell.
 The call returns zero in both registers when there are no outstanding
-children or all of them are suspended, waiting for a goal to finish or
-blocked writing to a full pipe.
-The shell can resume an agent, drain or close a pipe, and retry. Reading an
+children or all of them are suspended without a pending deadline, waiting
+for a goal to finish or blocked on the shell for pipe I/O. The shell can
+resume an agent, drain or close a pipe, and retry. Reading an
 event preserves the child's reply, buffered pipe data and wait result.
 Collecting any of those first also leaves the event available. A successful
 relaunch discards the previous handle's unread event. A failed launch preserves it.
@@ -772,10 +775,11 @@ keeps its result. A previously published rename stays visible. Call 35
 continues to report the deadline until close, including after cancellation
 or successful publication.
 
-Expiry also wakes a shell blocked on a suspended member. The member spends
-zero CPU time while suspended, and the original wait returns the deadline
-cancellation.
-[Wait for a suspended child at the goal deadline](qemu-walkthroughs.md#wait-for-a-suspended-child-at-the-goal-deadline)
+Expiry also wakes the shell when it waits for a suspended member's result
+or completion event. The member spends zero CPU time while suspended, and
+the original call returns the cancellation.
+[Wait for a suspended child at the goal deadline](qemu-walkthroughs.md#wait-for-a-suspended-child-at-the-goal-deadline) ·
+[Wait for a child event at the goal deadline](qemu-walkthroughs.md#wait-for-a-child-event-at-the-goal-deadline)
 
 ### Read-only goal observers
 

@@ -702,18 +702,18 @@ impl Scheduler {
         let timed_suspension = state == TaskState::Suspended
             && self.is_shell()
             && self.child_has_goal_deadline(handle);
-        if !(state.can_finish(handle) || timed_suspension) || !self.can_wait_for_monitor(handle) {
-            return WaitResult::Unavailable;
+        if (state.can_finish(handle) || timed_suspension)
+            && self.can_wait_for_monitor(handle)
+            && self.block_current_with_deadline(
+                frame,
+                TaskState::WaitingForChild(handle),
+                timed_suspension,
+            )
+        {
+            WaitResult::Blocked
+        } else {
+            WaitResult::Unavailable
         }
-        let waiting = TaskState::WaitingForChild(handle);
-        if !self.block_current(frame, waiting) {
-            if !timed_suspension {
-                return WaitResult::Unavailable;
-            }
-            // block_current saved the ECALL frame. The goal timer will wake this waiter.
-            self.tasks[self.current].state = waiting;
-        }
-        WaitResult::Blocked
     }
 
     pub(crate) fn wait_event(&mut self, frame: &mut TrapFrame) -> WaitResult<ChildEvent> {
@@ -736,14 +736,18 @@ impl Scheduler {
                 kind: event.kind,
             });
         }
-        let can_finish = self.tasks.iter().any(|task| {
-            task.launch.as_ref().is_some_and(|launch| {
-                launch.parent == LaunchParent::Shell
-                    && task.state.can_finish(launch.handle)
-                    && self.can_wait_for_monitor(launch.handle)
-            })
-        });
-        if can_finish && self.block_current(frame, TaskState::WaitingForEvent) {
+        let timed_suspension = self.has_timed_suspended_shell_child();
+        let can_finish = timed_suspension
+            || self.tasks.iter().any(|task| {
+                task.launch.as_ref().is_some_and(|launch| {
+                    launch.parent == LaunchParent::Shell
+                        && task.state.can_finish(launch.handle)
+                        && self.can_wait_for_monitor(launch.handle)
+                })
+            });
+        if can_finish
+            && self.block_current_with_deadline(frame, TaskState::WaitingForEvent, timed_suspension)
+        {
             WaitResult::Blocked
         } else {
             WaitResult::Ready(ChildEvent::Empty)
@@ -944,21 +948,43 @@ impl Scheduler {
     }
 
     fn block_current(&mut self, frame: &mut TrapFrame, state: TaskState) -> bool {
+        self.block_current_with_deadline(frame, state, false)
+    }
+
+    fn block_current_with_deadline(
+        &mut self,
+        frame: &mut TrapFrame,
+        state: TaskState,
+        deadline_can_wake: bool,
+    ) -> bool {
         // Keep the ECALL's PC so the task retries its syscall after waking.
         let current = self.current;
         self.tasks[current].frame = *frame;
-        if !self.switch(frame) {
+        // The goal timer can wake a waiter even when there is no runnable successor.
+        if !self.switch(frame) && !deadline_can_wake {
             return false;
         }
         self.tasks[current].state = state;
         true
     }
 
+    fn has_timed_suspended_shell_child(&self) -> bool {
+        self.tasks.iter().any(|task| {
+            task.state == TaskState::Suspended
+                && task.launch.as_ref().is_some_and(|launch| {
+                    launch.parent == LaunchParent::Shell
+                        && self.child_has_goal_deadline(launch.handle)
+                        && self.can_wait_for_monitor(launch.handle)
+                })
+        })
+    }
+
     pub(crate) fn shell_waits_for_goal_deadline(&self) -> bool {
-        matches!(
-            self.tasks[SHELL_TASK_INDEX].state,
-            TaskState::WaitingForChild(handle) if self.child_has_goal_deadline(handle)
-        )
+        match self.tasks[SHELL_TASK_INDEX].state {
+            TaskState::WaitingForChild(handle) => self.child_has_goal_deadline(handle),
+            TaskState::WaitingForEvent => self.has_timed_suspended_shell_child(),
+            _ => false,
+        }
     }
 
     pub(crate) fn current_is_runnable(&self) -> bool {
