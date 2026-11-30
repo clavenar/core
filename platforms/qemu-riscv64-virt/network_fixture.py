@@ -356,11 +356,13 @@ def check_parked_netd(host, guest, _log, *, trace):
     with trace.open("rb") as interrupts:
         interrupts.seek(start)
         sample = interrupts.read(trace.stat().st_size - start)
-    if b"desc=supervisor_ecall" not in sample:
-        raise RuntimeError("The QEMU trace did not record idle timer polling")
+    if b"desc=supervisor_ecall" in sample:
+        raise RuntimeError("The kernel kept rearming the timer on a silent link")
     if b"desc=user_ecall" in sample:
         raise RuntimeError("netd kept making syscalls on a silent link")
     check_ethernet_echo(host)
+    if select([guest.stdout], [], [], 0)[0]:
+        raise RuntimeError("The shell returned before the second Ethernet reply")
 
     if b"hello cancelled" not in wait_for_shell(guest).splitlines():
         raise RuntimeError("The goal deadline did not wake the shell")

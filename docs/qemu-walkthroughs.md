@@ -142,7 +142,7 @@ QEMU `virt`, UART receive interrupt 10 reaches the hart through the PLIC.
 The kernel masks the receive interrupt, completes the claim and wakes the
 saved console read. If UART input is the only wake source, the hart masks
 its timer interrupt before waiting. The timer serves scheduling, deadlines and
-VirtIO polling.
+network recovery polls.
 
 Run these focused tests from the Core repository root.
 
@@ -209,12 +209,13 @@ both faults with `wait`, runs `hello` and reads `/hello.txt` in the same boot.
 ### Exchange an Ethernet frame over VirtIO-net
 
 The kernel reads the MAC address from an attached modern VirtIO-net device,
-posts a receive buffer and starts the dedicated `netd` task. The timer wakes
-the service on receive or transmit readiness or at its requested receive
-deadline. A pending receive or transmit can park the hart when `netd` is the
-last runnable task. A receive copies a ready frame to the service's stack
-and reposts the buffer, or returns zero bytes at the deadline. Both results
-carry the current monotonic time.
+posts a receive buffer and starts the dedicated `netd` task. On QEMU `virt`,
+the NIC transport's PLIC interrupt wakes the service for receive or transmit
+readiness. The timer wakes it at a requested receive deadline. A pending
+receive or transmit can park the hart when `netd` is the last runnable task.
+A receive copies a ready frame to the service's stack and reposts the buffer,
+or returns zero bytes at the deadline. Both results carry the current
+monotonic time.
 A transmit still pending at its 500 ms deadline stops `netd` and triggers
 bounded recovery. DMA buffers remain in supervisor memory.
 [Restart netd after a fault](#restart-netd-after-a-fault)
@@ -246,9 +247,10 @@ reads `/hello.txt` during that wait and between the other exchanges.
 The second boot reads the same file with the peer silent.
 
 A third boot starts a suspended `hello` with a one-second goal deadline and
-blocks the shell in `event`. Two Ethernet probes wake `netd` and receive
-replies before the goal expires. The QEMU interrupt trace shows timer polls
-and zero user-mode syscalls during a quiet 100 ms interval between the probes.
+blocks the shell in `event`. Two Ethernet probes wake `netd` by interrupt and
+receive replies before the goal expires. The QEMU trace shows zero timer
+re-arms and zero user-mode syscalls during a quiet 100 ms interval between
+the probes.
 At expiry, the shell's `event` reports `hello cancelled` and `wait hello`
 collects `hello cancelled reason=deadline`.
 

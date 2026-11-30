@@ -398,7 +398,7 @@ impl Scheduler {
         operation: FrameOperation,
         deadline: Option<u64>,
     ) {
-        // A frame wait starts with an attached NIC, which the idle timer polls.
+        // A frame wait can resume on a NIC interrupt or a timer deadline.
         self.block_current_or_idle(
             frame,
             TaskState::WaitingForNetwork(operation, deadline),

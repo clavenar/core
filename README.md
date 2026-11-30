@@ -277,8 +277,9 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py
 | `http-probe` | The guest sends `GET /probe` to the fixed diagnostic peer at `192.0.2.1:8080` and checks the HTTP response. [HTTP walkthrough](docs/qemu-walkthroughs.md#fetch-an-http-response-over-native-tcp) |
 | `tls-probe` | A goal can grant a verified HTTPS GET, MCP initialization, tool discovery, or a `text.search` call through `netd`. The fixtures use OpenSSL 3 and Python with TLS 1.3 support. [HTTPS GET](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp) · [MCP initialization](docs/qemu-walkthroughs.md#initialize-mcp-over-native-https) · [MCP tool discovery](docs/qemu-walkthroughs.md#discover-the-mcp-search-tool-over-native-https) · [MCP tool call](docs/qemu-walkthroughs.md#call-the-mcp-search-tool-over-native-https) |
 
-The Ethernet fixture checks that frames wake `netd` while the shell waits
-in `event` and that the service parks again on a silent link.
+The Ethernet fixture checks that VirtIO interrupts wake `netd` while the
+shell waits in `event`. On the silent link between replies, the hart parks
+without timer re-arms or user-mode syscalls.
 
 The HTTPS probe uses a separate 32-byte seed from VirtIO RNG for TLS. `netd`
 uses the RTC-backed Unix clock to check certificate validity dates.

@@ -448,11 +448,11 @@ A missed startup deadline uses the shared restart allowance.
 | 7 acknowledge startup | Unused | Unused | Unused | 0 on acceptance or -1 on rejection | Unspecified |
 
 Frame operations use Ethernet bytes without a VirtIO header or FCS. An empty
-receive queue or a busy transmitter parks the service until the timer observes
-readiness or the applicable deadline elapses. When no other task can run,
-the hart stays parked and the timer polls the NIC. The service retries the
-saved frame call with its original buffer pointer. A scoped receive at the
-HTTPS deadline returns zero before reading the receive queue. An unscoped
+receive queue or a busy transmitter parks the service until a VirtIO interrupt
+signals readiness or the applicable deadline elapses. When no task can run,
+the hart waits for a local interrupt. The service retries the saved frame call
+with its original buffer pointer. A scoped receive at the HTTPS deadline
+returns zero before reading the receive queue. An unscoped
 receive also returns zero if HTTPS work is queued so `netd` can claim it.
 Otherwise, the receive checks for a ready frame before the deadline in `a3`.
 Every successful receive, including a zero-length result, puts the current
@@ -460,9 +460,9 @@ time in `a1`.
 
 Invalid arguments, ordinary callers and unavailable devices return -1.
 A queue failure stops the device path and wakes a pending service call with
-an error. If the timer or a frame call detects a transmit completion timeout
-or a device reset request, the kernel stops `netd` and applies the bounded
-restart policy.
+an error. An outstanding transmit sets a 500 ms timer deadline. A transmit
+completion timeout or a device reset request stops `netd` and invokes bounded
+recovery. The NIC interrupt is enabled again when the replacement starts.
 Since kernel 0.0.92, operation 2 reads the RTC-backed clock without accessing
 the network queues. It derives Unix seconds from the current monotonic time
 and the boot offset. Only `netd` can call it.

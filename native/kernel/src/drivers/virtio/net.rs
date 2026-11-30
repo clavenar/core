@@ -5,7 +5,7 @@ use core::task::Poll;
 use super::mmio::{Device, DeviceStatus};
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
-use crate::drivers::uart;
+use crate::drivers::{plic, uart};
 
 const NETWORK_DEVICE: u32 = 1;
 const MAC_FEATURE: u32 = 1 << 5;
@@ -63,7 +63,7 @@ pub(crate) struct Nic {
     receive: Queue<BUFFER_BYTES>,
     transmit: Queue<BUFFER_BYTES>,
     mac: [u8; 6],
-    transmit_deadline: u64,
+    transmit_deadline: Option<u64>,
     #[cfg(feature = "qemu-netd-restart-test")]
     hold_transmit_completion: bool,
     #[cfg(feature = "qemu-netd-restart-test")]
@@ -119,7 +119,7 @@ impl NicStartup {
                         receive: unsafe { Queue::new(&raw mut RECEIVE, RECEIVE_QUEUE) },
                         transmit: unsafe { Queue::new(&raw mut TRANSMIT, TRANSMIT_QUEUE) },
                         mac: [0; 6],
-                        transmit_deadline: 0,
+                        transmit_deadline: None,
                         #[cfg(feature = "qemu-netd-restart-test")]
                         hold_transmit_completion: false,
                         #[cfg(feature = "qemu-netd-restart-test")]
@@ -194,6 +194,7 @@ impl Nic {
     }
 
     pub(crate) fn begin_restart(self) -> NicStartup {
+        plic::disable(self.interrupt_source());
         let startup = NicStartup::new(self.device);
         // QEMU acknowledges reset immediately. Hold its observation in the fixture image.
         #[cfg(feature = "qemu-netd-restart-test")]
@@ -214,11 +215,33 @@ impl Nic {
         self.device.base()
     }
 
+    pub(crate) fn interrupt_source(&self) -> u32 {
+        self.device.interrupt_source()
+    }
+
+    pub(crate) fn enable_interrupt(&self) {
+        plic::enable(self.interrupt_source());
+    }
+
+    pub(crate) fn acknowledge_interrupt(&self) {
+        self.device.acknowledge_interrupt();
+    }
+
+    pub(crate) fn deadline(&self) -> Option<u64> {
+        // The fixture models a status change without a device configuration interrupt.
+        #[cfg(feature = "qemu-netd-restart-test")]
+        if self.fixture_reset_requested {
+            return Some(0);
+        }
+        self.transmit_deadline
+    }
+
     pub(crate) fn mac(&self) -> [u8; 6] {
         self.mac
     }
 
     pub(crate) fn shutdown(self) {
+        plic::disable(self.interrupt_source());
         // Keep the DMA buffers reserved while reset takes effect.
         self.device.request_reset();
     }
@@ -232,7 +255,9 @@ impl Nic {
             return Poll::Pending;
         };
         self.mac = mac;
-        if !self.receive.configure(&self.device) || !self.transmit.configure(&self.device) {
+        if !self.receive.configure_interrupting(&self.device)
+            || !self.transmit.configure_interrupting(&self.device)
+        {
             return Poll::Ready(Err(NetError::Device));
         }
         self.receive.offer_receive()?;
@@ -268,9 +293,13 @@ impl Nic {
             self.transmit.complete()?;
         }
         if !self.transmit.is_pending() {
+            self.transmit_deadline = None;
             return Ok(true);
         }
-        if monotonic_nanos() >= self.transmit_deadline {
+        if self
+            .transmit_deadline
+            .is_none_or(|at| monotonic_nanos() >= at)
+        {
             return Err(NetError::TransmitTimeout);
         }
         Ok(false)
@@ -294,6 +323,8 @@ impl Nic {
                 if self.hold_transmit_completion
                     && NETD_TEST_CASE == Some("transmit-timeout-syscall") =>
             {
+                // Hand the expired send to the saved syscall and let it run before the next tick.
+                self.transmit_deadline = None;
                 Ok(true)
             }
             result => result,
@@ -341,7 +372,7 @@ impl Nic {
         packet[NETWORK_HEADER_BYTES..length].copy_from_slice(frame);
         self.transmit.offer_send(&packet[..length])?;
         self.transmit.notify(&self.device);
-        self.transmit_deadline = deadline();
+        self.transmit_deadline = Some(deadline());
         Ok(())
     }
 }

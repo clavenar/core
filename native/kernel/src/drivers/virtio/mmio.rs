@@ -7,6 +7,7 @@ use crate::arch::monotonic_nanos;
 const FIRST_WINDOW: usize = 0x1000_1000;
 const WINDOW_SIZE: usize = 0x1000;
 const WINDOWS: usize = 8;
+const FIRST_INTERRUPT: u32 = 1;
 
 const MAGIC_VALUE: u32 = 0x7472_6976;
 const MODERN_VERSION: u32 = 2;
@@ -24,6 +25,8 @@ const QUEUE_NUM_MAX: usize = 0x034;
 const QUEUE_NUM: usize = 0x038;
 const QUEUE_READY: usize = 0x044;
 const QUEUE_NOTIFY: usize = 0x050;
+const INTERRUPT_STATUS: usize = 0x060;
+const INTERRUPT_ACK: usize = 0x064;
 const STATUS: usize = 0x070;
 const QUEUE_DESC: usize = 0x080;
 const QUEUE_DRIVER: usize = 0x090;
@@ -37,6 +40,8 @@ const DRIVER_OK: u32 = 4;
 const FEATURES_OK: u32 = 8;
 const DEVICE_NEEDS_RESET: u32 = 64;
 const FAILED: u32 = 128;
+const USED_BUFFER_INTERRUPT: u32 = 1;
+const CONFIG_CHANGE_INTERRUPT: u32 = 2;
 
 #[derive(Clone, Copy)]
 pub(super) struct DeviceStatus(u32);
@@ -82,6 +87,18 @@ impl Device {
 
     pub(super) fn base(&self) -> usize {
         self.base
+    }
+
+    pub(super) fn interrupt_source(&self) -> u32 {
+        FIRST_INTERRUPT + ((self.base - FIRST_WINDOW) / WINDOW_SIZE) as u32
+    }
+
+    pub(super) fn acknowledge_interrupt(&self) {
+        let pending =
+            self.read(INTERRUPT_STATUS) & (USED_BUFFER_INTERRUPT | CONFIG_CHANGE_INTERRUPT);
+        if pending != 0 {
+            self.write(INTERRUPT_ACK, pending);
+        }
     }
 
     pub(super) fn reset(&self, deadline: u64) -> bool {

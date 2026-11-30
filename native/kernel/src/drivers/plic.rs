@@ -13,20 +13,33 @@ pub(crate) const UART_SOURCE: u32 = 10;
 pub(crate) const MMIO_PAGES: [usize; 3] = [BASE, ENABLE_PAGE, CONTEXT_PAGE];
 
 pub(crate) fn configure_uart() {
-    write(BASE + 4 * UART_SOURCE as usize, 1);
     write(THRESHOLD, 0);
-    write(ENABLE, 1 << UART_SOURCE);
+    write(ENABLE, 0);
+    enable(UART_SOURCE);
+}
+
+pub(crate) fn enable(source: u32) {
+    write(BASE + 4 * source as usize, 1);
+    write(ENABLE, read(ENABLE) | (1 << source));
+}
+
+pub(crate) fn disable(source: u32) {
+    write(ENABLE, read(ENABLE) & !(1 << source));
 }
 
 pub(crate) fn claim() -> u32 {
-    // SAFETY: Every task address space maps this supervisor claim register.
-    unsafe { without_provenance::<u32>(CLAIM_COMPLETE).read_volatile() }
+    read(CLAIM_COMPLETE)
 }
 
 pub(crate) fn complete(source: u32) {
-    // SAFETY: Order the UART interrupt mask write before completing at the PLIC.
+    // SAFETY: Order the device's interrupt acknowledgement before completing at the PLIC.
     unsafe { asm!("fence iorw, iorw", options(nostack)) };
     write(CLAIM_COMPLETE, source);
+}
+
+fn read(register: usize) -> u32 {
+    // SAFETY: These registers are aligned and mapped in every supervisor address space.
+    unsafe { without_provenance::<u32>(register).read_volatile() }
 }
 
 fn write(register: usize, value: u32) {

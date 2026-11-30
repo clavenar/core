@@ -226,6 +226,12 @@ impl<const BUFFER_BYTES: usize> Queue<BUFFER_BYTES> {
         self.ring.configure(device)
     }
 
+    pub(super) fn configure_interrupting(&mut self, device: &Device) -> bool {
+        // SAFETY: The driver owns the available flags. Enable notifications before publishing the queue.
+        unsafe { (&raw mut (*self.ring.memory).available.flags).write_volatile(0) };
+        self.configure(device)
+    }
+
     pub(super) fn offer_receive(&mut self) -> Result<(), QueueError> {
         self.offer_receive_bytes(BUFFER_BYTES)
     }

@@ -90,7 +90,7 @@ impl Network {
         self.begin_restart();
     }
 
-    /// Polls the network on a timer wake and reports a stopped netd instance.
+    /// Advances recovery and checks deadlines on a timer wake.
     fn poll_timer(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
         self.poll_restart(scheduler);
         let startup_expired = scheduler
@@ -110,6 +110,20 @@ impl Network {
             self.recover_netd(scheduler, fs);
             return true;
         }
+        if self
+            .nic
+            .as_ref()
+            .and_then(Nic::deadline)
+            .is_some_and(|at| timer::monotonic_nanos() >= at)
+        {
+            return self.poll_nic(scheduler, fs);
+        }
+        scheduler.wake_netd(false, false);
+        false
+    }
+
+    /// Reports readiness and returns true when recovery stops netd.
+    fn poll_nic(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
         let (receive, transmit) = match self.nic.as_mut().map(Nic::poll).transpose() {
             Ok(Some(ready)) => (ready.receive, ready.transmit),
             Ok(None) => (false, false),
@@ -166,6 +180,7 @@ impl Network {
                 Poll::Pending => Some(NetdRestart::ReadingEntropy { nic, entropy }),
                 Poll::Ready(Some(seeds)) => {
                     scheduler.start_netd(nic.mac(), seeds, true);
+                    nic.enable_interrupt();
                     self.nic = Some(nic);
                     return;
                 }
@@ -246,11 +261,12 @@ pub(crate) unsafe fn start(
             .scheduler
             .insert(Scheduler::new(tasks, supervisor_status(), unix_time_offset));
     after_paging(scheduler, &mut state.ramfs);
-    if let Some(nic) = &state.network.nic {
-        scheduler.start_netd(nic.mac(), net_seeds, false);
-    }
     uart::set_receive_interrupt(false);
     plic::configure_uart();
+    if let Some(nic) = &state.network.nic {
+        scheduler.start_netd(nic.mac(), net_seeds, false);
+        nic.enable_interrupt();
+    }
     interrupt::enable(interrupt::EXTERNAL);
     let first_frame = *scheduler.current_frame();
     arm_timer(scheduler, &state.network);
@@ -301,10 +317,6 @@ extern "C" fn supervisor_user_trap(
     {
         supervisor_trap_fatal(scause, frame.sepc, stval);
     }
-    let external = scause == interrupt::EXTERNAL_CAUSE;
-    if external {
-        handle_console_interrupt(scheduler);
-    }
     let cpu_stopped =
         scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK), fs);
     // A helper can stop on its CPU allowance while the goal's wall deadline is also due.
@@ -313,8 +325,11 @@ extern "C" fn supervisor_user_trap(
         resume_after_stop(scheduler, fs, network, frame, SwitchReason::Expiry);
         return;
     }
-    if external {
-        // The shell is runnable and can take its turn without resetting the current slice.
+    if scause == interrupt::EXTERNAL_CAUSE {
+        if handle_external_interrupt(scheduler, fs, network) && scheduler.is_netd() {
+            resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
+        }
+        // Woken tasks can take their turn without resetting the running task's slice.
         return;
     }
     if scause == interrupt::TIMER_CAUSE {
@@ -410,9 +425,9 @@ fn wait_for_runnable(
     frame: &mut TrapFrame,
 ) {
     while !scheduler.resume_runnable(frame) {
-        let poll_network = network.nic.is_some() || network.pending_restart.is_some();
-        let timer_armed = timer::arm_idle(next_deadline(scheduler, network), poll_network);
-        if !timer_armed && !scheduler.shell_waits_for_console() {
+        let poll_restart = network.pending_restart.is_some();
+        let timer_armed = timer::arm_idle(next_deadline(scheduler, network), poll_restart);
+        if !timer_armed && !scheduler.shell_waits_for_console() && network.nic.is_none() {
             uart::write(b"all tasks exited\r\n");
             idle();
         }
@@ -420,7 +435,7 @@ fn wait_for_runnable(
         scheduler.expire_goal_if_due(fs);
         scheduler.expire_denial_watch_if_due(fs);
         if pending & interrupt::EXTERNAL != 0 {
-            handle_console_interrupt(scheduler);
+            handle_external_interrupt(scheduler, fs, network);
         }
         if pending & interrupt::TIMER != 0 {
             network.poll_timer(scheduler, fs);
@@ -428,16 +443,32 @@ fn wait_for_runnable(
     }
 }
 
-fn handle_console_interrupt(scheduler: &mut Scheduler) {
+fn handle_external_interrupt(
+    scheduler: &mut Scheduler,
+    fs: &mut RamFs,
+    network: &mut Network,
+) -> bool {
     match plic::claim() {
-        0 => {}
+        0 => false,
         plic::UART_SOURCE => {
             // Keep the bytes queued until the shell retries its read.
             uart::set_receive_interrupt(false);
             plic::complete(plic::UART_SOURCE);
             scheduler.wake_console();
+            false
         }
-        source => plic::complete(source),
+        source => {
+            let nic = network
+                .nic
+                .as_ref()
+                .filter(|nic| nic.interrupt_source() == source);
+            if let Some(nic) = nic {
+                nic.acknowledge_interrupt();
+            }
+            plic::complete(source);
+            // Recheck the queues after acknowledging so a racing completion stays visible.
+            nic.is_some() && network.poll_nic(scheduler, fs)
+        }
     }
 }
 
@@ -496,6 +527,7 @@ fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<u64> {
         .chain(scheduler.netd_startup_deadline())
         .chain(scheduler.https_service_deadline())
         .chain(scheduler.denial_watch_deadline())
+        .chain(network.nic.as_ref().and_then(Nic::deadline))
         .chain(restart_deadline)
         .min()
 }
