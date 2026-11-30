@@ -1,4 +1,3 @@
-use core::ops::Range;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::RngCore;
 use smoltcp::iface::{Interface, SocketHandle, SocketSet};
@@ -6,7 +5,7 @@ use smoltcp::socket::tcp;
 use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{IpAddress, IpEndpoint, Ipv4Address};
 
-use super::http_response::{ExpectedResponse, RESPONSE_BYTES, response_head};
+use super::http_response::{ExpectedResponse, RESPONSE_BYTES, ResponseDecoder};
 
 const PEER: IpEndpoint = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::new(192, 0, 2, 1)), 8080);
 const FALLBACK_PORT: u16 = 49154;
@@ -50,7 +49,7 @@ pub(super) struct Probe<'a> {
     sent: usize,
     bytes: &'a mut [u8; RESPONSE_BYTES],
     received: usize,
-    body: Option<Range<usize>>,
+    response: ResponseDecoder,
 }
 
 impl<'a> Probe<'a> {
@@ -75,7 +74,7 @@ impl<'a> Probe<'a> {
             sent: 0,
             bytes,
             received: 0,
-            body: None,
+            response: ResponseDecoder::new(ExpectedResponse::Ok),
         }
     }
 
@@ -163,18 +162,15 @@ impl<'a> Probe<'a> {
             self.received += socket
                 .recv_slice(&mut self.bytes[self.received..])
                 .map_err(|_| Failure::Connection)?;
-            if self.body.is_none() {
-                self.body = response_head(&self.bytes[..self.received], ExpectedResponse::Ok)
-                    .map_err(|_| Failure::Invalid)?
-                    .map(|head| head.body);
-            }
-            if let Some(body) = &self.body
-                && self.received >= body.end
+            if let Some(response) = self
+                .response
+                .advance(&mut self.bytes[..self.received])
+                .map_err(|_| Failure::Invalid)?
             {
-                if self.received != body.end || socket.can_recv() {
+                if socket.can_recv() {
                     return Err(Failure::Invalid);
                 }
-                if &self.bytes[body.clone()] != BODY {
+                if &self.bytes[response.body] != BODY {
                     return Err(Failure::Body);
                 }
                 socket.close();

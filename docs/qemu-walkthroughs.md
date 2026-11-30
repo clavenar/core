@@ -277,13 +277,14 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py http
 ```
 
 `netd` initiates TCP to `192.0.2.1:8080` and sends an HTTP/1.1
-`GET /probe`. It checks a `200` response with one `Content-Length`,
-up to 32 header fields, up to 1 KiB each for headers and body, and a
-five-second deadline for the exchange. The fixture splits the response
-across TCP segments, checks the exact body through the guest's success
-message, and then boots again for a truncated response and a silent HTTP
-peer. Each boot checks
-`cat /hello.txt` and stops QEMU. [HTTP/1.1 message framing](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)
+`GET /probe`. It checks a `200` response with a single `Content-Length`
+or chunked transfer coding, up to 32 header fields and a five-second
+deadline. Headers and the decoded body are each capped at 1 KiB.
+Chunked bodies have a 1536-byte wire limit, including chunk framing and
+ignored trailers. The fixture splits both response forms across TCP
+segments, checks the exact body, and exercises truncation and a silent
+peer. Each boot checks `cat /hello.txt` and stops QEMU.
+[HTTP/1.1 message framing](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) · [Chunked transfer coding](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1)
 
 ### Seed TCP with VirtIO RNG
 
@@ -356,9 +357,9 @@ dates, server-auth usage, DNS subject alternative name and the peer's TLS
 signature. The fixture accepts a chain issued by the configured CA and
 rejects a chain issued by another CA. After authenticating the peer, `netd` sends
 `GET /probe` with `Host: probe.clavenar.test:8443` over TLS.
-It accepts an HTTP/1.1 `200` response
-with one `Content-Length`, up to 32 headers and up to 1 KiB each for the
-headers and body. The response parser also serves the plain HTTP probe.
+It accepts an HTTP/1.1 `200` response under the same framing limits
+as the plain HTTP probe. The fixture rejects conflicting length and
+transfer headers, an oversized chunk and an invalid chunk delimiter.
 One deadline covers DNS resolution, TCP, TLS, the HTTP exchange and
 shutdown. It is five seconds from admission or the goal deadline,
 whichever comes first.
@@ -509,7 +510,8 @@ requests protocol version `2025-11-25` and expects an HTTP `200` JSON
 response. `netd` checks the JSON-RPC ID, version,
 tools capability and server information before sending
 `notifications/initialized` with the negotiated `MCP-Protocol-Version`
-header. It expects HTTP `202 Accepted` with `Content-Length: 0`.
+header. It expects HTTP `202 Accepted` with an empty fixed-length
+or chunked body.
 If initialization assigns an `MCP-Session-Id`, the guest accepts up to
 128 visible ASCII bytes and sends that ID on subsequent POSTs for the
 same operation. Repeated response headers must match the assigned ID.
@@ -622,7 +624,8 @@ The other boots check an unconfigured secondary peer, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting. A
 catalog with other tools still permits one pinned search. The paginated
 case finds the descriptor on the second page and retains the negotiated
-session. A duplicate `text.search` descriptor in one page or across
+session. Another case completes a stateful exchange with all four
+responses chunked. A duplicate `text.search` descriptor in one page or across
 pages stops the exchange before invocation. A
 guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for

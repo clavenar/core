@@ -25,7 +25,7 @@ use smoltcp::wire::{
 };
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 
-use super::http_response::{ExpectedResponse, RESPONSE_BYTES, ResponseHead, response_head};
+use super::http_response::{ExpectedResponse, RESPONSE_BYTES, Response, ResponseDecoder};
 use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
 use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
 
@@ -229,7 +229,7 @@ impl HttpsConnection<'_, '_> {
         body: &[u8],
         expected: ExpectedResponse,
         response: &mut [u8; RESPONSE_BYTES],
-    ) -> Result<ResponseHead, Failure> {
+    ) -> Result<Response, Failure> {
         let result = self.round_trip(header, body, expected, response);
         let socket = self.network.sockets.get_mut::<tcp::Socket>(self.handle);
         // Discard the old tuple and queued traffic before reusing the buffers.
@@ -245,7 +245,7 @@ impl HttpsConnection<'_, '_> {
         body: &[u8],
         expected: ExpectedResponse,
         response: &mut [u8; RESPONSE_BYTES],
-    ) -> Result<ResponseHead, Failure> {
+    ) -> Result<Response, Failure> {
         // Keep a distinct TCP tuple for each HTTPS request in the operation.
         let port = loop {
             let port = 0xe000 | (self.rng.next_u32() as u16 & 0x1fff);
@@ -394,9 +394,9 @@ fn read_response(
     tls: &mut TlsConnection<'_, TcpStream<'_, '_>, Aes128GcmSha256>,
     expected: ExpectedResponse,
     bytes: &mut [u8; RESPONSE_BYTES],
-) -> Result<ResponseHead, Failure> {
+) -> Result<Response, Failure> {
     let mut received = 0;
-    let mut head = None;
+    let mut decoder = ResponseDecoder::new(expected);
     loop {
         let mut plaintext = match tls.read_buffered() {
             Ok(plaintext) => plaintext,
@@ -413,17 +413,11 @@ fn read_response(
             .ok_or(Failure::InvalidResponse)?
             .copy_from_slice(chunk);
         received = end;
-        if head.is_none() {
-            head = response_head(&bytes[..received], expected)
-                .map_err(|_| Failure::InvalidResponse)?;
-        }
-        if let Some(parsed) = &head
-            && received >= parsed.body.end
+        if let Some(response) = decoder
+            .advance(&mut bytes[..received])
+            .map_err(|_| Failure::InvalidResponse)?
         {
-            if received != parsed.body.end {
-                return Err(Failure::InvalidResponse);
-            }
-            return Ok(parsed.clone());
+            return Ok(response);
         }
     }
 }

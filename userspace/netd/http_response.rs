@@ -2,17 +2,65 @@ use core::ops::Range;
 
 const MAX_HEAD_BYTES: usize = 1024;
 const MAX_BODY_BYTES: usize = 1024;
-pub(super) const RESPONSE_BYTES: usize = MAX_HEAD_BYTES + MAX_BODY_BYTES;
+const MAX_CHUNK_LINE_BYTES: usize = 128;
+const MAX_CHUNKED_BYTES: usize = MAX_BODY_BYTES + 512;
+pub(super) const RESPONSE_BYTES: usize = MAX_HEAD_BYTES + MAX_CHUNKED_BYTES;
 #[cfg(feature = "tls-probe")]
 pub(super) const MAX_SESSION_ID_BYTES: usize = 128;
 
 pub(super) struct InvalidResponse;
 
-#[derive(Clone)]
-pub(super) struct ResponseHead {
+pub(super) struct Response {
     pub body: Range<usize>,
     #[cfg(feature = "tls-probe")]
     pub session: Option<Range<usize>>,
+}
+
+pub(super) struct ResponseDecoder {
+    expected: ExpectedResponse,
+    head: Option<ResponseHead>,
+    chunks: ChunkedBody,
+}
+
+impl ResponseDecoder {
+    pub fn new(expected: ExpectedResponse) -> Self {
+        Self {
+            expected,
+            head: None,
+            chunks: ChunkedBody::default(),
+        }
+    }
+
+    /// Advances over the populated prefix of the same response buffer.
+    pub fn advance(&mut self, bytes: &mut [u8]) -> Result<Option<Response>, InvalidResponse> {
+        if self.head.is_none() {
+            self.head = response_head(bytes, self.expected)?;
+        }
+        let Some(head) = &self.head else {
+            return Ok(None);
+        };
+        let length = match head.framing {
+            Framing::Fixed(length) => match (bytes.len() - head.end).cmp(&length) {
+                core::cmp::Ordering::Less => return Ok(None),
+                core::cmp::Ordering::Equal => length,
+                core::cmp::Ordering::Greater => return Err(InvalidResponse),
+            },
+            Framing::Chunked => {
+                let Some(length) = self
+                    .chunks
+                    .advance(&mut bytes[head.end..], self.expected.max_body_bytes())?
+                else {
+                    return Ok(None);
+                };
+                length
+            }
+        };
+        Ok(Some(Response {
+            body: head.end..head.end + length,
+            #[cfg(feature = "tls-probe")]
+            session: head.session.clone(),
+        }))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,14 +83,33 @@ impl ExpectedResponse {
         }
     }
 
+    fn max_body_bytes(self) -> usize {
+        match self {
+            #[cfg(feature = "tls-probe")]
+            Self::McpAccepted => 0,
+            _ => MAX_BODY_BYTES,
+        }
+    }
+
     #[cfg(feature = "tls-probe")]
     fn expects_json(self) -> bool {
         matches!(self, Self::McpInitialize | Self::McpJson)
     }
 }
 
-/// Returns the declared body range and any session ID once the header is complete.
-pub(super) fn response_head(
+enum Framing {
+    Fixed(usize),
+    Chunked,
+}
+
+struct ResponseHead {
+    end: usize,
+    framing: Framing,
+    #[cfg(feature = "tls-probe")]
+    session: Option<Range<usize>>,
+}
+
+fn response_head(
     bytes: &[u8],
     expected: ExpectedResponse,
 ) -> Result<Option<ResponseHead>, InvalidResponse> {
@@ -58,14 +125,17 @@ pub(super) fn response_head(
         return Err(InvalidResponse);
     }
 
-    let mut length = None;
+    let mut framing = None;
     #[cfg(feature = "tls-probe")]
     let mut json = false;
     #[cfg(feature = "tls-probe")]
     let mut session = None;
     for header in response.headers {
         if header.name.eq_ignore_ascii_case("Transfer-Encoding") {
-            return Err(InvalidResponse);
+            if framing.is_some() || !header.value.trim_ascii().eq_ignore_ascii_case(b"chunked") {
+                return Err(InvalidResponse);
+            }
+            framing = Some(Framing::Chunked);
         }
         #[cfg(feature = "tls-probe")]
         if expected != ExpectedResponse::Ok && header.name.eq_ignore_ascii_case("MCP-Session-Id") {
@@ -95,28 +165,90 @@ pub(super) fn response_head(
         }
         if header.name.eq_ignore_ascii_case("Content-Length") {
             let value = header.value.trim_ascii();
-            if length.is_some() || value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+            if framing.is_some() || value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
                 return Err(InvalidResponse);
             }
-            length = core::str::from_utf8(value)
+            let length = core::str::from_utf8(value)
                 .ok()
                 .and_then(|value| value.parse::<usize>().ok())
-                .filter(|length| *length <= MAX_BODY_BYTES);
-            if length.is_none() {
-                return Err(InvalidResponse);
-            }
+                .filter(|length| *length <= expected.max_body_bytes())
+                .ok_or(InvalidResponse)?;
+            framing = Some(Framing::Fixed(length));
         }
     }
-    let length = length.ok_or(InvalidResponse)?;
     #[cfg(feature = "tls-probe")]
-    if (expected.expects_json() && !json)
-        || (expected == ExpectedResponse::McpAccepted && length != 0)
-    {
+    if expected.expects_json() && !json {
         return Err(InvalidResponse);
     }
     Ok(Some(ResponseHead {
-        body: end..end + length,
+        end,
+        framing: framing.ok_or(InvalidResponse)?,
         #[cfg(feature = "tls-probe")]
         session,
     }))
+}
+
+#[derive(Default)]
+struct ChunkedBody {
+    read: usize,
+    written: usize,
+    trailers: bool,
+}
+
+impl ChunkedBody {
+    fn advance(
+        &mut self,
+        bytes: &mut [u8],
+        limit: usize,
+    ) -> Result<Option<usize>, InvalidResponse> {
+        if bytes.len() > MAX_CHUNKED_BYTES {
+            return Err(InvalidResponse);
+        }
+        while !self.trailers {
+            let input = &bytes[self.read..];
+            let line = &input[..input.len().min(MAX_CHUNK_LINE_BYTES)];
+            let (start, size) = match httparse::parse_chunk_size(line) {
+                Ok(httparse::Status::Complete(size)) => size,
+                Ok(httparse::Status::Partial)
+                    if line.len() < MAX_CHUNK_LINE_BYTES && bytes.len() < MAX_CHUNKED_BYTES =>
+                {
+                    return Ok(None);
+                }
+                _ => return Err(InvalidResponse),
+            };
+            if !line[0].is_ascii_hexdigit() || size > (limit - self.written) as u64 {
+                return Err(InvalidResponse);
+            }
+            if size == 0 {
+                self.read += start;
+                self.trailers = true;
+                break;
+            }
+            let end = start + size as usize;
+            let Some(delimiter) = input.get(end..end + 2) else {
+                return if bytes.len() < MAX_CHUNKED_BYTES {
+                    Ok(None)
+                } else {
+                    Err(InvalidResponse)
+                };
+            };
+            if delimiter != b"\r\n" {
+                return Err(InvalidResponse);
+            }
+            bytes.copy_within(self.read + start..self.read + end, self.written);
+            self.read += end + 2;
+            self.written += size as usize;
+        }
+
+        // Ignore trailers after parsing their boundaries. They cannot change response metadata.
+        let input = &bytes[self.read..];
+        let mut headers = [httparse::EMPTY_HEADER; 32];
+        match httparse::parse_headers(input, &mut headers) {
+            Ok(httparse::Status::Complete((end, _))) if end == input.len() => {
+                Ok(Some(self.written))
+            }
+            Ok(httparse::Status::Partial) if bytes.len() < MAX_CHUNKED_BYTES => Ok(None),
+            _ => Err(InvalidResponse),
+        }
+    }
 }
