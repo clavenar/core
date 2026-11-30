@@ -128,8 +128,10 @@ The HTTPS probe uses a separate 32-byte seed from VirtIO RNG for TLS. `netd`
 uses the RTC-backed Unix clock to check certificate validity dates.
 [Entropy walkthrough](docs/qemu-walkthroughs.md#seed-tcp-with-virtio-rng) · [Clock walkthrough](docs/qemu-walkthroughs.md#check-the-guest-unix-clock)
 
-The `tls` walkthrough tests guest-only denial for all four native HTTPS
-operations and verifies an ordinary GET on the same link. [Run the TLS fixture](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp)
+Agents sleep while `netd` handles a native HTTPS or MCP request. The
+`tls` walkthrough delays DNS for 100 ms, checks for zero user-mode syscalls
+and unchanged goal CPU time, then releases the answer and verifies the GET.
+It also checks guest-only denial for all four operations. [Run the TLS fixture](docs/qemu-walkthroughs.md#fetch-an-https-response-over-native-tcp)
 
 User-mode faults, nonzero exits, transmit timeouts, VirtIO-net reset
 requests, and missed startup, HTTPS claim or cleanup deadlines share one

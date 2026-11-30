@@ -3,7 +3,7 @@ use clv_abi::budget::HttpsTxBudget;
 use clv_abi::goal::GoalDeadline;
 use clv_abi::net::{HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus};
 
-use super::super::Scheduler;
+use super::super::{Scheduler, Task, TaskState, TrapFrame};
 use crate::arch::monotonic_nanos;
 use crate::programs::NETD_TASK_INDEX;
 
@@ -58,6 +58,15 @@ struct HttpsExchange {
     deadline: u64,
     phase: Phase,
     result: [u8; MESSAGE_MAX_BYTES],
+}
+
+impl HttpsExchange {
+    fn finish(&mut self, tasks: &mut [Task], status: HttpsStatus, length: usize) {
+        self.phase = Phase::Finished { status, length };
+        if let Some(owner) = tasks.iter_mut().find(|task| task.has_launch(self.launch)) {
+            owner.state.wake_from(TaskState::WaitingForHttpsResult);
+        }
+    }
 }
 
 impl Scheduler {
@@ -154,6 +163,11 @@ impl Scheduler {
         Some((status as usize, copied))
     }
 
+    pub(crate) fn wait_for_https_result(&mut self, frame: &mut TrapFrame) {
+        // Even with every task asleep, NIC input or the exchange deadline can wake the agent.
+        self.block_current_or_idle(frame, TaskState::WaitingForHttpsResult, true);
+    }
+
     pub(crate) fn https_queued(&self) -> bool {
         self.https
             .exchange
@@ -219,7 +233,7 @@ impl Scheduler {
             Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
             Phase::Finished { .. } => return None,
         };
-        exchange.phase = Phase::Finished { status, length: 0 };
+        exchange.finish(&mut self.tasks, status, 0);
         if phase == Phase::Queued {
             return Some(HttpsServiceTimeout::Claim);
         }
@@ -306,7 +320,7 @@ impl Scheduler {
         } else {
             0
         };
-        exchange.phase = Phase::Finished { status, length };
+        exchange.finish(&mut self.tasks, status, length);
         Some(status)
     }
 
@@ -319,7 +333,7 @@ impl Scheduler {
                     Phase::Finished { .. } => return,
                     _ => HttpsStatus::Unavailable,
                 };
-                exchange.phase = Phase::Finished { status, length: 0 };
+                exchange.finish(&mut self.tasks, status, 0);
             }
             return;
         }

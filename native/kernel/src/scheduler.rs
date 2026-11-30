@@ -45,6 +45,7 @@ enum TaskState {
     WaitingForPipeData(usize),
     WaitingForPipeSpace(usize),
     WaitingForNetwork(FrameOperation, Option<u64>),
+    WaitingForHttpsResult,
     Stopped,
 }
 
@@ -73,10 +74,13 @@ impl TaskState {
         self == Self::WaitingForPipeData(handle) || self == Self::WaitingForPipeSpace(handle)
     }
 
-    // An agent blocked on its helper can still finish while its own parent waits.
+    // A child can make progress through a helper or netd while its parent waits.
     fn can_finish(self, launch: usize) -> bool {
         match self {
-            Self::Runnable | Self::WaitingForChild(_) | Self::WaitingForMessage(_) => true,
+            Self::Runnable
+            | Self::WaitingForChild(_)
+            | Self::WaitingForMessage(_)
+            | Self::WaitingForHttpsResult => true,
             Self::WaitingForPipeData(handle) | Self::WaitingForPipeSpace(handle) => {
                 handle != launch
             }
@@ -714,15 +718,13 @@ impl Scheduler {
             return WaitResult::Ready(WaitCompletion::Collected(completion));
         }
         let state = *state;
-        let timed_suspension = state == TaskState::Suspended
-            && self.is_shell()
-            && self.child_has_goal_deadline(handle);
-        if (state.can_finish(handle) || timed_suspension)
+        let can_wake_while_idle = self.child_can_wake_while_idle(state, handle);
+        if (state.can_finish(handle) || can_wake_while_idle)
             && self.can_wait_for_monitor(handle)
             && self.block_current_or_idle(
                 frame,
                 TaskState::WaitingForChild(handle),
-                timed_suspension,
+                can_wake_while_idle,
             )
         {
             WaitResult::Blocked
@@ -751,17 +753,19 @@ impl Scheduler {
                 kind: event.kind,
             });
         }
-        let timed_suspension = self.has_timed_suspended_shell_child();
-        let can_finish = timed_suspension
-            || self.tasks.iter().any(|task| {
-                task.launch.as_ref().is_some_and(|launch| {
-                    launch.parent == LaunchParent::Shell
-                        && task.state.can_finish(launch.handle)
-                        && self.can_wait_for_monitor(launch.handle)
-                })
-            });
-        if can_finish
-            && self.block_current_or_idle(frame, TaskState::WaitingForEvent, timed_suspension)
+        let mut can_finish = false;
+        let mut can_wake_while_idle = false;
+        for task in &self.tasks {
+            if let Some(launch) = &task.launch
+                && launch.parent == LaunchParent::Shell
+                && self.can_wait_for_monitor(launch.handle)
+            {
+                can_finish |= task.state.can_finish(launch.handle);
+                can_wake_while_idle |= self.child_can_wake_while_idle(task.state, launch.handle);
+            }
+        }
+        if (can_finish || can_wake_while_idle)
+            && self.block_current_or_idle(frame, TaskState::WaitingForEvent, can_wake_while_idle)
         {
             WaitResult::Blocked
         } else {
@@ -850,7 +854,11 @@ impl Scheduler {
             Some((handle, state))
                 if state.can_finish(handle)
                     && self.can_wait_for_monitor(handle)
-                    && self.block_current(frame, TaskState::WaitingForMessage(handle)) =>
+                    && self.block_current_or_idle(
+                        frame,
+                        TaskState::WaitingForMessage(handle),
+                        state == TaskState::WaitingForHttpsResult,
+                    ) =>
             {
                 ReceiveResult::Blocked
             }
@@ -983,15 +991,11 @@ impl Scheduler {
         true
     }
 
-    fn has_timed_suspended_shell_child(&self) -> bool {
-        self.tasks.iter().any(|task| {
-            task.state == TaskState::Suspended
-                && task.launch.as_ref().is_some_and(|launch| {
-                    launch.parent == LaunchParent::Shell
-                        && self.child_has_goal_deadline(launch.handle)
-                        && self.can_wait_for_monitor(launch.handle)
-                })
-        })
+    fn child_can_wake_while_idle(&self, state: TaskState, handle: usize) -> bool {
+        state == TaskState::WaitingForHttpsResult
+            || (state == TaskState::Suspended
+                && self.is_shell()
+                && self.child_has_goal_deadline(handle))
     }
 
     pub(crate) fn current_is_runnable(&self) -> bool {

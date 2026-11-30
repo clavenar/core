@@ -496,7 +496,7 @@ and the goal deadline.
 | Operation in `a0` | Caller and arguments | Result |
 | --- | --- | --- |
 | 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
-| 4 poll | The submitting agent, request ID in `a1`. For a successful MCP call, stack destination in `a2` and capacity in `a3`. | 0 while pending, a final status consumed once in `a0` and the copied length in `a1` for a successful MCP call, or -1 for an invalid request or result buffer |
+| 4 collect result | Submitting agent, request ID in `a1`, mode in `a4` (0 poll, 1 wait). For a successful MCP call, stack destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` for a successful MCP call. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
 | 5 take | `netd` | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
 | 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful MCP call, stack source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
 
@@ -518,8 +518,12 @@ supplied with a cleanup acknowledgement.
 New submissions return unavailable during cleanup, even if the caller
 has already collected its timeout or closed the goal. If `netd` misses its
 cleanup deadline, the kernel uses the shared bounded restart path.
-The kernel stages up to 64 result bytes from a successful MCP call. An invalid
-poll buffer leaves the result available for the submitting agent to retry.
+Since kernel 0.2.5, mode 1 parks the submitting agent while its request is
+pending. Service completion, exchange timeout or service failure wakes the
+agent to retry the saved call. Both modes consume a terminal result once.
+The kernel stages up to 64 bytes for a successful MCP call. An invalid
+destination leaves the result available for retry. Goal cancellation stops
+the waiting launch and revokes its request.
 
 Stopping `netd` preserves any recorded terminal result. An exchange still
 queued or running reports unavailable.
@@ -783,9 +787,10 @@ interrupt already programmed for that slice. Once expiry is processed,
 timer selection drops the expired deadline.
 [Preempt a busy child at the goal deadline](qemu-walkthroughs.md#preempt-a-busy-child-at-the-goal-deadline)
 
-When a deadline wait leaves no runnable task, the hart wakes for the
-earliest pending deadline. An attached VirtIO NIC or a restart in progress
-also schedules a poll at the regular 2.5 ms cadence.
+When a deadline wait leaves no runnable task, the timer arms for the
+earliest pending deadline. VirtIO-net queue completions wake the hart
+through the PLIC. During a NIC restart the timer also polls recovery
+progress at the regular 2.5 ms cadence.
 [Wake at the earliest idle deadline](qemu-walkthroughs.md#wake-at-the-earliest-idle-deadline)
 
 The kernel checks the clock on user trap entry. At or after the deadline,

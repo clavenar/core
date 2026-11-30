@@ -1,9 +1,9 @@
 use clv_abi::SYSCALL_ERROR;
 use clv_abi::budget::HttpsTxBudget;
 use clv_abi::net::{
-    ACK_NETD_READY, COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HttpsRequest,
-    HttpsStatus, MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME,
-    SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
+    ACK_NETD_READY, COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HTTPS_RESULT_WAIT,
+    HttpsRequest, HttpsStatus, MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE,
+    READ_UNIX_TIME, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
 };
 
 use super::{REG_A0, REG_A1, REG_A2, REG_A3, REG_A4};
@@ -32,6 +32,10 @@ pub(super) fn dispatch(
             })));
         }
         POLL_HTTPS_PROBE => {
+            let mode = frame.registers[REG_A4];
+            if !matches!(mode, 0 | HTTPS_RESULT_WAIT) {
+                return Ok(WaitResult::Unavailable);
+            }
             let stack = scheduler.address_space().stack;
             let address = frame.registers[REG_A2];
             let capacity = frame.registers[REG_A3];
@@ -40,6 +44,10 @@ pub(super) fn dispatch(
             }) else {
                 return Ok(WaitResult::Unavailable);
             };
+            if status == 0 && mode == HTTPS_RESULT_WAIT {
+                scheduler.wait_for_https_result(frame);
+                return Ok(WaitResult::Blocked);
+            }
             if let Some(length) = length {
                 frame.registers[REG_A1] = length;
             }

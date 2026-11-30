@@ -369,8 +369,10 @@ and a tool call in separate guest-only goals. Each goal has a matching grant,
 an egress watch and a 32,768-byte transmit allowance. The fixture matches the
 alert to the operation and caller in the audit. It checks the protected
 failure reply, zero frames on the host link and `https_tx_sent=0
-https_tx_remaining=32768`. It then verifies an ordinary HTTPS GET on the
-same link.
+https_tx_remaining=32768`. It then starts an ordinary HTTPS GET on the
+same link and holds the DNS answer. During a quiet 100 ms interval the
+QEMU trace records zero user-mode syscalls and `goal budget` shows the
+same `cpu_ms` before and after. Releasing the answer lets the GET finish.
 
 The fixture checks the DNS question at `192.0.2.1`, the TCP connection at
 `192.0.2.3` and the decrypted GET. It splits the response across TLS records.
@@ -378,6 +380,10 @@ On success, `recv hello` prints `Hello from native HTTPS` and
 `goal budget` reports `available=0 reserved=0 spent=24`.
 The fixture compares the HTTPS transmit balance before and after close
 with the request's Ethernet bytes captured on the host.
+In three separate boots the shell enters `wait hello`, `recv hello` or
+`event` while both the agent and `netd` are asleep. Returning `NXDOMAIN`
+wakes the shell command with the child's exit status, DNS failure reply
+or exit event, respectively.
 Omitting the grant returns `HTTPS probe grant required` before DNS.
 An `NXDOMAIN` reply, a DNS answer of `192.0.2.4`, and a silent resolver
 stop at DNS. The fixture tests certificate and HTTP errors as well as

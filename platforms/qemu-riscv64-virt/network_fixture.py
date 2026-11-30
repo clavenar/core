@@ -679,10 +679,13 @@ def tls_context(credentials, profile=default_https):
     return context
 
 
-def resolve_tls_peer(host, *, profile=default_https, cached=False):
+def resolve_tls_peer(host, *, profile=default_https, cached=False, before_dns_answer=None):
     if not cached:
         answer_guest_arp(host, profile.gateway_ip or profile.resolver_ip, client_ip=profile.client_ip)
-    send_dns_answer(host, read_dns_query(host, profile), profile.peer_ip, profile)
+    query = read_dns_query(host, profile)
+    if before_dns_answer is not None:
+        before_dns_answer()
+    send_dns_answer(host, query, profile.peer_ip, profile)
     if not cached and profile.gateway_ip is None and profile.peer_ip != profile.resolver_ip:
         answer_guest_arp(host, profile.peer_ip, client_ip=profile.client_ip)
 
@@ -692,6 +695,44 @@ def cancel_https_goal(guest, log):
     if b"goal cancelled" not in cancelled:
         raise RuntimeError("Could not cancel the HTTPS goal")
     log.extend(cancelled)
+
+
+def check_https_result_idle(guest, trace):
+    def goal_cpu_ms():
+        match = re.search(rb"(?m)^cpu_ms=(\d+)\r?$", guest_command(guest, "goal budget"))
+        if match is None:
+            raise RuntimeError("Missing goal CPU balance during the HTTPS wait")
+        return int(match[1])
+
+    before = goal_cpu_ms()
+    # Give the shell time to park after printing the budget and prompt.
+    sleep(0.025)
+    with trace.open("rb") as interrupts:
+        interrupts.seek(0, os.SEEK_END)
+        sleep(0.1)
+        calls = interrupts.read(trace.stat().st_size - interrupts.tell()).count(b"desc=user_ecall")
+        after = goal_cpu_ms()
+        if b"desc=user_ecall" not in interrupts.read():
+            raise RuntimeError("QEMU did not trace the shell's goal budget syscall")
+    if calls or before != after:
+        raise RuntimeError(f"Held DNS answer: {calls} user syscalls, goal CPU {before} -> {after} ms")
+    print(f"Host verified 0 user syscalls and goal CPU steady at {after} ms over 100 ms", flush=True)
+
+
+def check_https_parent_wait(host, guest, log, *, command, expected):
+    start_https_goal(guest, log)
+    answer_guest_arp(host)
+    query = read_dns_query(host)
+    # Let both the requesting agent and netd block before issuing the shell command.
+    sleep(0.025)
+    guest.stdin.write(command.encode() + b"\n")
+    guest.stdin.flush()
+    output = wait_for_serial(guest, command.encode() + b"\r\n")
+    if prompt in output or select([guest.stdout], [], [], 0.025)[0]:
+        raise RuntimeError(f"{command!r} returned while DNS was pending")
+    send_dns_answer(host, query, None)
+    if expected not in wait_for_shell(guest).splitlines():
+        raise RuntimeError(f"{command!r} did not deliver the HTTPS child's result")
 
 
 class TlsPeer:
@@ -784,7 +825,7 @@ class TlsPeer:
 
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
-                   tx_limit=None, on_stop=None):
+                   tx_limit=None, on_stop=None, before_dns_answer=None):
     fault = b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
@@ -848,7 +889,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
 
     goal_timeout = 1500 if case == "netd-hung-expiry" else None
     start_https_goal(guest, log, peer=profile.selection, tx_limit=tx_limit, timeout_ms=goal_timeout)
-    resolve_tls_peer(host, profile=profile, cached=cached)
+    resolve_tls_peer(host, profile=profile, cached=cached, before_dns_answer=before_dns_answer)
     peer = TlsPeer(host, tls_context(credentials, profile), profile)
     peer.exchange(guest, log, respond, terminal=None if case == "complete" else expected)
     if expected not in log:
@@ -1724,20 +1765,31 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                  verify=partial(check_tls_peer, credentials=credentials, case="rejected"))
             print(f"Host verified TLS rejected the {label} before HTTP", flush=True)
 
+        trace = files / "https-wait-interrupts.log"
+
         def check_guest_only_then_get(host, guest, log):
             tx_limit = 32768
             for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
                 check_guest_only_https(host, guest, log, operation=operation, tx_limit=tx_limit)
                 print(f"Host verified guest-only {operation} sent zero frames", flush=True)
             link = CountingLink(host)
-            budget = check_tls_peer(link, guest, log, credentials=valid, case="complete", tx_limit=tx_limit)
+            budget = check_tls_peer(link, guest, log, credentials=valid, case="complete", tx_limit=tx_limit,
+                                    before_dns_answer=partial(check_https_result_idle, guest, trace))
             require_transmit_balance(budget, link.guest_bytes, tx_limit)
             saved = guest_command(guest, "goal budget --last-closed")
             require_transmit_balance(saved, link.guest_bytes, tx_limit)
             log.extend(saved)
 
-        boot(image, extra_args=system_rng + rtc(now), verify=check_guest_only_then_get)
+        interrupt_trace = ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
+        boot(image, extra_args=system_rng + rtc(now) + interrupt_trace, verify=check_guest_only_then_get)
         print("Host verified the HTTPS response and final transmit balance after goal close", flush=True)
+
+        for command, expected in (("wait hello", b"hello exited 0x0000000000000001"),
+                                  ("recv hello", b"HTTPS probe DNS lookup failed"),
+                                  ("event", b"hello exited")):
+            boot(image, extra_args=system_rng + rtc(now),
+                 verify=partial(check_https_parent_wait, command=command, expected=expected))
+            print(f"Host verified {command!r} wakes when the HTTPS child finishes DNS", flush=True)
 
         for case in ("malformed", "truncated", "wrong-body"):
             boot(image, extra_args=system_rng + rtc(now),

@@ -22,6 +22,8 @@ pub const READ_UNIX_TIME: usize = 2;
 
 pub const SUBMIT_HTTPS_PROBE: usize = 3;
 pub const POLL_HTTPS_PROBE: usize = 4;
+/// Mode in a4 of POLL_HTTPS_PROBE. Zero polls, one waits for the terminal result.
+pub const HTTPS_RESULT_WAIT: usize = 1;
 pub const TAKE_HTTPS_PROBE: usize = 5;
 pub const COMPLETE_HTTPS_PROBE: usize = 6;
 /// Acknowledge startup from the dedicated network service through SYS_NET_FRAME.
