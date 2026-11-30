@@ -10,11 +10,14 @@ const MIN_USER_STACK_BASE: usize = USER_TEXT_BASE + 2 * FRAME_SIZE;
 
 const PAGE_SHIFT: usize = 12;
 const VPN_BITS: usize = 9;
+const LEAF_VIRTUAL_BYTES: usize = FRAME_SIZE << VPN_BITS;
+const USER_LEAF_END: usize = (USER_TEXT_BASE / LEAF_VIRTUAL_BYTES + 1) * LEAF_VIRTUAL_BYTES;
 const PTE_PPN_SHIFT: usize = 10;
 const SATP_SV39: usize = 8 << 60;
 // QEMU virt places the UART and VirtIO transports in one region and the PLIC registers in two.
 const MMIO_TABLE_COUNT: usize = 3;
 pub(super) const SHARED_TABLE_COUNT: usize = 2 + MMIO_TABLE_COUNT;
+pub(super) const TASK_TABLE_COUNT: usize = 3;
 
 const VALID: u64 = 1 << 0;
 const READ: u64 = 1 << 1;
@@ -108,22 +111,32 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         program: usize,
         stack_pages: usize,
     ) -> Option<AddressSpace> {
-        let user_code = *self.user_code.get(program)?;
-        let root = frames.allocate_zeroed()?;
-        let low_middle = frames.allocate_zeroed()?;
-        let user_leaves = frames.allocate_zeroed()?;
-        let stack_frames = frames.allocate_zeroed_frames(stack_pages)?;
+        let user_code = self.user_code.get(program)?;
+        let stack_base = user_code
+            .iter()
+            .rposition(Option::is_some)
+            // Leave an unmapped guard page immediately after the final code page.
+            .map_or(MIN_USER_STACK_BASE, |index| {
+                USER_TEXT_BASE + (index + 2) * FRAME_SIZE
+            });
+        let stack_bytes = stack_pages.checked_mul(FRAME_SIZE)?;
+        if stack_bytes == 0 || stack_base.checked_add(stack_bytes)? > USER_LEAF_END {
+            return None;
+        }
+
+        let task_frames = frames.allocate_zeroed_frames(TASK_TABLE_COUNT + stack_pages)?;
+        let (tables, stack_frames) = task_frames
+            .split_first_chunk_mut::<TASK_TABLE_COUNT>()
+            .expect("reserved task page tables");
+        let [root, low_middle, user_leaves] = tables;
 
         // The user image and stack have a private leaf table under the low root entry.
         let entries = user_leaves.words_mut();
-        let mut stack_base = MIN_USER_STACK_BASE;
-        for (index, page) in user_code.into_iter().enumerate() {
-            if let Some(address) = page {
+        for (index, page) in user_code.iter().enumerate() {
+            if let Some(address) = *page {
                 let virtual_address = USER_TEXT_BASE + index * FRAME_SIZE;
                 entries[vpn_index(virtual_address, 0)] =
                     pte(address, VALID | ACCESSED | READ | EXECUTE | USER);
-                // The page after the last mapped image page is the stack guard.
-                stack_base = stack_base.max(virtual_address + 2 * FRAME_SIZE);
             }
         }
         for (index, frame) in stack_frames.iter().enumerate() {
@@ -144,7 +157,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
             root: root.physical_address(),
             stack: UserStack {
                 base: stack_base,
-                size: size_of_val(stack_frames),
+                size: stack_bytes,
             },
             stack_frames: NonNull::from(stack_frames),
         })

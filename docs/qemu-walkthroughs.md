@@ -194,6 +194,9 @@ and attempts a read there. The test checks that
 
 ### Verify a user stack guard
 
+Boot checks that each stack fits above its guard in the user mapping.
+It then reserves the stack frames and private page tables together.
+
 Run the user guard check from the Core repository root. [QEMU shell tests](../README.md#test-the-guest-only-shell-in-qemu)
 
 ```sh

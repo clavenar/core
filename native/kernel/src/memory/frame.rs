@@ -1,7 +1,7 @@
 use clv_abi::USER_IMAGE_MAX_BYTES;
 use core::ptr;
 
-use super::sv39::SHARED_TABLE_COUNT;
+use super::sv39::{SHARED_TABLE_COUNT, TASK_TABLE_COUNT};
 use super::user_image::MAX_USER_IMAGE_PAGES;
 use crate::programs::{BOOT_IMAGE_COUNT, STACK_PAGE_COUNT, TASK_COUNT};
 
@@ -9,7 +9,8 @@ pub(crate) const FRAME_SIZE: usize = 4096;
 const IMAGE_PAGES: usize =
     (BOOT_IMAGE_COUNT - 1) * USER_IMAGE_MAX_BYTES.div_ceil(FRAME_SIZE) + MAX_USER_IMAGE_PAGES;
 // Shared supervisor tables, three private tables per task, all stacks and one copy of each image.
-const FRAME_COUNT: usize = SHARED_TABLE_COUNT + 3 * TASK_COUNT + STACK_PAGE_COUNT + IMAGE_PAGES;
+const FRAME_COUNT: usize =
+    SHARED_TABLE_COUNT + TASK_TABLE_COUNT * TASK_COUNT + STACK_PAGE_COUNT + IMAGE_PAGES;
 const WORDS_PER_FRAME: usize = FRAME_SIZE / size_of::<u64>();
 
 #[repr(C, align(4096))]
