@@ -987,10 +987,14 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
     headers = parse_headers(BytesIO(headers + b"\r\n\r\n"))
     version = "2025-11-25"
     protocol_header = None if method == "initialize" else version
+    session = "clavenar-qemu-session"
+    stateful = case in ("stateful", "session-changed")
+    expected_session = [session] if stateful and method != "initialize" else []
     if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
             headers.get("Accept") != "application/json, text/event-stream" or
-            headers.get("MCP-Protocol-Version") != protocol_header or "MCP-Session-Id" in headers):
+            headers.get("MCP-Protocol-Version") != protocol_header or
+            headers.get_all("MCP-Session-Id", []) != expected_session):
         raise RuntimeError(f"Unexpected MCP request headers {head!r}")
     length, = headers.get_all("Content-Length", [])
     if len(body) < int(length):
@@ -1014,7 +1018,8 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
     forwarded = {name: headers[name] for name in ("Accept", "Content-Type", "MCP-Protocol-Version")
                  if name in headers}
     notification = method == "notifications/initialized"
-    connection = HTTPConnection("127.0.0.1", 8765, timeout=2)
+    port = int(os.environ.get("CLV_MCP_FIXTURE_PORT", "8765"))
+    connection = HTTPConnection("127.0.0.1", port, timeout=2)
     try:
         connection.request("POST", "/mcp", body, forwarded)
         response = connection.getresponse()
@@ -1070,6 +1075,11 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
 
     if content_type is not None:
         status_line += f"Content-Type: {content_type}\r\n"
+    if stateful:
+        returned = "different-session" if case == "session-changed" and notification else session
+        status_line += f"MCP-Session-Id: {returned}\r\n"
+    elif case == "duplicate-session" and method == "initialize":
+        status_line += f"MCP-Session-Id: {session}\r\nMCP-Session-Id: {session}\r\n"
     head = f"{status_line}Content-Length: {len(reply)}\r\nConnection: close\r\n\r\n".encode()
     if hold_reply is not None:
         hold_reply(head + reply)
@@ -1106,6 +1116,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "cancelled": methods[count - 2],
             "wrong-id": "initialize",
             "wrong-version": "initialize",
+            "duplicate-session": "initialize",
+            "session-changed": "notifications/initialized",
             "nonempty-accepted": "notifications/initialized",
             "wrong-schema": "tools/list",
         }.get(case, methods[count - 1])
@@ -1124,6 +1136,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             last = method == last_method
             terminal = {
                 "nonempty-accepted": b"netd HTTPS probe invalid response",
+                "duplicate-session": b"netd HTTPS probe invalid response",
                 "late-response": b"netd HTTPS probe cancelled",
             }.get(case) if last else None
             respond = partial(relay_mcp, method=method, case=case, profile=profile,
@@ -1143,12 +1156,12 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_reason = "requested"
         elif case == "short-budget":
             reply, spent = b"no message", 0
-        elif case in ("complete", "max-result"):
+        elif case in ("complete", "stateful", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
                 "mcp-call": (profile.result_text or "Hello from MCP").encode(),
-            }[operation] if case == "complete" else b"x" * 63
+            }[operation] if case != "max-result" else b"x" * 63
             spent, exit_status = allowance, 0
         else:
             reply, spent = label + b" invalid response", 1
@@ -1744,10 +1757,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 print("Host verified goal creation rejects an unconfigured secondary", flush=True)
             cases = {
                 "mcp-init": ("complete", "missing-grant", "wrong-id", "wrong-version",
-                             "cancelled", "nonempty-accepted"),
+                             "cancelled", "nonempty-accepted", "duplicate-session", "session-changed"),
                 "mcp-list": ("complete", "missing-grant", "wrong-version", "list-wrong-id",
                              "wrong-schema", "paginated", "cancelled"),
-                "mcp-call": ("complete", "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
+                "mcp-call": ("complete", "stateful", "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "short-budget", "cancelled", "late-response"),
             }

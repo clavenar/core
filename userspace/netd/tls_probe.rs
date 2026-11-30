@@ -3,7 +3,6 @@ mod mcp;
 use clv::mcp::{FRAME_BYTES, Frame};
 use clv::net::{self, HTTPS_PROBE_BODY, HttpsRequest, HttpsStatus, MESSAGE_MAX_BYTES};
 use core::fmt::Write as _;
-use core::ops::Range;
 use core::time::Duration;
 use embedded_io::{ErrorKind, ErrorType, Read, Write};
 use embedded_tls::blocking::{
@@ -26,7 +25,7 @@ use smoltcp::wire::{
 };
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 
-use super::http_response::{ExpectedResponse, RESPONSE_BYTES, body_range};
+use super::http_response::{ExpectedResponse, RESPONSE_BYTES, ResponseHead, response_head};
 use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
 use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
 
@@ -184,8 +183,8 @@ fn exchange(
                 )
                 .map(|_| 0)
         }
-        HttpsRequest::McpInit => mcp::initialize(&mut https, &mut response).map(|()| 0),
-        HttpsRequest::McpList => mcp::discover(&mut https, &mut response).map(|()| 0),
+        HttpsRequest::McpInit => mcp::initialize(&mut https, &mut response).map(|_| 0),
+        HttpsRequest::McpList => mcp::discover(&mut https, &mut response).map(|_| 0),
         HttpsRequest::McpCall => mcp::call_search(&mut https, &mut response, output),
     }
 }
@@ -223,20 +222,20 @@ impl HttpsConnection<'_, '_> {
         Ok(header)
     }
 
-    fn request<'a>(
+    fn request(
         &mut self,
         header: &[u8],
         body: &[u8],
         expected: ExpectedResponse,
-        response: &'a mut [u8; RESPONSE_BYTES],
-    ) -> Result<&'a [u8], Failure> {
-        let range = self.round_trip(header, body, expected, response);
+        response: &mut [u8; RESPONSE_BYTES],
+    ) -> Result<ResponseHead, Failure> {
+        let result = self.round_trip(header, body, expected, response);
         let socket = self.network.sockets.get_mut::<tcp::Socket>(self.handle);
         // Discard the old tuple and queued traffic before reusing the buffers.
         socket.abort();
         socket.listen(self.peer.port).unwrap();
         socket.close();
-        Ok(&response[range?])
+        result
     }
 
     fn round_trip(
@@ -245,7 +244,7 @@ impl HttpsConnection<'_, '_> {
         body: &[u8],
         expected: ExpectedResponse,
         response: &mut [u8; RESPONSE_BYTES],
-    ) -> Result<Range<usize>, Failure> {
+    ) -> Result<ResponseHead, Failure> {
         // Keep a distinct TCP tuple for each of the up to four HTTPS requests.
         let port = loop {
             let port = 0xe000 | (self.rng.next_u32() as u16 & 0x1fff);
@@ -294,10 +293,10 @@ impl HttpsConnection<'_, '_> {
         tls.write_all(header)?;
         tls.write_all(body)?;
         tls.flush()?;
-        let range = read_response(&mut tls, expected, response)?;
-        if expected == ExpectedResponse::Ok && &response[range.clone()] != HTTPS_PROBE_BODY {
+        let head = read_response(&mut tls, expected, response)?;
+        if expected == ExpectedResponse::Ok && &response[head.body.clone()] != HTTPS_PROBE_BODY {
             #[cfg(feature = "qemu-netd-restart-test")]
-            match &response[range.clone()] {
+            match &response[head.body.clone()] {
                 b"Clavenar netd restart test\n" => {
                     // SAFETY: The QEMU fixture asks this test image to take a user breakpoint.
                     unsafe { core::arch::asm!("ebreak", options(nomem, nostack)) };
@@ -323,7 +322,7 @@ impl HttpsConnection<'_, '_> {
         ) {
             stream.wait().map_err(TlsError::Io)?;
         }
-        Ok(range)
+        Ok(head)
     }
 }
 
@@ -394,9 +393,9 @@ fn read_response(
     tls: &mut TlsConnection<'_, TcpStream<'_, '_>, Aes128GcmSha256>,
     expected: ExpectedResponse,
     bytes: &mut [u8; RESPONSE_BYTES],
-) -> Result<Range<usize>, Failure> {
+) -> Result<ResponseHead, Failure> {
     let mut received = 0;
-    let mut body = None;
+    let mut head = None;
     loop {
         let mut plaintext = match tls.read_buffered() {
             Ok(plaintext) => plaintext,
@@ -413,17 +412,17 @@ fn read_response(
             .ok_or(Failure::InvalidResponse)?
             .copy_from_slice(chunk);
         received = end;
-        if body.is_none() {
-            body =
-                body_range(&bytes[..received], expected).map_err(|_| Failure::InvalidResponse)?;
+        if head.is_none() {
+            head = response_head(&bytes[..received], expected)
+                .map_err(|_| Failure::InvalidResponse)?;
         }
-        if let Some(range) = &body
-            && received >= range.end
+        if let Some(parsed) = &head
+            && received >= parsed.body.end
         {
-            if received != range.end {
+            if received != parsed.body.end {
                 return Err(Failure::InvalidResponse);
             }
-            return Ok(range.clone());
+            return Ok(parsed.clone());
         }
     }
 }

@@ -501,15 +501,19 @@ seed leaves networking offline for the rest of the boot.
 
 ### Initialize MCP over native HTTPS
 
-On the `tls-probe` build, `--allow-mcp-init` grants one stateless MCP
+On the `tls-probe` build, `--allow-mcp-init` grants one MCP
 initialization at `https://probe.clavenar.test:8443/mcp`. The guest reuses
 the pinned DNS address and certificate checks from the HTTPS walkthrough.
 One goal-bound deadline covers both TLS connections. The first POST
 requests protocol version `2025-11-25` and expects an HTTP `200` JSON
-response without a session ID. `netd` checks the JSON-RPC ID, version,
+response. `netd` checks the JSON-RPC ID, version,
 tools capability and server information before sending
 `notifications/initialized` with the negotiated `MCP-Protocol-Version`
 header. It expects HTTP `202 Accepted` with `Content-Length: 0`.
+If initialization assigns an `MCP-Session-Id`, the guest accepts up to
+128 visible ASCII bytes and sends that ID on subsequent POSTs for the
+same operation. Repeated response headers must match the assigned ID.
+[MCP session management](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management)
 [MCP lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
 
 Start the loopback Python server from [Search a host MCP fixture](#search-a-host-mcp-fixture)
@@ -539,7 +543,8 @@ The host prints `Host MCP server accepted initialize` followed by
 `MCP initialized` and `available=0 reserved=0 spent=16`. The other boots
 verify that a GET-only grant stops before DNS, that a wrong ID, wrong
 version or cancellation prevents the notification, and that a nonempty
-HTTP `202` response fails the operation.
+HTTP `202` response fails the operation. Two more boots reject a duplicate
+session header and a server that changes the session ID after initialization.
 
 ### Discover the MCP search tool over native HTTPS
 
