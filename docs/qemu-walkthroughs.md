@@ -516,9 +516,11 @@ or chunked body.
 If initialization assigns an `MCP-Session-Id`, the guest accepts up to
 128 visible ASCII bytes and sends that ID on subsequent POSTs for the
 same operation. Repeated response headers must match the assigned ID.
-An authenticated HTTP `404` for a POST carrying a session ID ends the
-operation with `session expired`. A stateless `404` reports an invalid
-response.
+An authenticated HTTP `404` for a POST carrying a session ID marks that
+session expired. During setup, `netd` sends one fresh initialization and
+continues under the original goal deadline and transmit budget. A second
+expiry or an expiry during the tool invocation ends the operation with
+`session expired`. A stateless `404` reports an invalid response.
 [MCP session management](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management)
 [MCP lifecycle](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
 
@@ -597,7 +599,8 @@ cursor or a cursor beyond the third page also fails discovery.
 `--allow-mcp-call` grants one search at the pinned MCP endpoint. Over
 VirtIO-net, `netd` initializes MCP, validates the `tools/list` response
 and sends one `tools/call` for `text.search` with `pattern=Hello`.
-One request ID and deadline cover up to six HTTPS connections. The QEMU
+One request ID and deadline cover up to six HTTPS connections in the
+normal exchange, or up to eleven with one expired setup session. The QEMU
 fixture serves as the HTTPS peer and forwards MCP messages to the
 loopback Python server. [Native HTTPS ABI](native-syscall-abi.md#goal-authorized-https)
 
@@ -633,8 +636,9 @@ with comments, an empty priming event and a multiline message. Server-sent
 event responses use the same 1 KiB decoded-body limit and end after a
 single complete message. Duplicate or incomplete messages fail discovery.
 A duplicate `text.search` descriptor in one page or across pages stops
-the exchange before invocation. Expiration fixtures verify a terminal
-result during both discovery and invocation. A
+the exchange before invocation. Expiration fixtures verify one renewal
+after setup expires, a terminal result after repeated expiry, and one
+invocation attempt when expiry occurs at the tool call. A
 guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for
 `operation=mcp-call denied=guest-only` with the calling child handle and

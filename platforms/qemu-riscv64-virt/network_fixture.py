@@ -1006,9 +1006,14 @@ MCP_NOT_FOUND = {
     "session-expired-call": "tools/call",
     "stateless-not-found": "tools/list",
 }
+MCP_SESSION_RESTARTS = {
+    "session-restored-notification": "notifications/initialized",
+    "session-restored-list": "tools/list",
+    "session-expired-list": "tools/list",
+}
 
 
-def relay_mcp(server, request, *, method, case, page=1, profile=default_https, hold_reply=None):
+def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=default_https, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if len(head) > 1024 or len(body) > 1024:
         raise RuntimeError("The HTTP request exceeded the fixture bounds")
@@ -1018,9 +1023,9 @@ def relay_mcp(server, request, *, method, case, page=1, profile=default_https, h
     headers = parse_headers(BytesIO(headers + b"\r\n\r\n"))
     version = "2025-11-25"
     protocol_header = None if method == "initialize" else version
-    session = "clavenar-qemu-session"
+    session = f"clavenar-qemu-session-{attempt}"
     stateful = (case in ("stateful", "session-changed", "paginated", "chunked", "sse")
-                or case.startswith("session-expired-"))
+                or case in MCP_SESSION_RESTARTS or case == "session-expired-call")
     expected_session = [session] if stateful and method != "initialize" else []
     if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
@@ -1048,7 +1053,7 @@ def relay_mcp(server, request, *, method, case, page=1, profile=default_https, h
     if json.loads(body) != message:
         raise RuntimeError(f"Unexpected MCP message {body!r}")
 
-    if method == MCP_NOT_FOUND.get(case):
+    if method == MCP_NOT_FOUND.get(case) or (attempt == 1 and method == MCP_SESSION_RESTARTS.get(case)):
         server.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         return True
 
@@ -1200,8 +1205,14 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             **MCP_NOT_FOUND,
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
-        steps = [(method, 1) for method in methods[:count]]
-        steps[3:3] = [("tools/list", page) for page in range(2, page_count + 1)]
+        steps = [(method, 1, 1) for method in methods[:count]]
+        steps[3:3] = [("tools/list", page, 1) for page in range(2, page_count + 1)]
+        final_attempt = 1
+        if case in MCP_SESSION_RESTARTS:
+            expired_at = methods.index(MCP_SESSION_RESTARTS[case])
+            first = [(method, 1, 1) for method in methods[:expired_at + 1]]
+            steps = first + [(method, page, 2) for method, page, _ in steps]
+            final_attempt = 2
 
         def hold_reply(data):
             nonlocal held_reply
@@ -1209,21 +1220,19 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_https_goal(guest, log)
 
         ports = set()
-        for method, page in steps:
+        for method, page, attempt in steps:
             peer = TlsPeer(host, context, profile)
             if peer.port in ports:
                 raise RuntimeError("Expected a fresh TCP source port for each MCP request")
             ports.add(peer.port)
-            last = method == last_method and (method != "tools/list" or page == page_count)
+            last = (attempt == final_attempt and method == last_method
+                    and (method != "tools/list" or page == page_count))
             terminal = {
                 "nonempty-accepted": b"netd HTTPS probe invalid response",
                 "duplicate-session": b"netd HTTPS probe invalid response",
                 "late-response": b"netd HTTPS probe cancelled",
             }.get(case) if last else None
-            if last and case in MCP_NOT_FOUND:
-                terminal = (b"netd MCP session expired" if case.startswith("session-expired-")
-                            else b"netd HTTPS probe invalid response")
-            respond = partial(relay_mcp, method=method, case=case, page=page, profile=profile,
+            respond = partial(relay_mcp, method=method, case=case, page=page, attempt=attempt, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
             peer.exchange(guest, log, respond, terminal=terminal,
                           cancel_on_fin=last and case == "cancelled")
@@ -1234,6 +1243,12 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 peer.require_shutdown()
             if last:
                 break
+        if case in MCP_SESSION_RESTARTS:
+            marker = b"netd renewing expired MCP session"
+            if marker not in log:
+                log.extend(wait_for_serial(guest, marker))
+            if log.count(marker) != 1:
+                raise RuntimeError("Expected one MCP session renewal")
 
         if case in ("cancelled", "late-response"):
             reply, spent = b"no message", 0
@@ -1242,7 +1257,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = b"no message", 0
         elif case.startswith("session-expired-"):
             reply, spent = label + b" session expired", 1
-        elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "max-result"):
+        elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse",
+                     "session-restored-list", "session-restored-notification", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1260,6 +1276,14 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     elif select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected guest traffic after the MCP result")
     return budget
+
+
+def check_mcp_renewal(host, guest, log, *, credentials, operation):
+    link = CountingLink(host)
+    limit = 65536
+    budget = check_mcp_peer(link, guest, log, credentials=credentials,
+                            case="session-restored-list", operation=operation, tx_limit=limit)
+    require_transmit_balance(budget, link.guest_bytes, limit)
 
 
 class CountingLink:
@@ -1842,7 +1866,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 boot(image, extra_args=system_rng + rtc(now), verify=check_unconfigured_peer)
                 print("Host verified goal creation rejects an unconfigured secondary", flush=True)
             cases = {
-                "mcp-init": ("complete", "missing-grant", "wrong-id", "wrong-version",
+                "mcp-init": ("complete", "session-restored-notification", "missing-grant", "wrong-id", "wrong-version",
                              "cancelled", "nonempty-accepted", "duplicate-session", "session-changed"),
                 "mcp-list": ("complete", "missing-grant", "wrong-version", "list-wrong-id",
                              "wrong-schema", "missing-search", "cancelled", "page-limit",
@@ -1850,7 +1874,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
                              "paginated", "cross-page-duplicate", "chunked",
                              "sse", "sse-duplicate", "sse-incomplete",
-                             "session-expired-list", "session-expired-call", "stateless-not-found",
+                             "session-restored-list", "session-expired-list", "session-expired-call",
+                             "stateless-not-found",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "short-budget", "cancelled", "late-response"),
@@ -1858,8 +1883,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             label = {"mcp-init": "initialization", "mcp-list": "discovery",
                      "mcp-call": "invocation"}[mcp_operation]
             for case in cases[mcp_operation]:
-                boot(image, extra_args=system_rng + rtc(now),
-                     verify=partial(check_mcp_peer, credentials=valid, case=case, operation=mcp_operation))
+                if case == "session-restored-list":
+                    verify = partial(check_mcp_renewal, credentials=valid, operation=mcp_operation)
+                else:
+                    verify = partial(check_mcp_peer, credentials=valid, case=case, operation=mcp_operation)
+                boot(image, extra_args=system_rng + rtc(now), verify=verify)
                 print(f"Host verified MCP {label} case {case}", flush=True)
             return
 

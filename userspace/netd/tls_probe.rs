@@ -213,8 +213,7 @@ struct HttpsConnection<'a, 's> {
     endpoint: &'static HttpsEndpoint,
     deadline: Instant,
     rng: &'a mut ChaCha20Rng,
-    // Two initialization requests, three discovery pages and one invocation.
-    recent_ports: [u16; 5],
+    recent_ports: [u16; mcp::MAX_HTTPS_REQUESTS - 1],
 }
 
 impl HttpsConnection<'_, '_> {
@@ -303,8 +302,17 @@ impl HttpsConnection<'_, '_> {
         tls.write_all(header)?;
         tls.write_all(body)?;
         tls.flush()?;
-        let head = read_response(&mut tls, expected, response)?;
-        if expected == ExpectedResponse::Ok && &response[head.body.clone()] != HTTPS_PROBE_BODY {
+        let result = read_response(&mut tls, expected, response);
+        if result
+            .as_ref()
+            .is_err_and(|error| !matches!(error, Failure::HttpNotFound))
+        {
+            return result;
+        }
+        if let Ok(head) = &result
+            && expected == ExpectedResponse::Ok
+            && &response[head.body.clone()] != HTTPS_PROBE_BODY
+        {
             #[cfg(feature = "qemu-netd-restart-test")]
             match &response[head.body.clone()] {
                 b"Clavenar netd restart test\n" => {
@@ -332,7 +340,7 @@ impl HttpsConnection<'_, '_> {
         ) {
             stream.wait().map_err(TlsError::Io)?;
         }
-        Ok(head)
+        result
     }
 }
 

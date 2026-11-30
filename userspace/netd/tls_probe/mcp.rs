@@ -7,6 +7,11 @@ use core::fmt::{self, Write};
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
 use crate::http_response::MAX_SESSION_ID_BYTES;
 
+// Invocation keeps ID 3 on both the single-page and paginated paths.
+const PAGE_IDS: [(u8, &str); 3] = [(2, "2"), (4, "4"), (5, "5")];
+// Two setup attempts may each use two initialization requests and all discovery pages.
+pub(super) const MAX_HTTPS_REQUESTS: usize = 2 * (2 + PAGE_IDS.len()) + 1;
+
 impl From<fmt::Error> for Failure {
     fn from(_: fmt::Error) -> Self {
         Self::InvalidResponse
@@ -40,6 +45,23 @@ pub(super) fn initialize(
     https: &mut HttpsConnection<'_, '_>,
     response: &mut [u8; RESPONSE_BYTES],
 ) -> Result<Option<SessionId>, Failure> {
+    retry_expired_session(|| initialize_once(https, response))
+}
+
+fn retry_expired_session<T>(mut prepare: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
+    match prepare() {
+        Err(Failure::SessionExpired) => {
+            clv::print(b"netd renewing expired MCP session\r\n");
+            prepare()
+        }
+        outcome => outcome,
+    }
+}
+
+fn initialize_once(
+    https: &mut HttpsConnection<'_, '_>,
+    response: &mut [u8; RESPONSE_BYTES],
+) -> Result<Option<SessionId>, Failure> {
     let mut buffer = [0; FRAME_BYTES];
     let mut request = Frame::new(&mut buffer);
     request.initialize_request("clavenar-netd")?;
@@ -66,20 +88,23 @@ pub(super) fn discover(
     https: &mut HttpsConnection<'_, '_>,
     response: &mut [u8; RESPONSE_BYTES],
 ) -> Result<Option<SessionId>, Failure> {
-    // Invocation keeps ID 3 on both the single-page and paginated paths.
-    const PAGE_IDS: [(u8, &str); 3] = [(2, "2"), (4, "4"), (5, "5")];
+    retry_expired_session(|| {
+        let session = initialize_once(https, response)?;
+        find_search(https, session.as_ref(), response)?;
+        Ok(session)
+    })
+}
 
-    let session = initialize(https, response)?;
+fn find_search(
+    https: &mut HttpsConnection<'_, '_>,
+    session: Option<&SessionId>,
+    response: &mut [u8; RESPONSE_BYTES],
+) -> Result<(), Failure> {
     let mut buffer = [0; FRAME_BYTES];
     let mut request = mcp::LIST_TOOLS_REQUEST.as_bytes();
     let mut found = false;
     for (index, &(_, response_id)) in PAGE_IDS.iter().enumerate() {
-        let result = https.post(
-            request,
-            session.as_ref(),
-            ExpectedResponse::McpReply,
-            response,
-        )?;
+        let result = https.post(request, session, ExpectedResponse::McpReply, response)?;
         let page = mcp::result(result.body, response_id)
             .and_then(mcp::validate_search_page)
             .ok_or(Failure::InvalidResponse)?;
@@ -88,7 +113,7 @@ pub(super) fn discover(
         }
         found |= page.contains_search;
         let Some(cursor) = page.next_cursor else {
-            return found.then_some(session).ok_or(Failure::InvalidResponse);
+            return found.then_some(()).ok_or(Failure::InvalidResponse);
         };
         let &(id, _) = PAGE_IDS.get(index + 1).ok_or(Failure::InvalidResponse)?;
         let mut frame = Frame::new(&mut buffer);
