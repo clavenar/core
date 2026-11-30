@@ -2157,7 +2157,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         return receipt[1]
 
     @contextmanager
-    def boot_durable_commit(self, journal, trace):
+    def boot_journal_with_network(self, journal, trace, *, broker=False):
         path = journal.with_suffix(".sock")
         peer, link = socket.socketpair(type=socket.SOCK_DGRAM)
         with peer, link, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
@@ -2168,10 +2168,16 @@ class GuestOnlyShellTest(unittest.TestCase):
                 "-qmp", f"unix:{path},server=on,wait=off",
                 "-netdev", f"dgram,id=net0,local.type=fd,local.str={fd}",
                 "-device", "virtio-net-device,netdev=net0,mac=52:54:00:12:34:56",
-                "-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace),
+                "-trace", "enable=virtio_blk_handle_write",
             )
-            with self.boot_shell(journal, qemu_args=args, pass_fds=(fd,)) as boot:
-                self.assertIn(b"durable rename journal ready", boot.splitlines())
+            if broker:
+                session = self.boot_controlled_bridge(
+                    journal.parent, checkpoint=journal, trace=trace, qemu_args=args, pass_fds=(fd,),
+                )
+            else:
+                args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
+                session = self.boot_shell(journal, qemu_args=args, pass_fds=(fd,))
+            with session as guest:
                 link.close()
                 control.connect(str(path))
                 with control.makefile("rb") as stream:
@@ -2187,7 +2193,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                                 return reply["return"]
 
                     qmp("qmp_capabilities")
-                    yield peer, qmp
+                    yield peer, qmp, guest
 
     def stage_durable_pair(self, *, timeout_ms=None):
         self.shell.command("write /draft-a.txt alpha")
@@ -2227,7 +2233,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             journal = Path(directory) / "journal.img"
             journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
             trace = journal.with_suffix(".log")
-            with self.boot_durable_commit(journal, trace) as (peer, qmp):
+            with self.boot_journal_with_network(journal, trace) as (peer, qmp, boot):
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
                 check_ethernet_echo(peer)
                 created_at = self.stage_durable_pair(timeout_ms=350)
                 self.start_slow_durable_commit(qmp)
@@ -2267,7 +2274,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-durable-timeout-") as directory:
             journal = Path(directory) / "journal.img"
             journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
-            with self.boot_durable_commit(journal, journal.with_suffix(".log")) as (peer, qmp):
+            with self.boot_journal_with_network(journal, journal.with_suffix(".log")) as (peer, qmp, boot):
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
                 self.stage_durable_pair()
                 start = monotonic()
                 self.start_slow_durable_commit(qmp)
@@ -2421,6 +2429,79 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.boot_shell(journal) as boot:
             self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
             self.save_guest_only_checkpoint()
+
+    def throttle_recovered_checkpoint(self, journal, qmp):
+        self.set_journal_write_rate(qmp, 1)
+        # Spend the first write allowance on an unused sector in this temporary image.
+        offset = journal.stat().st_size - 512
+        qmp("human-monitor-command", **{
+            "command-line": f'qemu-io journal "write -P 90 {offset} 512"',
+        })
+        self.assertEqual(journal.read_bytes()[offset:], b"Z" * 512)
+
+    def expect_checkpoint_waiting_for_storage(self, trace, peer, qmp, *, submitted_writes):
+        deadline = monotonic() + 1
+        while trace.read_bytes().count(b"virtio_blk_handle_write") < submitted_writes:
+            self.assertLess(monotonic(), deadline, "The resume did not submit the completed record")
+            sleep(0.001)
+        sleep(0.025)  # Let the shell park and the scheduler arm the storage deadline.
+        with trace.open("rb") as interrupts:
+            start = interrupts.seek(0, os.SEEK_END)
+            sleep(0.1)
+            sample = interrupts.read(trace.stat().st_size - start)
+        self.assertNotIn(b"desc=user_ecall", sample)
+        self.assertNotIn(b"desc=m_timer", sample)
+        self.assertNotIn(b"desc=supervisor_ecall", sample)
+        check_ethernet_echo(peer)
+        stats = self.journal_stats(qmp)
+        completed_writes = submitted_writes - 1
+        self.assertEqual(stats["wr_operations"], completed_writes, stats)
+        self.assertEqual(stats["flush_operations"], completed_writes, stats)
+
+    def test_checkpoint_resume_storage_wait_live_local(self):
+        with self.local_checkpoint_journal() as journal:
+            trace = journal.with_suffix(".log")
+            with self.boot_journal_with_network(journal, trace) as (peer, qmp, boot):
+                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                self.set_journal_write_rate(qmp, 1)
+                self.save_guest_only_checkpoint()
+                pending = journal.read_bytes()
+                self.shell.send(b"agent resume\n")
+                self.expect_checkpoint_waiting_for_storage(trace, peer, qmp, submitted_writes=2)
+                self.assertEqual(journal.read_bytes(), pending)
+                self.set_journal_write_rate(qmp, 0)
+                self.assertIn(b"agent resumed", self.shell.read_prompt("checkpoint flush").splitlines())
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (2, 2))
+                self.expect_protected_checkpoint_reply()
+                self.expect_line("recv --show-protected hello", HELLO_TEXT)
+                self.expect_line("recv --show-protected hello", b"no message")
+                self.expect_line("goal budget", b"available=0 reserved=0 spent=36")
+                self.expect_line("goal close", b"goal closed")
+                self.expect_checkpoint_status(b"checkpoint=completed egress=guest-only journal_writes=available")
+
+            with self.boot_shell(journal, read_only=True):
+                self.expect_checkpoint_status(b"checkpoint=completed egress=guest-only journal_writes=unavailable")
+                self.expect_protected_checkpoint_reply()
+
+    def test_checkpoint_resume_storage_timeout(self):
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_paused_checkpoint(journal)
+            trace = journal.with_suffix(".log")
+            with self.boot_journal_with_network(journal, trace) as (peer, qmp, boot):
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.throttle_recovered_checkpoint(journal, qmp)
+                start = monotonic()
+                self.shell.send(b"agent resume\n")
+                self.expect_checkpoint_waiting_for_storage(trace, peer, qmp, submitted_writes=1)
+                result = self.shell.read_prompt("checkpoint storage timeout")
+                self.assertGreaterEqual(monotonic() - start, 0.45)
+                self.assertRegex(result, rb"agent checkpoint storage outcome unknown generation=0x0+2 checksum=0x[0-9a-f]+")
+                self.assertIn(b"no current agent", result.splitlines())
+                self.expect_line("goal status", b"no current goal")
+                self.expect_line("recv --show-protected --checkpoint hello", b"no completed checkpoint reply")
+                self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable")
+                check_ethernet_echo(peer)
 
     def prepare_cancelled_checkpoint(self, journal):
         self.prepare_paused_checkpoint(journal)
@@ -2811,7 +2892,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         return self.launch_agent("--mock find-greeting@5")
 
     @contextmanager
-    def boot_controlled_bridge(self, directory, *, checkpoint=None, trace=None):
+    def boot_controlled_bridge(self, directory, *, checkpoint=None, trace=None, qemu_args=(),
+                               pass_fds=()):
         path = Path(directory) / "bridge.sock"
         args = ("-chardev", f"socket,id=bridge,path={path},server=off",
                 "-device", "virtio-serial-device,max_ports=1", "-device", "virtconsole,chardev=bridge,nr=0")
@@ -2823,7 +2905,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             listener.settimeout(5)
             listener.bind(str(path))
             listener.listen(1)
-            with closing(QemuShell(checkpoint, qemu_args=args)) as self.shell:
+            with closing(QemuShell(checkpoint, qemu_args=args + qemu_args, pass_fds=pass_fds)) as self.shell:
                 peer, _ = listener.accept()
                 with peer, peer.makefile("rb") as wire:
                     peer.settimeout(5)
@@ -3174,6 +3256,50 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
             self.shell.read_until(outcome, "host checkpoint call", broker=True)
             self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
+
+    def test_checkpoint_resume_storage_wait_recovered_host(self):
+        with (
+            TemporaryDirectory(prefix="clavenar-checkpoint-disk-") as directory,
+            mcp_search_fixture() as (port, calls),
+        ):
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            trace = checkpoint.with_suffix(".log")
+            self.prepare_host_checkpoint(journal, checkpoint, port, outcome=b" receipt recorded\n")
+            session = host_bridge.checkpoint_session(checkpoint)
+            with (
+                closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db,
+                self.boot_journal_with_network(checkpoint, trace, broker=True) as (peer, qmp, connection),
+            ):
+                bridge_peer, wire = connection
+                original = db.execute(CHECKPOINT_REQUESTS_SQL).fetchall()
+                self.throttle_recovered_checkpoint(checkpoint, qmp)
+                pending = checkpoint.read_bytes()
+                self.shell.send(b"agent resume\n")
+                lookup = self.read_bridge_request(wire, bridge.CHECKPOINT_LOOKUP)
+                receipt = host_bridge.handle_checkpoint_request(db, session, lookup)
+                bridge_peer.sendall(bridge.encode_reply(lookup, receipt))
+                self.expect_checkpoint_waiting_for_storage(trace, peer, qmp, submitted_writes=1)
+                self.assertEqual(checkpoint.read_bytes(), pending)
+                self.set_journal_write_rate(qmp, 0)
+                resumed = self.shell.read_prompt("host checkpoint flush")
+                self.assertIn(b"agent checkpoint resumed", resumed.splitlines())
+                stats = self.journal_stats(qmp)
+                self.assertEqual((stats["wr_operations"], stats["flush_operations"]), (1, 1))
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("recv hello", HOST_SEARCH_TEXT)
+                self.expect_line("recv hello", b"no message")
+                self.expect_line("goal budget", b"available=6 reserved=0 spent=14")
+                self.expect_line("goal close", b"goal closed")
+                self.assertFalse(select([bridge_peer], [], [], 0)[0], "Guest repeated the receipt lookup")
+                self.assertEqual(db.execute(CHECKPOINT_REQUESTS_SQL).fetchall(), original)
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 1, 1)])
+            self.assertEqual(len(calls), 1)
+
+            with self.boot_shell(checkpoint, read_only=True) as boot:
+                self.assertIn(b"agent host checkpoint completed", boot.splitlines())
+                reply = self.expect_line("recv --checkpoint hello", HOST_SEARCH_TEXT)
+                self.assertIn(b"read_bytes=0 reply_bytes=14 host_calls=1", reply.splitlines())
 
     def finish_waiting_checkpoint(self, peer, lookup, receipt, checkpoint, trace, resumed, *, stale=b""):
         pending = checkpoint.read_bytes()

@@ -17,8 +17,9 @@ use self::reads::{GoalReads, ReadHistory};
 pub(super) use self::rename::DurableCommit;
 use self::rename::PendingRenames;
 use clv_abi::agent::{
-    AgentStatus, CheckpointResumeError, ControlResult, DefinitionPin, EncodedDefinitionPin,
-    FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ResumeReceipt,
+    AgentStatus, CURRENT_AGENT, CheckpointResumeError, ControlResult, DefinitionPin,
+    EncodedDefinitionPin, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
+    ResumeReceipt,
 };
 use clv_abi::audit::{
     DenialDetail, DenialEvent, DenialReason, EgressOperation, EncodedRecordWithTool,
@@ -35,8 +36,11 @@ use clv_abi::goal::{
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
+use core::task::Poll;
 
-use super::{AgentBinding, LaunchGrant, SHELL_TASK_INDEX, Scheduler, TaskState};
+use super::{
+    AgentBinding, AgentControlOutcome, LaunchGrant, SHELL_TASK_INDEX, Scheduler, TaskState,
+};
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{
     DirectoryId, FileGrant, FileGrantMode, GrantArgument, RamFs, RenamePolicy, TaskFs,
@@ -798,17 +802,29 @@ impl Scheduler {
         ))
     }
 
-    pub(crate) fn set_agent_suspended(
+    pub(crate) fn control_agent(
         &mut self,
         fs: &mut RamFs,
         handle: usize,
         suspended: bool,
-    ) -> Result<ControlResult, CheckpointResumeError> {
+    ) -> Result<Poll<AgentControlOutcome>, CheckpointResumeError> {
         use CheckpointResumeError::Unavailable;
 
+        if !suspended {
+            if self.has_pending_checkpoint_resume() {
+                return self.collect_checkpoint_resume(fs, handle);
+            }
+            if handle == CURRENT_AGENT {
+                return self
+                    .begin_recovered_checkpoint_resume(fs)
+                    .map(|()| Poll::Pending);
+            }
+        }
         let (_, member, _) = self.agent_member(handle).ok_or(Unavailable)?;
         if member.completion.is_some() {
-            return Ok(ControlResult::AlreadyFinished);
+            return Ok(Poll::Ready(AgentControlOutcome::Control(
+                ControlResult::AlreadyFinished,
+            )));
         }
         let child = member.handle;
         let index = self.launch_index(child).ok_or(Unavailable)?;
@@ -820,12 +836,15 @@ impl Scheduler {
             self.tasks[index].state = TaskState::Suspended;
         } else if state == TaskState::Suspended {
             if self.has_live_checkpoint(child) {
-                self.complete_live_checkpoint(index, fs)?;
-            } else {
-                self.resume_suspended_child(index, child);
+                return self
+                    .begin_live_checkpoint_resume(index)
+                    .map(|()| Poll::Pending);
             }
+            self.resume_suspended_child(index, child);
         }
-        Ok(ControlResult::Applied)
+        Ok(Poll::Ready(AgentControlOutcome::Control(
+            ControlResult::Applied,
+        )))
     }
 
     pub(super) fn agent_resume_grant(&self, agent: usize) -> Option<LaunchGrant> {

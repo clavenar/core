@@ -200,10 +200,9 @@ impl Scheduler {
         if length == 0 { Err(Waiting) } else { receipt }
     }
 
-    pub(super) fn complete_live_host_checkpoint(
+    pub(super) fn begin_host_checkpoint_resume(
         &mut self,
         slot: usize,
-        fs: &mut RamFs,
         pending: HostCheckpoint,
     ) -> Result<(), CheckpointResumeError> {
         use CheckpointResumeError::Unavailable;
@@ -217,9 +216,8 @@ impl Scheduler {
             return Err(Unavailable);
         }
         let receipt = self.reconcile_host_checkpoint(pending)?;
-        self.finish_live_checkpoint(
+        self.prepare_live_checkpoint_resume(
             slot,
-            fs,
             FIND_GREETING_V7_PIN,
             CheckpointRecord::Host(pending, Some(receipt)),
         )

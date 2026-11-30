@@ -1,8 +1,9 @@
 mod host;
 
 use clv_abi::agent::{
-    AgentLaunch, AgentLaunchError, CheckpointReply, CheckpointResumeError, CheckpointState,
-    CheckpointStatus, DefinitionPin, EncodedDefinitionPin, FIND_GREETING_V2,
+    AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointReply, CheckpointResumeError,
+    CheckpointState, CheckpointStatus, ControlResult, DefinitionPin, EncodedDefinitionPin,
+    FIND_GREETING_V2,
 };
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::{CheckpointId, SearchReceipt};
@@ -12,6 +13,7 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{LaunchParent, Program, ReplyKind, TaskCompletion};
+use core::task::Poll;
 
 use super::{CpuUsage, Goal, GoalReads, MemberRole, ReplyReservation};
 use crate::console::write_hex;
@@ -22,7 +24,10 @@ use crate::drivers::virtio::block::{
 use crate::fs::ramfs::{HELLO_FILE_CONTENTS, RamFs, RenamePolicy, TaskFs};
 use crate::ipc::{Message, MessageKind};
 use crate::scheduler::definition::{AgentBinding, FIND_GREETING_V2_PIN, FIND_GREETING_V7_PIN};
-use crate::scheduler::{LaunchPipes, SHELL_TASK_INDEX, Scheduler, TaskState, task_index};
+use crate::scheduler::{
+    AgentControlOutcome, LaunchPipes, PreparedLaunch, SHELL_TASK_INDEX, Scheduler, TaskState,
+    task_index,
+};
 
 use self::host::{HOST_COMPLETED, HOST_PENDING, HostCheckpoint};
 
@@ -326,6 +331,19 @@ impl CheckpointRecord {
         )?;
         Some((message, TaskCompletion::Exited(status)))
     }
+
+    fn with_payload<T>(&self, use_payload: impl FnOnce(&[u8]) -> T) -> T {
+        match self {
+            Self::Paused(checkpoint) => use_payload(&checkpoint.encode(PAUSED)),
+            Self::Completed(checkpoint) => use_payload(&checkpoint.encode(COMPLETED)),
+            Self::Host(pending, receipt) => {
+                let (bytes, length) = pending.encode(receipt.as_ref());
+                use_payload(&bytes[..length])
+            }
+            Self::Cancelled => use_payload(&[CANCELLED]),
+            Self::Consumed => unreachable!("legacy checkpoint marker is read-only"),
+        }
+    }
 }
 
 struct RecoveredGoal {
@@ -337,15 +355,39 @@ struct RecoveredGoal {
     cpu: CheckpointCpu,
 }
 
+struct PreparedRecovery {
+    goal: usize,
+    launch: PreparedLaunch,
+    recovered: RecoveredGoal,
+    rename_policy: RenamePolicy,
+    read_spent: usize,
+    helper_read_spent: usize,
+    reservation: ReplyReservation,
+}
+
+enum ResumeTarget {
+    Live { agent: usize, slot: usize },
+    Recovered(PreparedRecovery),
+}
+
+struct PendingResume {
+    target: ResumeTarget,
+    record: CheckpointRecord,
+    reply: Message,
+    completion: TaskCompletion,
+    saved: Option<Result<JournalRecord, JournalSaveError>>,
+}
+
 pub(in crate::scheduler) enum CheckpointLaunch {
     Local,
     Host(HostCheckpoint),
 }
 
 pub(in crate::scheduler) struct CheckpointJournal {
-    disk: JournalDisk,
+    pub(in crate::scheduler) disk: JournalDisk,
     operation: Option<CheckpointId>,
     record: Option<CheckpointRecord>,
+    resume: Option<PendingResume>,
 }
 
 impl CheckpointJournal {
@@ -383,18 +425,48 @@ impl CheckpointJournal {
     }
 
     fn save(&mut self, record: CheckpointRecord) -> Option<()> {
-        let result = match &record {
-            CheckpointRecord::Paused(checkpoint) => self.disk.save(&checkpoint.encode(PAUSED)),
-            CheckpointRecord::Completed(checkpoint) => {
-                self.disk.save(&checkpoint.encode(COMPLETED))
-            }
-            CheckpointRecord::Host(pending, receipt) => {
-                let (bytes, length) = pending.encode(receipt.as_ref());
-                self.disk.save(&bytes[..length])
-            }
-            CheckpointRecord::Cancelled => self.disk.save(&[CANCELLED]),
-            CheckpointRecord::Consumed => unreachable!("legacy checkpoint marker is read-only"),
+        let result = record.with_payload(|payload| self.disk.save(payload));
+        self.finish_save(record, result)
+    }
+
+    fn begin_resume(&mut self, record: CheckpointRecord, target: ResumeTarget) -> Option<()> {
+        let slot = match &target {
+            ResumeTarget::Live { slot, .. } => *slot,
+            ResumeTarget::Recovered(recovery) => recovery.launch.slot,
         };
+        let (reply, completion) = record.message(slot)?;
+        assert!(
+            self.resume.is_none(),
+            "one checkpoint resume owns the journal"
+        );
+        if let Err(error) = record.with_payload(|payload| self.disk.begin_save(payload)) {
+            return self.finish_save(record, Err(error));
+        }
+        self.resume = Some(PendingResume {
+            target,
+            record,
+            reply,
+            completion,
+            saved: None,
+        });
+        Some(())
+    }
+
+    pub(in crate::scheduler) fn finish_resume_write(
+        &mut self,
+        result: Result<JournalRecord, JournalSaveError>,
+    ) {
+        self.resume
+            .as_mut()
+            .expect("checkpoint save belongs to a resume")
+            .saved = Some(result);
+    }
+
+    fn finish_save(
+        &mut self,
+        record: CheckpointRecord,
+        result: Result<JournalRecord, JournalSaveError>,
+    ) -> Option<()> {
         match result {
             Ok(_) => {
                 self.record = Some(record);
@@ -468,6 +540,7 @@ impl Scheduler {
             disk,
             operation,
             record,
+            resume: None,
         });
     }
 
@@ -662,36 +735,83 @@ impl Scheduler {
         Some((record.reply()?, guest_only))
     }
 
-    pub(super) fn complete_live_checkpoint(
+    pub(super) fn has_pending_checkpoint_resume(&self) -> bool {
+        self.checkpoint_disk
+            .as_ref()
+            .is_some_and(|journal| journal.resume.is_some())
+    }
+
+    pub(super) fn collect_checkpoint_resume(
+        &mut self,
+        fs: &mut RamFs,
+        handle: usize,
+    ) -> Result<Poll<AgentControlOutcome>, CheckpointResumeError> {
+        use CheckpointResumeError::Unavailable;
+
+        if !self.is_shell() {
+            return Err(Unavailable);
+        }
+        let journal = self.checkpoint_disk.as_mut().ok_or(Unavailable)?;
+        let resume = journal.resume.as_ref().ok_or(Unavailable)?;
+        let agent = match &resume.target {
+            ResumeTarget::Live { agent, .. } => *agent,
+            ResumeTarget::Recovered(_) => CURRENT_AGENT,
+        };
+        if handle != agent {
+            return Err(Unavailable);
+        }
+        if resume.saved.is_none() {
+            return Ok(Poll::Pending);
+        }
+        let resume = journal.resume.take().expect("checkpoint resume is present");
+        journal
+            .finish_save(
+                resume.record,
+                resume
+                    .saved
+                    .expect("checkpoint resume has a storage result"),
+            )
+            .ok_or(Unavailable)?;
+        let (slot, outcome) = match resume.target {
+            ResumeTarget::Live { slot, .. } => {
+                (slot, AgentControlOutcome::Control(ControlResult::Applied))
+            }
+            ResumeTarget::Recovered(recovery) => {
+                let slot = recovery.launch.slot;
+                (slot, self.install_checkpoint_recovery(fs, recovery))
+            }
+        };
+        self.publish_checkpoint_reply(slot, fs, resume.reply, resume.completion);
+        Ok(Poll::Ready(outcome))
+    }
+
+    pub(super) fn begin_live_checkpoint_resume(
         &mut self,
         slot: usize,
-        fs: &mut RamFs,
     ) -> Result<(), CheckpointResumeError> {
         let journal = self
             .checkpoint_disk
             .as_ref()
             .ok_or(CheckpointResumeError::Unavailable)?;
         if let Some(pending) = journal.host_pending() {
-            return self.complete_live_host_checkpoint(slot, fs, pending);
+            return self.begin_host_checkpoint_resume(slot, pending);
         }
         let saved = journal.paused().ok_or(CheckpointResumeError::Unavailable)?;
-        self.finish_live_checkpoint(
+        self.prepare_live_checkpoint_resume(
             slot,
-            fs,
             FIND_GREETING_V2_PIN,
             CheckpointRecord::Completed(saved.completed()),
         )
         .ok_or(CheckpointResumeError::Unavailable)
     }
 
-    fn finish_live_checkpoint(
+    fn prepare_live_checkpoint_resume(
         &mut self,
         slot: usize,
-        fs: &mut RamFs,
         definition: &EncodedDefinitionPin,
         record: CheckpointRecord,
     ) -> Option<()> {
-        let (reply, completion) = record.message(slot)?;
+        let reply = record.reply()?;
         let launch = self.tasks[slot].launch.as_ref()?;
         let (_, member, binding) = self.live_agent_member(launch.handle)?;
         if launch.reply.is_some()
@@ -699,19 +819,21 @@ impl Scheduler {
             || member
                 .replies
                 .remaining()
-                .is_none_or(|remaining| remaining < reply.bytes(false).len())
+                .is_none_or(|remaining| remaining < reply.bytes.len())
         {
             return None;
         }
-        self.checkpoint_disk.as_mut()?.save(record)?;
-        self.publish_checkpoint_reply(slot, fs, reply, completion);
-        Some(())
+        let target = ResumeTarget::Live {
+            agent: binding.handle,
+            slot,
+        };
+        self.checkpoint_disk.as_mut()?.begin_resume(record, target)
     }
 
-    pub(crate) fn resume_recovered_checkpoint(
+    pub(super) fn begin_recovered_checkpoint_resume(
         &mut self,
         fs: &mut RamFs,
-    ) -> Result<(usize, AgentLaunch), CheckpointResumeError> {
+    ) -> Result<(), CheckpointResumeError> {
         if self.current != SHELL_TASK_INDEX || self.goal.is_some() {
             return Err(CheckpointResumeError::Unavailable);
         }
@@ -752,23 +874,68 @@ impl Scheduler {
                 CheckpointRecord::Completed(saved.completed()),
             )
         };
-        self.restore_checkpoint(fs, recovered, completed)
+        self.prepare_checkpoint_recovery(fs, recovered, completed)
             .ok_or(CheckpointResumeError::Unavailable)
     }
 
-    fn restore_checkpoint(
+    fn prepare_checkpoint_recovery(
         &mut self,
         fs: &mut RamFs,
         recovered: RecoveredGoal,
         completed: CheckpointRecord,
-    ) -> Option<(usize, AgentLaunch)> {
-        let handle = self.next_handle;
-        let agent = handle.checked_add(1)?;
+    ) -> Option<()> {
+        let goal = self.next_handle;
+        let agent = goal.checked_add(1)?;
         let launch = self
             .prepare_launch(Program::Hello, Some(agent), LaunchParent::Shell, None)
             .ok()?;
-        let (reply, completion) = completed.message(launch.slot)?;
         let saved = completed.reply()?;
+        let rename_policy = RenamePolicy::capture(
+            &self.tasks[self.current].fs,
+            fs,
+            RenameOptions::default(),
+            None,
+        )?;
+        // The pinned local search performs its RamFS read in the grep helper.
+        let helper_read_spent = match completed {
+            CheckpointRecord::Completed(_) => saved.read_spent,
+            _ => 0,
+        };
+        let spent_before_reply = saved.reply_spent.checked_sub(saved.bytes.len())?;
+        let reservation = ReplyReservation::restored(recovered.reply_reserved, spent_before_reply);
+        let recovery = PreparedRecovery {
+            goal,
+            launch,
+            recovered,
+            rename_policy,
+            read_spent: saved.read_spent,
+            helper_read_spent,
+            reservation,
+        };
+        self.checkpoint_disk
+            .as_mut()?
+            .begin_resume(completed, ResumeTarget::Recovered(recovery))
+    }
+
+    fn install_checkpoint_recovery(
+        &mut self,
+        fs: &mut RamFs,
+        recovery: PreparedRecovery,
+    ) -> AgentControlOutcome {
+        let PreparedRecovery {
+            goal: handle,
+            launch,
+            recovered,
+            rename_policy,
+            read_spent,
+            helper_read_spent,
+            reservation,
+        } = recovery;
+        // Recovery has no active goal, so the sleeping shell has exclusive launch authority.
+        debug_assert_eq!(self.next_handle, handle);
+        debug_assert!(self.tasks[launch.slot].state == TaskState::Stopped);
+        let child = launch.handle;
+        let agent = handle + 1;
         let binding = AgentBinding {
             handle: agent,
             definition: Some(recovered.definition),
@@ -794,18 +961,7 @@ impl Scheduler {
             helper_cpu_limit_ms: None,
             guest_only: recovered.guest_only,
         };
-        let rename_policy = RenamePolicy::capture(
-            &self.tasks[self.current].fs,
-            fs,
-            RenameOptions::default(),
-            None,
-        )?;
-        // The pinned local search performs its RamFS read in the grep helper.
-        let helper_read_spent = match completed {
-            CheckpointRecord::Completed(_) => saved.read_spent,
-            _ => 0,
-        };
-        let reads = GoalReads::restored(recovered.read_limits, saved.read_spent, helper_read_spent);
+        let reads = GoalReads::restored(recovered.read_limits, read_spent, helper_read_spent);
         let mut goal = Goal::new(
             handle,
             policy,
@@ -815,12 +971,6 @@ impl Scheduler {
         );
         goal.cpu = recovered.cpu.goal;
         goal.helper_cpu = recovered.cpu.helpers;
-        let slot = launch.slot;
-        let child = launch.handle;
-        let spent_before_reply = saved.reply_spent.checked_sub(saved.bytes.len())?;
-        let reservation = ReplyReservation::restored(recovered.reply_reserved, spent_before_reply);
-        // Prepare the reply and handles before committing completion. Installation cannot fail.
-        self.checkpoint_disk.as_mut()?.save(completed)?;
         goal.admit(0, child, MemberRole::Agent(binding), reservation, fs);
         self.goal = Some(goal);
         self.install_child(
@@ -830,8 +980,10 @@ impl Scheduler {
             LaunchPipes::default(),
             TaskState::Suspended,
         );
-        self.publish_checkpoint_reply(slot, fs, reply, completion);
-        Some((handle, AgentLaunch { agent, child }))
+        AgentControlOutcome::Recovered {
+            goal: handle,
+            launch: AgentLaunch { agent, child },
+        }
     }
 
     fn publish_checkpoint_reply(

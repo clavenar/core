@@ -44,6 +44,7 @@ use clv_abi::{
     SYS_SPAWN_WITH_FILE_ARG, SYS_SPAWN_WITH_FILE_PIPE, SYS_SPAWN_WITH_MESSAGE, SYS_TIMER_FIRED,
     SYS_UNLINK, SYS_WAIT, SYS_WRITE, SYS_WRITE_CONSOLE, SYSCALL_ERROR, WAIT_SHOW_PROTECTED,
 };
+use core::task::Poll;
 
 use crate::arch::riscv64::trap::TrapFrame;
 use crate::console::write_task;
@@ -57,7 +58,8 @@ use crate::ipc::pipe::PipeResult;
 use crate::ipc::{Message, MessageKind};
 use crate::memory::usercopy::UserStack;
 use crate::scheduler::{
-    AgentRunOptions, DelegationTarget, LaunchScope, Mailbox, ReceiveResult, Scheduler, WaitResult,
+    AgentControlOutcome, AgentRunOptions, DelegationTarget, LaunchScope, Mailbox, ReceiveResult,
+    Scheduler, WaitResult,
 };
 
 const REG_A0: usize = 10;
@@ -621,23 +623,22 @@ pub(crate) fn dispatch(
                 })
         }
         SYS_AGENT_SUSPEND | SYS_AGENT_RESUME => {
-            let result =
-                match (number, a0) {
-                    (SYS_AGENT_RESUME, _) if !matches!(a1, 0 | RESUME_WAIT_FOR_RECEIPT) => {
-                        Err(CheckpointResumeError::Unavailable)
-                    }
-                    (SYS_AGENT_RESUME, CURRENT_AGENT) => scheduler
-                        .resume_recovered_checkpoint(fs)
-                        .map(|(goal, launch)| {
-                            frame.registers[REG_A2] = goal;
-                            write_agent_launch(frame, Ok(launch))
-                        }),
-                    _ => scheduler
-                        .set_agent_suspended(fs, a0, number == SYS_AGENT_SUSPEND)
-                        .map(|result| result as usize),
-                };
+            let result = if number == SYS_AGENT_RESUME && !matches!(a1, 0 | RESUME_WAIT_FOR_RECEIPT)
+            {
+                Err(CheckpointResumeError::Unavailable)
+            } else {
+                scheduler.control_agent(fs, a0, number == SYS_AGENT_SUSPEND)
+            };
             match result {
-                Ok(value) => value,
+                Ok(Poll::Ready(AgentControlOutcome::Control(result))) => result as usize,
+                Ok(Poll::Ready(AgentControlOutcome::Recovered { goal, launch })) => {
+                    frame.registers[REG_A2] = goal;
+                    write_agent_launch(frame, Ok(launch))
+                }
+                Ok(Poll::Pending) => {
+                    scheduler.wait_for_journal_save(frame);
+                    return Outcome::Wait;
+                }
                 Err(CheckpointResumeError::Waiting) if a1 == RESUME_WAIT_FOR_RECEIPT => {
                     scheduler.wait_for_host_reply(frame);
                     return Outcome::Wait;

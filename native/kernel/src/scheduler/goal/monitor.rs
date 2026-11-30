@@ -364,7 +364,8 @@ impl Scheduler {
                 .active_denial_watch()
                 .is_some_and(|watch| watch.rule.action != DenialAction::Notify)
         {
-            return self.block_current_or_idle(frame, TaskState::WaitingForDurableCommit, true);
+            self.wait_for_journal_save(frame);
+            return true;
         }
         false
     }

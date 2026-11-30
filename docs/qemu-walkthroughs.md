@@ -64,6 +64,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
+    - [Verify a checkpoint resume disk wait](#verify-a-checkpoint-resume-disk-wait)
   - [Check the checkpoint read allowance](#check-the-checkpoint-read-allowance)
   - [Compare CPU balances after checkpoint recovery](#compare-cpu-balances-after-checkpoint-recovery)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
@@ -3117,6 +3118,32 @@ The guest-only cancellation case checks `hello cancelled reason=requested` and
 It expects `agent checkpoint cancelled` and checks that resume and both
 checkpoint reply reads are unavailable. The test compares the journal
 before and after those requests.
+
+#### Verify a checkpoint resume disk wait
+
+From the Linux prompt in `core`, run the three QEMU cases. They build the
+release kernel and start a local MCP fixture for the host-backed case.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k checkpoint_resume_storage
+```
+
+The fixture delays the completion write for a live local checkpoint and
+for a recovered host checkpoint whose broker receipt has arrived. In
+both cases, the QEMU trace shows zero user-mode syscalls and no timer
+re-arms over 100 ms while the guest is idle. `netd` answers an Ethernet
+echo with the write still pending.
+
+Once the write and flush complete, the local result retains its
+guest-only policy and 36-byte reply charge. The host result reports
+`host_calls=1` and `reply_bytes=14`, and the broker sees one tool call and
+one lookup for that resume. Both saved replies are available on a
+read-only reboot.
+
+The timeout case holds the completion write through the 500 ms storage
+deadline. It reports `agent checkpoint storage outcome unknown`, keeps
+the checkpoint paused in the running guest and leaves the recovered
+goal and reply unpublished.
 
 #### Check the checkpoint read allowance
 

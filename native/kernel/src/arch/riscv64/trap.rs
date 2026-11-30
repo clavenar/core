@@ -282,7 +282,7 @@ pub(crate) unsafe fn start(
     if let Some(port) = scheduler.host_bridge_port() {
         plic::enable(port.interrupt_source());
     }
-    if let Some(disk) = scheduler.durable_disk() {
+    if let Some(disk) = scheduler.journal_disk() {
         disk.enable_interrupt();
     }
     if let Some(nic) = &state.network.nic {
@@ -473,7 +473,7 @@ fn service_interrupts(
             &network.nic,
             scheduler.host_bridge_port(),
             network.restart_rng(),
-            scheduler.durable_disk(),
+            scheduler.journal_disk(),
         ) {
             (0, ..) => {}
             (plic::UART_SOURCE, ..) => {
@@ -501,14 +501,14 @@ fn service_interrupts(
             (source, .., Some(disk)) if source == disk.interrupt_source() => {
                 disk.acknowledge_interrupt();
                 plic::complete(source);
-                scheduler.wake_durable_commit(true);
+                scheduler.wake_journal_save(true);
             }
             (source, ..) => plic::complete(source),
         }
     }
     if pending & interrupt::TIMER != 0 {
         scheduler.wake_host_reply(false);
-        scheduler.wake_durable_commit(false);
+        scheduler.wake_journal_save(false);
         network.poll_timer(scheduler, fs);
     }
 }
@@ -568,7 +568,7 @@ fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<u64> {
         .chain(scheduler.netd_startup_deadline())
         .chain(scheduler.https_service_deadline())
         .chain(scheduler.host_reply_deadline())
-        .chain(scheduler.durable_commit_deadline())
+        .chain(scheduler.journal_save_deadline())
         .chain(scheduler.denial_watch_deadline())
         .chain(network.nic.as_ref().and_then(Nic::deadline))
         .chain(restart_deadline)

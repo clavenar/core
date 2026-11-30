@@ -13,7 +13,7 @@ use super::{Goal, Scheduler};
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
 use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
 use crate::fs::ramfs::{PreparedRenames, RamFs, RenamePolicy, StagedRenames, TaskFs};
-use crate::programs::{GOAL_MONITOR_TASK_INDEX, SHELL_TASK_INDEX};
+use crate::programs::GOAL_MONITOR_TASK_INDEX;
 use crate::scheduler::{LaunchGrant, TaskState, WaitResult};
 
 const REVIEW_LIFETIME_NS: u64 = 60 * 1_000_000_000;
@@ -33,7 +33,7 @@ pub(in crate::scheduler) struct DurableCommit {
     token: ReviewToken,
     reviewer: PublicationReviewer,
     prepared: PreparedRenames,
-    saved: Option<Result<JournalRecord, JournalSaveError>>,
+    pub(in crate::scheduler) saved: Option<Result<JournalRecord, JournalSaveError>>,
 }
 
 pub(super) struct PendingRenames {
@@ -355,7 +355,7 @@ impl Scheduler {
         match self.commit_step(handle, token, fs) {
             Some(Poll::Ready(outcome)) => WaitResult::Ready(outcome),
             Some(Poll::Pending) => {
-                self.block_current_or_idle(frame, TaskState::WaitingForDurableCommit, true);
+                self.wait_for_journal_save(frame);
                 WaitResult::Blocked
             }
             None => WaitResult::Unavailable,
@@ -391,7 +391,7 @@ impl Scheduler {
             self.expire_goal_if_due(fs);
             self.tasks[GOAL_MONITOR_TASK_INDEX]
                 .state
-                .wake_from(TaskState::WaitingForDurableCommit);
+                .wake_from(TaskState::WaitingForJournalSave);
             return outcome.map(Poll::Ready);
         }
         if goal.guest_only || !matches!(goal.status(), GoalStatus::Completed { .. }) {
@@ -439,30 +439,6 @@ impl Scheduler {
         };
         self.record_commit(fs, approval.reviewer, result, None)
             .map(Poll::Ready)
-    }
-
-    pub(crate) fn durable_commit_deadline(&self) -> Option<u64> {
-        self.durable_disk.as_ref()?.save_deadline()
-    }
-
-    pub(crate) fn wake_durable_commit(&mut self, check_queue: bool) {
-        let Some(disk) = &mut self.durable_disk else {
-            return;
-        };
-        let Some(deadline) = disk.save_deadline() else {
-            return;
-        };
-        if (check_queue || monotonic_nanos() >= deadline)
-            && let Poll::Ready(saved) = disk.poll_save()
-        {
-            self.durable_commit
-                .as_mut()
-                .expect("append belongs to a commit")
-                .saved = Some(saved);
-            self.tasks[SHELL_TASK_INDEX]
-                .state
-                .wake_from(TaskState::WaitingForDurableCommit);
-        }
     }
 
     fn record_commit(

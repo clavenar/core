@@ -1390,6 +1390,17 @@ the reply on that launch. Goal cancellation saves a distinct terminal state
 before discarding the reply. A new search uses the next two generations
 and the new goal's file grant and budgets.
 
+Since 0.2.10, a live or recovered resume parks the shell during the
+completion write and flush. Both share a 500 ms storage deadline. The
+kernel retains the prepared reply, any host receipt and the recovery
+launch until storage settles. A confirmed flush lets the saved syscall
+publish the result and charge it once. A storage failure returns -1 in
+`a0` with 0 in `a3` and preserves the prior checkpoint state in the
+running guest. If a submitted append cannot be confirmed, the kernel
+prints its generation and checksum with `agent checkpoint storage
+outcome unknown`. Recovery validates the journal again at the next boot.
+[Checkpoint resume wait](qemu-walkthroughs.md#verify-a-checkpoint-resume-disk-wait)
+
 After reboot the shell can use call 41 with `a0` set to zero and no open
 goal. The kernel validates the saved definition pin and the reply reservation,
 flushes the completion record, and completes the reply step under fresh
@@ -1496,6 +1507,9 @@ lookup deadline expires, either mode returns -1 in `a0` and 2 in `a3`.
 The checkpoint stays pending. A later resume issues a fresh lookup for the
 same operation and preserves the original host-call accounting. Other errors,
 including an unsupported mode, return -1 with 0 in `a3`.
+Once a usable receipt arrives, either mode waits for the completion
+record to flush under the storage deadline above. The kernel uses the
+retained receipt to finish the saved resume.
 
 Call 37 in checkpoint mode cancels a pending host checkpoint. The kernel
 flushes the terminal record (tag 4) and releases any guest receipt lookup.

@@ -9,7 +9,7 @@ use self::goal::{
 };
 pub(crate) use self::goal::{DelegationTarget, HttpsServiceTimeout};
 use self::pipe::LaunchPipes;
-use clv_abi::agent::{AgentLaunch, AgentLaunchError};
+use clv_abi::agent::{AgentLaunch, AgentLaunchError, ControlResult};
 use clv_abi::audit::DelegationDenial;
 use clv_abi::goal::GoalMonitorKind;
 use clv_abi::net::{CRYPTO_SEED_PRESENT, FrameOperation, NETD_RESTARTED, unix_nanos};
@@ -17,6 +17,7 @@ use clv_abi::{
     ChildEvent, CompletionKind, GrantKind, LaunchParent, Program, ReplyKind, RequestKind,
     TaskCompletion, WaitCompletion,
 };
+use core::task::Poll;
 
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
 use crate::drivers::virtio::block::JournalDisk;
@@ -47,7 +48,7 @@ enum TaskState {
     WaitingForNetwork(FrameOperation, Option<u64>),
     WaitingForHttpsResult,
     WaitingForHostReply,
-    WaitingForDurableCommit,
+    WaitingForJournalSave,
     Stopped,
 }
 
@@ -169,6 +170,11 @@ pub(crate) enum WaitResult<T> {
     Unavailable,
     Blocked,
     Ready(T),
+}
+
+pub(crate) enum AgentControlOutcome {
+    Control(ControlResult),
+    Recovered { goal: usize, launch: AgentLaunch },
 }
 
 pub(crate) enum Mailbox {
@@ -426,8 +432,48 @@ impl Scheduler {
         self.durable_disk = disk;
     }
 
-    pub(crate) fn durable_disk(&self) -> Option<&JournalDisk> {
-        self.durable_disk.as_ref()
+    pub(crate) fn journal_disk(&self) -> Option<&JournalDisk> {
+        self.durable_disk
+            .as_ref()
+            .or_else(|| self.checkpoint_disk.as_ref().map(|journal| &journal.disk))
+    }
+
+    pub(crate) fn journal_save_deadline(&self) -> Option<u64> {
+        self.journal_disk()?.save_deadline()
+    }
+
+    pub(crate) fn wait_for_journal_save(&mut self, frame: &mut TrapFrame) {
+        self.block_current_or_idle(frame, TaskState::WaitingForJournalSave, true);
+    }
+
+    pub(crate) fn wake_journal_save(&mut self, check_queue: bool) {
+        let Some(disk) = self.durable_disk.as_mut().or_else(|| {
+            self.checkpoint_disk
+                .as_mut()
+                .map(|journal| &mut journal.disk)
+        }) else {
+            return;
+        };
+        let Some(deadline) = disk.save_deadline() else {
+            return;
+        };
+        if !check_queue && monotonic_nanos() < deadline {
+            return;
+        }
+        let Poll::Ready(saved) = disk.poll_save() else {
+            return;
+        };
+        if let Some(commit) = &mut self.durable_commit {
+            commit.saved = Some(saved);
+        } else {
+            self.checkpoint_disk
+                .as_mut()
+                .expect("a save without a rename commit belongs to the checkpoint journal")
+                .finish_resume_write(saved);
+        }
+        self.tasks[SHELL_TASK_INDEX]
+            .state
+            .wake_from(TaskState::WaitingForJournalSave);
     }
 
     pub(crate) fn host_request_pending(&self) -> bool {
