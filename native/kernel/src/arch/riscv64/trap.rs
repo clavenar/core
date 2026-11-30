@@ -417,7 +417,10 @@ fn wait_for_runnable(
     frame: &mut TrapFrame,
 ) {
     while !scheduler.resume_runnable(frame) {
-        arm_timer(scheduler, network);
+        timer::arm_idle(
+            next_deadline(scheduler, network),
+            network.nic.is_some() || network.pending_restart.is_some(),
+        );
         timer::wait_for_interrupt();
         scheduler.expire_goal_if_due(fs);
         scheduler.expire_denial_watch_if_due(fs);
@@ -462,11 +465,18 @@ fn switch_task(scheduler: &Scheduler, previous: usize, reason: SwitchReason) {
 }
 
 fn arm_timer(scheduler: &Scheduler, network: &Network) {
+    timer::arm(
+        next_deadline(scheduler, network),
+        scheduler.current_cpu_remaining_ns(),
+    );
+}
+
+fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<u64> {
     let restart_deadline = network
         .pending_restart
         .as_ref()
         .and_then(NetdRestart::deadline);
-    let deadline = scheduler
+    scheduler
         .goal_deadline_ns()
         .into_iter()
         .chain(scheduler.netd_deadline())
@@ -474,8 +484,7 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
         .chain(scheduler.https_service_deadline())
         .chain(scheduler.denial_watch_deadline())
         .chain(restart_deadline)
-        .min();
-    timer::arm(deadline, scheduler.current_cpu_remaining_ns());
+        .min()
 }
 
 // SAFETY: The trap stub uses this unique symbol with the RISC-V C ABI.

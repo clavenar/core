@@ -983,6 +983,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                 self.expect_line("goal close", b"goal closed")
 
+    def test_idle_timer_wakes_for_denial_watch_before_goal_deadline(self):
+        with self.boot_shell(qemu_args=("-icount", "shift=0,align=off,sleep=off")):
+            create = "goal create --timeout-ms 50 --cpu-ms 1"
+            launch = "agent run --suspended hello"
+            watch = "goal observe --on-read-budget-denial echo --timeout-ms 10"
+            commands = (create, launch, watch, "event", "goal observe --collect", "agent status", "event")
+            self.shell.send(("\n".join(commands) + "\n").encode("ascii"))
+            self.assertIn(b"goal created 0x", self.shell.read_prompt(create))
+            self.agent_child_handle(self.shell.read_prompt(launch))
+            self.assertIn(b"goal monitor=0x", self.shell.read_prompt(watch))
+
+            first_event = self.shell.read_prompt("event")
+            self.assertIn(b"goal monitor cancelled", first_event.splitlines(), first_event)
+            report = self.shell.read_prompt("goal observe --collect")
+            self.assertIn(b"read-denial watch expired", report.splitlines(), report)
+            self.assertIn(b"Suspended child=", self.shell.read_prompt("agent status"))
+
+            second_event = self.shell.read_prompt("event")
+            self.assertIn(b"hello cancelled", second_event.splitlines(), second_event)
+            self.expect_line("wait hello", b"hello cancelled reason=deadline")
+            self.expect_line("goal budget", b"cpu_ms=0")
+            self.expect_line("goal close", b"goal closed")
+
     def test_goal_cancel_reason_requested_and_deadline(self):
         with self.boot_shell():
             collect = "goal observe --collect"

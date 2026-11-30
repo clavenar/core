@@ -764,6 +764,11 @@ interrupt already programmed for that slice. Once expiry is processed,
 timer selection drops the expired deadline.
 [Preempt a busy child at the goal deadline](qemu-walkthroughs.md#preempt-a-busy-child-at-the-goal-deadline)
 
+When a deadline wait leaves no runnable task, the hart wakes for the
+earliest pending deadline. An attached VirtIO NIC or a restart in progress
+also schedules a poll at the regular 2.5 ms cadence.
+[Wake at the earliest idle deadline](qemu-walkthroughs.md#wake-at-the-earliest-idle-deadline)
+
 The kernel checks the clock on user trap entry. At or after the deadline,
 it processes expiry before dispatching a syscall or resuming a task on a
 timer interrupt. A syscall admitted before the deadline runs to completion.

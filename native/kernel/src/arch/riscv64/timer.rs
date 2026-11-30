@@ -42,6 +42,16 @@ pub(crate) fn arm(deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64>) {
     arm_at(next);
 }
 
+/// Arms the timer for the next deadline or device poll while no task can run.
+pub(super) fn arm_idle(deadline_ns: Option<u64>, poll_devices: bool) {
+    match (poll_devices, deadline_ns) {
+        // Poll device progress at the usual scheduler cadence.
+        (true, _) => arm(deadline_ns, None),
+        (false, Some(deadline)) => arm_at(deadline.div_ceil(NANOS_PER_TICK)),
+        (false, None) => super::idle(),
+    }
+}
+
 /// Brings the timer forward when a deadline falls before the armed tick.
 pub(crate) fn arm_earlier(deadline_ns: u64) {
     let next = deadline_ns.div_ceil(NANOS_PER_TICK);

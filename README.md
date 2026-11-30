@@ -137,6 +137,9 @@ runnable tasks.
 The timed event test checks earlier queued notifications, cancellation at
 the deadline and separate collection of the child's wait result.
 [Wait for a child event at the goal deadline](docs/qemu-walkthroughs.md#wait-for-a-child-event-at-the-goal-deadline)
+The idle timer test checks that a denial-watch timeout wakes the parked
+shell before a later goal deadline.
+[Wake at the earliest idle deadline](docs/qemu-walkthroughs.md#wake-at-the-earliest-idle-deadline)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit

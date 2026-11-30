@@ -33,6 +33,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Preempt a busy child at the goal deadline](#preempt-a-busy-child-at-the-goal-deadline)
   - [Wait for a suspended child at the goal deadline](#wait-for-a-suspended-child-at-the-goal-deadline)
   - [Wait for a child event at the goal deadline](#wait-for-a-child-event-at-the-goal-deadline)
+  - [Wake at the earliest idle deadline](#wake-at-the-earliest-idle-deadline)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
@@ -1285,6 +1286,26 @@ In a second boot, a completed `echo` already has a queued event. The first
 `event` prints `echo exited` while `hello` is still suspended, and the next
 `event` waits for deadline cancellation. For a fresh untimed goal, `event`
 prints `no child event` immediately while the child is suspended.
+
+### Wake at the earliest idle deadline
+
+Run the focused test from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k idle_timer_wakes_for_denial_watch_before_goal_deadline -v
+```
+
+The fixture suspends `hello` under a 50 ms goal deadline and arms a read
+denial watch with a 10 ms timeout. The first `event` reports
+`goal monitor cancelled`. The shell collects `read-denial watch expired`
+while `hello` is still suspended. The next `event` reports `hello cancelled`,
+and `wait hello` collects `reason=deadline` with zero CPU time charged to
+the goal.
+
+In a one-second wait with no NIC, QEMU interrupt tracing with
+`-cpu rv64,sstc=false -d int` shows one machine timer interrupt in the
+parked wait. When VirtIO-net is attached or restarting, the hart also wakes
+to poll the device at the regular cadence.
 
 ### Restart a faulted goal monitor
 
