@@ -1041,15 +1041,27 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
         reply = json.dumps(result).encode()
     elif notification and case == "nonempty-accepted":
         reply = b"{}"
-    elif method == "tools/list" and case in ("list-wrong-id", "wrong-schema", "paginated"):
+    elif method == "tools/list" and case in (
+        "list-wrong-id", "wrong-schema", "paginated", "wide-catalog", "duplicate-search", "missing-search",
+    ):
         result = json.loads(reply)
         if case == "list-wrong-id":
             result["id"] = 1
         elif case == "wrong-schema":
             schema = result["result"]["tools"][0]["inputSchema"]
             schema["properties"]["pattern"]["type"] = "integer"
-        else:
+        elif case == "paginated":
             result["result"]["nextCursor"] = "another-page"
+        else:
+            tools = result["result"]["tools"]
+            unrelated = {"name": "other.find", "inputSchema": {"type": "object"}}
+            if case == "wide-catalog":
+                tools.insert(0, unrelated)
+                tools.append({**unrelated, "name": "other.list"})
+            elif case == "duplicate-search":
+                tools.extend((unrelated, tools[0]))
+            else:
+                tools[:] = [unrelated]
         reply = json.dumps(result).encode()
     elif method == "tools/call" and case in (
         "call-wrong-id", "tool-error", "max-result", "oversized", "control-text", "late-response",
@@ -1120,6 +1132,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "session-changed": "notifications/initialized",
             "nonempty-accepted": "notifications/initialized",
             "wrong-schema": "tools/list",
+            "duplicate-search": "tools/list",
+            "missing-search": "tools/list",
         }.get(case, methods[count - 1])
 
         def hold_reply(data):
@@ -1156,7 +1170,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_reason = "requested"
         elif case == "short-budget":
             reply, spent = b"no message", 0
-        elif case in ("complete", "stateful", "max-result"):
+        elif case in ("complete", "stateful", "wide-catalog", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1759,8 +1773,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 "mcp-init": ("complete", "missing-grant", "wrong-id", "wrong-version",
                              "cancelled", "nonempty-accepted", "duplicate-session", "session-changed"),
                 "mcp-list": ("complete", "missing-grant", "wrong-version", "list-wrong-id",
-                             "wrong-schema", "paginated", "cancelled"),
-                "mcp-call": ("complete", "stateful", "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
+                             "wrong-schema", "paginated", "missing-search", "cancelled"),
+                "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
+                             "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "short-budget", "cancelled", "late-response"),
             }

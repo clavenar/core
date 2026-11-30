@@ -291,7 +291,20 @@ pub fn search_tool_schema(list: Value<'_>) -> Option<Value<'_>> {
 
 /// Checks the input contract of the pinned HTTPS fixture.
 pub fn validate_search_list(list: Value<'_>) -> Option<()> {
-    let [kind, properties, required, additional, _] = search_tool_schema(list)?.fields_only([
+    let [tools, None] = list.fields([b"tools", b"nextCursor"])? else {
+        return None;
+    };
+    let mut selected = None;
+    tools?.try_for_each_item(|tool| {
+        let [name, schema] = tool.fields([b"name", b"inputSchema"])?;
+        let name = name.filter(|name| name.is_string())?;
+        let schema = schema.filter(|schema| schema.is_object())?;
+        if name.string_is(SEARCH_TOOL.as_bytes()) && selected.replace(schema).is_some() {
+            return None;
+        }
+        Some(())
+    })?;
+    let [kind, properties, required, additional, _] = selected?.fields_only([
         b"type",
         b"properties",
         b"required",

@@ -78,6 +78,23 @@ impl<'a> Value<'a> {
         input.take(b']').then_some(item)
     }
 
+    pub(super) fn try_for_each_item(self, mut visit: impl FnMut(Self) -> Option<()>) -> Option<()> {
+        let mut input = Cursor { rest: self.0 };
+        input.take(b'[').then_some(())?;
+        input.whitespace();
+        if !input.take(b']') {
+            loop {
+                visit(input.value(0)?)?;
+                input.whitespace();
+                if input.take(b']') {
+                    break;
+                }
+                input.take(b',').then_some(())?;
+            }
+        }
+        Some(())
+    }
+
     pub fn is_object(self) -> bool {
         self.0.starts_with(b"{")
     }

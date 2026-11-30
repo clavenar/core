@@ -552,8 +552,9 @@ session header and a server that changes the session ID after initialization.
 `https://probe.clavenar.test:8443/mcp` endpoint. `netd` completes the two
 initialization POSTs and then sends `tools/list` with JSON-RPC ID `2` and
 the negotiated `MCP-Protocol-Version` header. One request ID and deadline
-cover the three connections. The guest accepts one page with the
-`text.search` descriptor and its sole required string `pattern` argument.
+cover the three connections. The guest accepts a single page up to 1024
+body bytes. It selects a unique `text.search` descriptor and verifies
+its sole required string `pattern` argument.
 [MCP tool discovery](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools)
 
 Start the loopback Python server in one Linux terminal.
@@ -579,8 +580,8 @@ The host logs `initialize`, `notifications/initialized`, then `tools/list`.
 `recv hello` prints `text.search` and `goal budget` reports
 `available=0 reserved=0 spent=12`. The other boots check that an
 initialization-only grant stops before DNS, a rejected initialization or
-cancellation prevents `tools/list`, and a wrong list reply ID, schema, or
-pagination cursor fails discovery.
+cancellation prevents `tools/list`, and a missing search descriptor,
+wrong reply ID, wrong schema, or pagination cursor fails discovery.
 
 ### Call the MCP search tool over native HTTPS
 
@@ -616,6 +617,8 @@ server's `Hello from MCP`, reports `available=0 reserved=0 spent=14`
 and shows `entries=0 overwritten=0` in the egress audit.
 The other boots check an unconfigured secondary peer, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting. A
+catalog with other tools still permits one pinned search. A duplicate
+`text.search` descriptor stops the exchange before invocation. A
 guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for
 `operation=mcp-call denied=guest-only` with the calling child handle and
