@@ -25,7 +25,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
-use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReplyBudget};
+use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReadBudget, ReplyBudget};
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CloseResult, CreateOptions, CreatePolicy, DiscardResult,
     FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus, MAX_CHILDREN,
@@ -150,6 +150,8 @@ pub(crate) struct GoalBudgets {
     pub(crate) https_tx: HttpsTxBudget,
     pub(crate) cpu: CpuTimeBudget,
     pub(crate) helper_cpu: CpuTimeBudget,
+    pub(crate) read: ReadBudget,
+    pub(crate) helper_read: ReadBudget,
 }
 
 pub(super) struct ClosedGoalAudit {
@@ -246,11 +248,14 @@ impl Goal {
     }
 
     fn budgets(&self) -> GoalBudgets {
+        let (read, helper_read) = self.reads.balances();
         GoalBudgets {
             reply: self.budget(),
             https_tx: self.https_tx,
             cpu: self.cpu.balance(),
             helper_cpu: self.helper_cpu.balance(),
+            read,
+            helper_read,
         }
     }
 

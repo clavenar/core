@@ -28,6 +28,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Limit goal CPU time](#limit-goal-cpu-time)
   - [Limit CPU time for delegated helpers](#limit-cpu-time-for-delegated-helpers)
   - [Inspect the budget of a closed goal](#inspect-the-budget-of-a-closed-goal)
+  - [Inspect RamFS read balances](#inspect-ramfs-read-balances)
   - [Collect a goal cancellation reason](#collect-a-goal-cancellation-reason)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
@@ -1511,6 +1512,47 @@ The focused QEMU fixture also verifies a nonzero helper CPU charge.
 python3 -B -m unittest discover -s tests -k goal_budget_after_close -v
 ```
 
+### Inspect RamFS read balances
+
+At a fresh `clsh>` prompt, give the goal 54 bytes and its helpers 18 bytes.
+Run one helper search, then try another before resuming the agent.
+
+```text
+goal create --children 3 --allow-helper grep --read-bytes 54 --helper-read-bytes 18
+goal grant-file --delegate-to grep /hello.txt
+agent run --suspended hello
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+goal budget
+agent delegate --with-file --reply-bytes 18 grep -F RamFS
+wait grep
+recv grep
+goal budget
+agent resume
+wait hello
+recv hello
+goal budget
+goal close
+goal budget --last-closed
+```
+
+The first helper delivers 18 bytes and spends from both allowances. The
+second reports `cannot read requested file` and consumes zero read bytes.
+The agent then delivers another 18 bytes from the goal allowance. The last
+open and saved budget views both print these read balances.
+
+```text
+read_bytes=36 read_limit_bytes=54 read_remaining_bytes=18
+helper_read_bytes=18 helper_read_limit_bytes=18 helper_read_remaining_bytes=0
+```
+
+Run the focused QEMU check from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k goal_read_budgets_after_close -v
+```
+
 ### Watch for a reply-budget denial
 
 Arm a watch at threshold two. Keep `hello` suspended while `echo` sends
@@ -2934,6 +2976,10 @@ goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-byte
 Compare the goal and helper CPU lines from `goal budget` at the saved pause
 and after `agent resume` on the next boot. Used, limit and remaining time
 match in both views.
+
+The recovered read balance shows 18 bytes used from the 18-byte goal
+allowance. It also attributes those 18 bytes to the `grep` helper and
+shows the recovered goal's unlimited helper read allowance.
 
 Run the focused QEMU tests from the Core repository root.
 

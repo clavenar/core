@@ -113,10 +113,14 @@ The helper cap tests check cumulative charges across helper launches, a
 timer cutoff, audited refusal of later delegation and continued agent
 execution. The shell and an agent collect the helper's cancellation reason
 through their own wait results. [Limit CPU time for delegated helpers](docs/qemu-walkthroughs.md#limit-cpu-time-for-delegated-helpers)
-The closed-goal budget test compares reply, HTTPS transmit and CPU balances
-before and after close. It verifies that a new goal and a busy close leave
-the saved balances readable and that the next successful close replaces them.
+The closed-goal budget test compares reply, HTTPS transmit, CPU and RamFS
+read balances before and after close. It verifies that a new goal and a
+busy close leave the saved balances readable and that the next successful
+close replaces them.
 [Inspect the budget of a closed goal](docs/qemu-walkthroughs.md#inspect-the-budget-of-a-closed-goal)
+The read budget test checks that two successful reads charge the goal, the
+helper's read also charges its own allowance and a denial costs zero bytes.
+[Inspect RamFS read balances](docs/qemu-walkthroughs.md#inspect-ramfs-read-balances)
 The finish monitor tests distinguish explicit cancellation, deadline expiry
 and CPU budget exhaustion. They verify one collection after goal close.
 [Collect a goal cancellation reason](docs/qemu-walkthroughs.md#collect-a-goal-cancellation-reason)

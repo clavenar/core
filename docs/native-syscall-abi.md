@@ -543,7 +543,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time), `a2` scope (0 for open, 1 for most recently closed) | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
@@ -1305,7 +1305,8 @@ Either CPU allowance can be finite. Exhaustion before the pause aborts
 the save.
 
 When the helper exits successfully, the kernel saves its `Matches` reply
-with its read, reply and CPU balances, then suspends the parent before forwarding.
+with the whole-goal read balance, reply balance and both CPU balances,
+then suspends the parent before forwarding.
 An owner waiting for the child can issue another command when the child
 parks. The owner resumes the checkpoint. Call 41 with the live agent
 handle saves the completed reply and final budget counts before it queues
@@ -1317,11 +1318,13 @@ After reboot the shell can use call 41 with `a0` set to zero and no open
 goal. The kernel validates the saved definition pin and the reply reservation,
 flushes the completion record, and completes the reply step under fresh
 handles. On success `a0`, `a1` and `a2` contain the agent, child and goal handles
-respectively. The new goal carries forward recorded read and reply
-spending, both CPU balances and the guest-only policy. The kernel charges
-reply bytes for forwarding the saved result. Forwarding uses zero
-user-mode CPU time. The continuation has reply authority and fresh audit
-histories.
+respectively. The new goal carries forward the recorded goal read limit,
+read and reply spending, both CPU balances and the guest-only policy. The
+read bytes also count toward the helper balance because `grep` performed
+the saved search's read. The recovered goal has an unlimited helper read
+allowance. The kernel charges reply bytes for forwarding the saved result.
+Forwarding uses zero user-mode CPU time. The continuation has reply
+authority and fresh audit histories.
 Tags 1 and 3 represent ordinary paused and completed records. Tags 0x81
 and 0x83 represent the corresponding guest-only records. A failed or
 unconfirmed write leaves the reply private in the running guest.
@@ -1550,7 +1553,8 @@ directory scope.
 
 Each history has its own last four entries and overwritten count. Both
 report the same lifetime bytes delivered in `a2`, which saturates at the
-largest RV64 unsigned value for unlimited goals.
+largest RV64 unsigned value for unlimited goals. This is the whole-goal
+total reported by the [read balance view](#ramfs-read-balances) of call 43.
 
 `a4` selects the goal's denial total returned in `a3`. The read-watch
 selector codes are 2 for directory-scope denials, 3 for all read-budget
@@ -1588,9 +1592,10 @@ against the denial total and reports the first retained match when available.
 
 On a successful call 36, the kernel keeps the delegation, read, reply,
 egress, reflex action, rename staging and publication histories in one
-read-only snapshot. It saves the final reply, HTTPS transmit, whole-goal
-CPU and helper CPU balances after cleanup. Calls 50 (views 0–2), 51, 55,
-65 and 73 accept the snapshot's original goal handle from the boot shell.
+read-only snapshot. It saves the final reply and HTTPS transmit balances
+and the whole-goal and helper balances for CPU and RamFS reads. Calls 50
+(views 0–2), 51, 55, 65 and 73 accept the snapshot's original goal handle
+from the boot shell.
 The retained rows, overwritten counts and selected totals come from the
 same snapshot. Only a successful close replaces the saved snapshot during
 the boot shell's session.
@@ -1602,7 +1607,7 @@ Delegations are the default audit view. Select another view with
 [Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal) · [Inspect delegations](qemu-walkthroughs.md#inspect-delegation-and-reply-decisions) · [Trace a rename](qemu-walkthroughs.md#trace-a-rename-commit-to-its-reviewer)
 
 The boot shell uses scope 0 on call 43 with the open goal handle and scope
-1 with the original saved handle. Both scopes support all three views.
+1 with the original saved handle. Both scopes support all budget views.
 An invalid scope, handle or caller returns -1. The shell command
 `goal budget --last-closed` prints the saved handle and final balances.
 [Closed-goal budget](qemu-walkthroughs.md#inspect-the-budget-of-a-closed-goal)
@@ -1795,9 +1800,23 @@ and budget intact. Reading a reply or suspending and resuming the child
 preserves the counters. Exit, fault and cancellation return that child's
 unused bytes to its funding source. A helper returns its balance to its live
 agent. When the agent stops, all remaining bytes from that delegation become
-available to the goal. The shell can inspect the final counters until it closes
-the goal.
+available to the goal. The shell can inspect the final counters after close
+through the saved budget view.
 Children launched outside the goal use their own mailbox independently.
+
+### RamFS read balances
+
+View 3 of call 43 returns the selected byte balance. Use `a3 = 0` for
+the whole goal or `a3 = 1` for its delegated helpers. Other allowance
+selectors return -1. A finite zero-byte limit has flag 1, and an unlimited
+allowance has flag 0. Spent bytes count successful copies and saturate at
+the largest unsigned RV64 value for an unlimited allowance.
+
+A helper read charges both balances. An agent or ordinary child read
+charges the whole-goal balance. A helper's next read must fit the remaining
+bytes of both allowances. The shell prints used, limit and remaining
+bytes for each allowance in both the open and saved views.
+[Inspect RamFS read balances](qemu-walkthroughs.md#inspect-ramfs-read-balances)
 
 ### Goal CPU time
 

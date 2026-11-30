@@ -4,11 +4,11 @@ use clv_abi::audit::{
     EncodedPublicationObservation, EncodedPublicationRecord, EncodedReadDecision,
     EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
     EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES, PublicationAuditView,
-    PublicationObservation, PublicationReviewer, ReadAuditView, ReadRecord, ReadRecordWithLimit,
-    ReplyRecord,
+    PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
+    ReadRecordWithLimit, ReplyRecord,
 };
-use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET};
-pub use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReplyBudget};
+use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
+pub use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReadBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
@@ -336,6 +336,22 @@ pub fn cpu_budget(goal: usize, scope: GoalBudgetScope) -> Option<(CpuTimeBudget,
             limit_ms: (helper_limit_ms != 0).then_some(helper_limit_ms),
         },
     ))
+}
+
+/// Reads RamFS balances for the whole goal and its delegated helpers, respectively.
+pub fn read_budget(goal: usize, scope: GoalBudgetScope) -> Option<(ReadBudget, ReadBudget)> {
+    let read = |allowance: ReadLimitScope| {
+        let (flags, limit, spent, _) = ecall(
+            SYS_GOAL_BUDGET,
+            goal,
+            READ_BYTES_BUDGET,
+            scope as usize,
+            allowance as usize,
+            0,
+        );
+        ReadBudget::from_registers(flags, limit, spent)
+    };
+    Some((read(ReadLimitScope::Goal)?, read(ReadLimitScope::Helper)?))
 }
 
 pub struct AuditSnapshot<Record = DelegationRecord> {

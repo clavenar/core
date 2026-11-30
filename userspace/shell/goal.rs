@@ -7,7 +7,7 @@ use clv::goal::{
     self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DenialAction,
     DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalBudgetScope,
     GoalCancelReason, GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
-    RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
+    ReadBudget, RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
@@ -528,6 +528,26 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             amount(helpers.remaining_ms(), &mut [0; DIGITS]),
         ]);
     }
+    if let Some((read, helpers)) = goal::read_budget(handle, scope) {
+        print_read_budget(b"", read);
+        print_read_budget(b"helper_", helpers);
+    }
+}
+
+fn print_read_budget(prefix: &[u8], budget: ReadBudget) {
+    print_line(&[
+        prefix,
+        b"read_bytes=",
+        decimal(budget.spent, &mut [0; DIGITS]),
+        b" ",
+        prefix,
+        b"read_limit_bytes=",
+        amount(budget.limit, &mut [0; DIGITS]),
+        b" ",
+        prefix,
+        b"read_remaining_bytes=",
+        amount(budget.remaining(), &mut [0; DIGITS]),
+    ]);
 }
 
 fn write_budget(line: &mut ConsoleLine, budget: ReplyBudget) {

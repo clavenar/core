@@ -63,6 +63,39 @@ pub const HTTPS_TX_BUDGET: usize = 1;
 /// Selects the total and helper CPU balances in SYS_GOAL_BUDGET.
 pub const CPU_TIME_USAGE: usize = 2;
 
+/// Selects the whole-goal or helper RamFS read balance in SYS_GOAL_BUDGET.
+pub const READ_BYTES_BUDGET: usize = 3;
+
+/// RamFS bytes delivered to the goal or its delegated helpers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReadBudget {
+    pub limit: Option<usize>,
+    pub spent: usize,
+}
+
+impl ReadBudget {
+    pub fn remaining(self) -> Option<usize> {
+        self.limit.map(|limit| limit.saturating_sub(self.spent))
+    }
+
+    pub fn registers(self) -> (usize, usize, usize) {
+        (
+            usize::from(self.limit.is_some()),
+            self.limit.unwrap_or(0),
+            self.spent,
+        )
+    }
+
+    pub fn from_registers(flags: usize, limit: usize, spent: usize) -> Option<Self> {
+        let limit = match flags {
+            0 => None,
+            1 => Some(limit),
+            _ => return None,
+        };
+        Some(Self { limit, spent })
+    }
+}
+
 /// User-mode execution time for the goal or its delegated helpers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CpuTimeBudget {

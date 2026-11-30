@@ -768,7 +768,12 @@ impl Scheduler {
             RenameOptions::default(),
             None,
         )?;
-        let reads = GoalReads::restored(recovered.read_limit, saved.read_spent);
+        // The pinned local search performs its RamFS read in the grep helper.
+        let helper_read_spent = match completed {
+            CheckpointRecord::Completed(_) => saved.read_spent,
+            _ => 0,
+        };
+        let reads = GoalReads::restored(recovered.read_limit, saved.read_spent, helper_read_spent);
         let mut goal = Goal::new(
             handle,
             policy,

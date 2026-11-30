@@ -698,7 +698,10 @@ class GuestOnlyShellTest(unittest.TestCase):
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)
         qemu_args = ("-icount", "shift=3,align=off,sleep=off")
         saved_command = "goal budget --last-closed"
-        prefixes = (b"available=", b"https_tx_sent=", b"cpu_ms=", b"cpu_limit_ms=", b"helper_cpu_ms=")
+        prefixes = (
+            b"available=", b"https_tx_sent=", b"cpu_ms=", b"cpu_limit_ms=", b"helper_cpu_ms=",
+            b"read_bytes=", b"helper_read_bytes=",
+        )
 
         def balances(output):
             return [line for line in output.splitlines() if line.startswith(prefixes)]
@@ -742,6 +745,45 @@ class GuestOnlyShellTest(unittest.TestCase):
             final = self.expect_line("goal budget", b"available=7 reserved=0 spent=0")
             self.expect_line("goal close", b"goal closed")
             expect_saved(second, final)
+
+    def test_goal_read_budgets_after_close(self):
+        prefixes = (b"read_bytes=", b"helper_read_bytes=")
+
+        def balances(command):
+            output = self.shell.command(command)
+            return [line for line in output.splitlines() if line.startswith(prefixes)]
+
+        live = "goal budget"
+        saved = "goal budget --last-closed"
+        helper_full = b"helper_read_bytes=18 helper_read_limit_bytes=18 helper_read_remaining_bytes=0"
+        with self.boot_shell():
+            goal = self.create_goal("--children 3 --allow-helper grep --read-bytes 54 --helper-read-bytes 18")
+            self.expect_line("goal grant-file --delegate-to grep /hello.txt", b"file granted")
+            self.agent_child_handle(self.shell.command("agent run --suspended hello"))
+
+            self.delegate_search(0, HELLO_TEXT)
+            after_helper = [b"read_bytes=18 read_limit_bytes=54 read_remaining_bytes=36", helper_full]
+            self.assertEqual(balances(live), after_helper)
+            self.delegate_search(2, b"cannot read requested file")
+            self.assertEqual(balances(live), after_helper)
+
+            self.expect_line("agent resume", b"agent resumed")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", HELLO_TEXT)
+            final = [b"read_bytes=36 read_limit_bytes=54 read_remaining_bytes=18", helper_full]
+            self.assertEqual(balances(live), final)
+            self.expect_line("goal audit --reads", b"read_bytes=36")
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line(saved, b"goal=" + goal)
+            self.assertEqual(balances(saved), final)
+            self.expect_line("goal audit --last-closed --reads", b"read_bytes=36")
+
+            self.create_goal("--helper-read-bytes 0")
+            self.assertEqual(balances(live), [
+                b"read_bytes=0 read_limit_bytes=unlimited read_remaining_bytes=unlimited",
+                b"helper_read_bytes=0 helper_read_limit_bytes=0 helper_read_remaining_bytes=0",
+            ])
+            self.assertEqual(balances(saved), final)
 
     def test_goal_helper_cpu_budget_denial_and_goal_precedence(self):
         feature = "qemu-goal-cpu-time-test"
@@ -2075,6 +2117,13 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertRegex(reads, empty_history)
         budget = self.expect_line("goal budget", b"available=0 reserved=0 spent=36")
         self.expect_line("goal close", b"goal closed")
+        saved_budget = self.shell.command("goal budget --last-closed")
+        for output in (budget, saved_budget):
+            self.assertIn(b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0", output.splitlines())
+            self.assertIn(
+                b"helper_read_bytes=18 helper_read_limit_bytes=unlimited helper_read_remaining_bytes=unlimited",
+                output.splitlines(),
+            )
         self.expect_line("agent resume", b"no current agent")
         return budget
 
@@ -2090,7 +2139,13 @@ class GuestOnlyShellTest(unittest.TestCase):
         qemu_args = ("-icount", "shift=10,align=off,sleep=off")
         with self.local_checkpoint_journal() as journal:
             with self.boot_shell(journal, qemu_args=qemu_args):
-                before = self.save_guest_only_checkpoint(extra_options="--cpu-ms 100 --helper-cpu-ms 20")
+                before = self.save_guest_only_checkpoint(
+                    extra_options="--cpu-ms 100 --helper-cpu-ms 20 --helper-read-bytes 18"
+                )
+                self.assertIn(
+                    b"helper_read_bytes=18 helper_read_limit_bytes=18 helper_read_remaining_bytes=0",
+                    before.splitlines(),
+                )
             paused = self.local_checkpoint_payload(journal, 1)
             saved_cpu = paused[LOCAL_CHECKPOINT_LEGACY_BYTES:]
             goal_limit, goal_used, helper_limit, helper_used = unpack("<4Q", saved_cpu)

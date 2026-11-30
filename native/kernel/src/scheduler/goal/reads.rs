@@ -3,6 +3,7 @@ use clv_abi::audit::{
     DenialDetail, DenialEvent, DenialReason, EncodedReadDecision, ReadAuditView, ReadDecision,
     ReadLimitScope, ReadRecord, ReadRecordWithLimit,
 };
+use clv_abi::budget::ReadBudget;
 use clv_abi::goal::{GoalMonitorKind, ReadLimits};
 
 use super::MemberRole;
@@ -12,7 +13,6 @@ use crate::scheduler::Scheduler;
 
 #[derive(Default)]
 pub(super) struct ReadHistory {
-    spent: usize,
     scope_denials: usize,
     budget_denials: [usize; 2],
     budget_audit: AuditHistory<EncodedReadDecision>,
@@ -47,20 +47,20 @@ impl ReadHistory {
         view: ReadAuditView,
         selector: Option<GoalMonitorKind>,
         copy: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<(usize, usize, usize, usize)> {
+    ) -> Option<(usize, usize, usize)> {
         let history = match (view, &self.scoped_audit) {
             (ReadAuditView::Decisions, Some(history)) => history,
             (ReadAuditView::Budget, _) | (ReadAuditView::Decisions, None) => &self.budget_audit,
         };
         let (count, overwritten) = history.read(copy)?;
         let denials = selector.map_or(0, |kind| self.denial_total(kind));
-        Some((count, overwritten, self.spent, denials))
+        Some((count, overwritten, denials))
     }
 }
 
 pub(super) struct GoalReads {
-    goal_limit: Option<usize>,
-    helper_remaining: Option<usize>,
+    balance: ReadBudget,
+    helper_balance: ReadBudget,
     scope: Option<DirectoryId>,
     pub(super) history: ReadHistory,
 }
@@ -73,8 +73,14 @@ enum ReadDeliveryError {
 impl GoalReads {
     pub(super) fn new(limits: ReadLimits, directory: Option<DirectoryId>) -> Self {
         Self {
-            goal_limit: limits.goal,
-            helper_remaining: limits.helpers,
+            balance: ReadBudget {
+                limit: limits.goal,
+                spent: 0,
+            },
+            helper_balance: ReadBudget {
+                limit: limits.helpers,
+                spent: 0,
+            },
             scope: directory,
             history: ReadHistory {
                 scoped_audit: directory.map(|_| AuditHistory::default()),
@@ -84,10 +90,10 @@ impl GoalReads {
     }
 
     pub(super) fn checkpoint_counts(&self) -> Option<(usize, usize)> {
-        Some((self.goal_limit?, self.history.spent))
+        Some((self.balance.limit?, self.balance.spent))
     }
 
-    pub(super) fn restored(limit: usize, spent: usize) -> Self {
+    pub(super) fn restored(limit: usize, spent: usize, helper_spent: usize) -> Self {
         let mut reads = Self::new(
             ReadLimits {
                 goal: Some(limit),
@@ -95,8 +101,13 @@ impl GoalReads {
             },
             None,
         );
-        reads.history.spent = spent;
+        reads.balance.spent = spent;
+        reads.helper_balance.spent = helper_spent;
         reads
+    }
+
+    pub(super) fn balances(&self) -> (ReadBudget, ReadBudget) {
+        (self.balance, self.helper_balance)
     }
 
     pub(super) fn pins_directory(&self, directory: DirectoryId) -> bool {
@@ -132,8 +143,8 @@ impl GoalReads {
         bytes: &[u8],
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Result<(), ReadDeliveryError> {
-        let goal_remaining = self.goal_limit.map(|limit| limit - self.history.spent);
-        let (limit, remaining_before) = match self.helper_remaining {
+        let goal_remaining = self.balance.remaining();
+        let (limit, remaining_before) = match self.helper_balance.remaining() {
             Some(helper) if is_helper && goal_remaining.is_none_or(|goal| helper < goal) => {
                 (ReadLimitScope::Helper, Some(helper))
             }
@@ -143,10 +154,10 @@ impl GoalReads {
             if !copy(bytes) {
                 return Err(ReadDeliveryError::CopyFailed);
             }
-            // A finite goal can spend at most its limit. Unlimited totals saturate.
-            self.history.spent = self.history.spent.saturating_add(bytes.len());
-            if is_helper && let Some(remaining) = &mut self.helper_remaining {
-                *remaining -= bytes.len();
+            // Charge bytes only after the copy succeeds. Unlimited totals saturate.
+            self.balance.spent = self.balance.spent.saturating_add(bytes.len());
+            if is_helper {
+                self.helper_balance.spent = self.helper_balance.spent.saturating_add(bytes.len());
             }
             Ok(())
         } else {
@@ -242,13 +253,14 @@ impl Scheduler {
         selector: Option<GoalMonitorKind>,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize, usize)> {
-        let history = self
+        let (history, spent) = self
             .shell_goal(handle)
-            .map(|goal| &goal.reads.history)
+            .map(|goal| (&goal.reads.history, goal.reads.balance.spent))
             .or_else(|| {
                 self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.reads)
+                    .map(|closed| (&closed.reads, closed.budgets.read.spent))
             })?;
-        history.read(view, selector, copy)
+        let (count, overwritten, denials) = history.read(view, selector, copy)?;
+        Some((count, overwritten, spent, denials))
     }
 }

@@ -8,10 +8,10 @@ use clv_abi::agent::{
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS,
-    GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView,
+    GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView, ReadLimitScope,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL};
-use clv_abi::budget::{CPU_TIME_USAGE, GoalBudgetScope, HTTPS_TX_BUDGET};
+use clv_abi::budget::{CPU_TIME_USAGE, GoalBudgetScope, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
@@ -298,6 +298,17 @@ pub(crate) fn dispatch(
                     frame.registers[REG_A2] = budgets.helper_cpu.used_ms;
                     frame.registers[REG_A3] = budgets.helper_cpu.limit_ms.unwrap_or(0);
                     budgets.cpu.used_ms
+                }
+                READ_BYTES_BUDGET => {
+                    let budget = match a3 {
+                        scope if scope == ReadLimitScope::Goal as usize => budgets.read,
+                        scope if scope == ReadLimitScope::Helper as usize => budgets.helper_read,
+                        _ => return SYSCALL_ERROR,
+                    };
+                    let (flags, limit, spent) = budget.registers();
+                    frame.registers[REG_A1] = limit;
+                    frame.registers[REG_A2] = spent;
+                    flags
                 }
                 _ => {
                     let (flags, available, reserved, spent) = budgets.reply.registers();
