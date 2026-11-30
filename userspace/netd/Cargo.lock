@@ -88,6 +88,7 @@ dependencies = [
  "embedded-io",
  "embedded-tls",
  "httparse",
+ "p256",
  "rand_chacha",
  "rustls-pki-types",
  "rustls-webpki",

@@ -16,6 +16,7 @@ tls-probe = [
     "dep:embedded-io",
     "dep:embedded-tls",
     "dep:httparse",
+    "dep:p256",
     "dep:rand_chacha",
     "dep:rustls-pki-types",
     "dep:webpki",
@@ -27,6 +28,7 @@ clv = { path = "../libclv" }
 embedded-io = { version = "=0.7.1", default-features = false, optional = true }
 embedded-tls = { version = "=0.19.0", default-features = false, features = ["rustpki"], optional = true }
 httparse = { version = "=1.10.1", default-features = false, optional = true }
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"], optional = true }
 rand_chacha = { version = "=0.3.1", default-features = false, optional = true }
 rustls-pki-types = { version = "=1.16.0", default-features = false, optional = true }
 smoltcp = { version = "=0.14.0", default-features = false, features = [

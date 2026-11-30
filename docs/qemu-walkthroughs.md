@@ -110,7 +110,7 @@ and stable launch selectors. A versioned file tool maps an exact tool ID
 to one of those programs. [Program registry](../crates/clv-abi/src/program.rs) · [File tool registry](../crates/clv-abi/src/tool.rs)
 The loader accepts static, little-endian ELF64 executables with one
 read/execute segment at `0x00400000`. The kernel build takes the 64 KiB limit
-from `clv-abi` and allows up to 176 KiB for `netd` with `tls-probe`. When
+from `clv-abi` and allows up to 192 KiB for `netd` with `tls-probe`. When
 linking a shell program directly with `userspace/user.ld`, pass
 `--defsym=USER_IMAGE_MAX_BYTES=65536` to the linker. The loader allocates
 frames based on the segment's memory size (`p_memsz`) and zero-fills any
@@ -350,9 +350,11 @@ VirtIO RNG seed and usable Unix time to start the query.
 
 The RV64 client keeps `probe.clavenar.test` for SNI and hostname
 verification. It uses `embedded-tls` with `rustpki`, TLS 1.3 and
-`TLS_AES_128_GCM_SHA256`. It checks one P-256 leaf against the fixture CA,
-checks its validity dates and DNS subject alternative name, and verifies
-the peer's TLS signature. After authenticating the peer, `netd` sends
+`TLS_AES_128_GCM_SHA256`. It checks a P-256 certificate path with up to one
+intermediate against the fixture CA. The verifier checks the validity
+dates, server-auth usage, DNS subject alternative name and the peer's TLS
+signature. The fixture accepts a chain issued by the configured CA and
+rejects a chain issued by another CA. After authenticating the peer, `netd` sends
 `GET /probe` with `Host: probe.clavenar.test:8443` over TLS.
 It accepts an HTTP/1.1 `200` response
 with one `Content-Length`, up to 32 headers and up to 1 KiB each for the
@@ -621,8 +623,8 @@ With the default network profile, kernel 0.1.2 and Rust 1.100.1, the
 `netd` executable segment is about 166.2 KiB with `tls-probe` and
 173.9 KiB with both probe features.
 After a successful call, the lowest nonzero stack bytes were about
-64.6 KiB and 68.5 KiB below the stack top, respectively. The image limit
-is 176 KiB and the stack reserves 96 KiB.
+64.6 KiB and 68.5 KiB below the stack top, respectively. That revision
+allowed a 176 KiB image and reserved 96 KiB for the stack.
 
 ### Call MCP through an IPv4 gateway
 

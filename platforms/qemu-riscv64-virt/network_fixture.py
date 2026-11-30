@@ -1770,6 +1770,29 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                  verify=partial(check_tls_peer, credentials=credentials, case="rejected"))
             print(f"Host verified TLS rejected the {label} before HTTP", flush=True)
 
+        def chained_leaf(authority):
+            issuer = f"{authority}-intermediate"
+            csr = files / f"{issuer}.csr"
+            pem = files / f"{issuer}.pem"
+            openssl("req", "-new", *keygen, "-subj", f"/CN={issuer}",
+                    "-keyout", files / f"{issuer}.key", "-out", csr)
+            extensions = files / "intermediate.conf"
+            extensions.write_text("basicConstraints=critical,CA:TRUE,pathlen:0\n"
+                                  "keyUsage=critical,keyCertSign,cRLSign\n")
+            openssl("x509", "-req", "-in", csr, "-CA", files / f"{authority}.pem",
+                    "-CAkey", files / f"{authority}.key", "-set_serial", "3", "-days", "3",
+                    "-sha256", "-extfile", extensions, "-out", pem)
+            certificate, key = leaf(f"{authority}-chained", profile.hostname, issuer, 4)
+            chain = files / f"{issuer}-chain.pem"
+            chain.write_bytes(certificate.read_bytes() + pem.read_bytes())
+            return chain, key
+
+        for authority, case in (("fixture", "complete"), ("other", "rejected")):
+            credentials = chained_leaf(authority)
+            boot(image, extra_args=system_rng + rtc(datetime.now(timezone.utc)),
+                 verify=partial(check_tls_peer, credentials=credentials, case=case))
+            print(f"Host verified intermediate chain with {authority} CA is {case}", flush=True)
+
         trace = files / "https-wait-interrupts.log"
 
         def check_guest_only_then_get(host, guest, log):

@@ -186,8 +186,9 @@ ca_der = "other.der"
 
 Supply an on-subnet gateway when the resolver or HTTPS peer is off-subnet.
 `netd` queries the resolver on UDP port 53. Its answer must include the
-selected peer's `ipv4`, and the server's P-256 leaf certificate must match
-that peer's `hostname` and chain directly to its CA. Hostnames are limited
+selected peer's `ipv4`. The server's P-256 leaf certificate must match
+that peer's `hostname` and chain to its CA with up to one intermediate.
+Hostnames are limited
 to 64 bytes by the TLS verifier. A relative `ca_der` path resolves from the
 profile's directory.
 
