@@ -909,6 +909,12 @@ impl Scheduler {
         }
     }
 
+    pub(super) fn child_has_goal_deadline(&self, child: usize) -> bool {
+        self.goal.as_ref().is_some_and(|goal| {
+            matches!(goal.deadline, GoalDeadline::At(_)) && goal.live_member(child).is_some()
+        })
+    }
+
     /// Check on trap entry, before admitting a syscall or scheduling more user work.
     /// Returns true when the interrupted task was itself stopped by the deadline.
     pub(crate) fn expire_goal_if_due(&mut self, fs: &mut RamFs) -> bool {

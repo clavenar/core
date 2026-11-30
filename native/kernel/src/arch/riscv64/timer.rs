@@ -7,7 +7,7 @@ pub(crate) const INTERRUPT_CAUSE: usize = (1 << (usize::BITS - 1)) | 5;
 
 const SBI_TIME: usize = 0x5449_4d45;
 const SBI_SET_TIMER: usize = 0;
-const SIE_STIE: usize = 1 << 5;
+const TIMER_INTERRUPT_BIT: usize = 1 << 5;
 const QUANTUM_TICKS: u64 = 25_000;
 // A positive CPU slice needs enough lead for the SBI call and return to user mode.
 const MIN_CPU_SLICE_TICKS: u64 = 64;
@@ -59,7 +59,22 @@ fn arm_at(deadline: u64) {
     ARMED_DEADLINE.store(deadline, Ordering::Relaxed);
     // SAFETY: The user trap frame is installed and global supervisor
     // interrupts stay disabled until execution returns to user mode.
-    unsafe { asm!("csrs sie, {mask}", mask = in(reg) SIE_STIE, options(nostack)) };
+    unsafe { asm!("csrs sie, {mask}", mask = in(reg) TIMER_INTERRUPT_BIT, options(nostack)) };
+}
+
+/// Waits inside the supervisor trap handler with the timer interrupt armed.
+pub(super) fn wait_for_interrupt() {
+    loop {
+        let pending: usize;
+        // SAFETY: SIE is clear in this handler. A locally enabled timer interrupt
+        // wakes WFI, and execution continues here to check the pending bit.
+        unsafe {
+            asm!("wfi", "csrr {pending}, sip", pending = out(reg) pending, options(nomem, nostack));
+        }
+        if pending & TIMER_INTERRUPT_BIT != 0 {
+            return;
+        }
+    }
 }
 
 pub(crate) fn cancel() {
@@ -67,7 +82,7 @@ pub(crate) fn cancel() {
         return;
     }
     // SAFETY: Only the supervisor timer source is masked.
-    unsafe { asm!("csrc sie, {mask}", mask = in(reg) SIE_STIE, options(nostack)) };
+    unsafe { asm!("csrc sie, {mask}", mask = in(reg) TIMER_INTERRUPT_BIT, options(nostack)) };
     // The interrupt stays masked even if firmware cannot clear the deadline.
     let _ = set_deadline(u64::MAX);
     ARMED_DEADLINE.store(u64::MAX, Ordering::Relaxed);

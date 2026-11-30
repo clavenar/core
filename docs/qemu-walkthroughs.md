@@ -31,6 +31,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Inspect RamFS read balances](#inspect-ramfs-read-balances)
   - [Collect a goal cancellation reason](#collect-a-goal-cancellation-reason)
   - [Preempt a busy child at the goal deadline](#preempt-a-busy-child-at-the-goal-deadline)
+  - [Wait for a suspended child at the goal deadline](#wait-for-a-suspended-child-at-the-goal-deadline)
   - [Watch for a reply-budget denial](#watch-for-a-reply-budget-denial)
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
@@ -1245,6 +1246,25 @@ budget. The wait returns `grep cancelled reason=deadline`, goal status reports
 `reason=deadline`, and `goal budget` shows `cpu_ms=0` because the child
 used less than one millisecond of CPU time. A fresh goal runs `hello`
 to a successful exit in the same boot.
+
+### Wait for a suspended child at the goal deadline
+
+Run the focused test from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k wait_suspended_child_until_goal_deadline -v
+```
+
+The test queues a 20 ms deadline, a suspended `hello` launch and `wait hello`
+in one batch. The shell blocks while the child is still suspended. With no
+runnable task, the kernel waits on the RV64 timer. A second boot runs a
+standalone `echo` that exits while the shell is waiting.
+
+In both cases the original wait returns `hello cancelled reason=deadline`,
+`goal status` reports `deadline=expired`, and `goal budget` shows `cpu_ms=0`.
+The result can be collected once. A fresh goal in the same boot checks that
+waiting on an untimed suspended child returns `no pending launch` and that
+resuming the child allows a successful exit.
 
 ### Restart a faulted goal monitor
 

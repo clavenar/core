@@ -130,6 +130,10 @@ and CPU budget exhaustion. The QEMU tests collect each cause once through
 The wall-deadline test stops a busy child before it records a full
 millisecond of CPU time and runs another goal in the same boot.
 [Preempt a busy child at the goal deadline](docs/qemu-walkthroughs.md#preempt-a-busy-child-at-the-goal-deadline)
+The timed wait test blocks the shell on its suspended child and collects
+deadline cancellation with zero CPU charged, even when there are no
+runnable tasks.
+[Wait for a suspended child at the goal deadline](docs/qemu-walkthroughs.md#wait-for-a-suspended-child-at-the-goal-deadline)
 The read-denial watch tests check goal and helper budget attribution,
 budget limit selection, cancellation on goal completion, and alert collection
 after close. They verify opt-in file revocation, the retained action audit

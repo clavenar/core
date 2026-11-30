@@ -91,6 +91,47 @@ impl Network {
         self.begin_restart();
     }
 
+    /// Polls the network on a timer wake and reports a stopped netd instance.
+    fn poll_timer(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
+        self.poll_restart(scheduler);
+        let startup_expired = scheduler
+            .netd_startup_deadline()
+            .is_some_and(|deadline| timer::monotonic_nanos() >= deadline);
+        let service_timeout: Option<&[u8]> = if startup_expired {
+            Some(b"netd startup timed out\r\n")
+        } else {
+            match scheduler.poll_https_deadline() {
+                Some(HttpsServiceTimeout::Claim) => Some(b"netd HTTPS claim timed out\r\n"),
+                Some(HttpsServiceTimeout::Cleanup) => Some(b"netd HTTPS cleanup timed out\r\n"),
+                None => None,
+            }
+        };
+        if let Some(message) = service_timeout {
+            uart::write(message);
+            self.recover_netd(scheduler, fs);
+            return true;
+        }
+        match self.nic.as_mut().map(Nic::poll).transpose() {
+            Ok(readiness) => {
+                let (receive, transmit) =
+                    readiness.map_or((false, false), |ready| (ready.receive, ready.transmit));
+                scheduler.wake_netd(receive, transmit);
+                false
+            }
+            Err(error) if error.requires_restart() => {
+                error.report();
+                self.recover_netd(scheduler, fs);
+                true
+            }
+            Err(error) => {
+                net::retire(&mut self.nic, error);
+                // Wake the service so its pending call can return an error.
+                scheduler.wake_netd(true, true);
+                false
+            }
+        }
+    }
+
     fn begin_restart(&mut self) {
         // Consume the restart allowance and remove the NIC from request admission.
         if let Some(entropy) = self.restart_entropy.take()
@@ -265,50 +306,12 @@ extern "C" fn supervisor_user_trap(
     // A helper can stop on its CPU allowance while the goal's wall deadline is also due.
     if scheduler.expire_goal_if_due(fs) || scheduler.expire_denial_watch_if_due(fs) || cpu_stopped {
         // The frame belongs to a stopped task. Skip its pending syscall or interrupted PC.
-        resume_after_stop(scheduler, network, frame, SwitchReason::Expiry);
+        resume_after_stop(scheduler, fs, network, frame, SwitchReason::Expiry);
         return;
     }
     if scause == timer::INTERRUPT_CAUSE {
-        network.poll_restart(scheduler);
-        let startup_expired = scheduler
-            .netd_startup_deadline()
-            .is_some_and(|deadline| timer::monotonic_nanos() >= deadline);
-        let service_timeout: Option<&[u8]> = if startup_expired {
-            Some(b"netd startup timed out\r\n")
-        } else {
-            match scheduler.poll_https_deadline() {
-                Some(HttpsServiceTimeout::Claim) => Some(b"netd HTTPS claim timed out\r\n"),
-                Some(HttpsServiceTimeout::Cleanup) => Some(b"netd HTTPS cleanup timed out\r\n"),
-                None => None,
-            }
-        };
-        let stopped_netd = if let Some(message) = service_timeout {
-            uart::write(message);
-            network.recover_netd(scheduler, fs);
-            true
-        } else {
-            match network.nic.as_mut().map(Nic::poll).transpose() {
-                Ok(readiness) => {
-                    let (receive, transmit) =
-                        readiness.map_or((false, false), |ready| (ready.receive, ready.transmit));
-                    scheduler.wake_netd(receive, transmit);
-                    false
-                }
-                Err(error) if error.requires_restart() => {
-                    error.report();
-                    network.recover_netd(scheduler, fs);
-                    true
-                }
-                Err(error) => {
-                    net::retire(&mut network.nic, error);
-                    // Wake the service so its pending call can return an error.
-                    scheduler.wake_netd(true, true);
-                    false
-                }
-            }
-        };
-        if stopped_netd && scheduler.is_netd() {
-            resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
+        if network.poll_timer(scheduler, fs) && scheduler.is_netd() {
+            resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
             return;
         }
         if scheduler.preempt(frame) {
@@ -332,7 +335,7 @@ extern "C" fn supervisor_user_trap(
         if scheduler.is_netd() {
             network.begin_restart();
         }
-        resume_after_stop(scheduler, network, frame, SwitchReason::Fault);
+        resume_after_stop(scheduler, fs, network, frame, SwitchReason::Fault);
         return;
     }
 
@@ -345,7 +348,7 @@ extern "C" fn supervisor_user_trap(
         syscall::Outcome::RestartNetd(error) => {
             error.report();
             network.recover_netd(scheduler, fs);
-            resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
+            resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
         }
         syscall::Outcome::Exit(status) => {
             if !scheduler.has_active_pipe_reader() {
@@ -365,10 +368,15 @@ extern "C" fn supervisor_user_trap(
                     net::shutdown(&mut network.nic);
                 }
             }
-            resume_after_stop(scheduler, network, frame, SwitchReason::Exit);
+            resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
         }
         syscall::Outcome::Wait => {
-            switch_task(scheduler, current, SwitchReason::Wait);
+            if !scheduler.current_is_runnable() {
+                wait_for_runnable(scheduler, fs, network, frame);
+            }
+            if scheduler.current_id() != current {
+                switch_task(scheduler, current, SwitchReason::Wait);
+            }
             arm_timer(scheduler, network);
         }
     }
@@ -376,12 +384,17 @@ extern "C" fn supervisor_user_trap(
 
 fn resume_after_stop(
     scheduler: &mut Scheduler,
+    fs: &mut RamFs,
     network: &mut Network,
     frame: &mut TrapFrame,
     reason: SwitchReason,
 ) {
     let previous = scheduler.current_id();
     while !scheduler.switch(frame) {
+        if scheduler.shell_waits_for_goal_deadline() {
+            wait_for_runnable(scheduler, fs, network, frame);
+            break;
+        }
         if network.pending_restart.is_none() {
             uart::write(b"all tasks exited\r\n");
             idle();
@@ -395,6 +408,21 @@ fn resume_after_stop(
     }
     switch_task(scheduler, previous, reason);
     arm_timer(scheduler, network);
+}
+
+fn wait_for_runnable(
+    scheduler: &mut Scheduler,
+    fs: &mut RamFs,
+    network: &mut Network,
+    frame: &mut TrapFrame,
+) {
+    while !scheduler.resume_runnable(frame) {
+        arm_timer(scheduler, network);
+        timer::wait_for_interrupt();
+        scheduler.expire_goal_if_due(fs);
+        scheduler.expire_denial_watch_if_due(fs);
+        network.poll_timer(scheduler, fs);
+    }
 }
 
 enum SwitchReason {

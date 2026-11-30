@@ -698,14 +698,22 @@ impl Scheduler {
             launch.completion = None;
             return WaitResult::Ready(WaitCompletion::Collected(completion));
         }
-        if state.can_finish(handle)
-            && self.can_wait_for_monitor(handle)
-            && self.block_current(frame, TaskState::WaitingForChild(handle))
-        {
-            WaitResult::Blocked
-        } else {
-            WaitResult::Unavailable
+        let state = *state;
+        let timed_suspension = state == TaskState::Suspended
+            && self.is_shell()
+            && self.child_has_goal_deadline(handle);
+        if !(state.can_finish(handle) || timed_suspension) || !self.can_wait_for_monitor(handle) {
+            return WaitResult::Unavailable;
         }
+        let waiting = TaskState::WaitingForChild(handle);
+        if !self.block_current(frame, waiting) {
+            if !timed_suspension {
+                return WaitResult::Unavailable;
+            }
+            // block_current saved the ECALL frame. The goal timer will wake this waiter.
+            self.tasks[self.current].state = waiting;
+        }
+        WaitResult::Blocked
     }
 
     pub(crate) fn wait_event(&mut self, frame: &mut TrapFrame) -> WaitResult<ChildEvent> {
@@ -944,6 +952,26 @@ impl Scheduler {
         }
         self.tasks[current].state = state;
         true
+    }
+
+    pub(crate) fn shell_waits_for_goal_deadline(&self) -> bool {
+        matches!(
+            self.tasks[SHELL_TASK_INDEX].state,
+            TaskState::WaitingForChild(handle) if self.child_has_goal_deadline(handle)
+        )
+    }
+
+    pub(crate) fn current_is_runnable(&self) -> bool {
+        self.tasks[self.current].state == TaskState::Runnable
+    }
+
+    pub(crate) fn resume_runnable(&mut self, frame: &mut TrapFrame) -> bool {
+        if self.current_is_runnable() {
+            *frame = self.tasks[self.current].frame;
+            true
+        } else {
+            self.switch(frame)
+        }
     }
 
     pub(crate) fn switch(&mut self, frame: &mut TrapFrame) -> bool {

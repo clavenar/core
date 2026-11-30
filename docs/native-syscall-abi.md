@@ -188,8 +188,14 @@ guest-only launch. An agent waiting for its own helper within the goal receives
 the full result. The shell can collect a retained cancellation once after close.
 
 The call returns -1 in `a0` for an invalid handle, invalid flags, a caller
-other than the launch parent, an already collected result or a suspended
-child. A parent can wait for an agent that is itself waiting on a helper.
+other than the launch parent or an already collected result. A parent can
+wait for an agent that is itself waiting on a helper.
+
+The boot shell can block on its own suspended child while the child is a
+live member of a goal with a pending wall deadline. If no task can run,
+the kernel waits for the RV64 timer. Expiry cancels the child and wakes the
+shell, which retries the same `wait` call and collects reason 3. Other waits
+on suspended children return -1.
 
 Call 18 (`spawn_at`) takes a program selector in `a0` and a directory handle
 from the caller in `a1`. It returns a child handle on success and -1 on error.
@@ -765,6 +771,11 @@ child results and close the goal. A child that already exited or faulted
 keeps its result. A previously published rename stays visible. Call 35
 continues to report the deadline until close, including after cancellation
 or successful publication.
+
+Expiry also wakes a shell blocked on a suspended member. The member spends
+zero CPU time while suspended, and the original wait returns the deadline
+cancellation.
+[Wait for a suspended child at the goal deadline](qemu-walkthroughs.md#wait-for-a-suspended-child-at-the-goal-deadline)
 
 ### Read-only goal observers
 
