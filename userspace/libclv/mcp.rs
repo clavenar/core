@@ -138,6 +138,19 @@ impl<'a> Frame<'a> {
         self.write_str("}}}")
     }
 
+    pub fn list_tools_page_request(&mut self, id: u8, cursor: Value<'_>) -> fmt::Result {
+        let cursor = cursor
+            .encoded()
+            .filter(|_| cursor.is_string())
+            .ok_or(fmt::Error)?;
+        let id = char::from_digit(u32::from(id), 10).ok_or(fmt::Error)?;
+        self.write_str(r#"{"jsonrpc":"2.0","id":"#)?;
+        self.write_char(id)?;
+        self.write_str(r#","method":"tools/list","params":{"cursor":"#)?;
+        self.write_str(cursor)?;
+        self.write_str("}}")
+    }
+
     fn append(&mut self, bytes: &[u8]) -> fmt::Result {
         let end = self.length + bytes.len();
         self.buffer
@@ -289,11 +302,17 @@ pub fn search_tool_schema(list: Value<'_>) -> Option<Value<'_>> {
     name?.string_is(SEARCH_TOOL.as_bytes()).then_some(schema?)
 }
 
-/// Checks the input contract of the pinned HTTPS fixture.
-pub fn validate_search_list(list: Value<'_>) -> Option<()> {
-    let [tools, None] = list.fields([b"tools", b"nextCursor"])? else {
+pub struct SearchPage<'a> {
+    pub contains_search: bool,
+    pub next_cursor: Option<Value<'a>>,
+}
+
+/// Checks a page for the pinned HTTPS tool and preserves its opaque continuation.
+pub fn validate_search_page(list: Value<'_>) -> Option<SearchPage<'_>> {
+    let [tools, next_cursor] = list.fields([b"tools", b"nextCursor"])?;
+    if next_cursor.is_some_and(|cursor| !cursor.is_string()) {
         return None;
-    };
+    }
     let mut selected = None;
     tools?.try_for_each_item(|tool| {
         let [name, schema] = tool.fields([b"name", b"inputSchema"])?;
@@ -304,7 +323,17 @@ pub fn validate_search_list(list: Value<'_>) -> Option<()> {
         }
         Some(())
     })?;
-    let [kind, properties, required, additional, _] = selected?.fields_only([
+    if let Some(schema) = selected {
+        validate_search_schema(schema)?;
+    }
+    Some(SearchPage {
+        contains_search: selected.is_some(),
+        next_cursor,
+    })
+}
+
+fn validate_search_schema(schema: Value<'_>) -> Option<()> {
+    let [kind, properties, required, additional, _] = schema.fields_only([
         b"type",
         b"properties",
         b"required",

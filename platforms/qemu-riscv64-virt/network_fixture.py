@@ -977,7 +977,12 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
     return budget
 
 
-def relay_mcp(server, request, *, method, case, profile=default_https, hold_reply=None):
+MCP_PAGE_IDS = (2, 4, 5)
+MCP_CURSORS = ('page "two" π \\', "page three", "page four")
+MCP_PAGE_COUNTS = {"paginated": 2, "cross-page-duplicate": 2, "page-limit": 3}
+
+
+def relay_mcp(server, request, *, method, case, page=1, profile=default_https, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if len(head) > 1024 or len(body) > 1024:
         raise RuntimeError("The HTTP request exceeded the fixture bounds")
@@ -988,7 +993,7 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
     version = "2025-11-25"
     protocol_header = None if method == "initialize" else version
     session = "clavenar-qemu-session"
-    stateful = case in ("stateful", "session-changed")
+    stateful = case in ("stateful", "session-changed", "paginated")
     expected_session = [session] if stateful and method != "initialize" else []
     if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
@@ -1009,12 +1014,16 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
             "clientInfo": {"name": "clavenar-netd", "version": "1"},
         })
     elif method == "tools/list":
-        message.update(id=2, params={})
+        params = {"cursor": MCP_CURSORS[page - 2]} if page > 1 else {}
+        message.update(id=MCP_PAGE_IDS[page - 1], params=params)
     elif method == "tools/call":
         message.update(id=3, params={"name": "text.search", "arguments": {"pattern": "Hello"}})
     if json.loads(body) != message:
         raise RuntimeError(f"Unexpected MCP message {body!r}")
 
+    if page > 1:
+        # Ask the loopback server for its fixture descriptor, then construct the page below.
+        body = json.dumps({**message, "params": {}}).encode()
     forwarded = {name: headers[name] for name in ("Accept", "Content-Type", "MCP-Protocol-Version")
                  if name in headers}
     notification = method == "notifications/initialized"
@@ -1042,7 +1051,8 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
     elif notification and case == "nonempty-accepted":
         reply = b"{}"
     elif method == "tools/list" and case in (
-        "list-wrong-id", "wrong-schema", "paginated", "wide-catalog", "duplicate-search", "missing-search",
+        "list-wrong-id", "wrong-schema", "wide-catalog", "duplicate-search", "missing-search",
+        "paginated", "cross-page-duplicate", "page-limit", "invalid-cursor", "oversized-cursor",
     ):
         result = json.loads(reply)
         if case == "list-wrong-id":
@@ -1050,8 +1060,15 @@ def relay_mcp(server, request, *, method, case, profile=default_https, hold_repl
         elif case == "wrong-schema":
             schema = result["result"]["tools"][0]["inputSchema"]
             schema["properties"]["pattern"]["type"] = "integer"
-        elif case == "paginated":
-            result["result"]["nextCursor"] = "another-page"
+        elif case in MCP_PAGE_COUNTS:
+            if case == "page-limit" or (case == "paginated" and page == 1):
+                result["result"]["tools"].clear()
+            if case == "page-limit" or page < MCP_PAGE_COUNTS[case]:
+                result["result"]["nextCursor"] = MCP_CURSORS[page - 1]
+        elif case == "invalid-cursor":
+            result["result"]["nextCursor"] = 2
+        elif case == "oversized-cursor":
+            result["result"]["nextCursor"] = "x" * 550
         else:
             tools = result["result"]["tools"]
             unrelated = {"name": "other.find", "inputSchema": {"type": "object"}}
@@ -1133,8 +1150,12 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "nonempty-accepted": "notifications/initialized",
             "wrong-schema": "tools/list",
             "duplicate-search": "tools/list",
+            "cross-page-duplicate": "tools/list",
             "missing-search": "tools/list",
         }.get(case, methods[count - 1])
+        page_count = MCP_PAGE_COUNTS.get(case, 1)
+        steps = [(method, 1) for method in methods[:count]]
+        steps[3:3] = [("tools/list", page) for page in range(2, page_count + 1)]
 
         def hold_reply(data):
             nonlocal held_reply
@@ -1142,18 +1163,18 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_https_goal(guest, log)
 
         ports = set()
-        for method in methods[:count]:
+        for method, page in steps:
             peer = TlsPeer(host, context, profile)
             if peer.port in ports:
                 raise RuntimeError("Expected a fresh TCP source port for each MCP request")
             ports.add(peer.port)
-            last = method == last_method
+            last = method == last_method and (method != "tools/list" or page == page_count)
             terminal = {
                 "nonempty-accepted": b"netd HTTPS probe invalid response",
                 "duplicate-session": b"netd HTTPS probe invalid response",
                 "late-response": b"netd HTTPS probe cancelled",
             }.get(case) if last else None
-            respond = partial(relay_mcp, method=method, case=case, profile=profile,
+            respond = partial(relay_mcp, method=method, case=case, page=page, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
             peer.exchange(guest, log, respond, terminal=terminal,
                           cancel_on_fin=last and case == "cancelled")
@@ -1170,7 +1191,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_reason = "requested"
         elif case == "short-budget":
             reply, spent = b"no message", 0
-        elif case in ("complete", "stateful", "wide-catalog", "max-result"):
+        elif case in ("complete", "stateful", "wide-catalog", "paginated", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1773,8 +1794,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 "mcp-init": ("complete", "missing-grant", "wrong-id", "wrong-version",
                              "cancelled", "nonempty-accepted", "duplicate-session", "session-changed"),
                 "mcp-list": ("complete", "missing-grant", "wrong-version", "list-wrong-id",
-                             "wrong-schema", "paginated", "missing-search", "cancelled"),
+                             "wrong-schema", "missing-search", "cancelled", "page-limit",
+                             "invalid-cursor", "oversized-cursor"),
                 "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
+                             "paginated", "cross-page-duplicate",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "short-budget", "cancelled", "late-response"),

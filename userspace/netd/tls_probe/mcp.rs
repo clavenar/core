@@ -66,17 +66,36 @@ pub(super) fn discover(
     https: &mut HttpsConnection<'_, '_>,
     response: &mut [u8; RESPONSE_BYTES],
 ) -> Result<Option<SessionId>, Failure> {
+    // Invocation keeps ID 3 on both the single-page and paginated paths.
+    const PAGE_IDS: [(u8, &str); 3] = [(2, "2"), (4, "4"), (5, "5")];
+
     let session = initialize(https, response)?;
-    let result = https.post(
-        mcp::LIST_TOOLS_REQUEST.as_bytes(),
-        session.as_ref(),
-        ExpectedResponse::McpJson,
-        response,
-    )?;
-    mcp::result(result.body, "2")
-        .and_then(mcp::validate_search_list)
-        .ok_or(Failure::InvalidResponse)?;
-    Ok(session)
+    let mut buffer = [0; FRAME_BYTES];
+    let mut request = mcp::LIST_TOOLS_REQUEST.as_bytes();
+    let mut found = false;
+    for (index, &(_, response_id)) in PAGE_IDS.iter().enumerate() {
+        let result = https.post(
+            request,
+            session.as_ref(),
+            ExpectedResponse::McpJson,
+            response,
+        )?;
+        let page = mcp::result(result.body, response_id)
+            .and_then(mcp::validate_search_page)
+            .ok_or(Failure::InvalidResponse)?;
+        if found && page.contains_search {
+            return Err(Failure::InvalidResponse);
+        }
+        found |= page.contains_search;
+        let Some(cursor) = page.next_cursor else {
+            return found.then_some(session).ok_or(Failure::InvalidResponse);
+        };
+        let &(id, _) = PAGE_IDS.get(index + 1).ok_or(Failure::InvalidResponse)?;
+        let mut frame = Frame::new(&mut buffer);
+        frame.list_tools_page_request(id, cursor)?;
+        request = frame.into_bytes();
+    }
+    Err(Failure::InvalidResponse)
 }
 
 pub(super) fn call_search(

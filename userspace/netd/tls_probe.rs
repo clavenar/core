@@ -166,7 +166,7 @@ fn exchange(
         endpoint,
         deadline,
         rng,
-        recent_ports: [0; 3],
+        recent_ports: Default::default(),
     };
     let mut response = [0; RESPONSE_BYTES];
     match probe.kind {
@@ -204,7 +204,8 @@ struct HttpsConnection<'a, 's> {
     endpoint: &'static HttpsEndpoint,
     deadline: Instant,
     rng: &'a mut ChaCha20Rng,
-    recent_ports: [u16; 3],
+    // Two initialization requests, three discovery pages and one invocation.
+    recent_ports: [u16; 5],
 }
 
 impl HttpsConnection<'_, '_> {
@@ -245,15 +246,15 @@ impl HttpsConnection<'_, '_> {
         expected: ExpectedResponse,
         response: &mut [u8; RESPONSE_BYTES],
     ) -> Result<ResponseHead, Failure> {
-        // Keep a distinct TCP tuple for each of the up to four HTTPS requests.
+        // Keep a distinct TCP tuple for each HTTPS request in the operation.
         let port = loop {
             let port = 0xe000 | (self.rng.next_u32() as u16 & 0x1fff);
             if !self.recent_ports.contains(&port) {
                 break port;
             }
         };
-        self.recent_ports.rotate_left(1);
-        self.recent_ports[2] = port;
+        self.recent_ports.rotate_right(1);
+        self.recent_ports[0] = port;
         self.network
             .sockets
             .get_mut::<tcp::Socket>(self.handle)

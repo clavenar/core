@@ -110,7 +110,7 @@ and stable launch selectors. A versioned file tool maps an exact tool ID
 to one of those programs. [Program registry](../crates/clv-abi/src/program.rs) · [File tool registry](../crates/clv-abi/src/tool.rs)
 The loader accepts static, little-endian ELF64 executables with one
 read/execute segment at `0x00400000`. The kernel build takes the 64 KiB limit
-from `clv-abi` and allows up to 192 KiB for `netd` with `tls-probe`. When
+from `clv-abi` and allows up to 196 KiB for `netd` with `tls-probe`. When
 linking a shell program directly with `userspace/user.ld`, pass
 `--defsym=USER_IMAGE_MAX_BYTES=65536` to the linker. The loader allocates
 frames based on the segment's memory size (`p_memsz`) and zero-fills any
@@ -551,10 +551,12 @@ session header and a server that changes the session ID after initialization.
 `--allow-mcp-list` grants one discovery exchange at the same pinned
 `https://probe.clavenar.test:8443/mcp` endpoint. `netd` completes the two
 initialization POSTs and then sends `tools/list` with JSON-RPC ID `2` and
-the negotiated `MCP-Protocol-Version` header. One request ID and deadline
-cover the three connections. The guest accepts a single page up to 1024
-body bytes. It selects a unique `text.search` descriptor and verifies
-its sole required string `pattern` argument.
+the negotiated `MCP-Protocol-Version` header. It follows up to three
+pages of up to 1024 body bytes each. A continuation echoes the server's
+opaque cursor in the next bounded request with a fresh JSON-RPC ID.
+One kernel request ID, deadline and transmit budget cover the exchange.
+The guest requires a unique `text.search` descriptor across all pages
+and verifies its sole required string `pattern` argument.
 [MCP tool discovery](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools)
 
 Start the loopback Python server in one Linux terminal.
@@ -581,14 +583,15 @@ The host logs `initialize`, `notifications/initialized`, then `tools/list`.
 `available=0 reserved=0 spent=12`. The other boots check that an
 initialization-only grant stops before DNS, a rejected initialization or
 cancellation prevents `tools/list`, and a missing search descriptor,
-wrong reply ID, wrong schema, or pagination cursor fails discovery.
+wrong reply ID or wrong schema fails discovery. An invalid or oversized
+cursor or a cursor beyond the third page also fails discovery.
 
 ### Call the MCP search tool over native HTTPS
 
 `--allow-mcp-call` grants one search at the pinned MCP endpoint. Over
 VirtIO-net, `netd` initializes MCP, validates the `tools/list` response
 and sends one `tools/call` for `text.search` with `pattern=Hello`.
-One request ID and deadline cover all four HTTPS connections. The QEMU
+One request ID and deadline cover up to six HTTPS connections. The QEMU
 fixture serves as the HTTPS peer and forwards MCP messages to the
 loopback Python server. [Native HTTPS ABI](native-syscall-abi.md#goal-authorized-https)
 
@@ -617,8 +620,10 @@ server's `Hello from MCP`, reports `available=0 reserved=0 spent=14`
 and shows `entries=0 overwritten=0` in the egress audit.
 The other boots check an unconfigured secondary peer, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting. A
-catalog with other tools still permits one pinned search. A duplicate
-`text.search` descriptor stops the exchange before invocation. A
+catalog with other tools still permits one pinned search. The paginated
+case finds the descriptor on the second page and retains the negotiated
+session. A duplicate `text.search` descriptor in one page or across
+pages stops the exchange before invocation. A
 guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for
 `operation=mcp-call denied=guest-only` with the calling child handle and
