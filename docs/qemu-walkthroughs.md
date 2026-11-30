@@ -56,6 +56,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Restart a faulted read-denial watch](#restart-a-faulted-read-denial-watch)
 - [Mock planning and registered tools](#mock-planning-and-registered-tools)
   - [Resume a local search checkpoint](#resume-a-local-search-checkpoint)
+  - [Check the checkpoint read allowance](#check-the-checkpoint-read-allowance)
   - [Compare CPU balances after checkpoint recovery](#compare-cpu-balances-after-checkpoint-recovery)
   - [Run a host-backed mock plan](#run-a-host-backed-mock-plan)
   - [Run a model-backed plan](#run-a-model-backed-plan)
@@ -2966,6 +2967,35 @@ The guest-only cancellation case checks `hello cancelled` and
 It expects `agent checkpoint cancelled` and checks that resume and both
 checkpoint reply reads are unavailable. The test compares the journal
 before and after those requests.
+
+#### Check the checkpoint read allowance
+
+Boot a fresh local checkpoint image and run these commands at `clsh>`.
+
+```text
+goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --helper-read-bytes 17 --reply-bytes 36
+goal grant-file --delegate-to grep --argument Hello /hello.txt
+agent run --checkpoint hello --mock find-greeting@2
+goal status
+goal budget
+goal close
+```
+
+The shell reports `cannot start agent` and the goal is still `Ready`. The
+budget shows `available=36 reserved=0 spent=0`, zero CPU time and zero read
+bytes used.
+
+Repeat the first three commands in the same boot with `--helper-read-bytes 18`.
+Wait for `agent checkpoint saved (paused)`, reboot with the same image and run
+`agent resume`. In the resumed goal, `goal budget` reports
+`helper_read_bytes=18 helper_read_limit_bytes=18 helper_read_remaining_bytes=0`.
+
+The focused QEMU test also compares the journal byte for byte after the
+refusal. Run it from the Core repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -k local_checkpoint_read_budget_admission -v
+```
 
 #### Compare CPU balances after checkpoint recovery
 

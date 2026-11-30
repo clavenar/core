@@ -2048,6 +2048,34 @@ class GuestOnlyShellTest(unittest.TestCase):
         )
         self.expect_line("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
 
+    def test_local_checkpoint_read_budget_admission(self):
+        with self.local_checkpoint_journal() as journal:
+            original = journal.read_bytes()
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                self.open_guest_only_checkpoint_goal(extra_options="--helper-read-bytes 17")
+                self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
+                self.expect_line("goal status", b"Ready")
+                self.expect_line("wait hello", b"no pending launch")
+                budget = self.expect_line("goal budget", b"available=36 reserved=0 spent=0")
+                for line in (
+                    b"cpu_ms=0",
+                    b"helper_cpu_ms=0 helper_cpu_limit_ms=unlimited helper_cpu_remaining_ms=unlimited",
+                    b"read_bytes=0 read_limit_bytes=18 read_remaining_bytes=18",
+                    b"helper_read_bytes=0 helper_read_limit_bytes=17 helper_read_remaining_bytes=17",
+                ):
+                    self.assertIn(line, budget.splitlines(), budget)
+                self.assertEqual(journal.read_bytes(), original, "The refused launch wrote to the journal")
+                self.expect_line("goal close", b"goal closed")
+
+                paused = self.save_guest_only_checkpoint(extra_options="--helper-read-bytes 18")
+                exact_balance = b"helper_read_bytes=18 helper_read_limit_bytes=18 helper_read_remaining_bytes=0"
+                self.assertIn(exact_balance, paused.splitlines())
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.resume_guest_only_checkpoint(helper_read_limit=18)
+
     def test_local_checkpoint_cpu_exhaustion_before_pause(self):
         feature = "qemu-goal-cancel-reason-test"
         busy_helper = build_kernel(TARGET_DIR / feature, feature=feature)

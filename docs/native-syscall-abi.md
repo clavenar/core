@@ -1297,12 +1297,15 @@ With bits 3 and 6 set, call 56 admits `find-greeting@2` to a ready,
 untimed goal with two child slots and a writable `CLVCHK01` journal.
 The journal must be empty or hold a validated cancellation with room
 for the next pause and terminal generations.
-The goal needs finite read and reply budgets with at least 18 read bytes
-and 36 bytes reserved for the agent. Its file grant must pin the built-in
-`/hello.txt` to `grep` with the argument `Hello`, and goal policy must allow
-`text.search@1`. Normal helper authorization and charging apply to the search.
-Either CPU allowance can be finite. Exhaustion before the pause aborts
-the save.
+The goal needs finite read and reply budgets, with at least 18 read bytes
+remaining and at least 36 reply bytes for the agent's reservation. Any finite
+helper read balance must also have at least 18 bytes remaining. The kernel
+checks both read allowances before it allocates a child or reserves reply
+bytes. The file grant must pin the built-in `/hello.txt` to `grep` with the
+argument `Hello`, and goal policy must allow `text.search@1`. Normal helper
+authorization and charging apply to the search. Either CPU allowance can be
+finite. Exhaustion before the pause aborts the save.
+[Check the checkpoint read allowance](qemu-walkthroughs.md#check-the-checkpoint-read-allowance)
 
 When the helper exits successfully, the kernel saves its `Matches` reply
 with the goal and helper read limits, read and reply spending and both CPU

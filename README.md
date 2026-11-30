@@ -201,6 +201,9 @@ verifies that completion prevents a second resume. The budget recovery tests
 compare both CPU balances and the helper read balance across reboot. They
 cover both older payload layouts, a saved helper limit below recorded usage
 and CPU exhaustion before pause. [Compare budgets after checkpoint recovery](docs/qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
+The admission test checks refusal with a 17-byte helper read allowance and
+successful pause and recovery with 18 bytes on the same journal.
+[Check the checkpoint read allowance](docs/qemu-walkthroughs.md#check-the-checkpoint-read-allowance)
 The cancellation test checks the released reply reservation and verifies
 that resume and both checkpoint reply reads are unavailable after a writable
 reboot. It compares

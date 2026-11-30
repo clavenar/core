@@ -504,12 +504,16 @@ impl Scheduler {
                 .map(CheckpointLaunch::Host)
                 .ok_or(Unavailable);
         }
-        let (read_limit, _) = goal.reads.checkpoint_counts().ok_or(Unavailable)?;
+        let (read, helper_read) = goal.reads.balances();
+        let read_remaining = read.remaining().ok_or(Unavailable)?;
         let reply_limit = goal.options.reply_limit.ok_or(Unavailable)?;
         let input = goal.file_grants[0].as_ref().ok_or(Unavailable)?;
         if binding.definition != Some(FIND_GREETING_V2_PIN)
             || goal.options.child_limit != 2
-            || read_limit < REPLY_BYTES
+            || read_remaining < REPLY_BYTES
+            || helper_read
+                .remaining()
+                .is_some_and(|remaining| remaining < REPLY_BYTES)
             || reply_bytes.unwrap_or(reply_limit) < PLAN_REPLY_BUDGET
             || !input.delegates_boot_file(b"hello.txt", Program::Grep, b"Hello")
         {
