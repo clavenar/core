@@ -1,7 +1,6 @@
 use core::ptr::{without_provenance, without_provenance_mut};
 
-use super::order_device_accesses;
-use crate::arch::monotonic_nanos;
+use crate::arch::{monotonic_nanos, order_device_accesses};
 
 // QEMU RV64 virt provides eight 4 KiB transport windows after the UART.
 const FIRST_WINDOW: usize = 0x1000_1000;

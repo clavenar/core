@@ -1,5 +1,6 @@
-use core::arch::asm;
 use core::ptr::{without_provenance, without_provenance_mut};
+
+use crate::arch::order_device_accesses;
 
 // The single-hart QEMU virt PLIC assigns context 1 to hart 0 supervisor mode.
 const BASE: usize = 0x0c00_0000;
@@ -32,8 +33,8 @@ pub(crate) fn claim() -> u32 {
 }
 
 pub(crate) fn complete(source: u32) {
-    // SAFETY: Order the device's interrupt acknowledgement before completing at the PLIC.
-    unsafe { asm!("fence iorw, iorw", options(nostack)) };
+    // The device must see its acknowledgement before the PLIC accepts completion.
+    order_device_accesses();
     write(CLAIM_COMPLETE, source);
 }
 

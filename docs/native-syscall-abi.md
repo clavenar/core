@@ -14,9 +14,9 @@ The caller places the call number in `a7`, passes up to six arguments in
 - [Network frame I/O](#network-frame-io)
   - [Goal-authorized HTTPS](#goal-authorized-https)
 - [Goal and agent calls](#goal-and-agent-calls)
+  - [Host bridge requests](#host-bridge-requests)
   - [Goal creation](#goal-creation)
   - [Goal deadlines](#goal-deadlines)
-  - [Host bridge requests](#host-bridge-requests)
   - [Read-only goal observers](#read-only-goal-observers)
   - [Background goal monitors](#background-goal-monitors)
   - [Delegating one agent resume](#delegating-one-agent-resume)
@@ -26,11 +26,18 @@ The caller places the call number in `a7`, passes up to six arguments in
   - [Local search checkpoint](#local-search-checkpoint)
   - [Host MCP search checkpoint](#host-mcp-search-checkpoint)
 - [Audit records](#audit-records)
+  - [Delegation audit](#delegation-audit)
   - [Egress denial audit](#egress-denial-audit)
   - [Reflex action audit](#reflex-action-audit)
+  - [Reply audit](#reply-audit)
   - [Read audit](#read-audit)
+  - [Replay after goal close](#replay-after-goal-close)
+  - [Rename staging audit](#rename-staging-audit)
   - [Publication audit](#publication-audit)
 - [Status and reply accounting](#status-and-reply-accounting)
+  - [RamFS read balances](#ramfs-read-balances)
+  - [Goal CPU time](#goal-cpu-time)
+- [Traps and exit](#traps-and-exit)
 
 ## Console and timer calls
 
@@ -1913,8 +1920,10 @@ unlimited goal and helper CPU allowances. [Limit goal CPU time](qemu-walkthrough
 
 ## Traps and exit
 
-User exceptions print `task N fault` with `scause` (trap cause), `sepc`
-(instruction address), and `stval` (additional information, when provided).
+User exceptions print `task N fault`. For an ordinary task the line includes
+`scause` (trap cause), `sepc` (instruction address) and `stval` (additional
+information when available). For a guest-only goal member the line ends after
+`fault`. The shell can collect its child's cause with `wait --show-protected`.
 The kernel removes the faulting task from the schedule and prints
 `fault switch` if another task is runnable. Once the last task stops, the
 kernel continues pending timer or device work. When no wake source remains,

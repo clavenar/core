@@ -8,6 +8,9 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 
 - [Boot and shell](#boot-and-shell)
   - [Wait for UART input at the shell](#wait-for-uart-input-at-the-shell)
+  - [Verify the supervisor stack guard](#verify-the-supervisor-stack-guard)
+  - [Verify a user stack guard](#verify-a-user-stack-guard)
+  - [Verify supervisor memory isolation](#verify-supervisor-memory-isolation)
   - [Exchange an Ethernet frame over VirtIO-net](#exchange-an-ethernet-frame-over-virtio-net)
   - [Fetch an HTTP response over native TCP](#fetch-an-http-response-over-native-tcp)
   - [Seed TCP with VirtIO RNG](#seed-tcp-with-virtio-rng)
@@ -121,15 +124,15 @@ stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
 `tls-probe`. The other tasks have 4 KiB each.
 An unmapped 4 KiB guard page sits between the last mapped user image page
 and the stack. The initial stack pointer is at the top of the mapped stack.
-Nonempty syscall buffers must fit within that mapped range. The kernel, UART
-and attached VirtIO MMIO mappings are shared in supervisor mode. The boot
-pool has room for five full-size images, seven task stacks and the page
-tables. It holds 114 frames in the standard build, 116 with `http-probe`
-and 162 with `tls-probe`. The pool, kernel, 128 KiB supervisor stack and
-its 4 KiB guard page fit within one aligned 2 MiB
-physical region. The stack accommodates the scheduler and task array during
-unoptimized boot. Once Sv39 is active, the shared supervisor page table
-leaves the guard page immediately below the stack unmapped.
+Nonempty syscall buffers must fit within that mapped range. The kernel, UART,
+PLIC registers and attached VirtIO transports share supervisor-only mappings.
+The boot pool reserves five shared page-table frames, three private table
+frames per task, seven task stacks and space for all five images. That totals
+116 frames in the standard build, 118 with `http-probe` and 164 with
+`tls-probe`. The pool, kernel, 128 KiB supervisor stack and its 4 KiB guard
+fit within one aligned 2 MiB physical region. The stack accommodates the
+scheduler and task array during unoptimized boot. Once Sv39 is active, the
+shared supervisor page table leaves the page below the stack unmapped.
 
 OpenSBI timer interrupts drive round-robin scheduling. A `timer switch` line
 shows which task was interrupted and which task will run next. The kernel
@@ -1348,10 +1351,12 @@ while `hello` is still suspended. The next `event` reports `hello cancelled`,
 and `wait hello` collects `reason=deadline` with zero CPU time charged to
 the goal.
 
-In a one-second wait with no NIC, QEMU interrupt tracing with
-`-cpu rv64,sstc=false -d int` shows one machine timer interrupt in the
-parked wait. When VirtIO-net is attached or restarting, the hart also wakes
-to poll the device at the regular cadence.
+In a one-second wait with no NIC, QEMU tracing with `-cpu rv64,sstc=false -d int`
+shows one machine timer interrupt while the hart is parked. With a healthy
+NIC, queue completions wake the hart through the PLIC. The timer still serves
+receive deadlines and the 500 ms transmit watchdog. During a `netd` restart,
+it also polls for reset acknowledgement, stable MAC configuration and fresh entropy.
+[Ethernet fixture](#exchange-an-ethernet-frame-over-virtio-net) · [Restart fixture](#restart-netd-after-a-fault)
 
 ### Restart a faulted goal monitor
 

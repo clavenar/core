@@ -91,7 +91,7 @@ impl Network {
     }
 
     /// Advances recovery and checks deadlines on a timer wake.
-    fn poll_timer(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
+    fn poll_timer(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
         self.poll_restart(scheduler);
         let startup_expired = scheduler
             .netd_startup_deadline()
@@ -108,38 +108,32 @@ impl Network {
         if let Some(message) = service_timeout {
             uart::write(message);
             self.recover_netd(scheduler, fs);
-            return true;
-        }
-        if self
+        } else if self
             .nic
             .as_ref()
             .and_then(Nic::deadline)
             .is_some_and(|at| timer::monotonic_nanos() >= at)
         {
-            return self.poll_nic(scheduler, fs);
+            self.poll_nic(scheduler, fs);
+        } else {
+            scheduler.wake_netd(false, false);
         }
-        scheduler.wake_netd(false, false);
-        false
     }
 
-    /// Reports readiness and returns true when recovery stops netd.
-    fn poll_nic(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
-        let (receive, transmit) = match self.nic.as_mut().map(Nic::poll).transpose() {
-            Ok(Some(ready)) => (ready.receive, ready.transmit),
-            Ok(None) => (false, false),
+    fn poll_nic(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
+        let Some(nic) = &mut self.nic else { return };
+        match nic.poll() {
+            Ok(ready) => scheduler.wake_netd(ready.receive, ready.transmit),
             Err(error) if error.requires_restart() => {
                 error.report();
                 self.recover_netd(scheduler, fs);
-                return true;
             }
             Err(error) => {
                 net::retire(&mut self.nic, error);
                 // Wake the service so its pending call can return an error.
-                (true, true)
+                scheduler.wake_netd(true, true);
             }
-        };
-        scheduler.wake_netd(receive, transmit);
-        false
+        }
     }
 
     fn begin_restart(&mut self) {
@@ -312,11 +306,14 @@ extern "C" fn supervisor_user_trap(
     let fs = &mut state.ramfs;
     let network = &mut state.network;
     let current = scheduler.current_id();
-    if scause & interrupt::INTERRUPT_FLAG != 0
-        && !matches!(scause, interrupt::TIMER_CAUSE | interrupt::EXTERNAL_CAUSE)
-    {
-        supervisor_trap_fatal(scause, frame.sepc, stval);
-    }
+    let pending = match scause {
+        interrupt::TIMER_CAUSE => interrupt::TIMER,
+        interrupt::EXTERNAL_CAUSE => interrupt::EXTERNAL,
+        cause if cause & interrupt::INTERRUPT_FLAG != 0 => {
+            supervisor_trap_fatal(scause, frame.sepc, stval)
+        }
+        _ => 0,
+    };
     let cpu_stopped =
         scheduler.charge_goal_cpu_time(user_ticks.saturating_mul(timer::NANOS_PER_TICK), fs);
     // A helper can stop on its CPU allowance while the goal's wall deadline is also due.
@@ -325,23 +322,18 @@ extern "C" fn supervisor_user_trap(
         resume_after_stop(scheduler, fs, network, frame, SwitchReason::Expiry);
         return;
     }
-    if scause == interrupt::EXTERNAL_CAUSE {
-        if handle_external_interrupt(scheduler, fs, network) && scheduler.is_netd() {
+    if pending != 0 {
+        service_interrupts(pending, scheduler, fs, network);
+        if !scheduler.current_is_runnable() {
+            // Recovery can stop netd while its user frame is on the trap stack.
             resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
+        } else if pending == interrupt::TIMER {
+            // Device wakeups leave the running task's time slice intact.
+            if scheduler.preempt(frame) {
+                switch_task(scheduler, current, SwitchReason::Timer);
+            }
+            arm_timer(scheduler, network);
         }
-        // Woken tasks can take their turn without resetting the running task's slice.
-        return;
-    }
-    if scause == interrupt::TIMER_CAUSE {
-        if network.poll_timer(scheduler, fs) && scheduler.is_netd() {
-            resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
-            return;
-        }
-        if scheduler.preempt(frame) {
-            switch_task(scheduler, current, SwitchReason::Timer);
-        }
-        arm_timer(scheduler, network);
-        // The frame now contains the selected task's interrupted instruction.
         return;
     }
     if scause != USER_ECALL {
@@ -434,41 +426,36 @@ fn wait_for_runnable(
         let pending = interrupt::wait();
         scheduler.expire_goal_if_due(fs);
         scheduler.expire_denial_watch_if_due(fs);
-        if pending & interrupt::EXTERNAL != 0 {
-            handle_external_interrupt(scheduler, fs, network);
-        }
-        if pending & interrupt::TIMER != 0 {
-            network.poll_timer(scheduler, fs);
-        }
+        service_interrupts(pending, scheduler, fs, network);
     }
 }
 
-fn handle_external_interrupt(
+fn service_interrupts(
+    pending: usize,
     scheduler: &mut Scheduler,
     fs: &mut RamFs,
     network: &mut Network,
-) -> bool {
-    match plic::claim() {
-        0 => false,
-        plic::UART_SOURCE => {
-            // Keep the bytes queued until the shell retries its read.
-            uart::set_receive_interrupt(false);
-            plic::complete(plic::UART_SOURCE);
-            scheduler.wake_console();
-            false
-        }
-        source => {
-            let nic = network
-                .nic
-                .as_ref()
-                .filter(|nic| nic.interrupt_source() == source);
-            if let Some(nic) = nic {
-                nic.acknowledge_interrupt();
+) {
+    if pending & interrupt::EXTERNAL != 0 {
+        match (plic::claim(), &network.nic) {
+            (0, _) => {}
+            (plic::UART_SOURCE, _) => {
+                // Keep the bytes queued until the shell retries its read.
+                uart::set_receive_interrupt(false);
+                plic::complete(plic::UART_SOURCE);
+                scheduler.wake_console();
             }
-            plic::complete(source);
-            // Recheck the queues after acknowledging so a racing completion stays visible.
-            nic.is_some() && network.poll_nic(scheduler, fs)
+            (source, Some(nic)) if source == nic.interrupt_source() => {
+                nic.acknowledge_interrupt();
+                plic::complete(source);
+                // Check both queues after the acknowledgement to catch racing completions.
+                network.poll_nic(scheduler, fs);
+            }
+            (source, _) => plic::complete(source),
         }
+    }
+    if pending & interrupt::TIMER != 0 {
+        network.poll_timer(scheduler, fs);
     }
 }
 

@@ -6,6 +6,11 @@ use core::arch::{asm, global_asm};
 
 global_asm!(include_str!("boot.S"));
 
+pub(crate) fn order_device_accesses() {
+    // SAFETY: This orders coherent DMA memory and MMIO accesses on the RV64 hart.
+    unsafe { asm!("fence iorw, iorw", options(nostack)) };
+}
+
 pub(crate) fn idle() -> ! {
     timer::cancel();
     interrupt::disable(interrupt::EXTERNAL);
