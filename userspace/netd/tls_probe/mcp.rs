@@ -4,7 +4,7 @@ use clv::mcp::{self, FRAME_BYTES, Frame};
 use clv::net::MESSAGE_MAX_BYTES;
 use core::fmt::{self, Write};
 
-use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES};
+use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
 use crate::http_response::MAX_SESSION_ID_BYTES;
 
 impl From<fmt::Error> for Failure {
@@ -77,7 +77,7 @@ pub(super) fn discover(
         let result = https.post(
             request,
             session.as_ref(),
-            ExpectedResponse::McpJson,
+            ExpectedResponse::McpReply,
             response,
         )?;
         let page = mcp::result(result.body, response_id)
@@ -110,7 +110,7 @@ pub(super) fn call_search(
     let result = https.post(
         request.into_bytes(),
         session.as_ref(),
-        ExpectedResponse::McpJson,
+        ExpectedResponse::McpReply,
         response,
     )?;
     let length = mcp::result(result.body, "3")
@@ -152,7 +152,11 @@ impl HttpsConnection<'_, '_> {
             write!(header, "MCP-Session-Id: {id}\r\n")?;
         }
         write!(header, "Content-Length: {}\r\n\r\n", body.len())?;
-        let head = self.request(header.into_bytes(), body, expected, response)?;
+        let mut head = self.request(header.into_bytes(), body, expected, response)?;
+        if head.event_stream {
+            let length = sse::message(&mut response[head.body.clone()])?;
+            head.body.end = head.body.start + length;
+        }
         let response_session = head.session.map(|range| &response[range]);
         if expected != ExpectedResponse::McpInitialize
             && response_session.is_some_and(|id| request_session.map(str::as_bytes) != Some(id))

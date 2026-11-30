@@ -506,8 +506,9 @@ On the `tls-probe` build, `--allow-mcp-init` grants one MCP
 initialization at `https://probe.clavenar.test:8443/mcp`. The guest reuses
 the pinned DNS address and certificate checks from the HTTPS walkthrough.
 One goal-bound deadline covers both TLS connections. The first POST
-requests protocol version `2025-11-25` and expects an HTTP `200` JSON
-response. `netd` checks the JSON-RPC ID, version,
+requests protocol version `2025-11-25` and expects an HTTP `200` response
+with JSON or a bounded server-sent event containing one JSON-RPC
+message. `netd` checks the JSON-RPC ID, version,
 tools capability and server information before sending
 `notifications/initialized` with the negotiated `MCP-Protocol-Version`
 header. It expects HTTP `202 Accepted` with an empty fixed-length
@@ -624,9 +625,12 @@ The other boots check an unconfigured secondary peer, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting. A
 catalog with other tools still permits one pinned search. The paginated
 case finds the descriptor on the second page and retains the negotiated
-session. Another case completes a stateful exchange with all four
-responses chunked. A duplicate `text.search` descriptor in one page or across
-pages stops the exchange before invocation. A
+session. Other boots exercise chunked JSON and chunked server-sent events
+with comments, an empty priming event and a multiline message. Server-sent
+event responses use the same 1 KiB decoded-body limit and end after a
+single complete message. Duplicate or incomplete messages fail discovery.
+A duplicate `text.search` descriptor in one page or across pages stops
+the exchange before invocation. A
 guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for
 `operation=mcp-call denied=guest-only` with the calling child handle and

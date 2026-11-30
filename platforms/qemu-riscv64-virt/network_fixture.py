@@ -1014,7 +1014,7 @@ def relay_mcp(server, request, *, method, case, page=1, profile=default_https, h
     version = "2025-11-25"
     protocol_header = None if method == "initialize" else version
     session = "clavenar-qemu-session"
-    stateful = case in ("stateful", "session-changed", "paginated", "chunked")
+    stateful = case in ("stateful", "session-changed", "paginated", "chunked", "sse")
     expected_session = [session] if stateful and method != "initialize" else []
     if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
@@ -1123,6 +1123,15 @@ def relay_mcp(server, request, *, method, case, page=1, profile=default_https, h
         result["result"]["content"][0]["text"] = profile.result_text
         reply = json.dumps(result).encode()
 
+    if ((case == "sse" and not notification) or
+            (case in ("sse-duplicate", "sse-incomplete") and method == "tools/list")):
+        content_type = "text/event-stream; charset=utf-8"
+        event = b"event: message\r\ndata: {\ndata: " + reply.lstrip()[1:] + b"\r\r"
+        reply = b"\xef\xbb\xbf:fixture\n\nid: fixture-1\r\ndata:\r\n\r\n"
+        if case == "sse-duplicate":
+            reply += event
+        reply += event[:-1] if case == "sse-incomplete" else event
+
     if content_type is not None:
         status_line += f"Content-Type: {content_type}\r\n"
     if stateful:
@@ -1130,7 +1139,7 @@ def relay_mcp(server, request, *, method, case, page=1, profile=default_https, h
         status_line += f"MCP-Session-Id: {returned}\r\n"
     elif case == "duplicate-session" and method == "initialize":
         status_line += f"MCP-Session-Id: {session}\r\nMCP-Session-Id: {session}\r\n"
-    if case == "chunked":
+    if case in ("chunked", "sse"):
         chunks = chunked_response(status_line.encode(), reply)
     else:
         head = f"{status_line}Content-Length: {len(reply)}\r\nConnection: close\r\n\r\n".encode()
@@ -1176,6 +1185,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "duplicate-search": "tools/list",
             "cross-page-duplicate": "tools/list",
             "missing-search": "tools/list",
+            "sse-duplicate": "tools/list",
+            "sse-incomplete": "tools/list",
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
         steps = [(method, 1) for method in methods[:count]]
@@ -1215,7 +1226,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_reason = "requested"
         elif case == "short-budget":
             reply, spent = b"no message", 0
-        elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "max-result"):
+        elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1822,6 +1833,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "invalid-cursor", "oversized-cursor"),
                 "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
                              "paginated", "cross-page-duplicate", "chunked",
+                             "sse", "sse-duplicate", "sse-incomplete",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "short-budget", "cancelled", "late-response"),

@@ -13,6 +13,8 @@ pub(super) struct InvalidResponse;
 pub(super) struct Response {
     pub body: Range<usize>,
     #[cfg(feature = "tls-probe")]
+    pub event_stream: bool,
+    #[cfg(feature = "tls-probe")]
     pub session: Option<Range<usize>>,
 }
 
@@ -58,6 +60,8 @@ impl ResponseDecoder {
         Ok(Some(Response {
             body: head.end..head.end + length,
             #[cfg(feature = "tls-probe")]
+            event_stream: head.event_stream,
+            #[cfg(feature = "tls-probe")]
             session: head.session.clone(),
         }))
     }
@@ -69,7 +73,7 @@ pub(super) enum ExpectedResponse {
     #[cfg(feature = "tls-probe")]
     McpInitialize,
     #[cfg(feature = "tls-probe")]
-    McpJson,
+    McpReply,
     #[cfg(feature = "tls-probe")]
     McpAccepted,
 }
@@ -92,8 +96,8 @@ impl ExpectedResponse {
     }
 
     #[cfg(feature = "tls-probe")]
-    fn expects_json(self) -> bool {
-        matches!(self, Self::McpInitialize | Self::McpJson)
+    fn expects_mcp_reply(self) -> bool {
+        matches!(self, Self::McpInitialize | Self::McpReply)
     }
 }
 
@@ -105,6 +109,8 @@ enum Framing {
 struct ResponseHead {
     end: usize,
     framing: Framing,
+    #[cfg(feature = "tls-probe")]
+    event_stream: bool,
     #[cfg(feature = "tls-probe")]
     session: Option<Range<usize>>,
 }
@@ -127,7 +133,7 @@ fn response_head(
 
     let mut framing = None;
     #[cfg(feature = "tls-probe")]
-    let mut json = false;
+    let mut event_stream = None;
     #[cfg(feature = "tls-probe")]
     let mut session = None;
     for header in response.headers {
@@ -151,17 +157,19 @@ fn response_head(
             session = Some(start..start + header.value.len());
         }
         #[cfg(feature = "tls-probe")]
-        if expected.expects_json() && header.name.eq_ignore_ascii_case("Content-Type") {
-            if json
-                || !header
-                    .value
-                    .split(|&byte| byte == b';')
-                    .next()
-                    .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case(b"application/json"))
+        if expected.expects_mcp_reply() && header.name.eq_ignore_ascii_case("Content-Type") {
+            let mime = header
+                .value
+                .split(|&byte| byte == b';')
+                .next()
+                .unwrap_or_default();
+            let mime = mime.trim_ascii();
+            let sse = mime.eq_ignore_ascii_case(b"text/event-stream");
+            if event_stream.replace(sse).is_some()
+                || !(sse || mime.eq_ignore_ascii_case(b"application/json"))
             {
                 return Err(InvalidResponse);
             }
-            json = true;
         }
         if header.name.eq_ignore_ascii_case("Content-Length") {
             let value = header.value.trim_ascii();
@@ -177,12 +185,14 @@ fn response_head(
         }
     }
     #[cfg(feature = "tls-probe")]
-    if expected.expects_json() && !json {
+    if expected.expects_mcp_reply() && event_stream.is_none() {
         return Err(InvalidResponse);
     }
     Ok(Some(ResponseHead {
         end,
         framing: framing.ok_or(InvalidResponse)?,
+        #[cfg(feature = "tls-probe")]
+        event_stream: event_stream.unwrap_or(false),
         #[cfg(feature = "tls-probe")]
         session,
     }))

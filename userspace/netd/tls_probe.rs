@@ -1,4 +1,5 @@
 mod mcp;
+mod sse;
 
 use clv::mcp::{FRAME_BYTES, Frame};
 use clv::net::{self, HTTPS_PROBE_BODY, HttpsRequest, HttpsStatus, MESSAGE_MAX_BYTES};
