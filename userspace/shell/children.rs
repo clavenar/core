@@ -916,6 +916,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(AuthenticationRequired) => b" authentication required",
                 Some(RateLimited) => b" rate limited",
                 Some(RedirectDenied) => b" redirect denied",
+                Some(McpToolFailed) => b" tool failed",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);

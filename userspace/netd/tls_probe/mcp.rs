@@ -293,10 +293,14 @@ pub(super) fn call_search(
         search.session.as_ref(),
         response,
     )?;
-    let length = result
+    let result = result
         .result("3", version)
         .and_then(|result| mcp::decode_search_result(result, output))
         .ok_or(Failure::InvalidResponse)?;
+    let length = match result {
+        mcp::SearchResult::Text(length) => length,
+        mcp::SearchResult::ToolError => return Err(Failure::McpToolFailed),
+    };
     let token = https.token.as_bytes();
     if !token.is_empty()
         && output[..length]

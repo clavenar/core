@@ -99,6 +99,10 @@ impl<'a> Value<'a> {
         self.0.starts_with(b"{")
     }
 
+    pub fn is_array(self) -> bool {
+        self.0.starts_with(b"[")
+    }
+
     pub fn is_string(self) -> bool {
         self.0.starts_with(b"\"")
     }

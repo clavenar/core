@@ -66,6 +66,7 @@ enum Failure {
     AuthenticationRequired,
     RateLimited,
     RedirectDenied,
+    McpToolFailed,
     TruncatedResponse,
     UnexpectedBody,
 }
@@ -167,6 +168,7 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
             HttpsStatus::RedirectDenied,
             b"netd HTTPS redirect denied\r\n",
         ),
+        Err(Failure::McpToolFailed) => (HttpsStatus::McpToolFailed, b"netd MCP tool failed\r\n"),
         Err(Failure::TruncatedResponse) => (
             HttpsStatus::InvalidResponse,
             b"netd HTTPS probe truncated response\r\n",

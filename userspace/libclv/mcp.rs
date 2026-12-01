@@ -385,17 +385,23 @@ fn validate_search_schema(
     .then_some(pattern_header)
 }
 
-/// Decodes a successful search reply containing one text item.
-pub fn decode_search_result(result: Value<'_>, output: &mut [u8]) -> Option<usize> {
+pub enum SearchResult {
+    Text(usize),
+    ToolError,
+}
+
+/// Decodes the search result and copies its text on success.
+pub fn decode_search_result(result: Value<'_>, output: &mut [u8]) -> Option<SearchResult> {
     let [content, is_error] = result.fields([b"content", b"isError"])?;
+    let content = content?;
     if let Some(is_error) = is_error
         && is_error.boolean()?
     {
-        return None;
+        return content.is_array().then_some(SearchResult::ToolError);
     }
-    let [kind, text] = content?.sole_item()?.fields([b"type", b"text"])?;
+    let [kind, text] = content.sole_item()?.fields([b"type", b"text"])?;
     if !kind?.string_is(b"text") {
         return None;
     }
-    text?.decode_string(output)
+    text?.decode_string(output).map(SearchResult::Text)
 }

@@ -698,6 +698,9 @@ A duplicate `text.search` descriptor in one page or across pages stops
 the exchange before invocation. Expiration fixtures verify one renewal
 after setup expires, a terminal result after repeated expiry, and one
 invocation attempt when expiry occurs at the tool call. A
+matching tool execution failure reports `MCP call tool failed`. The
+fixture checks that only this status reaches the agent and shell. A
+malformed error result still reports `MCP call invalid response`. A
 guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for
 `operation=mcp-call denied=guest-only` with the calling child handle and

@@ -1097,6 +1097,7 @@ MCP_PATTERN_HEADERS = {
     "invalid-pattern-header": "Search Pattern",
 }
 MCP_UNICODE_RESULT = "Hello from Łódź 🌿"
+MCP_TOOL_ERROR_DETAIL = "private diagnostic from the fixture tool"
 MCP_NOT_FOUND = {
     "session-expired-list": "tools/list",
     "session-expired-call": "tools/call",
@@ -1279,13 +1280,16 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
                 tools[:] = [unrelated]
         reply = json.dumps(result).encode()
     elif method == "tools/call" and case in (
-        "call-wrong-id", "tool-error", "max-result", "oversized", "control-text", "late-response",
+        "call-wrong-id", "tool-error", "tool-error-bad-content", "max-result", "oversized",
+        "control-text", "late-response",
         "unicode-result", "unicode-control", "unicode-linebreak",
     ):
         result = json.loads(reply)
         if case == "call-wrong-id":
             result["id"] = 2
-        elif case == "tool-error":
+        elif case in ("tool-error", "tool-error-bad-content"):
+            detail = {"type": "text", "text": MCP_TOOL_ERROR_DETAIL}
+            result["result"]["content"] = [detail] if case == "tool-error" else detail
             result["result"]["isError"] = True
         else:
             result["result"]["content"][0]["text"] = {
@@ -1461,6 +1465,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" rate limited", 1
         elif case == "redirected-call":
             reply, spent = label + b" redirect denied", 1
+        elif case == "tool-error":
+            reply, spent = label + b" tool failed", 1
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
@@ -1482,6 +1488,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     bearer = MCP_FIXTURE_BEARERS.get(case)
     if bearer is not None and bearer.encode() in log:
         raise RuntimeError("The guest console displayed the MCP credential")
+    if case.startswith("tool-error") and MCP_TOOL_ERROR_DETAIL.encode() in log:
+        raise RuntimeError("The guest console displayed the MCP tool error content")
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -2194,6 +2202,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     ("mcp-call", "invalid-pattern-header"), ("mcp-call", "bearer"),
                     ("mcp-call", "token-in-result"), ("mcp-call", "rate-limited-call"),
                     ("mcp-call", "redirected-call"),
+                    ("mcp-call", "tool-error"),
                 ):
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
@@ -2239,7 +2248,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                              "rate-limited-list", "rate-limited-call",
                              "bearer", "token-in-result", "redirected-call",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
-                             "tool-error", "max-result", "oversized", "control-text",
+                             "tool-error", "tool-error-bad-content", "max-result", "oversized", "control-text",
                              "unicode-result", "unicode-control", "unicode-linebreak",
                              "short-budget", "cancelled", "late-response"),
             }

@@ -65,7 +65,10 @@ fn exchange(
     }
 
     let result = request(stream, frame, "3", |frame| frame.search_request(pattern))?;
-    mcp::decode_search_result(result, matches)
+    match mcp::decode_search_result(result, matches)? {
+        mcp::SearchResult::Text(length) => Some(length),
+        mcp::SearchResult::ToolError => None,
+    }
 }
 
 fn request<'a>(

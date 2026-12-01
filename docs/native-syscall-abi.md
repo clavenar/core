@@ -513,7 +513,8 @@ HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired, 12 authentication required, 13 receive budget
-exhausted, 14 rate limited and 15 redirect denied. Status 11 means
+exhausted, 14 rate limited, 15 redirect denied and 16 MCP tool failed.
+Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
 Status 12 means authentication is required. A build profile can
@@ -530,6 +531,11 @@ operation. A later request requires another grant.
 An authenticated HTTP 300, 301, 302, 303, 307 or 308 ends the
 operation with status 15. The configured peer and request path define
 the operation's destination authority. [HTTP redirection](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)
+
+A matching MCP search result with `isError: true` and an array of content
+returns status 16. The agent receives the one-byte status. A successful
+tool result supplies its text through the ordinary reply path.
+[MCP 2025-11-25 tool errors](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#error-handling) · [MCP 2026-07-28 tool errors](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 
 Since 0.1.49, the kernel records a timeout at the exchange deadline even
 if `netd` has yet to complete it. An earlier goal deadline still cancels

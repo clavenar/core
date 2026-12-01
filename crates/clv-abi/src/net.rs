@@ -166,6 +166,7 @@ pub enum HttpsStatus {
     ReceiveBudgetExhausted = 13,
     RateLimited = 14,
     RedirectDenied = 15,
+    McpToolFailed = 16,
 }
 
 impl HttpsStatus {
@@ -186,6 +187,7 @@ impl HttpsStatus {
             13 => Some(Self::ReceiveBudgetExhausted),
             14 => Some(Self::RateLimited),
             15 => Some(Self::RedirectDenied),
+            16 => Some(Self::McpToolFailed),
             _ => None,
         }
     }
