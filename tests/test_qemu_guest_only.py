@@ -3307,6 +3307,45 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("goal diff", b"no staged changes")
                     self.expect_line("goal close", b"goal closed")
 
+    def test_rename_review_requires_literal_in_every_staged_file(self):
+        literal = "approved change"
+        prefix = "/work"
+        first = f"{prefix}/draft-a.txt"
+        second = f"{prefix}/draft-b.txt"
+        with self.boot_shell():
+            self.shell.command(f"mkdir {prefix}")
+            for invalid in ('""', "x" * 65):
+                output = self.shell.command(f"goal create --require-text {invalid}")
+                self.assertIn(b"usage: goal create [options]", output)
+            self.shell.command(f"write {first} an {literal}")
+            for matched in (False, True):
+                with self.subTest(matched=matched):
+                    ending = f"another {literal}" if matched else "ordinary note"
+                    self.shell.command(f"write {second} {ending}")
+                    goal = self.create_goal(
+                        f"--rename-limit 2 --rename-under {prefix} --require-text '{literal}' "
+                        "--require-rename-review echo"
+                    )
+                    for source in (first, second):
+                        self.expect_line(f"goal grant-file --stage-rename {source}", b"file granted")
+                    self.launch_agent("--stage-rename final-a.txt --stage-rename final-b.txt")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_transaction_audit(goal, "renames", 2)
+                    self.expect_line(f"cat {first}", f"an {literal}".encode())
+                    self.expect_line(f"cat {second}", ending.encode())
+                    if matched:
+                        self.expect_line("goal diff --via echo", b"rename /work/draft-b.txt -> final-b.txt")
+                        self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                        self.expect_line(f"cat {prefix}/final-a.txt", f"an {literal}".encode())
+                        self.expect_line(f"cat {prefix}/final-b.txt", ending.encode())
+                    else:
+                        self.expect_line("goal diff --via echo", b"postcondition failed")
+                        self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                        self.expect_line(f"cat {prefix}/final-a.txt", b"cannot open path")
+                        self.expect_line(f"cat {prefix}/final-b.txt", b"cannot open path")
+                        self.expect_line("goal discard", b"rename discarded")
+                    self.expect_line("goal close", b"goal closed")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

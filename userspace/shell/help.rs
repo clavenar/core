@@ -78,6 +78,7 @@ entries! {
         "  --read-under <dir>" => "Limit file reads to this directory tree",
         "  --helper-read-bytes N" => "Limit helper reads in bytes",
         "  --preserve-file <path>" => "Require original bytes (repeat with --rename-limit 2)",
+        "  --require-text <literal>" => "Require this text in each staged rename source",
         "  --rename-under <dir>" => "Limit renames to this directory tree",
         "  --rename-limit 1|2" => "Allow up to two renames in one commit (default 1)",
         "  --require-rename-review echo" => "Require echo to review a rename before commit",

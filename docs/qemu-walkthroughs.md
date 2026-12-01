@@ -5976,6 +5976,17 @@ cancellation and goal expiry remove the entire pending batch. Revoking a
 file grant also removes the batch if it contains a rename staged under
 that grant.
 
+#### Require text in every staged rename source
+
+Add `--require-text "approved change"` to `goal create` to require those
+exact bytes in every staged source at review and commit. For the two-file
+example, write `first approved change` and `second approved change` into
+the two drafts before creating the goal. Both renames can then publish.
+Repeat on a fresh boot with `ordinary note` in the second draft. The agent
+can stage both names, and the supervisor's review reports
+`postcondition failed`. The two original files stay visible until the owner
+discards the proposal or closes the goal.
+
 ### Observe a reviewed publication
 
 At a fresh `clsh>` prompt, give `hello` a two-file rename goal confined to

@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::{NonZeroU8, NonZeroU64};
 
 use crate::audit::{DenialDetail, DenialEvent, DenialReason, EgressOperation, ReadLimitScope};
 use crate::budget::ReplyBudget;
@@ -408,11 +408,32 @@ pub struct ReadLimits {
     pub helpers: Option<usize>,
 }
 
-/// Owner's descriptors to bind at goal creation for rename scope and content preservation.
+/// A nonempty byte literal required in every staged rename source.
+#[derive(Clone, Copy)]
+pub struct RenameText {
+    bytes: [u8; MESSAGE_MAX_BYTES],
+    length: NonZeroU8,
+}
+
+impl RenameText {
+    pub fn new(literal: &[u8]) -> Option<Self> {
+        let length = NonZeroU8::new(literal.len().try_into().ok()?)?;
+        let mut bytes = [0; MESSAGE_MAX_BYTES];
+        bytes.get_mut(..literal.len())?.copy_from_slice(literal);
+        Some(Self { bytes, length })
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.length.get())]
+    }
+}
+
+/// Rename scope and postconditions the owner binds at goal creation.
 #[derive(Clone, Copy, Default)]
 pub struct RenameOptions {
     pub directory: Option<usize>,
     pub preserve_files: [Option<usize>; MAX_GOAL_RENAMES],
+    pub required_text: Option<RenameText>,
 }
 
 /// Owner's descriptors for the independent RamFS policies of one goal.
@@ -730,9 +751,11 @@ impl CreatePolicy {
 }
 
 const GOAL_CREATE_V1_WORDS: usize = 11;
+const GOAL_CREATE_V7_WORDS: usize = GOAL_CREATE_V1_WORDS + 6;
+const GOAL_CREATE_V8_WORDS: usize = GOAL_CREATE_V7_WORDS + 1 + MESSAGE_MAX_BYTES.div_ceil(8);
 
-/// Version 7 adds an HTTPS receive-byte limit to the version 6 request.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 6];
+/// Maximum request storage. Version 8 adds the rename text postcondition.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V8_WORDS];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -741,10 +764,9 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
-    const VERSION: u64 = 7;
     const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
 
-    pub fn encode(&self) -> Option<EncodedGoalCreate> {
+    pub fn encode<'a>(&self, output: &'a mut EncodedGoalCreate) -> Option<&'a [[u8; 8]]> {
         let [first_file, second_file] = self.files.rename.preserve_files;
         let handles = [
             self.files.read_directory,
@@ -765,9 +787,11 @@ impl GoalCreateRequest {
             handles.map(|handle| handle.unwrap_or(NO_RAMFS_HANDLE) as u64);
         let [children, flags, replies, selector, reads, helper_reads] =
             self.policy.registers()?.map(|word| word as u64);
-        Some(
-            [
-                Self::VERSION,
+        let required_text = self.files.rename.required_text.as_ref();
+        let version: u64 = if required_text.is_some() { 8 } else { 7 };
+        output[..GOAL_CREATE_V7_WORDS].copy_from_slice(
+            &[
+                version,
                 children,
                 flags,
                 replies,
@@ -786,7 +810,17 @@ impl GoalCreateRequest {
                 self.policy.https_rx_limit.unwrap_or(0) as u64,
             ]
             .map(u64::to_le_bytes),
-        )
+        );
+        let Some(required_text) = required_text else {
+            return Some(&output[..GOAL_CREATE_V7_WORDS]);
+        };
+        let text = required_text.as_bytes();
+        let (length, words) = output[GOAL_CREATE_V7_WORDS..].split_first_mut()?;
+        *length = (text.len() as u64).to_le_bytes();
+        let (literal, padding) = words.as_flattened_mut().split_at_mut(text.len());
+        literal.copy_from_slice(text);
+        padding.fill(0);
+        Some(output)
     }
 
     pub fn decode(encoded: &[[u8; 8]]) -> Option<Self> {
@@ -799,9 +833,25 @@ impl GoalCreateRequest {
             first_file,
             timeout_ms,
         ] = prefix.map(u64::from_le_bytes);
-        if !(1..=Self::VERSION).contains(&version) || extra.len() != version as usize - 1 {
+        let word_count = match version {
+            1..=7 => GOAL_CREATE_V1_WORDS + version as usize - 1,
+            8 => GOAL_CREATE_V8_WORDS,
+            _ => return None,
+        };
+        if encoded.len() != word_count {
             return None;
         }
+        let required_text = if version == 8 {
+            let (length, words) = encoded.get(GOAL_CREATE_V7_WORDS..)?.split_first()?;
+            let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+            let (literal, padding) = words.as_flattened().split_at_checked(length)?;
+            if padding.iter().any(|&byte| byte != 0) {
+                return None;
+            }
+            Some(RenameText::new(literal)?)
+        } else {
+            None
+        };
         let [
             second_file,
             second_tool,
@@ -830,6 +880,7 @@ impl GoalCreateRequest {
                 rename: RenameOptions {
                     directory: handle(rename_directory),
                     preserve_files: [handle(first_file), second_file.and_then(handle)],
+                    required_text,
                 },
             },
             timeout_ms: (timeout_ms != 0).then_some(timeout_ms as usize),

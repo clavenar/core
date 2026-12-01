@@ -824,11 +824,11 @@ in the guest. [Organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-wit
 
 Call 33 copies a single request from the owner's memory. Version 1 uses the
 first eleven little-endian 64-bit words. Versions 2 through 7 each append one
-word to the preceding version.
+word to the preceding version. Version 8 adds nine words to version 7.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1–7) |
+| 0 | Request version (1–8) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -839,12 +839,19 @@ word to the preceding version.
 | 8 | Optional rename-directory descriptor |
 | 9 | Optional first preserved-file descriptor |
 | 10 | Timeout in milliseconds, zero for an untimed goal |
-| 11 | Optional second preserved-file descriptor (versions 2–7) |
-| 12 | Optional second exact tool ID, or zero (versions 3–7) |
-| 13 | Total HTTPS transmit bytes when flag bit 13 is set, otherwise zero (versions 4–7) |
-| 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (versions 5–7) |
-| 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (versions 6–7) |
-| 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7) |
+| 11 | Optional second preserved-file descriptor (version 2 onward) |
+| 12 | Optional second exact tool ID, or zero (version 3 onward) |
+| 13 | Total HTTPS transmit bytes when flag bit 13 is set, otherwise zero (version 4 onward) |
+| 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (version 5 onward) |
+| 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (version 6 onward) |
+| 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7 onward) |
+| 17 | Required rename-source text length, 1–64 bytes (version 8) |
+| 18–25 | Required text bytes followed by zero padding (version 8) |
+
+The kernel retains the version 8 literal with the goal. RamFS checks for
+the exact byte sequence in every staged source at review and commit. A
+missing match blocks the whole batch. Earlier request versions omit this
+postcondition.
 
 Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
@@ -1239,7 +1246,7 @@ contains one of these verdicts.
 | --- | --- |
 | 0 | Preview. Also returned for an empty diff or a goal that allows owner review and has yet to complete successfully. |
 | 2 | Conflict. The base revision, original source or destination has changed. |
-| 3 | Postcondition failed. A source falls outside the rename scope, the durable batch is incomplete, or a preserved file is missing from the batch or has different contents. |
+| 3 | Postcondition failed. A source falls outside the rename scope or lacks required text, the durable batch is incomplete, or a preserved file is missing from the batch or has different contents. |
 | 4 | Review unavailable. The kernel cannot prepare publication, represent the deadline or allocate a token. |
 | 5 | Supervisor review required. A passing delegated review issues or renews approval. |
 

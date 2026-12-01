@@ -18,14 +18,14 @@ pub use clv_abi::goal::{
     DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalCancelReason,
     GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
     PublicationError, ReadLimits, RenameBatchDiff, RenameDelegation, RenameJournalFormat,
-    RenameJournalStatus, RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview,
-    TimedReviewToken,
+    RenameJournalStatus, RenameOptions, RenameReviewReceipt, RenameText, ReviewToken,
+    TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
-    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
+    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, GOAL_CANCEL_CHECKPOINT,
+    GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GoalCreateRequest,
+    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
@@ -105,8 +105,8 @@ pub fn create_with_preserved_file(
         limits,
         allowed_tool,
         RenameOptions {
-            directory: None,
             preserve_files: [preserve_file, None],
+            ..RenameOptions::default()
         },
     )
 }
@@ -177,12 +177,13 @@ pub fn create_with_policy(
     files: FileOptions,
     timeout_ms: Option<usize>,
 ) -> Option<usize> {
+    let mut buffer: EncodedGoalCreate = [[0; 8]; _];
     let request = GoalCreateRequest {
         policy,
         files,
         timeout_ms,
     }
-    .encode()?;
+    .encode(&mut buffer)?;
     let bytes = request.as_flattened();
     syscall_result(syscall(
         SYS_GOAL_CREATE,

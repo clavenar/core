@@ -88,6 +88,7 @@ keywords!(GoalFlag {
     AllowMcpCall => "--allow-mcp-call",
     McpCall => "--mcp-call",
     PreserveFile => "--preserve-file",
+    RequireText => "--require-text",
     RenameUnder => "--rename-under",
     RenameLimit => "--rename-limit",
     RequireRenameReview => "--require-rename-review",

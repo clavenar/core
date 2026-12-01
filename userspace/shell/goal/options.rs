@@ -1,7 +1,7 @@
 use crate::command::GoalFlag;
 use crate::{number, split_literal, split_word};
 use clv_abi::Program;
-use clv_abi::goal::{MAX_CHILDREN, MAX_GOAL_RENAMES, ReadLimits};
+use clv_abi::goal::{MAX_CHILDREN, MAX_GOAL_RENAMES, ReadLimits, RenameText};
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::ToolId;
 
@@ -32,6 +32,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allow_mcp_list: bool,
     pub allow_mcp_call: bool,
     pub preserve_files: [Option<&'a [u8]>; MAX_GOAL_RENAMES],
+    pub required_text: Option<RenameText>,
     pub rename_under: Option<&'a [u8]>,
     pub rename_limit: Option<usize>,
     pub require_rename_review: bool,
@@ -118,6 +119,13 @@ impl<'a> GoalOptions<'a> {
                         .iter_mut()
                         .find(|slot| slot.is_none())?;
                     parse_path(rest, slot)?
+                }
+                GoalFlag::RequireText
+                    if matches!(command, GoalCommand::Create) && options.required_text.is_none() =>
+                {
+                    let (literal, rest) = split_literal(rest)?;
+                    options.required_text = Some(RenameText::new(literal)?);
+                    rest
                 }
                 GoalFlag::AllowHttpsProbe
                     if matches!(command, GoalCommand::Create) && !options.allow_https_probe =>

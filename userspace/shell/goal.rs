@@ -481,6 +481,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
                 preserve_files: preserve_files
                     .each_ref()
                     .map(|file| file.as_ref().map(OpenHandle::id)),
+                required_text: options.required_text,
             },
         },
         options.timeout_ms,

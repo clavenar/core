@@ -1,7 +1,9 @@
 use clv_abi::audit::{
     EncodedPublicationRecord, PublicationOutcome, PublicationRecord, RenameDenial,
 };
-use clv_abi::goal::{MAX_GOAL_RENAMES, PublicationError, RENAME_DIFF_MAX_BYTES, RenameOptions};
+use clv_abi::goal::{
+    MAX_GOAL_RENAMES, PublicationError, RENAME_DIFF_MAX_BYTES, RenameOptions, RenameText,
+};
 
 use super::durable::{EncodedFiles, FileEntry, RenameJournalFormat};
 use super::{
@@ -22,6 +24,7 @@ pub(crate) struct RenamePolicy {
     // RamFS refuses rmdir on this directory for the lifetime of the owning goal.
     pub(crate) directory: DirectoryId,
     preserved_files: [Option<PreservedFile>; MAX_GOAL_RENAMES],
+    required_text: Option<RenameText>,
     durable: Option<DurableRename>,
 }
 
@@ -59,6 +62,7 @@ impl RenamePolicy {
         Some(Self {
             directory,
             preserved_files,
+            required_text: options.required_text,
             durable,
         })
     }
@@ -141,7 +145,11 @@ impl StagedRename {
         fs.release(Node::WritableFile(self.file_index));
     }
 
-    fn checked_target(&self, fs: &RamFs) -> Result<Name, PublicationError> {
+    fn checked_target(
+        &self,
+        fs: &RamFs,
+        required_text: Option<&RenameText>,
+    ) -> Result<Name, PublicationError> {
         let (names, split) = self.diff();
         let (path, new_name) = names.split_at(split);
         let old_name = path
@@ -155,8 +163,16 @@ impl StagedRename {
         {
             return Err(PublicationError::Conflict);
         }
-        fs.rename_source(source)
+        let (_, file) = fs
+            .rename_source(source)
             .ok_or(PublicationError::PostconditionFailed)?;
+        if let Some(text) = required_text.map(RenameText::as_bytes)
+            && !file.contents[..file.length]
+                .windows(text.len())
+                .any(|window| window == text)
+        {
+            return Err(PublicationError::PostconditionFailed);
+        }
         Name::new(new_name).ok_or(PublicationError::Unavailable)
     }
 
@@ -299,7 +315,10 @@ impl StagedRenames {
     ) -> Result<PreparedRenames, PublicationError> {
         let mut names = [const { None }; MAX_GOAL_RENAMES];
         for (slot, rename) in names.iter_mut().zip(self.iter()) {
-            *slot = Some((rename.file_index, rename.checked_target(fs)?));
+            *slot = Some((
+                rename.file_index,
+                rename.checked_target(fs, policy.required_text.as_ref())?,
+            ));
         }
         if policy
             .durable
