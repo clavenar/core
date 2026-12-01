@@ -6260,6 +6260,11 @@ The kernel requires a passing decision from that external launch before
 commit. The audit identifies the reviewer and the distinct agent launch
 that staged the file.
 
+The external reviewer has two seconds to exit, bounded by any earlier goal
+deadline. A stalled launch reports `external review timed out` and returns
+to the shell. If the goal is still live, the owner can review the pending
+batch again or discard it.
+
 #### Give one agent both file grants
 
 Run this in a fresh guest. Grant the edits in the order the agent should

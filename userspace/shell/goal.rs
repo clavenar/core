@@ -23,7 +23,7 @@ pub(super) use options::{GoalCommand, GoalOptions};
 
 use super::{
     ConsoleLine, HEX_DIGITS,
-    children::Children,
+    children::{Children, ReviewFailure},
     files::OpenHandle,
     help::{self, Entry},
     hex, number, print_handle, print_line, split_literal, split_word,
@@ -374,8 +374,12 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<(&mut Children, Program)>)
         }
     }
     if let Some((children, program)) = reviewer {
-        let Some(receipt) = children.review_rename(goal.handle, program) else {
-            return print_line(&[b"cannot review rename via ", program.name().as_bytes()]);
+        let receipt = match children.review_rename(goal.handle, program) {
+            Ok(receipt) => receipt,
+            Err(ReviewFailure::TimedOut) => return print(b"external review timed out\r\n"),
+            Err(ReviewFailure::Unavailable) => {
+                return print_line(&[b"cannot review rename via ", program.name().as_bytes()]);
+            }
         };
         print_reviewer(&receipt);
         review = receipt.review;

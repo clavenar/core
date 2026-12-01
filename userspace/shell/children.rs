@@ -27,6 +27,11 @@ pub(super) struct Children {
     last_closed_replay: Option<ReplayTarget>,
 }
 
+pub(super) enum ReviewFailure {
+    Unavailable,
+    TimedOut,
+}
+
 struct GoalMonitor {
     handle: usize,
     kind: GoalMonitorKind,
@@ -481,17 +486,23 @@ impl Children {
         true
     }
 
-    pub(super) fn review_rename(&mut self, goal: usize, program: Program) -> Option<clv::goal::RenameReviewReceipt> {
-        let handle = clv::goal::launch_rename_reviewer_with_program(goal, program)?;
-        let mut buffer = [0; MESSAGE_MAX_BYTES];
-        let bytes = if program == Program::Echo {
-            self.wait_echo_report(handle, ReplyKind::RenameReviewed, &mut buffer)?
+    pub(super) fn review_rename(&mut self, goal: usize, program: Program) -> Result<clv::goal::RenameReviewReceipt, ReviewFailure> {
+        let handle = clv::goal::launch_rename_reviewer_with_program(goal, program)
+            .ok_or(ReviewFailure::Unavailable)?;
+        if program == Program::Echo {
+            self.echo_report_handle = handle;
         } else {
             self.handles[program as usize] = handle;
-            receive_report(handle, clv::wait(handle)?, ReplyKind::RenameReviewed, &mut buffer)?
-        };
-        let receipt = clv::goal::RenameReviewReceipt::decode(bytes)?;
-        (receipt.reviewer == handle && receipt.goal == goal).then_some(receipt)
+        }
+        let status = clv::wait(handle).ok_or(ReviewFailure::Unavailable)?;
+        if matches!(status, ChildStatus::Cancelled(ChildCancelReason::Deadline)) {
+            return Err(ReviewFailure::TimedOut);
+        }
+        let mut buffer = [0; MESSAGE_MAX_BYTES];
+        let receipt = receive_report(handle, status, ReplyKind::RenameReviewed, &mut buffer)
+            .and_then(clv::goal::RenameReviewReceipt::decode)
+            .filter(|receipt| receipt.reviewer == handle && receipt.goal == goal);
+        receipt.ok_or(ReviewFailure::Unavailable)
     }
 
     fn wait_echo_report<'a>(

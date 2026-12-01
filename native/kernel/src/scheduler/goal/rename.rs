@@ -11,7 +11,9 @@ use clv_abi::goal::{
     PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview,
     TimedReviewToken,
 };
-use clv_abi::{LaunchParent, PATH_MAX_BYTES, Program, ReplyKind};
+use clv_abi::{
+    ChildCancelReason, LaunchParent, PATH_MAX_BYTES, Program, ReplyKind, TaskCompletion,
+};
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::task::Poll;
 
@@ -22,10 +24,11 @@ use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
 use crate::fs::ramfs::{
     PreparedFileChanges, RamFs, RenamePolicy, StagedFileChange, StagedFileChanges, TaskFs,
 };
-use crate::programs::{ECHO_REPORT_TASK_INDEX, GOAL_MONITOR_TASK_INDEX};
+use crate::programs::{ECHO_REPORT_TASK_INDEX, GOAL_MONITOR_TASK_INDEX, task_index};
 use crate::scheduler::{LaunchGrant, TaskState, WaitResult};
 
 const REVIEW_LIFETIME_NS: u64 = 60 * 1_000_000_000;
+const EXTERNAL_REVIEW_TIMEOUT_NS: u64 = 2 * 1_000_000_000;
 
 fn review_is_live(review: TimedReviewToken, now_ns: u64) -> bool {
     let issued_at_ns = review.deadline_ns - REVIEW_LIFETIME_NS;
@@ -133,6 +136,15 @@ fn review_with_goal_deadline(
 }
 
 impl Goal {
+    pub(in crate::scheduler) fn external_reviewer_deadline(&self) -> Option<u64> {
+        let limit = monotonic_nanos().checked_add(EXTERNAL_REVIEW_TIMEOUT_NS)?;
+        match self.deadline {
+            GoalDeadline::Unlimited => Some(limit),
+            GoalDeadline::At(at) => Some(at.min(limit)),
+            GoalDeadline::Expired => None,
+        }
+    }
+
     pub(super) fn staged_change_counts(&self) -> FileChangeCounts {
         self.rename
             .as_ref()
@@ -327,6 +339,50 @@ impl Goal {
 }
 
 impl Scheduler {
+    pub(crate) fn external_review_deadline_ns(&self) -> Option<u64> {
+        let launch = self.tasks[task_index(Program::External)].launch.as_ref()?;
+        match launch.grant {
+            Some(LaunchGrant::ReviewRename { deadline_ns }) => deadline_ns,
+            _ => None,
+        }
+    }
+
+    /// Returns true if the deadline stopped the task whose frame is on the trap stack.
+    pub(crate) fn expire_external_review_if_due(&mut self, fs: &mut RamFs) -> bool {
+        let Some(deadline) = self.external_review_deadline_ns() else {
+            return false;
+        };
+        if monotonic_nanos() < deadline {
+            return false;
+        }
+        let slot = task_index(Program::External);
+        let launch = self.tasks[slot]
+            .launch
+            .as_mut()
+            .expect("active external review");
+        let handle = launch.handle;
+        launch.reply = None;
+        if let Some(pending) = self.goal.as_mut().and_then(|goal| goal.rename.as_mut()) {
+            if pending
+                .reviewer
+                .is_some_and(|reviewer| reviewer.launch.get() == handle)
+            {
+                pending.reviewer = None;
+            }
+            if pending.approval.is_some_and(|approval| {
+                matches!(approval.reviewer, PublicationReviewer::Supervisor(reviewer) if reviewer.get() == handle)
+            }) {
+                pending.approval = None;
+            }
+        }
+        self.stop_task(
+            slot,
+            fs,
+            TaskCompletion::Cancelled(ChildCancelReason::Deadline),
+        );
+        slot == self.current
+    }
+
     pub(crate) fn durable_rename_status(&self) -> Option<RenameJournalStatus> {
         if !self.is_shell() {
             return None;
@@ -621,7 +677,8 @@ impl Scheduler {
 
     fn bound_rename_reviewer(&self) -> Option<BoundReviewer> {
         let launch = self.tasks[self.current].launch.as_ref()?;
-        if launch.grant != Some(LaunchGrant::ReviewRename) || launch.reply.is_some() {
+        if !matches!(launch.grant, Some(LaunchGrant::ReviewRename { .. })) || launch.reply.is_some()
+        {
             return None;
         }
         self.live_parent(launch.parent)?;
@@ -686,7 +743,6 @@ impl Scheduler {
         });
         pending.reviewer = None;
         self.next_handle = next_handle;
-        self.tasks[self.current].launch.as_mut()?.grant = None;
         Some((count, detail, checked.map(|_| ())))
     }
 

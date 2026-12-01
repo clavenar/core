@@ -1457,6 +1457,12 @@ The reviewer starts with an empty RamFS handle table and runs outside the
 goal's membership and byte budgets. Reading the request through call 25
 leaves the grant available. Call 24 cannot issue this assignment.
 
+An external reviewer must exit within two seconds of launch or before the
+goal deadline, whichever comes first. The timer cancels the launch with
+reason `deadline`, clears its queued reply and invalidates any approval
+issued by that launch. The waiting shell becomes runnable. If the goal
+deadline expires too, normal goal expiry discards the batch.
+
 Call 75 mode 1 copies the batch's 32-byte SHA-256 digest followed by the
 complete diff in call 74's format. The preview leaves the review grant
 available. In mode 2, the same launch supplies the matching digest from

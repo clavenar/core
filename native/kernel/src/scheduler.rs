@@ -108,8 +108,10 @@ struct PendingEvent {
 enum LaunchGrant {
     ObserveGoal(usize),
     Monitor(GoalMonitorKind),
-    /// The pending rename records the boot-unique launch allowed to review it.
-    ReviewRename,
+    /// The pending batch tracks one-use approval authority. The launch keeps its run deadline.
+    ReviewRename {
+        deadline_ns: Option<u64>,
+    },
     /// The agent's original child launch. Every resume ends this suspension's grants.
     ResumeAgent(usize),
 }
@@ -691,16 +693,24 @@ impl Scheduler {
         if self.current != SHELL_TASK_INDEX {
             return None;
         }
+        let program = Program::from_raw(program)?;
         let grant = match scope {
             LaunchScope::GoalObserver(handle) => {
                 self.shell_goal(handle)?;
                 Some(LaunchGrant::ObserveGoal(handle))
             }
             LaunchScope::ResumeSupervisor(agent) => Some(self.agent_resume_grant(agent)?),
-            LaunchScope::RenameReviewer(_) => Some(LaunchGrant::ReviewRename),
+            LaunchScope::RenameReviewer(handle) => {
+                let goal = self.shell_goal(handle)?;
+                let deadline_ns = if program == Program::External {
+                    Some(goal.external_reviewer_deadline()?)
+                } else {
+                    None
+                };
+                Some(LaunchGrant::ReviewRename { deadline_ns })
+            }
             _ => None,
         };
-        let program = Program::from_raw(program)?;
         let launch = self
             .prepare_launch(
                 program,

@@ -343,7 +343,10 @@ extern "C" fn supervisor_user_trap(
     };
     let cpu_stopped = scheduler.charge_goal_cpu_time(timer::ticks_to_nanos(user_ticks), fs);
     // A helper can stop on its CPU allowance while the goal's wall deadline is also due.
-    if scheduler.expire_goal_if_due(fs) || scheduler.expire_denial_watch_if_due(fs) || cpu_stopped {
+    let goal_stopped = scheduler.expire_goal_if_due(fs);
+    let watch_stopped = scheduler.expire_denial_watch_if_due(fs);
+    let review_stopped = scheduler.expire_external_review_if_due(fs);
+    if goal_stopped || watch_stopped || review_stopped || cpu_stopped {
         // The frame belongs to a stopped task. Skip its pending syscall or interrupted PC.
         resume_after_stop(scheduler, fs, network, frame, SwitchReason::Expiry);
         return;
@@ -455,6 +458,7 @@ fn wait_for_runnable(
         let pending = interrupt::wait();
         scheduler.expire_goal_if_due(fs);
         scheduler.expire_denial_watch_if_due(fs);
+        scheduler.expire_external_review_if_due(fs);
         service_interrupts(pending, scheduler, fs, network);
     }
 }
@@ -577,6 +581,7 @@ fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<u64> {
         .chain(scheduler.host_reply_deadline())
         .chain(scheduler.journal_save_deadline())
         .chain(scheduler.denial_watch_deadline())
+        .chain(scheduler.external_review_deadline_ns())
         .chain(network.nic.as_ref().and_then(Nic::deadline))
         .chain(restart_deadline)
         .min()

@@ -71,7 +71,7 @@ def build_kernel(target_dir, *, feature=None, profile="release"):
     return target_dir / TARGET / output / "clavenar-kernel"
 
 
-def build_external_probe(path, *, writable=False, read_file=False):
+def build_external_probe(path, *, writable=False, read_file=False, source="tests/fixtures/external_probe.rs"):
     linker = "external.ld" if writable or read_file else "user.ld"
     args = [
         "rustc", "--edition", "2024", "--target", TARGET, "-C", "panic=abort",
@@ -83,7 +83,7 @@ def build_external_probe(path, *, writable=False, read_file=False):
         args.extend(("--cfg", "external_data"))
     if read_file:
         args.extend(("--cfg", "external_file"))
-    run([*args, "tests/fixtures/external_probe.rs", "-o", str(path)], cwd=ROOT, check=True)
+    run([*args, source, "-o", str(path)], cwd=ROOT, check=True)
 
 
 @contextmanager
@@ -401,6 +401,39 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"User ELF load failed for external", boot.splitlines())
                 self.expect_line("run external", b"external could not start")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+    def test_external_reviewer_timeout_releases_the_waiting_shell(self):
+        with TemporaryDirectory(prefix="clavenar-review-timeout-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, source="tests/fixtures/external_review_timeout.rs")
+            for goal_timeout in (False, True):
+                with self.subTest(goal_timeout=goal_timeout), self.boot_shell(qemu_args=("-initrd", str(path))):
+                    self.shell.command("mkdir /work")
+                    timeout = " --timeout-ms 600" if goal_timeout else ""
+                    goal = self.create_goal(
+                        "--publish-under /work --require-rename-review external" + timeout
+                    )
+                    self.expect_line("goal stage-create report.txt pending", b"creation staged")
+                    self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+                    self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+                    review = self.expect_line("goal diff --via external", b"external review timed out")
+                    self.assertIn(b'create /work/report.txt with "pending"', review)
+                    self.expect_line("cat /work/report.txt", b"cannot open path")
+                    self.expect_line("cat /hello.txt", HELLO_TEXT)
+                    if goal_timeout:
+                        self.expect_line("goal status", b"deadline=expired")
+                        self.expect_line("goal diff", b"no staged changes")
+                        row, = self.expect_transaction_audit(goal, "publication-digest", 1)
+                        self.assertIn(b"outcome=discarded-by-expiry", row)
+                    else:
+                        self.assertIn(b"Completed child=0x", self.shell.command("goal status"))
+                        self.expect_line(
+                            "goal commit",
+                            b"supervisor review required (use goal diff --via external)",
+                        )
+                        self.expect_line("goal diff --via external", b"external review timed out")
+                        self.expect_line("goal discard", b"file changes discarded")
+                    self.expect_line("goal close", b"goal closed")
 
     def test_external_data_resets_between_launches(self):
         with TemporaryDirectory(prefix="clavenar-external-data-") as directory:
