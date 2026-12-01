@@ -39,6 +39,9 @@ pub(crate) enum FileGrantMode {
         maximum: usize,
         base_revision: u64,
     },
+    StageDeletion {
+        base_revision: u64,
+    },
 }
 
 impl FileGrantMode {
@@ -51,6 +54,10 @@ impl FileGrantMode {
             self,
             Self::StageReplacement(_) | Self::StageReplacementLimit { .. }
         )
+    }
+
+    pub(crate) fn is_for_deletion(&self) -> bool {
+        matches!(self, Self::StageDeletion { .. })
     }
 
     pub(crate) fn exact_file_change(&self) -> Option<GrantedFileChange> {
@@ -120,6 +127,12 @@ impl RamFs {
             maximum,
             base_revision: self.revision.0,
         })
+    }
+
+    pub(crate) fn deletion_grant(&self) -> FileGrantMode {
+        FileGrantMode::StageDeletion {
+            base_revision: self.revision.0,
+        }
     }
 }
 
@@ -272,6 +285,9 @@ impl FileGrant {
         is_agent: bool,
         second: Option<&Self>,
     ) -> Option<TaskFs> {
+        if !is_agent && self.mode.is_for_deletion() {
+            return Some(TaskFs::empty());
+        }
         // Check the entire ID range before installing any handles or taking references.
         fs.next_handle_id
             .checked_add(1 + usize::from(second.is_some()))?;
@@ -385,7 +401,7 @@ impl TaskFs {
                 return None;
             }
         }
-        if mode.is_for_rename() || mode.is_for_replacement() {
+        if mode.is_for_rename() || mode.is_for_replacement() || mode.is_for_deletion() {
             fs.rename_source(node)?;
         }
         fs.retain(node);
@@ -449,6 +465,31 @@ impl TaskFs {
             .node_for_handle(fd)
             .ok_or(RenameDenial::InvalidSource)?;
         fs.stage_file_change(node, FileChange::Delete, policy, LaunchParent::Shell)
+    }
+
+    pub(crate) fn stage_granted_deletion(
+        &self,
+        fs: &mut RamFs,
+        fd: usize,
+        goal: usize,
+        policy: &RenamePolicy,
+        caller: LaunchParent,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        let handle = self.handle(fd).ok_or(RenameDenial::NoDeletionGrant)?;
+        let Access::GoalFile {
+            goal: owner,
+            mode: FileGrantMode::StageDeletion { base_revision },
+        } = handle.access
+        else {
+            return Err(RenameDenial::NoDeletionGrant);
+        };
+        if owner != goal {
+            return Err(RenameDenial::NoDeletionGrant);
+        }
+        if base_revision != fs.revision.0 {
+            return Err(RenameDenial::BaseChanged);
+        }
+        fs.stage_file_change(handle.node, FileChange::Delete, policy, caller)
     }
 
     pub(crate) fn stage_granted_replacement(
@@ -709,6 +750,15 @@ impl TaskFs {
         deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> Result<(), FileReadError>,
     ) -> Result<usize, FileReadError> {
         let handle = self.handle_mut(fd).ok_or(FileReadError::Unavailable)?;
+        if matches!(
+            handle.access,
+            Access::GoalFile {
+                mode: FileGrantMode::StageDeletion { .. },
+                ..
+            }
+        ) {
+            return Err(FileReadError::Unavailable);
+        }
         // Another handle can truncate the file below this cursor.
         let (contents, parent) = fs
             .readable_file(handle.node)

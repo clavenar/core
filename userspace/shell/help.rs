@@ -104,6 +104,7 @@ entries! {
         "  --stage-rename" => "Grant staging access (repeat for a two-rename goal)",
         "  --stage-rename --destination <basename>" => "Limit staging to one exact basename",
         "  --stage-write <literal>" => "Grant staging of these exact replacement bytes",
+        "  --stage-delete" => "Grant one file deletion at the current revision",
         "  --stage-write-limit N" => "Allow a proposal of up to N bytes on the current revision (max 256)",
         "  --stage-rename --destination <basename> --delegate-to <program> --argument <literal>" =>
             "Grant an exact rename and an exact read-only helper call on the same file",
@@ -184,6 +185,7 @@ entries! {
         "  --stage-rename [<new-name>]" => "Use the granted name or supply one (repeat with names for two files)",
         "  --stage-write [<literal>]" => "Use the exact grant or propose bytes within a size-limited grant",
         "  --stage-create" => "Stage the new file authorized by goal grant-create",
+        "  --stage-delete" => "Stage the exact deletion authorized by goal grant-file",
         "  --stage-file-pair <rename|write> <rename|write>" => "Use two exact grants in grant order",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
         "  --mock organize-file@1" => "Stage a granted name when the file contains Hello",

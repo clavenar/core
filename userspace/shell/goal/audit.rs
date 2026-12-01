@@ -345,6 +345,7 @@ fn staging_decision_label(outcome: Result<(), RenameDenial>) -> &'static [u8] {
         Err(RenameDenial::NoCreationGrant) => b" denied=no-creation-grant",
         Err(RenameDenial::DeletionReviewRequired) => b" denied=deletion-review-required",
         Err(RenameDenial::DeletionJournalUnsupported) => b" denied=deletion-journal-unsupported",
+        Err(RenameDenial::NoDeletionGrant) => b" denied=no-deletion-grant",
     }
 }
 

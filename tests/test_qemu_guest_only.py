@@ -4062,6 +4062,51 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             self.expect_line("cat /outside.txt", b"changed")
 
+    def test_agent_deletion_requires_the_exact_live_revision_bound_grant(self):
+        source = "/work/source.txt"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command(f"write {source} obsolete")
+            self.create_goal("--publish-under /work")
+            self.expect_line(f"goal grant-file --stage-delete {source}", b"cannot grant file")
+            self.expect_line("goal close", b"goal closed")
+
+            for case in ("read-grant", "stale", "revoke", "publish"):
+                with self.subTest(case=case):
+                    goal = self.create_goal("--publish-under /work --require-rename-review echo")
+                    mode = "" if case == "read-grant" else "--stage-delete "
+                    self.expect_line(f"goal grant-file {mode}{source}", b"file granted")
+                    if case == "stale":
+                        self.shell.command("write /other.txt later revision")
+                    child = self.launch_agent("--stage-delete")
+                    rejected = case in ("read-grant", "stale")
+                    self.expect_line("wait hello", f"hello exited 0x{int(rejected):016x}".encode())
+                    self.expect_line(f"cat {source}", b"obsolete")
+                    if rejected:
+                        reason = b"no-deletion-grant" if case == "read-grant" else b"base-changed"
+                        self.expect_line("goal diff", b"no staged changes")
+                        self.assertIn(
+                            b"operation=deletion denied=" + reason + b" caller=agent caller_child=" + child,
+                            self.shell.command("goal observe --replay-file-stage"),
+                        )
+                    else:
+                        self.expect_line("goal diff", b"delete /work/source.txt")
+                        if case == "revoke":
+                            self.expect_line("goal revoke-file", b"staged file changes discarded")
+                            self.expect_line("goal diff", b"no staged changes")
+                            self.expect_line(f"cat {source}", b"obsolete")
+                            decision = b"discarded-by-revoke"
+                        else:
+                            self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+                            self.expect_line("goal commit", b"\x1b[32mdeletion committed\x1b[0m")
+                            self.expect_line(f"cat {source}", b"cannot open path")
+                            decision = b"published"
+                        rows = self.expect_transaction_audit(goal, "publication-digest", 1)
+                        self.assertIn(b' deletion ', rows[0])
+                        self.assertIn(b" outcome=" + decision, rows[0])
+                        self.assertIn(b" staged_by=" + child, rows[0])
+                    self.expect_line("goal close", b"goal closed")
+
     def test_durable_creation_recovers_contents_and_batch_digest(self):
         with TemporaryDirectory(prefix="clavenar-durable-creation-") as directory:
             journal = Path(directory) / "tree.img"

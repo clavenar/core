@@ -115,6 +115,19 @@ def verify_external_grants(kernel, program):
         guest.command("mkdir /private")
         guest.command("write /work/message.txt inside the grant")
         guest.command("write /private/message.txt outside the grant")
+        for launch, marker, code in (
+            ("goal run external", b"goal child=0x", 2),
+            ("agent run external", b"agent=0x", 1),
+        ):
+            assert b"goal created 0x" in guest.command("goal create --publish-under /work --require-rename-review echo")
+            assert b"file granted" in guest.command("goal grant-file --stage-delete /work/message.txt").splitlines()
+            started = guest.command(launch)
+            assert marker in started, started
+            result = guest.command("wait external")
+            assert f"external exited 0x{code:016x}".encode() in result.splitlines(), result
+            reply = guest.command("recv external")
+            assert b"inside the grant" not in reply, reply
+            assert b"goal closed" in guest.command("goal close").splitlines()
         result = guest.command("askat --read external /work message.txt").splitlines()
         assert b"inside the grant" in result, result
         result = guest.command("wait external").splitlines()
@@ -428,10 +441,10 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
 
         for contents, approved in ((b"final record", False), (b"obsolete record", True)):
             guest.command(f"write /work/obsolete.txt {contents.decode()}")
-            assert b"goal created 0x" in guest.command(create + reviewer_digest)
-            assert b"deletion staged" in guest.command("goal stage-delete /work/obsolete.txt").splitlines()
-            assert b"goal child=0x" in guest.command("goal run hello")
-            assert b"hello exited 0x0000000000000000" in guest.command("wait hello").splitlines()
+            assert b"goal created 0x" in guest.command(create + reviewer_digest + " --agent-sha256 " + stager_digest)
+            assert b"file granted" in guest.command("goal grant-file --stage-delete /work/obsolete.txt").splitlines()
+            assert b"agent=0x" in guest.command("agent run external2 --stage-delete")
+            assert b"external2 exited 0x0000000000000000" in guest.command("wait external2").splitlines()
             reviewed = guest.command("goal diff --via external")
             assert b"delete /work/obsolete.txt" in reviewed.splitlines(), reviewed
             assert contents in guest.command("cat /work/obsolete.txt").splitlines()

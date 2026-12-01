@@ -38,6 +38,11 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
             ..
         }) => clv::agent::stage_granted_creation().then_some(()).ok_or(1),
         Some(LaunchRequest::Received {
+            kind: RequestKind::StageDeletion,
+            bytes: b"",
+            ..
+        }) => agent::stage_granted_deletion(file).then_some(()).ok_or(1),
+        Some(LaunchRequest::Received {
             kind: RequestKind::ProposeReplacement,
             bytes,
             ..

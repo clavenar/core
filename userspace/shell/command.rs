@@ -114,6 +114,7 @@ keywords!(GoalFlag {
     StageRename => "--stage-rename",
     StageWrite => "--stage-write",
     StageCreate => "--stage-create",
+    StageDelete => "--stage-delete",
     StageWriteLimit => "--stage-write-limit",
     StageFilePair => "--stage-file-pair",
     Destination => "--destination",

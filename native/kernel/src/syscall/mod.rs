@@ -5,8 +5,9 @@ use clv_abi::agent::{
     NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
     RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
-    RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT,
-    RUN_SUSPENDED, SHA256_BYTES, decode_granted_file_pair, decode_rename_pair,
+    RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES, decode_granted_file_pair,
+    decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
@@ -24,13 +25,13 @@ use clv_abi::goal::{
     DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT,
     DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange, FileRecipient,
     GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT,
-    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
-    PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION, GRANT_FILE_DELETION,
+    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind,
+    GoalMonitorOptions, PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
     READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES,
     RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
     ReviewToken, STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT,
-    STAGE_GRANTED_CREATION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
+    STAGE_GRANTED_CREATION, STAGE_GRANTED_DELETION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
     STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
     WAIT_DENIAL_WATCH_UPDATE,
 };
@@ -407,6 +408,9 @@ pub(crate) fn dispatch(
         SYS_AGENT_STAGE_RENAME if a3 == STAGE_GRANTED_CREATION && a0 == 0 && a1 == 0 && a2 == 0 => {
             scheduler.stage_agent_creation(fs).unwrap_or(SYSCALL_ERROR)
         }
+        SYS_AGENT_STAGE_RENAME if a3 == STAGE_GRANTED_DELETION && a1 == 0 && a2 == 0 => scheduler
+            .stage_agent_deletion(fs, a0)
+            .unwrap_or(SYSCALL_ERROR),
         SYS_AGENT_STAGE_RENAME
             if a3 == STAGE_PROPOSED_REPLACEMENT
                 || (a3 == STAGE_GRANTED_REPLACEMENT && a1 == 0 && a2 == 0) =>
@@ -606,6 +610,13 @@ pub(crate) fn dispatch(
         {
             fs.limited_replacement_grant(a3)
                 .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
+                .map_or(SYSCALL_ERROR, |()| 0)
+        }
+        SYS_GOAL_GRANT_FILE_FOR_RENAME
+            if frame.registers[REG_A4] == GRANT_FILE_DELETION && a2 == 0 && a3 == 0 =>
+        {
+            scheduler
+                .grant_goal_file(a0, a1, fs.deletion_grant(), fs)
                 .map_or(SYSCALL_ERROR, |()| 0)
         }
         SYS_GOAL_GRANT_FILE_FOR_RENAME if frame.registers[REG_A4] != 0 => {
@@ -1159,6 +1170,7 @@ fn run_requested_agent(
         RUN_PROPOSE_REPLACEMENT if staging_agent => RequestKind::ProposeReplacement,
         RUN_STAGE_GRANTED_FILE_PAIR if staging_agent => RequestKind::StageGrantedFilePair,
         RUN_STAGE_CREATION if staging_agent && length == 0 => RequestKind::StageCreation,
+        RUN_STAGE_DELETION if staging_agent && length == 0 => RequestKind::StageDeletion,
         RUN_HTTPS_PROBE if empty_hello => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_hello => RequestKind::McpInit,
         RUN_MCP_LIST if empty_hello => RequestKind::McpList,

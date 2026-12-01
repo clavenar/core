@@ -65,6 +65,8 @@ pub const DISCARDED_DELETION: usize = 4;
 pub const GRANT_FILE_REPLACEMENT: usize = usize::MAX;
 /// Selects a revision-bound replacement size limit in call 63.
 pub const GRANT_FILE_REPLACEMENT_LIMIT: usize = usize::MAX - 1;
+/// Selects an exact revision-bound deletion grant in call 63.
+pub const GRANT_FILE_DELETION: usize = usize::MAX - 2;
 /// Stages the replacement bytes held in the agent's live grant through call 64.
 pub const STAGE_GRANTED_REPLACEMENT: usize = 3;
 /// Reads the calling agent's pending replacement through its live file grant in call 64.
@@ -75,6 +77,8 @@ pub const STAGE_PROPOSED_REPLACEMENT: usize = 5;
 pub const STAGE_GRANTED_FILE_PAIR: usize = 6;
 /// Stages the exact new file authorized by the goal's creation grant in call 64.
 pub const STAGE_GRANTED_CREATION: usize = 7;
+/// Stages deletion through the calling agent's live grant in call 64.
+pub const STAGE_GRANTED_DELETION: usize = 8;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 

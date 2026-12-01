@@ -227,6 +227,14 @@ impl Goal {
         Ok(())
     }
 
+    fn check_deletion_staging(&self) -> Result<(), RenameDenial> {
+        self.check_file_staging()?;
+        if self.required_reviewer.is_none() {
+            return Err(RenameDenial::DeletionReviewRequired);
+        }
+        Ok(())
+    }
+
     fn record_replacement(
         &mut self,
         fs: &mut RamFs,
@@ -455,16 +463,33 @@ impl Scheduler {
     ) -> Option<usize> {
         self.shell_goal(handle)?;
         let goal = self.goal.as_mut()?;
-        let outcome = goal.check_file_staging().and_then(|()| {
-            if goal.required_reviewer.is_none() {
-                return Err(RenameDenial::DeletionReviewRequired);
-            }
+        let outcome = goal.check_deletion_staging().and_then(|()| {
             let change = self.tasks[self.current]
                 .fs
                 .stage_deletion(fs, fd, &goal.rename_policy)?;
             goal.add_file_change(fs, change)
         });
         self.file_stage_result(LaunchParent::Shell, FileChangeKind::Delete, outcome)
+    }
+
+    pub(crate) fn stage_agent_deletion(&mut self, fs: &mut RamFs, fd: usize) -> Option<usize> {
+        let (_, member, binding) = self.current_agent_member()?;
+        let caller = LaunchParent::Agent(member.handle);
+        let goal = self.goal.as_mut()?;
+        let outcome = goal.check_deletion_staging().and_then(|()| {
+            if binding.definition.is_some() {
+                return Err(RenameDenial::NoDeletionGrant);
+            }
+            let change = self.tasks[self.current].fs.stage_granted_deletion(
+                fs,
+                fd,
+                goal.handle,
+                &goal.rename_policy,
+                caller,
+            )?;
+            goal.add_file_change(fs, change)
+        });
+        self.file_stage_result(caller, FileChangeKind::Delete, outcome)
     }
 
     pub(crate) fn grant_goal_creation(

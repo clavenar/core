@@ -6392,6 +6392,18 @@ it reads the original and accepts deletion of a `.txt` file
 under `/work` whose contents start with `obsolete `. Use
 `goal diff --via external` with that reviewer.
 
+To let the agent stage the deletion, replace `goal stage-delete` and
+`goal run hello` with these commands. The grant covers the exact file
+at its current revision. The publication audit identifies the agent as stager.
+
+```text
+goal grant-file --stage-delete /work/obsolete.txt
+agent run hello --stage-delete
+```
+
+The independently compiled `stage_rename` example also accepts this
+request. Use `goal revoke-file` to revoke the grant and discard its batch.
+
 #### Give one agent both file grants
 
 Run this in a fresh guest. Grant the edits in the order the agent should

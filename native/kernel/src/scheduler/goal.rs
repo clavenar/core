@@ -648,7 +648,10 @@ impl Scheduler {
         }
         let goal = self.goal.as_mut()?;
         let rename = mode.is_for_rename();
-        if goal.guest_only && (rename || mode.is_for_replacement()) {
+        let deletion = mode.is_for_deletion();
+        if (goal.guest_only && (rename || mode.is_for_replacement() || deletion))
+            || (deletion && goal.required_reviewer.is_none())
+        {
             return None;
         }
         let slot = match &goal.file_grants {
