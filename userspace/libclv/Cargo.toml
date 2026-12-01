@@ -10,3 +10,7 @@ path = "lib.rs"
 [dependencies]
 clv-abi = { path = "../../crates/clv-abi" }
 clv-wasm = { path = "../../crates/clv-wasm" }
+
+[[example]]
+name = "abi_probe"
+path = "../../tests/fixtures/abi_probe.rs"

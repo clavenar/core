@@ -50,6 +50,10 @@ qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -nographic -nic none \
   -no-reboot -kernel target/x86_64-unknown-none/release/clavenar-kernel
 ```
 
+Run the independently linked user ABI probe with `python3 tests/test_amd64.py`.
+On a Linux host with access to `/dev/kvm`, use
+`CLV_AMD64_ACCEL=kvm python3 tests/test_amd64.py` for hardware acceleration.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,

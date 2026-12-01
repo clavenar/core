@@ -1,4 +1,4 @@
-"""Build independently linked programs and boot archives for RV64 checks."""
+"""Build independently linked programs and boot archives for native QEMU checks."""
 
 from pathlib import Path
 from subprocess import run
@@ -7,15 +7,18 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = "riscv64gc-unknown-none-elf"
 
 
-def build_cargo_example(target_dir, example):
+def build_cargo_example(target_dir, example, *, target=TARGET):
+    amd64 = target == "x86_64-unknown-none"
+    script = "external.ld" if amd64 else "user.ld"
     run([
         "cargo", "rustc", "--locked", "-p", "clv", "--example", example,
-        "--target", TARGET, "--target-dir", target_dir, "--release", "--",
-        "-C", f"link-arg=-T{ROOT / 'userspace' / 'user.ld'}",
+        "--target", target, "--target-dir", target_dir, "--release", "--",
+        "-C", f"link-arg=-T{ROOT / 'userspace' / script}",
         "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
+        *(["-C", "relocation-model=static"] if amd64 else []),
         "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
     ], cwd=ROOT, check=True)
-    return target_dir / TARGET / "release" / "examples" / example
+    return target_dir / target / "release" / "examples" / example
 
 
 def build_wasm_fixture(directory, name):
