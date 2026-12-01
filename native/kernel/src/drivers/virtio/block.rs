@@ -17,7 +17,12 @@ const BLOCK_FLUSH: u32 = 1 << 9;
 const JOURNAL_TYPES: usize = 2;
 const DMA_SLOTS: usize = JOURNAL_TYPES + 1;
 const REQUEST_QUEUE: u32 = 0;
-const IO_TIMEOUT_NS: u64 = 500_000_000;
+// The held-write success fixture releases the request after a host-controlled delay.
+const IO_TIMEOUT_NS: u64 = if cfg!(feature = "qemu-storage-wait-test") {
+    2_000_000_000
+} else {
+    500_000_000
+};
 const SECTOR_BYTES: usize = 512;
 const READ: u32 = 0;
 const WRITE: u32 = 1;

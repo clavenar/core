@@ -5293,9 +5293,11 @@ accepted commit settles under its storage deadline. After the flush,
 `goal commit` publishes both names and reports their generation and
 checksum. A read-only reboot recovers both files with that same receipt.
 
-In the timeout case, the disk stays throttled through the 500 ms storage
-deadline. The shell reports `durable commit outcome unknown`, the audit
-records both affected files and the original names remain visible.
+The successful wait uses a test build with a two-second storage deadline so
+the host can hold the write past the goal deadline and still release it.
+In the timeout case, the disk stays throttled through the default build's
+500 ms storage deadline. The shell reports `durable commit outcome unknown`,
+the audit records both affected files, and the original names remain visible.
 
 ### Revoke a rename grant after review
 

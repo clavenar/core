@@ -2316,7 +2316,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         return receipt[1]
 
     @contextmanager
-    def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False):
+    def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False,
+                                  kernel=KERNEL):
         path = journal.with_suffix(".sock")
         peer, link = socket.socketpair(type=socket.SOCK_DGRAM)
         with peer, link, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
@@ -2332,11 +2333,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             if broker:
                 session = self.boot_controlled_bridge(
                     journal.parent, checkpoint=journal, trace=trace, qemu_args=args, pass_fds=(fd,),
+                    kernel=kernel,
                 )
             else:
                 args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
                 drive = f"blkdebug::{journal}" if blkdebug else journal
-                session = self.boot_shell(drive, qemu_args=args, pass_fds=(fd,))
+                session = self.boot_shell(drive, qemu_args=args, pass_fds=(fd,), kernel=kernel)
             with session as guest:
                 link.close()
                 control.connect(str(path))
@@ -2700,11 +2702,13 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /next-b.txt", b"beta")
 
     def test_durable_commit_waits_for_disk_and_recovers(self):
+        kernel = build_kernel(TARGET_DIR / "qemu-storage-wait-test",
+                              feature="qemu-storage-wait-test")
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"
             journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
             trace = journal.with_suffix(".log")
-            with self.boot_journal_with_network(journal, trace) as (peer, qmp, boot):
+            with self.boot_journal_with_network(journal, trace, kernel=kernel) as (peer, qmp, boot):
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
                 check_ethernet_echo(peer)
                 created_at = self.stage_durable_pair(timeout_ms=350)
@@ -3713,7 +3717,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     @contextmanager
     def boot_controlled_bridge(self, directory, *, checkpoint=None, trace=None, qemu_args=(),
-                               pass_fds=()):
+                               pass_fds=(), kernel=KERNEL):
         path = Path(directory) / "bridge.sock"
         args = ("-chardev", f"socket,id=bridge,path={path},server=off",
                 "-device", "virtio-serial-device,max_ports=1", "-device", "virtconsole,chardev=bridge,nr=0")
@@ -3725,7 +3729,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             listener.settimeout(5)
             listener.bind(str(path))
             listener.listen(1)
-            with closing(QemuShell(checkpoint, qemu_args=args + qemu_args, pass_fds=pass_fds)) as self.shell:
+            with closing(QemuShell(checkpoint, kernel=kernel, qemu_args=args + qemu_args,
+                                   pass_fds=pass_fds)) as self.shell:
                 peer, _ = listener.accept()
                 with peer, peer.makefile("rb") as wire:
                     peer.settimeout(5)
