@@ -8,7 +8,8 @@ PHDRS {
 }
 
 SECTIONS {
-    . = 0x100000;
+    /* Keep identity-mapped kernel frames above user text and the user stack. */
+    . = 0x01000000;
     __kernel_start = .;
     .text : { KEEP(*(.text.entry)) *(.text .text.*) } :text
     . = ALIGN(0x1000);
@@ -21,15 +22,16 @@ SECTIONS {
     .bss (NOLOAD) : { *(.bss .bss.* COMMON) } :data
     .stacks ALIGN(0x1000) (NOLOAD) : {
         __boot_guard = .;
-        . += 0x1000 + 0x4000;
+        . += 4K + 160K;
         stack_top = .;
         __privilege_guard = .;
-        . += 0x1000 + 0x4000;
+        . += 4K + 160K;
         privilege_stack_top = .;
         __double_fault_guard = .;
-        . += 0x1000 + 0x2000;
+        . += 4K + 8K;
         double_fault_stack_top = .;
     } :data
     __kernel_end = ALIGN(0x1000);
+    ASSERT(__kernel_end <= 0x40000000, "kernel exceeds bootstrap mappings")
     /DISCARD/ : { *(.eh_frame* .comment .note.GNU-stack) }
 }

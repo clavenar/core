@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.4.29"
+version = "0.4.30"
 edition = "2024"
 
 [features]
@@ -24,7 +24,8 @@ qemu-organizer-policy-test = []
 qemu-uart-input-test = []
 
 [dependencies]
-sha2 = { version = "0.10", default-features = false }
+# Kernel trap frames preserve integer registers only.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 clv-abi = { path = "../../crates/clv-abi" }
 clavenar-kernel-portable = { path = "portable" }
 

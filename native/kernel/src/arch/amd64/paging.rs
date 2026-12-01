@@ -7,13 +7,14 @@ use core::arch::{asm, x86_64::__cpuid};
 use core::ptr;
 
 // The loader reserves these frames as part of the kernel's writable segment.
-static mut BOOT_FRAMES: [Frame; 96] = [const { Frame::zeroed() }; 96];
+const BOOT_FRAME_COUNT: usize = 512;
+static mut BOOT_FRAMES: [Frame; BOOT_FRAME_COUNT] = [const { Frame::zeroed() }; BOOT_FRAME_COUNT];
 
 /// Called once with exclusive ownership of the boot CPU and frame pool.
 pub(super) unsafe fn boot_allocator(map: &BootInfo) -> Option<FrameAllocator<'static>> {
     let pool = &raw mut BOOT_FRAMES;
     let start = pool.addr();
-    let end = start.checked_add(size_of::<[Frame; 96]>())?;
+    let end = start.checked_add(size_of::<[Frame; BOOT_FRAME_COUNT]>())?;
     if !map.contains_ram(start, end) {
         return None;
     }

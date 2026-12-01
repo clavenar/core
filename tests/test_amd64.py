@@ -20,11 +20,11 @@ BUILD = ROOT / "target"
 KERNEL = BUILD / TARGET / "release" / "clavenar-kernel"
 
 
-def boot_until(payload, marker, *, interactions=()):
+def boot_until(payload, marker, *, interactions=(), kernel=KERNEL):
     command = [
         "qemu-system-x86_64", "-machine", "pc", "-accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
         "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
-        "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", KERNEL,
+        "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", kernel,
     ]
     if payload is not None:
         command.extend(["-initrd", payload])
@@ -113,6 +113,12 @@ class Amd64Boot(unittest.TestCase):
                     boot_until(image, b"AMD64 user exited status=0", interactions=[
                         (reason, None), (b"clsh> ", b"exit\n"),
                     ])
+
+    def test_unoptimized_boot(self):
+        run(["cargo", "build", "--locked", "-p", "clavenar-kernel", "--target", TARGET,
+             "--target-dir", BUILD], cwd=ROOT, check=True)
+        boot_until(None, b"Hello from RamFS", kernel=BUILD / TARGET / "debug/clavenar-kernel",
+                   interactions=[(b"clsh> ", b"cat /hello.txt\n")])
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
