@@ -213,7 +213,13 @@ impl RamFs {
         })
     }
 
-    fn open(&mut self, base: PathBase, path: &[u8], mode: OpenMode) -> Option<Node> {
+    fn open(
+        &mut self,
+        base: PathBase,
+        path: &[u8],
+        mode: OpenMode,
+        allow_protected: bool,
+    ) -> Option<Node> {
         let write_policy = match mode {
             OpenMode::Read => None,
             OpenMode::WriteTruncate { guest_only } => Some(guest_only),
@@ -226,6 +232,9 @@ impl RamFs {
         };
         let requires_directory = path.ends_with(b"/");
         if let Some(node) = self.lookup(parent, name) {
+            if !allow_protected && self.requires_guest_only(node) {
+                return None;
+            }
             return match node {
                 Node::Directory(_) if write_policy.is_none() => Some(node),
                 Node::BootFile(_) if write_policy.is_none() && !requires_directory => Some(node),

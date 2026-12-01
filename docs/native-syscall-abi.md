@@ -127,7 +127,9 @@ mode 2. The shell echoes the command and path and accepts the text silently.
 
 Call 7 lists protected filenames for the boot shell and live guest-only
 goal members. Ordinary directory grants let a task enumerate ordinary
-entries while omitting protected files.
+entries while omitting protected files. Calls 5 and 17 also check the
+policy before allocating a handle for a protected name. A refused lookup
+returns the same error as an absent path.
 
 File calls return -1 for general errors. Paths and write input must fit in a
 readable user mapping. Read destinations use writable user memory. Writes

@@ -581,6 +581,10 @@ impl Scheduler {
         self.guest_only_member(child).then_some(child)
     }
 
+    pub(crate) fn can_access_protected_names(&self) -> bool {
+        self.is_shell() || self.current_guest_only_launch().is_some()
+    }
+
     pub(super) fn guest_only_member(&self, handle: usize) -> bool {
         self.goal
             .as_ref()

@@ -663,8 +663,20 @@ impl TaskFs {
         }
     }
 
-    pub(crate) fn open(&mut self, fs: &mut RamFs, path: &[u8], mode: OpenMode) -> Option<usize> {
-        self.open_path(fs, PathBase::WorkingDirectory(self.cwd?), path, mode)
+    pub(crate) fn open(
+        &mut self,
+        fs: &mut RamFs,
+        path: &[u8],
+        mode: OpenMode,
+        allow_protected: bool,
+    ) -> Option<usize> {
+        self.open_path(
+            fs,
+            PathBase::WorkingDirectory(self.cwd?),
+            path,
+            mode,
+            allow_protected,
+        )
     }
 
     pub(crate) fn open_at(
@@ -672,9 +684,16 @@ impl TaskFs {
         fs: &mut RamFs,
         directory_fd: usize,
         path: &[u8],
+        allow_protected: bool,
     ) -> Option<usize> {
         let directory = self.directory_for_handle(directory_fd)?;
-        self.open_path(fs, PathBase::Confined(directory), path, OpenMode::Read)
+        self.open_path(
+            fs,
+            PathBase::Confined(directory),
+            path,
+            OpenMode::Read,
+            allow_protected,
+        )
     }
 
     pub(crate) fn directory_for_handle(&self, fd: usize) -> Option<DirectoryId> {
@@ -705,13 +724,14 @@ impl TaskFs {
         base: PathBase,
         path: &[u8],
         mode: OpenMode,
+        allow_protected: bool,
     ) -> Option<usize> {
         let slot = self.slots.iter().position(Option::is_none)?;
         let access = match mode {
             OpenMode::Read => Access::ReadOnly,
             OpenMode::WriteTruncate { .. } => Access::ReadWrite,
         };
-        let handle = Handle::allocate(fs, access, |fs| fs.open(base, path, mode))?;
+        let handle = Handle::allocate(fs, access, |fs| fs.open(base, path, mode, allow_protected))?;
         let id = handle.id;
         self.slots[slot] = Some(handle);
         Some(id)

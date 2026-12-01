@@ -6,7 +6,9 @@ use core::panic::PanicInfo;
 
 const EXIT: usize = 1;
 const READDIR: usize = 7;
+const OPEN_AT: usize = 17;
 const DIRECTORY_GRANT: usize = 1;
+const SYSCALL_ERROR: usize = usize::MAX;
 
 fn read_entry(directory: usize, buffer: &mut [u8]) -> Option<&[u8]> {
     let length: usize;
@@ -23,6 +25,21 @@ fn read_entry(directory: usize, buffer: &mut [u8]) -> Option<&[u8]> {
     buffer.get(..length)
 }
 
+fn open_at(directory: usize, name: &[u8]) -> usize {
+    let result: usize;
+    // SAFETY: The path is readable for the supplied length during the syscall.
+    unsafe {
+        asm!(
+            "ecall",
+            in("a7") OPEN_AT,
+            inlateout("a0") directory => result,
+            in("a1") name.as_ptr(),
+            in("a2") name.len(),
+        );
+    }
+    result
+}
+
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start(_task: usize, directory: usize, grant: usize) -> ! {
@@ -33,7 +50,11 @@ extern "C" fn _start(_task: usize, directory: usize, grant: usize) -> ! {
             .into_iter()
             .all(|name| read_entry(directory, &mut buffer) == Some(name))
         && read_entry(directory, &mut buffer) == Some(&[]);
-    exit(usize::from(!visible));
+    let opens = open_at(directory, b"visible.txt") != SYSCALL_ERROR
+        && open_at(directory, b"guest-only.txt") == SYSCALL_ERROR
+        && open_at(directory, b"notes.txt") == SYSCALL_ERROR
+        && open_at(directory, b"absent.txt") == SYSCALL_ERROR;
+    exit(usize::from(!(visible && opens)));
 }
 
 fn exit(status: usize) -> ! {

@@ -645,7 +645,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("askat hello / hello.txt", HELLO_TEXT)
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
 
-    def test_guest_only_names_are_filtered_in_granted_directory(self):
+    def test_guest_only_names_are_hidden_in_granted_directory(self):
         with TemporaryDirectory(prefix="clavenar-protected-directory-") as directory:
             program = Path(directory) / "external.elf"
             build_external_probe(program, source="tests/fixtures/protected_directory_probe.rs")
