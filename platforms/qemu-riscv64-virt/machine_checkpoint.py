@@ -102,3 +102,15 @@ def confirm_terminal(image, original, phase):
             or any(slot[16 + length:-4]) or crc32(slot[:-4]) != unpack_from("<I", slot, SECTOR - 4)[0]):
         raise ValueError("unconfirmed local checkpoint transition")
     return {"state": "discarded", "phase": phase, "generation": generation}
+
+
+def revoke_checkpoint(directory, machine):
+    receipt = machine.get("checkpoint", {})
+    if receipt.get("state") not in ("retained", "claimed", "revoked"):
+        return
+    if receipt["state"] != "revoked":
+        receipt["state"] = "revoked"
+        write_state(directory, machine)
+    # Durable revocation precedes unlink so a restarted owner cannot reissue the image.
+    (directory / "checkpoint.img").unlink(missing_ok=True)
+    sync_directory(directory)

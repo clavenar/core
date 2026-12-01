@@ -12,6 +12,7 @@ from struct import pack, pack_into, unpack_from
 from typing import NamedTuple
 from zlib import crc32
 
+from machine_checkpoint import revoke_checkpoint
 from machine_record import cancel_machine, load_state, read_status, sync_directory, write_state
 
 # Sector zero is the format header. Two four-sector slots hold successive commits.
@@ -259,6 +260,7 @@ def cancel_and_revoke(directory):
             flock(lock, LOCK_EX)
             machine = load_state(directory)
             discard_review(directory, machine, revoke=True)
+            revoke_checkpoint(directory, machine)
     return machine
 
 
@@ -294,6 +296,11 @@ def decide_artifact(directory, digest, approve):
 
 def owner_status(directory):
     machine = read_status(directory)
+    if machine.get("checkpoint", {}).get("state") == "revoked" and (directory / "checkpoint.img").exists():
+        with (directory / "lease.lock").open("rb") as lock:
+            flock(lock, LOCK_EX)
+            machine = load_state(directory)
+            revoke_checkpoint(directory, machine)
     artifact = machine.get("artifact", {})
     state = artifact.get("state")
     if machine["state"] == "finished" and (state in ("expiring", "revoking") or state == "pending" and "expires_unix_ns" in artifact):
