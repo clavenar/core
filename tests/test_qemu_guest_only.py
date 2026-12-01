@@ -2399,6 +2399,36 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(durable.read_bytes(), renamed)
             self.assertNotEqual(checkpoint.read_bytes(), paused)
 
+    def test_checkpoint_disk_failure_preserves_durable_rename(self):
+        with self.local_checkpoint_journal() as checkpoint:
+            self.prepare_paused_checkpoint(checkpoint)
+            paused = checkpoint.read_bytes()
+            durable = checkpoint.with_name("rename.img")
+            durable.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            config = checkpoint.with_suffix(".blkdebug")
+            config.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n')
+            checkpoint_device = ("-device", "virtio-blk-device,drive=checkpoint,bus=virtio-mmio-bus.0")
+            checkpoint_disk = ("-drive", f"file=blkdebug:{config}:{checkpoint},format=raw,if=none,"
+                               "id=checkpoint,cache=writeback,werror=report", *checkpoint_device)
+            with self.boot_shell(durable, qemu_args=checkpoint_disk) as boot:
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                failed = self.expect_line("goal cancel --checkpoint", b"checkpoint cancellation unconfirmed")
+                self.assertIn(b"agent checkpoint storage outcome unknown", failed)
+                self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable")
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                self.expect_line("goal close", b"goal closed")
+            self.assertEqual(checkpoint.read_bytes(), paused)
+
+            checkpoint_disk = ("-drive", f"file={checkpoint},format=raw,if=none,id=checkpoint,cache=writeback",
+                               *checkpoint_device)
+            with self.boot_shell(durable, qemu_args=checkpoint_disk) as boot:
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+                self.resume_guest_only_checkpoint()
+
     def test_durable_commit_waits_for_disk_and_recovers(self):
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"

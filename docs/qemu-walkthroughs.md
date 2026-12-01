@@ -5047,6 +5047,17 @@ The fixture commits a rename batch and pauses a search in the same boot.
 After reboot, the read-only rename disk recovers both names. The writable
 checkpoint disk lets the shell resume the search and collect its reply.
 
+Run the failure isolation case from the Linux prompt in `core`.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k checkpoint_disk_failure_preserves_durable_rename
+```
+
+QEMU rejects the checkpoint cancellation write. The shell reports the
+recovered checkpoint as paused with journal writes unavailable, then
+commits both renames on the other disk. A reboot with both disks healthy
+recovers both names and lets the shell resume the original checkpoint.
+
 #### Verify a durable commit wait
 
 Run the focused cases from the Linux prompt in `core`.
