@@ -123,13 +123,20 @@ struct McpResponse<'a> {
 }
 
 impl<'a> McpResponse<'a> {
-    fn result(self, id: &str, version: McpVersion) -> Option<Value<'a>> {
-        let result = mcp::result(self.body, id)?;
-        if version == McpVersion::PerRequest && !result.field(b"resultType")?.string_is(b"complete")
+    fn result(&self, id: &str, version: McpVersion) -> Result<Value<'a>, Failure> {
+        let result = match mcp::reply(self.body, id) {
+            Some(mcp::RpcReply::Result(result)) => result,
+            Some(mcp::RpcReply::Error) => return Err(Failure::McpRpcError),
+            None => return Err(Failure::InvalidResponse),
+        };
+        if version == McpVersion::PerRequest
+            && !result
+                .field(b"resultType")
+                .is_some_and(|kind| kind.string_is(b"complete"))
         {
-            return None;
+            return Err(Failure::InvalidResponse);
         }
-        Some(result)
+        Ok(result)
     }
 }
 
@@ -142,10 +149,9 @@ pub(super) fn initialize(
         let mut request = Method::Discover.per_request(&mut buffer, 1)?;
         request.write_str("}}")?;
         let result = https.post(Method::Discover, request.into_bytes(), None, response)?;
-        return result
-            .result("1", McpVersion::PerRequest)
-            .filter(|result| mcp::accepts_discovery(*result, PER_REQUEST_VERSION))
-            .map(|_| ())
+        let result = result.result("1", McpVersion::PerRequest)?;
+        return mcp::accepts_discovery(result, PER_REQUEST_VERSION)
+            .then_some(())
             .ok_or(Failure::InvalidResponse);
     }
     retry_expired_session(|| initialize_once(https, response)).map(|_| ())
@@ -169,7 +175,7 @@ fn initialize_once(
     let mut request = Frame::new(&mut buffer);
     request.initialize_request("clavenar-netd")?;
     let result = https.post(Method::Initialize, request.into_bytes(), None, response)?;
-    if !mcp::result(result.body, "1").is_some_and(mcp::accepts_initialize) {
+    if !mcp::accepts_initialize(result.result("1", McpVersion::Handshake)?) {
         return Err(Failure::InvalidResponse);
     }
     let session = result.session.map(SessionId::copy_from);
@@ -219,10 +225,8 @@ fn find_search(
     let mut pattern_header = None;
     for (index, &(_, response_id)) in PAGE_IDS.iter().enumerate() {
         let result = https.post(Method::List, request, session.as_ref(), response)?;
-        let page = result
-            .result(response_id, version)
-            .and_then(|list| mcp::validate_search_page(list, per_request))
-            .ok_or(Failure::InvalidResponse)?;
+        let list = result.result(response_id, version)?;
+        let page = mcp::validate_search_page(list, per_request).ok_or(Failure::InvalidResponse)?;
         if page.contains_search {
             if found {
                 return Err(Failure::InvalidResponse);
@@ -293,10 +297,8 @@ pub(super) fn call_search(
         search.session.as_ref(),
         response,
     )?;
-    let result = result
-        .result("3", version)
-        .and_then(|result| mcp::decode_search_result(result, output))
-        .ok_or(Failure::InvalidResponse)?;
+    let result = result.result("3", version)?;
+    let result = mcp::decode_search_result(result, output).ok_or(Failure::InvalidResponse)?;
     let length = match result {
         mcp::SearchResult::Text(length) => length,
         mcp::SearchResult::ToolError => return Err(Failure::McpToolFailed),

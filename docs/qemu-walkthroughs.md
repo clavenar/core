@@ -700,8 +700,11 @@ after setup expires, a terminal result after repeated expiry, and one
 invocation attempt when expiry occurs at the tool call. A
 matching tool execution failure reports `MCP call tool failed`. The
 fixture checks that only this status reaches the agent and shell. A
-malformed error result still reports `MCP call invalid response`. A
-guest-only goal with the protected file and the call grant reports
+malformed error result still reports `MCP call invalid response`.
+A matching JSON-RPC error ends setup, discovery or invocation with
+`RPC error`. The fixture covers a JSON reply and a server-sent event.
+A wrong response ID or malformed error object reports an invalid response.
+A guest-only goal with the protected file and the call grant reports
 `MCP call denied by guest-only egress policy`. The fixture checks for
 `operation=mcp-call denied=guest-only` with the calling child handle and
 verifies that the goal sends zero frames.

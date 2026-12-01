@@ -1098,6 +1098,15 @@ MCP_PATTERN_HEADERS = {
 }
 MCP_UNICODE_RESULT = "Hello from Łódź 🌿"
 MCP_TOOL_ERROR_DETAIL = "private diagnostic from the fixture tool"
+MCP_RPC_ERROR_DETAIL = "private diagnostic from the fixture RPC"
+MCP_RPC_ERRORS = {
+    "rpc-error-initialize": "initialize",
+    "rpc-error-discover": "server/discover",
+    "rpc-error-list": "tools/list",
+    "rpc-error-call": "tools/call",
+    "rpc-error-wrong-id": "tools/call",
+    "rpc-error-malformed": "tools/call",
+}
 MCP_NOT_FOUND = {
     "session-expired-list": "tools/list",
     "session-expired-call": "tools/call",
@@ -1214,6 +1223,19 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     if case == "redirected-call" and method == "tools/call":
         server.write(b"HTTP/1.1 307 Temporary Redirect\r\n"
                      b"Location: https://unapproved.clavenar.test/mcp\r\nContent-Length: 0\r\n\r\n")
+        return True
+    if method == MCP_RPC_ERRORS.get(case):
+        error = {"code": -32602, "message": MCP_RPC_ERROR_DETAIL}
+        if case == "rpc-error-malformed":
+            error["code"] = "invalid-params"
+        message_id = 99 if case == "rpc-error-wrong-id" else message["id"]
+        reply = json.dumps({"jsonrpc": "2.0", "id": message_id, "error": error}).encode()
+        content_type = "application/json"
+        if case == "rpc-error-call":
+            reply = b"data: " + reply + b"\n\n"
+            content_type = "text/event-stream"
+        server.write(f"HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n"
+                     f"Content-Length: {len(reply)}\r\nConnection: close\r\n\r\n".encode() + reply)
         return True
 
     notification = method == "notifications/initialized"
@@ -1400,6 +1422,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             **MCP_NOT_FOUND,
             **MCP_AUTHENTICATION_CHALLENGES,
             **MCP_RATE_LIMITS,
+            **MCP_RPC_ERRORS,
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
         steps = [(method, 1, 1) for method in methods[:count]]
@@ -1467,6 +1490,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" redirect denied", 1
         elif case == "tool-error":
             reply, spent = label + b" tool failed", 1
+        elif case in MCP_RPC_ERRORS and case not in ("rpc-error-wrong-id", "rpc-error-malformed"):
+            reply, spent = label + b" RPC error", 1
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
@@ -1490,6 +1515,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         raise RuntimeError("The guest console displayed the MCP credential")
     if case.startswith("tool-error") and MCP_TOOL_ERROR_DETAIL.encode() in log:
         raise RuntimeError("The guest console displayed the MCP tool error content")
+    if case in MCP_RPC_ERRORS and MCP_RPC_ERROR_DETAIL.encode() in log:
+        raise RuntimeError("The guest console displayed the MCP RPC error content")
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -2203,6 +2230,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     ("mcp-call", "token-in-result"), ("mcp-call", "rate-limited-call"),
                     ("mcp-call", "redirected-call"),
                     ("mcp-call", "tool-error"),
+                    ("mcp-init", "rpc-error-discover"), ("mcp-call", "rpc-error-call"),
                 ):
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
@@ -2233,13 +2261,14 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         if mcp_operation:
             if mcp_operation == "mcp-call":
                 boot(image, extra_args=system_rng + rtc(now), verify=check_unconfigured_peer)
-                print("Host verified goal creation rejects an unconfigured secondary", flush=True)
+                print("Host verified goal creation rejects unconfigured peer slots", flush=True)
             cases = {
                 "mcp-init": ("complete", "session-restored-notification", "missing-grant", "wrong-id", "wrong-version",
-                             "cancelled", "nonempty-accepted", "duplicate-session", "session-changed"),
+                             "cancelled", "nonempty-accepted", "duplicate-session", "session-changed",
+                             "rpc-error-initialize"),
                 "mcp-list": ("complete", "missing-grant", "wrong-version", "list-wrong-id",
                              "wrong-schema", "missing-search", "cancelled", "page-limit",
-                             "invalid-cursor", "oversized-cursor"),
+                             "invalid-cursor", "oversized-cursor", "rpc-error-list"),
                 "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
                              "paginated", "cross-page-duplicate", "chunked", "informational",
                              "sse", "sse-duplicate", "sse-incomplete", "sse-notifications", "sse-request",
@@ -2247,6 +2276,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                              "stateless-not-found", "authentication-required-list", "authentication-required-call",
                              "rate-limited-list", "rate-limited-call",
                              "bearer", "token-in-result", "redirected-call",
+                             "rpc-error-list", "rpc-error-call", "rpc-error-wrong-id", "rpc-error-malformed",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "tool-error-bad-content", "max-result", "oversized", "control-text",
                              "unicode-result", "unicode-control", "unicode-linebreak",

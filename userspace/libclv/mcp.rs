@@ -263,18 +263,36 @@ fn request_id(value: Value<'_>) -> Option<&str> {
     (encoded.len() <= MAX_ID_BYTES && (value.is_string() || value.integer())).then_some(encoded)
 }
 
-/// Extracts a successful response to a specific JSON-RPC request.
-pub fn result<'a>(frame: &'a [u8], expected_id: &str) -> Option<Value<'a>> {
+pub enum RpcReply<'a> {
+    Result(Value<'a>),
+    Error,
+}
+
+/// Validates a response to a specific JSON-RPC request.
+pub fn reply<'a>(frame: &'a [u8], expected_id: &str) -> Option<RpcReply<'a>> {
     let [version, id, result, error, method] =
         json::parse(frame)?.fields([b"jsonrpc", b"id", b"result", b"error", b"method"])?;
-    if !version?.string_is(b"2.0")
-        || request_id(id?)? != expected_id
-        || error.is_some()
-        || method.is_some()
-    {
+    if !version?.string_is(b"2.0") || request_id(id?)? != expected_id || method.is_some() {
         return None;
     }
-    result.filter(|result| result.is_object())
+    match (result, error) {
+        (Some(result), None) if result.is_object() => Some(RpcReply::Result(result)),
+        (None, Some(error)) => {
+            let [Some(code), Some(message)] = error.fields([b"code", b"message"])? else {
+                return None;
+            };
+            (code.integer() && message.is_string()).then_some(RpcReply::Error)
+        }
+        _ => None,
+    }
+}
+
+/// Extracts a successful response for the local MCP client.
+pub fn result<'a>(frame: &'a [u8], expected_id: &str) -> Option<Value<'a>> {
+    let RpcReply::Result(result) = reply(frame, expected_id)? else {
+        return None;
+    };
+    Some(result)
 }
 
 pub fn is_implementation(value: Value<'_>) -> bool {
