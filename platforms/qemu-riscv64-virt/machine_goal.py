@@ -118,8 +118,11 @@ SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
 def rank_steps(spec, release):
-    if set(spec) - {"fuel"} != {"schema", "definition", "greetings", "farewells"}:
+    if set(spec) - {"fuel", "private"} != {"schema", "definition", "greetings", "farewells"}:
         raise ValueError("local-rank requires greeting and farewell token counts")
+    private = spec.get("private", False)
+    if type(private) is not bool:
+        raise ValueError("local-rank private must be a boolean")
     fuel = spec.get("fuel", 32)
     if type(fuel) is not int or not 1 <= fuel <= 1024:
         raise ValueError("local-rank fuel must be an integer between 1 and 1024")
@@ -129,16 +132,22 @@ def rank_steps(spec, release):
     model = (release or {}).get("local_rank")
     if model is None:
         raise ValueError("local-rank requires a native bundle containing the measured model")
+    policy = " --egress guest-only" if private else ""
+    collection = (
+        (("wait external", rb"external exited \(detail protected\)"),
+         ("recv external", b"protected reply pending")) if private else
+        (("wait external", b"external exited 0x0000000000000000"),
+         ("goal audit --wasm", rb"(?m)\bresult_sha256=(?P<result_sha256>[a-f0-9]{64})\b"),
+         ("recv external", rb"(?m)^Wasm result (?P<score>-?[0-9]+)\r?$"))
+    )
     return (
         (None, b"host bridge ready"),
-        (f"goal create --agent-sha256 {model['worker_sha256']} --read-under /initrd "
+        (f"goal create{policy} --agent-sha256 {model['worker_sha256']} --read-under /initrd "
          f"--read-bytes {model['bytes']} --reply-bytes 4", CREATED),
         ("goal grant-file --directory /initrd", b"file granted"),
         (f"agent run external --wasm-file {model['name']} --module-sha256 {model['sha256']} "
          f"--fuel {fuel} {counts[0]} {counts[1]}", LAUNCHED),
-        ("wait external", b"external exited 0x0000000000000000"),
-        ("goal audit --wasm", rb"(?m)\bresult_sha256=(?P<result_sha256>[a-f0-9]{64})\b"),
-        ("recv external", rb"(?m)^Wasm result (?P<score>-?[0-9]+)\r?$"),
+        *collection,
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal budget", rb"(?m)^available=0 reserved=0 spent=(?P<reply_bytes>4)\r?$"),
         ("goal budget --cpu-ns", rb"(?m)^cpu_ns=(?P<cpu_ns>[0-9]+) "),
@@ -181,6 +190,7 @@ class MachineGoal:
                         "state": "running", "steps_completed": 0}
 
         if spec["definition"] == "local-rank":
+            self.receipt["private"] = spec.get("private", False)
             self.receipt["module_bytes"] = release["local_rank"]["bytes"]
             self.receipt["fuel_limit"] = spec.get("fuel", 32)
 
