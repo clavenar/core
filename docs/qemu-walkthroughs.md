@@ -3567,7 +3567,11 @@ python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-packaged
 ```
 
 This boots the packaged ELF and checks the bundle's checksums, source
-revision, boot version and network input fingerprints.
+revision, boot version and network input fingerprints. The verifier
+commits the reviewed rename to a tree journal and reboots the same ELF
+with the journal attached read-only. It checks the recovered filename,
+contents, batch digest and committed revision, and observes zero network
+traffic during recovery.
 
 #### Replay an organizer decision
 

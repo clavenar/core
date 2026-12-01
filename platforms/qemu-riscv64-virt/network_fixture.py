@@ -1704,7 +1704,7 @@ def check_mcp_renewal(host, guest, log, *, credentials, operation):
 
 
 def check_native_organizer(host, guest, log, *, credentials, profile, external_digests=None,
-                           early_attempts=False, reflex_revocation=False):
+                           early_attempts=False, reflex_revocation=False, durable=False):
     def require(command, *expected):
         output = guest_command(guest, command)
         if any(marker not in output for marker in expected):
@@ -1729,12 +1729,14 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
     cases = ("grant-revoked",) if reflex_revocation else ("complete",) if external_digests or early_attempts else (
         "local-miss", "missing-grant", "tool-error", "grant-revoked", "source-changed", "complete",
     )
+    saved = None
     for case in cases:
         local = "ordinary note" if case == "local-miss" else "approved Hello from work"
         guest_command(guest, f"write /work/source.txt {local}")
         grant = "" if case == "missing-grant" else " --allow-mcp-call"
+        persistence = " --durable" if durable else ""
         require(
-            f"goal create --children 2 --allow-tool text.search@1{grant} --reply-bytes 1042 "
+            f"goal create --children 2 --allow-tool text.search@1{grant}{persistence} --reply-bytes 1042 "
             "--read-under /work --read-bytes 64 --rename-under /work "
             f"--preserve-file /work/source.txt --require-rename-review {reviewer}{pins}",
             b"goal created 0x",
@@ -1836,12 +1838,21 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
                 raise RuntimeError(f"Expected two early staging denials, got {staging!r}")
             require("goal commit", b"supervisor review required")
             staged = require("goal diff --digest", b"entries=1 sha256=")
-            digest = re.search(rb"entries=1 sha256=([0-9a-f]{64})", staged)[1].decode()
+            batch = re.search(rb"file batch base=(\d+) entries=1 sha256=([0-9a-f]{64})", staged)
+            digest = batch[2].decode()
             require(f"goal diff --via {reviewer}", b"rename /work/source.txt -> final.txt", b"ready to commit")
             require("cat /work/source.txt", local.encode())
             require(f"goal commit --digest {digest}", b"rename committed")
             require("cat /work/final.txt", local.encode())
             require("cat /work/source.txt", b"cannot open path")
+            if durable:
+                status = require("goal status --durable",
+                                 b"durable_format=tree-revision journal_writes=available",
+                                 b"generation=0x0000000000000001")
+                saved = next(line for line in status.splitlines() if line.startswith(b"durable_format="))
+                expected = b" batch_sha256=%s revision=%d" % (batch[2], int(batch[1]) + 1)
+                if not saved.endswith(expected):
+                    raise RuntimeError(f"The journal did not retain the approved revision and digest: {saved!r}")
         else:
             require("goal diff", b"no staged changes")
         require("goal close", b"goal closed")
@@ -1855,23 +1866,59 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("goal observe --replay-https --last-closed", b"matches=1 threshold=1",
                     b"result=would-trigger", b"first retained match " + row)
             require("goal observe --collect", b"https-denial alert goal=", row, b"suppressed=0")
+    return saved
 
 
-def check_independent_organizer(image, files, args, *, credentials, profile, version=None):
+def rename_journal_args(journal, *, read_only=False):
+    return (
+        "-drive", f"file={journal},format=raw,if=none,id=rename,cache=writeback,"
+                  f"readonly={'on' if read_only else 'off'}",
+        "-device", "virtio-blk-device,drive=rename,bus=virtio-mmio-bus.0",
+    )
+
+
+def check_independent_organizer(image, files, args, *, credentials, profile, version=None, durable=False):
     cargo_target = files / "external"
     stager = build_cargo_example(cargo_target, "stage_rename").read_bytes()
     reviewer = build_cargo_example(cargo_target, "review_publication").read_bytes()
     archive = files / "organizer.cpio"
     archive.write_bytes(newc_archive(((b"external.elf", reviewer), (b"external2.elf", stager))))
     digests = sha256(stager).hexdigest(), sha256(reviewer).hexdigest()
+    journal = files / "organizer-rename.img"
+    initial_args = args + ("-initrd", archive)
+    if durable:
+        journal.write_bytes(b"CLVRNM06".ljust(9 * 512, b"\0"))
+        initial_args += rename_journal_args(journal)
+    saved = None
 
     def verify(host, guest, log):
+        nonlocal saved
         if version is not None and f"Clavenar kernel booted (v{version})".encode() not in log.splitlines():
             raise RuntimeError("The booted kernel had a different version than the package")
-        check_native_organizer(host, guest, log, credentials=credentials, profile=profile,
-                               external_digests=digests)
+        saved = check_native_organizer(host, guest, log, credentials=credentials, profile=profile,
+                                       external_digests=digests, durable=durable)
 
-    boot(image, extra_args=args + ("-initrd", archive), verify=verify)
+    boot(image, extra_args=initial_args, verify=verify)
+
+    if durable:
+        if saved is None:
+            raise RuntimeError("The native organizer did not commit to the journal")
+        committed = journal.read_bytes()
+
+        def verify_recovery(host, guest, log):
+            expected = saved.replace(b"journal_writes=available", b"journal_writes=unavailable")
+            if expected not in guest_command(guest, "goal status --durable").splitlines():
+                raise RuntimeError("The recovered native publication receipt changed")
+            for path, contents in (("final", b"approved Hello from work"), ("source", b"cannot open path"),
+                                   ("unrelated", b"cannot open path")):
+                if contents not in guest_command(guest, f"cat /work/{path}.txt").splitlines():
+                    raise RuntimeError(f"Unexpected recovered contents for {path}")
+            if select([host], [], [], 0.1)[0]:
+                raise RuntimeError("Recovering a native publication caused network traffic")
+
+        boot(image, extra_args=args + rename_journal_args(journal, read_only=True), verify=verify_recovery)
+        if journal.read_bytes() != committed:
+            raise RuntimeError("Read-only recovery changed the native organizer journal")
 
 
 class CountingLink:
@@ -2506,8 +2553,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             args = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
                     "-device", "virtio-rng-device,rng=rng0")
             check_independent_organizer(bundle / f"{bundle.name}.elf", files, args,
-                                        credentials=valid, profile=profile, version=metadata["kernel_version"])
-            print("Host verified routed MCP and reviewed publication from the packaged TLS ELF", flush=True)
+                                        credentials=valid, profile=profile, version=metadata["kernel_version"],
+                                        durable=True)
+            print("Host verified routed MCP, reviewed publication and recovery from the packaged TLS ELF", flush=True)
             return
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
