@@ -127,7 +127,8 @@ impl<'a> GoalOptions<'a> {
                     parse_path(rest, slot)?
                 }
                 GoalFlag::RequireText
-                    if matches!(command, GoalCommand::Create) && options.required_text.is_none() =>
+                    if matches!(command, GoalCommand::Create)
+                        && options.required_text.is_none() =>
                 {
                     let (literal, rest) = split_literal(rest)?;
                     options.required_text = Some(RenameText::new(literal)?);
@@ -170,24 +171,30 @@ impl<'a> GoalOptions<'a> {
                     });
                     rest
                 }
-                GoalFlag::RenameUnder | GoalFlag::PublishUnder if matches!(command, GoalCommand::Create) => {
+                GoalFlag::RenameUnder | GoalFlag::PublishUnder
+                    if matches!(command, GoalCommand::Create) =>
+                {
                     parse_path(rest, &mut options.rename_under)?
                 }
-                GoalFlag::RenameLimit | GoalFlag::PublishLimit if matches!(command, GoalCommand::Create) => {
+                GoalFlag::RenameLimit | GoalFlag::PublishLimit
+                    if matches!(command, GoalCommand::Create) =>
+                {
                     parse_count(rest, &mut options.rename_limit)?
                 }
                 GoalFlag::ReplacementBytes if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.replacement_bytes)?
                 }
                 GoalFlag::RequireRenameReview
-                    if matches!(command, GoalCommand::Create) && options.required_reviewer.is_none() =>
+                    if matches!(command, GoalCommand::Create)
+                        && options.required_reviewer.is_none() =>
                 {
                     let (name, rest) = split_word(rest);
                     options.required_reviewer = Some(reviewer_program(name)?);
                     rest
                 }
                 GoalFlag::ReviewerSha256
-                    if matches!(command, GoalCommand::Create) && options.reviewer_digest.is_none() =>
+                    if matches!(command, GoalCommand::Create)
+                        && options.reviewer_digest.is_none() =>
                 {
                     let (digest, rest) = split_word(rest);
                     options.reviewer_digest = Some(parse_digest(digest)?);
@@ -221,7 +228,8 @@ impl<'a> GoalOptions<'a> {
                         && options.replace_checkpoint_generation.is_none() =>
                 {
                     let (digits, rest) = split_word(rest);
-                    let (digits, radix) = digits.strip_prefix(b"0x")
+                    let (digits, radix) = digits
+                        .strip_prefix(b"0x")
                         .map_or((digits, 10), |digits| (digits, 16));
                     let digits = core::str::from_utf8(digits).ok()?;
                     let generation = u64::from_str_radix(digits, radix).ok()?;
@@ -243,7 +251,8 @@ impl<'a> GoalOptions<'a> {
         if options.timeout_ms == Some(0)
             || options.cpu_limit_ms == Some(0)
             || options.helper_cpu_limit_ms == Some(0)
-            || (options.reviewer_digest.is_some() && options.required_reviewer != Some(Program::External))
+            || (options.reviewer_digest.is_some()
+                && options.required_reviewer != Some(Program::External))
             || options
                 .children
                 .is_some_and(|n| !(1..=MAX_CHILDREN).contains(&n))

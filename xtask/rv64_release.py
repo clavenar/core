@@ -45,8 +45,12 @@ def build(target_dir, profile, network):
     return target_dir / TARGET / "release" / "clavenar-kernel"
 
 
-def source_revision():
-    if check_output(["git", "status", "--porcelain"], cwd=ROOT):
+def source_revision(staging=None):
+    status = ["git", "status", "--porcelain", "--untracked-files=normal"]
+    if staging is not None and staging.is_relative_to(ROOT):
+        # A caller may choose a bundle directory inside the checkout.
+        status.extend(["--", ".", f":(top,exclude,literal){staging.relative_to(ROOT)}"])
+    if check_output(status, cwd=ROOT):
         raise SystemExit("Build the boot bundle from a clean Git checkout.")
     return check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
@@ -94,10 +98,6 @@ def bundle(image, directory, revision, network, rebuild_verified):
         "kernel_version": version,
         "rust_toolchain": toolchain,
         "target": TARGET,
-        "wasm_fixture": "lookup.wasm",
-        "wasi_stdout_fixture": "stdout.wasm",
-        "wasi_stream_fixture": "stream.wasm",
-        "wasi_command_fixture": "command.wasm",
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
         "ramfs_journal_template": "ramfs-tree.img",
@@ -114,20 +114,25 @@ def bundle(image, directory, revision, network, rebuild_verified):
         elf = output / f"{name}.elf"
         copyfile(image, elf)
         (output / metadata["ramfs_journal_template"]).write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
-        modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout", "stream", "command")}
-        module_pins = {name: sha256(module.read_bytes()).hexdigest() for name, module in modules.items()}
+        modules = {}
+        for field, fixture in (
+            ("wasm_fixture", "lookup"),
+            ("wasi_stdout_fixture", "stdout"),
+            ("wasi_stream_fixture", "stream"),
+            ("wasi_command_fixture", "command"),
+        ):
+            module = build_wasm_fixture(output, fixture)
+            modules[fixture] = module
+            metadata[field] = module.name
+            metadata[f"{field}_sha256"] = sha256(module.read_bytes()).hexdigest()
         stream_input = b"AB\n"
         stream_input_pin = sha256(stream_input).hexdigest()
         (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
-        metadata["wasm_fixture_sha256"] = module_pins["lookup"]
-        metadata["wasi_stdout_fixture_sha256"] = module_pins["stdout"]
-        metadata["wasi_stream_fixture_sha256"] = module_pins["stream"]
-        metadata["wasi_command_fixture_sha256"] = module_pins["command"]
         metadata["wasi_stream_input_sha256"] = stream_input_pin
         worker = build_cargo_example(Path(staging) / "cargo", "wasm_const").read_bytes()
         worker_pin = sha256(worker).hexdigest()
         assets = [(f"wasm/{path.name}".encode("ascii"), path.read_bytes()) for path in modules.values()]
-        assets.append((b"wasm/stdin.bin", stream_input))
+        assets.append((f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input))
         archive = newc_archive(((b"external.elf", worker), *assets))
         initrd = output / metadata["portable_initrd"]
         initrd.write_bytes(archive)
@@ -155,8 +160,9 @@ def bundle(image, directory, revision, network, rebuild_verified):
             f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
             f"--read-bytes {modules['stream'].stat().st_size + len(stream_input)} --reply-bytes 7\n"
             "goal grant-file --directory /initrd\n"
-            f"agent run external --wasm-file stream.wasm --module-sha256 {module_pins['stream']} --fuel 96 "
-            f"--wasi-stdin stdin.bin --stdin-sha256 {stream_input_pin} --wasi-stdout\n"
+            f"agent run external --wasm-file {modules['stream'].name} "
+            f"--module-sha256 {metadata['wasi_stream_fixture_sha256']} --fuel 96 "
+            f"--wasi-stdin {metadata['wasi_stream_input']} --stdin-sha256 {stream_input_pin} --wasi-stdout\n"
             "wait external\n"
             "recv external\n"
             "goal close\n"
@@ -165,7 +171,8 @@ def bundle(image, directory, revision, network, rebuild_verified):
             f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
             f"--read-bytes {modules['command'].stat().st_size} --reply-bytes 10\n"
             "goal grant-file --directory /initrd\n"
-            f"agent run external --wasm-file command.wasm --module-sha256 {module_pins['command']} "
+            f"agent run external --wasm-file {modules['command'].name} "
+            f"--module-sha256 {metadata['wasi_command_fixture_sha256']} "
             '--fuel 192 --wasi-command --wasi-arg "portable demo" --wasi-stdout\n'
             "wait external\n"
             "recv external\n"
@@ -191,6 +198,8 @@ def bundle(image, directory, revision, network, rebuild_verified):
             with path.open("rb") as artifact:
                 checksums.append(f"{file_digest(artifact, 'sha256').hexdigest()}  {path.name}\n")
         (output / "SHA256SUMS").write_text("".join(checksums))
+        if source_revision(Path(staging)) != revision:
+            raise SystemExit("The Git revision changed during the release build.")
         output.rename(destination)
     return destination
 
@@ -201,7 +210,7 @@ def main():
     parser.add_argument("--bundle-dir", type=Path, help="directory for the versioned boot bundle")
     parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
     parser.add_argument("--verify-reproducible", action="store_true",
-                        help="compare the ELF and any bundled Wasm module with independent builds")
+                        help="independently rebuild the kernel ELF and any bundled worker and Wasm modules")
     args = parser.parse_args()
     revision = source_revision() if args.bundle_dir else None
     profile = args.network_profile.absolute() if args.network_profile is not None else None
@@ -217,8 +226,6 @@ def main():
         if profile is not None and network_inputs(profile) != network:
             raise SystemExit("The network profile or a trust anchor changed during the release build.")
         if args.bundle_dir:
-            if source_revision() != revision:
-                raise SystemExit("The Git revision changed during the release build.")
             image = bundle(image, args.bundle_dir.resolve(), revision, network, args.verify_reproducible)
     print(image)
 

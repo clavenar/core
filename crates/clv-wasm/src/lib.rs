@@ -87,7 +87,7 @@ pub struct Module {
     length: usize,
     functions: [Function; MAX_FUNCTIONS],
     function_count: usize,
-    imports: WasiBindings,
+    required_streams: WasiBindings,
     bindings: WasiBindings,
     entry: usize,
     entry_kind: EntryKind,
@@ -316,7 +316,7 @@ impl Module {
 
         let mut functions_by_index = [Function::default(); MAX_FUNCTIONS];
         let mut imported = 0;
-        let mut used = WasiBindings::default();
+        let mut required_streams = WasiBindings::default();
         let mut requires_memory = false;
         if let Some(mut imports) = module.optional_section(2)? {
             imported = imports.count(MAX_IMPORTS)?;
@@ -326,21 +326,7 @@ impl Module {
                 }
                 let import =
                     wasi::Import::named(imports.vector()?).ok_or(Error::UnsupportedModule)?;
-                match import {
-                    wasi::Import::Read if bindings.stdin => used.stdin = true,
-                    wasi::Import::Write if bindings.stdout => used.stdout = true,
-                    wasi::Import::Close | wasi::Import::Stat
-                        if bindings.stdin
-                            || bindings.stdout
-                            || entry_kind == EntryKind::Command => {}
-                    wasi::Import::Exit
-                    | wasi::Import::ArgSizes
-                    | wasi::Import::Args
-                    | wasi::Import::EnvSizes
-                    | wasi::Import::Env
-                        if entry_kind == EntryKind::Command => {}
-                    _ => return Err(Error::UnsupportedModule),
-                }
+                import.check_bindings(entry_kind, bindings, &mut required_streams)?;
                 let kind = FunctionKind::Wasi(import);
                 if functions_by_index[..index]
                     .iter()
@@ -376,7 +362,7 @@ impl Module {
             length: 0,
             functions: functions_by_index,
             function_count,
-            imports: used,
+            required_streams,
             bindings,
             entry: 0,
             entry_kind,
@@ -597,10 +583,10 @@ impl Module {
         stdin: Option<&[u8]>,
         stdout: Option<&mut [u8]>,
     ) -> Result<(FunctionOutcome, usize), Error> {
-        if self.imports.stdout && stdout.is_none() {
+        if self.required_streams.stdout && stdout.is_none() {
             return Err(Error::MissingStdout);
         }
-        if self.imports.stdin && stdin.is_none() {
+        if self.required_streams.stdin && stdin.is_none() {
             return Err(Error::MissingStdin);
         }
         let function = self.functions[self.entry];
@@ -761,77 +747,14 @@ impl Module {
                     let callee = self.functions[usize::from(index)];
                     let input = depth - usize::from(callee.signature.parameters);
                     let arguments = &operands[input..depth];
-                    let value = match callee.kind {
+                    let outcome = match callee.kind {
                         FunctionKind::Defined => {
-                            match self.run_function(callee, arguments, execution, frames)? {
-                                FunctionOutcome::Returned(value) => value,
-                                exit @ FunctionOutcome::Exited(_) => return Ok(exit),
-                            }
+                            self.run_function(callee, arguments, execution, frames)
                         }
-                        FunctionKind::Wasi(wasi::Import::Write) => {
-                            let args = arguments.try_into().expect("validated fd_write signature");
-                            execution
-                                .stdout
-                                .as_mut()
-                                .expect("authorized stdout")
-                                .write(&mut execution.memory, execution.fuel, args)?
-                        }
-                        FunctionKind::Wasi(wasi::Import::Read) => {
-                            let args = arguments.try_into().expect("validated fd_read signature");
-                            execution.stdin.as_mut().expect("authorized stdin").read(
-                                &mut execution.memory,
-                                execution.fuel,
-                                args,
-                            )?
-                        }
-                        FunctionKind::Wasi(wasi::Import::Close) => wasi::close(
-                            arguments[0],
-                            execution.stdin.as_mut(),
-                            execution.stdout.as_mut(),
-                        ),
-                        FunctionKind::Wasi(wasi::Import::Stat) => wasi::fdstat(
-                            arguments
-                                .try_into()
-                                .expect("validated fd_fdstat_get signature"),
-                            execution.stdin.as_ref(),
-                            execution.stdout.as_ref(),
-                            &mut execution.memory,
-                            execution.fuel,
-                        )?,
-                        FunctionKind::Wasi(wasi::Import::ArgSizes) => wasi::list_sizes(
-                            arguments
-                                .try_into()
-                                .expect("validated args_sizes_get signature"),
-                            execution.command_arguments.sizes(),
-                            &mut execution.memory,
-                            execution.fuel,
-                        )?,
-                        FunctionKind::Wasi(wasi::Import::Args) => {
-                            execution.command_arguments.write(
-                                arguments.try_into().expect("validated args_get signature"),
-                                &mut execution.memory,
-                                execution.fuel,
-                            )?
-                        }
-                        FunctionKind::Wasi(wasi::Import::EnvSizes) => wasi::list_sizes(
-                            arguments
-                                .try_into()
-                                .expect("validated environ_sizes_get signature"),
-                            [0, 0],
-                            &mut execution.memory,
-                            execution.fuel,
-                        )?,
-                        FunctionKind::Wasi(wasi::Import::Env) => wasi::ArgumentList::default()
-                            .write(
-                                arguments
-                                    .try_into()
-                                    .expect("validated environ_get signature"),
-                                &mut execution.memory,
-                                execution.fuel,
-                            )?,
-                        FunctionKind::Wasi(wasi::Import::Exit) => {
-                            return Ok(FunctionOutcome::Exited(arguments[0] as u32));
-                        }
+                        FunctionKind::Wasi(import) => import.call(arguments, execution),
+                    }?;
+                    let FunctionOutcome::Returned(value) = outcome else {
+                        return Ok(outcome);
                     };
                     depth = input;
                     if callee.signature.result {

@@ -1,7 +1,9 @@
 use clv::{fs, print};
 use clv_abi::{FileReadError, OPEN_READ, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE};
 
-use super::{LINE_LIMIT, command::Command, decode_hex, help::Entry, split_show_protected, split_word};
+use super::{
+    LINE_LIMIT, command::Command, decode_hex, help::Entry, split_show_protected, split_word,
+};
 
 /// Owns one RamFS descriptor in the shell's handle table until it leaves scope.
 pub(super) struct OpenHandle(usize);

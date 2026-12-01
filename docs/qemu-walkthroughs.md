@@ -122,8 +122,10 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The kernel build allows 84 KiB for `clsh`, 208 KiB for `netd` with
-`tls-probe` and the standard 64 KiB from `clv-abi` for other images.
+The build and loader use the same image limits. The shell gets 108 KiB,
+`echo` 16 KiB, `grep` 32 KiB and TLS-enabled `netd` 208 KiB. Other
+images use the standard 64 KiB limit. [Bundled image limits](../native/kernel/src/image_limits.rs)
+
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
 all frames for the segment's memory size (`p_memsz`) together and zero-fills any
@@ -151,11 +153,10 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The shell image limit is 108 KiB. Embedded
-`echo` and `grep` have 16 KiB and 32 KiB limits respectively.
+pages for both external tasks.
 The standard build reserves 183 frames of 4 KiB each, `http-probe` alone
 reserves 185, and any build with `tls-probe` reserves 239.
-[Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
+[Frame pool sizing](../native/kernel/src/memory/frame.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
 fit within one aligned 2 MiB physical region. Boot initializes the task table
@@ -309,14 +310,19 @@ Use the Cargo command above with `--example wasm_const` and pass
 The example passes 1 to an exported function that adds 41. The module's
 result of 42 appears as exit status `0x000000000000002a`.
 
-The example links the allocation-free `clv-wasm` library into the worker.
-The profile accepts an import-free module of up to 512 bytes with one
-`run` export with up to four `i32` arguments and one `i32` result.
-Up to ten functions and six signatures can appear in the module, with
-up to nine supported WASI imports counted among the functions.
-The loader checks up to eight named function, memory and global exports.
-The evaluator enters through the function named `run`.
-Every body is validated before `run` executes.
+The example links the allocation-free `clv-wasm` interpreter into the worker.
+An agent launch accepts up to 64 module bytes inline or 512 bytes from a
+file under a directory grant. The launch selects one of two entry points.
+
+| Entry | Arguments | Outcome |
+| --- | --- | --- |
+| `run` (default) | Up to four `i32` parameters | One signed `i32` result |
+| `_start` (`--wasi-command`) | No function parameters. WASI exposes the explicit command arguments through `args_get`. | Unsigned 32-bit exit status, zero on a normal return |
+
+The loader validates every function body before execution. A module can
+have up to six signatures, eight named exports and ten functions total.
+Those functions can include imports from the nine supported WASI Preview 1
+calls. The launch controls which streams the module can use.
 Functions can call each other with `call`. Each call gets fresh locals.
 The evaluation shares one instruction allowance across the call stack
 and traps if it needs more than four active frames.
@@ -336,11 +342,11 @@ additional unit of fuel per byte before changing memory.
 A module can initialize memory from up to four active data segments.
 The loader checks each range and applies the segments in source order.
 Every evaluation begins with that initial memory.
-The regression suite compiles [a Rust lookup module](../tests/fixtures/wasm_lookup.rs)
-for `wasm32-unknown-unknown`, copies it to a granted directory and evaluates
-it with two different indices.
-[WebAssembly memory instructions](https://webassembly.github.io/spec/core/exec/instructions.html#exec-memory-grow)
-It supports constants, addition,
+The regression suite compiles a Rust lookup module for
+`wasm32-unknown-unknown`, copies it to a granted directory and evaluates
+it with two different indices. [Lookup module](../tests/fixtures/wasm_lookup.rs) · [WebAssembly memory instructions](https://webassembly.github.io/spec/core/exec/instructions.html#exec-memory-grow)
+
+The interpreter supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and
 bitwise and bit-counting operations. Shift and rotation counts use the low
 five bits of their operand. `drop` removes an operand and `select` chooses
@@ -387,8 +393,8 @@ collected. Inline modules have a measured
 digest and file-backed modules show the expected digest when supplied.
 After a matching file read, `verified_module_bytes` reports how many bytes
 the kernel checked and delivered.
-Queued public value and stdout replies include `result_sha256` for the
-exact reply bytes. Guest-only rows omit digests. Use
+For a queued public result or command exit, `result_sha256` covers the
+four-byte value or status followed by any captured stdout. Guest-only rows omit digests. Use
 `goal audit --last-closed --wasm` after the goal closes.
 The bundle verifier runs each pinned portable fixture twice with the
 same arguments in fresh goals. It compares both result hashes with the
@@ -421,7 +427,8 @@ The `args_sizes_get` and `args_get` imports expose an empty argument vector
 by default. A caller of `run_wasi_command_with_args` can supply up to four
 byte strings, including any desired `argv[0]`. The strings and their NUL
 terminators share a 64-byte limit. The size query charges eight fuel
-units. Copying arguments charges one unit per pointer and string byte.
+units. Copying arguments charges four units per pointer and one per string
+byte, including each NUL terminator.
 `environ_sizes_get` and `environ_get` expose an empty environment in
 command mode. Shell and host environment variables remain outside the
 WASI process.
@@ -459,19 +466,13 @@ The reply budget covers the four-byte result and the captured bytes.
 `recv` escapes control bytes in the captured output and checks the
 same guest-only display policy as other replies.
 
-The RV64 bundle includes this `stdout.wasm` fixture. Print the guest
-write command from the bundle directory.
-
-```sh
-python3 -c "from pathlib import Path; print('write --hex /wasm/stdout.wasm', Path('stdout.wasm').read_bytes().hex())"
-```
-
-In the guest, run `mkdir /wasm`, paste the printed command and run the
-following. The launch reads the module under the goal's allowance.
+The RV64 boot bundle mounts `stdout.wasm` under `/initrd`. Start QEMU
+with `portable.cpio` using the command in `BOOT.txt`, then enter the
+following at `clsh>`. [Build the bundle](../README.md#build-a-distributable-rv64-elf)
 
 ```text
-goal create --read-under /wasm --read-bytes 256 --reply-bytes 8
-goal grant-file --directory /wasm
+goal create --read-under /initrd --read-bytes 512 --reply-bytes 8
+goal grant-file --directory /initrd
 agent run hello --wasm-file stdout.wasm --wasi-stdout --fuel 64 1
 wait hello
 recv hello
@@ -4982,9 +4983,10 @@ QEMU with a private VirtIO console and control when the broker replies.
 python3 -B -m unittest discover -s tests -v -k host_bridge_wait
 ```
 
-The delayed-plan case gives `find-greeting@5` a 20 ms goal CPU budget.
-While the broker holds the reply for 100 ms, the QEMU trace records zero
-user-mode syscalls and `goal budget` reports the same `cpu_ms` before and
+The delayed-plan case gives `find-greeting@5` a 20 ms goal CPU budget
+and uses QEMU's instruction clock for guest execution. While the broker
+holds the reply for 100 ms of host time, the trace records zero user-mode
+syscalls and `goal budget --cpu-ns` reports identical balances before and
 after. The shell enters `wait hello` and the broker sends the reply in two
 pieces. The agent sleeps through the first piece. After the second,
 `recv hello` returns `Hello from RamFS` and the broker journal shows

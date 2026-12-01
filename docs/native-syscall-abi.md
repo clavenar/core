@@ -106,7 +106,7 @@ handle closes or the task stops.
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
 | 5 `open` | `a0` path address, `a1` path length up to 64 bytes, `a2` mode | Handle |
-| 6 `read` | `a0` file handle, `a1` destination address, `a2` capacity, `a3` flags (bit 0 for shell opt-in, bit 1 for verified file read), `a4` address of a 32-byte expected SHA-256 when bit 1 is set | Bytes copied, 0 at EOF, -2 when the shell must opt in, or -3 for a digest mismatch |
+| 6 `read` | `a0` file handle, `a1` destination address, `a2` capacity, `a3` flags (bit 0 for shell opt-in, bit 1 for SHA-256 verification, bit 2 to identify verified WASI stdin), `a4` address of the 32-byte expected digest when bit 1 is set | Bytes copied, 0 at EOF, -1 for an invalid or unauthorized request, -2 when the shell must opt in, or -3 for a digest mismatch |
 | 7 `readdir` | `a0` directory handle, `a1` destination address, `a2` capacity, `a3` flags | One entry name's byte count, or 0 at end |
 | 8 `close` | `a0` handle | 0 |
 | 9 `write` | `a0` writable handle, `a1` source address, `a2` byte count | Bytes written |

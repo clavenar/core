@@ -5,16 +5,13 @@ mod image_limits;
 #[path = "build/network_profile.rs"]
 mod network_profile;
 
-use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::agent::{
     FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5,
     FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
     ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
-use image_limits::{
-    ECHO_IMAGE_MAX_BYTES, GREP_IMAGE_MAX_BYTES, NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES,
-};
+use image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES, program_image_max_bytes};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fmt::Write;
@@ -68,11 +65,11 @@ fn main() {
     }
     images.push(']');
     fs::write(output.join("program-images.rs"), images).unwrap();
-    for name in ["shell"].into_iter().chain(
-        clv_abi::PROGRAMS
-            .iter()
-            .filter_map(|&(program, name)| program.external_slot().is_none().then_some(name)),
-    ) {
+    let builtins = clv_abi::PROGRAMS
+        .iter()
+        .filter(|(program, _)| program.external_slot().is_none())
+        .map(|&(program, name)| (name, program_image_max_bytes(program)));
+    for (name, max_bytes) in std::iter::once(("shell", SHELL_IMAGE_MAX_BYTES)).chain(builtins) {
         let program = userspace.join(name);
         println!("cargo:rerun-if-changed={}", program.display());
         let source = match name {
@@ -124,7 +121,7 @@ fn main() {
             _ => program.join("main.rs"),
         };
         println!("cargo:rerun-if-changed={}", source.display());
-        build_program(&source, &linker_script, &output, name);
+        build_program(&source, &linker_script, &output, name, max_bytes);
     }
     build_netd(&userspace.join("netd"), &linker_script, &output, profile);
     let hashes: Vec<[u8; SHA256_BYTES]> = FILE_TOOLS
@@ -170,13 +167,7 @@ fn build_library(name: &str, directory: &Path, output: &Path, dependencies: &[&s
     assert!(status.success(), "could not build {name}");
 }
 
-fn build_program(source: &Path, linker_script: &Path, output: &Path, name: &str) {
-    let max_bytes = match name {
-        "shell" => SHELL_IMAGE_MAX_BYTES,
-        "echo" => ECHO_IMAGE_MAX_BYTES,
-        "grep" => GREP_IMAGE_MAX_BYTES,
-        _ => USER_IMAGE_MAX_BYTES,
-    };
+fn build_program(source: &Path, linker_script: &Path, output: &Path, name: &str, max_bytes: usize) {
     let status = target_rustc(output, &["clv_abi", "clv"])
         .arg(format!("--crate-name=clavenar_{name}"))
         .arg("-Clto=fat")

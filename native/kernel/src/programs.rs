@@ -1,10 +1,8 @@
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::tool::{FILE_TOOLS, ToolId};
-use clv_abi::{PROGRAMS, Program, USER_IMAGE_MAX_BYTES};
+use clv_abi::{PROGRAMS, Program};
 
-use crate::image_limits::{
-    ECHO_IMAGE_MAX_BYTES, GREP_IMAGE_MAX_BYTES, NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES,
-};
+use crate::image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES, program_image_max_bytes};
 
 static TOOL_IMAGE_HASHES: [[u8; SHA256_BYTES]; FILE_TOOLS.len()] =
     include!(concat!(env!("OUT_DIR"), "/tool-image-hashes.rs"));
@@ -107,11 +105,7 @@ pub(crate) const BOOT_IMAGES: [BootImage; BOOT_IMAGE_COUNT] = {
         images[task_image_index(task_index(program))] = BootImage {
             name,
             elf: tools[i],
-            max_bytes: match program {
-                Program::Echo => ECHO_IMAGE_MAX_BYTES,
-                Program::Grep => GREP_IMAGE_MAX_BYTES,
-                _ => USER_IMAGE_MAX_BYTES,
-            },
+            max_bytes: program_image_max_bytes(program),
         };
         i += 1;
     }

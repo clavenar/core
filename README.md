@@ -42,7 +42,7 @@ outstanding reservation stays tied to the original request in the broker.
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
 `rustfmt` and the `riscv64gc-unknown-none-elf` and `wasm32-unknown-unknown`
-targets. The latter builds the WebAssembly fixture. On Debian 13,
+targets. The latter builds the portable workload fixtures. On Debian 13,
 `qemu-system-riscv` provides the emulator and pulls in OpenSBI.
 [Toolchain configuration](rust-toolchain.toml)
 
@@ -107,8 +107,9 @@ python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles
 ```
 
 In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
-checksums and start QEMU. The bundle records the exact source revision,
-kernel and ABI versions, target and Rust toolchain in `build.json`.
+checksums and start QEMU. The packager checks that the checkout is clean
+and still at its starting revision before publishing the directory.
+`build.json` records that revision, the kernel and ABI versions, target and Rust toolchain.
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm` and
 `command.wasm` with instructions in `BOOT.txt`. The stream example reads
 the bundled `stdin.bin`. The command example exercises an explicit argument,
@@ -153,13 +154,14 @@ peers on a configured link. [Route native MCP traffic](docs/qemu-walkthroughs.md
 
 ### Test the guest-only shell in QEMU
 
-From `core`, test frame allocation and ELF validation on the host.
+From `core`, run the host tests for frame allocation, ELF validation, the
+shared ABI and the Wasm/WASI interpreter.
 
 ```sh
-cargo test --locked -p clavenar-kernel-portable
+cargo test --locked -p clavenar-kernel-portable -p clv-abi -p clv-wasm
 ```
 
-With Python 3 and the build and boot prerequisites above, run the RV64
+With Python 3.10 or later and the build and boot prerequisites above, run the RV64
 guest suite in QEMU.
 
 ```sh
@@ -384,8 +386,10 @@ after recovery of a durable rename and a local agent checkpoint.
 The broker starts QEMU with `-nic none` and connects a dedicated VirtIO
 console port. Agents submit bounded requests and sleep while the host handles
 them. A complete reply wakes the agent through a console receive interrupt.
-The broker calls Ollama and the MCP server over host loopback and journals
-requests in SQLite. [Verify a blocking host-bridge wait](docs/qemu-walkthroughs.md#verify-a-blocking-host-bridge-wait)
+The broker journals requests in SQLite and can call Ollama and MCP over host
+loopback. The agents run in the guest. The planned Clavenar Hosted runtime
+will run agents directly on Linux. [Verify a blocking host-bridge wait](docs/qemu-walkthroughs.md#verify-a-blocking-host-bridge-wait) · [Deployment modes](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#311-three-deployment-modes-one-programming-model)
+
 After building the kernel, run this from `core` with Python 3.10 or later
 and its standard `sqlite3` module.
 

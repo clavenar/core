@@ -6669,9 +6669,11 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_host_bridge_wait_delayed_plan(self):
         with TemporaryDirectory(prefix="clavenar-host-wait-") as directory:
             trace = Path(directory) / "interrupts.log"
-            with self.boot_controlled_bridge(directory, trace=trace) as (peer, wire), closing(
-                sqlite3.connect(Path(directory) / "broker.sqlite3", isolation_level=None)
-            ) as db:
+            # Charge guest instructions while the host controls the reply delay.
+            with (
+                self.boot_controlled_bridge(directory, trace=trace, qemu_args=shell_instruction_clock(3)) as (peer, wire),
+                closing(sqlite3.connect(Path(directory) / "broker.sqlite3", isolation_level=None)) as db,
+            ):
                 journal = host_bridge.Journal(db)
                 journal.create_session("wait", 2, None, None)
                 dispatched = []
@@ -6684,13 +6686,15 @@ class GuestOnlyShellTest(unittest.TestCase):
                 request = self.read_bridge_request(wire, bridge.MOCK_GREETING)
                 reply = journal.handle_request("wait", request, host_bridge.Service(plan, 2))
                 frame = bridge.encode_reply(request, reply)
-                before = self.read_goal_cpu_time()
+                balances = self.shell.command("goal budget --cpu-ns").splitlines()
+                before = next((line for line in balances if line.startswith(b"cpu_ns=")), b"")
+                self.assertIn(b"cpu_limit_ns=20000000", before, balances)
                 sleep(0.025)  # Let clsh finish writing its prompt and park.
                 with trace.open("rb") as interrupts:
                     interrupts.seek(0, os.SEEK_END)
                     sleep(0.1)
                     self.assertNotIn(b"desc=user_ecall", interrupts.read())
-                    self.assertEqual(self.read_goal_cpu_time(), before)
+                    self.expect_line("goal budget --cpu-ns", before)
                     self.assertIn(b"desc=user_ecall", interrupts.read())
 
                     self.shell.send(b"wait hello\n")

@@ -16,7 +16,9 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressOperation,
     EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
-use clv_abi::goal::{DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, FileChangeCounts};
+use clv_abi::goal::{
+    DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, FileChangeCounts,
+};
 use clv_abi::net::HttpsRequest;
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -78,12 +80,22 @@ pub(super) fn command(
             });
         }),
         (Subcommand::GrantFile, arguments) => grant_file(handle, arguments),
-        (Subcommand::GrantCreate, arguments) => with_current(current, |goal| grant_creation(goal.handle, arguments)),
+        (Subcommand::GrantCreate, arguments) => {
+            with_current(current, |goal| grant_creation(goal.handle, arguments))
+        }
         (Subcommand::StageRename, arguments) => stage_rename(handle, arguments),
-        (Subcommand::StageWrite, arguments) => with_current(current, |goal| stage_contents(goal, arguments, false)),
-        (Subcommand::StageCreate, arguments) => with_current(current, |goal| stage_contents(goal, arguments, true)),
-        (Subcommand::StageDelete, arguments) => with_current(current, |goal| stage_delete(goal, arguments)),
-        (Subcommand::Diff, b"--digest") => with_current(current, |goal| show_diff_digest(goal.handle)),
+        (Subcommand::StageWrite, arguments) => {
+            with_current(current, |goal| stage_contents(goal, arguments, false))
+        }
+        (Subcommand::StageCreate, arguments) => {
+            with_current(current, |goal| stage_contents(goal, arguments, true))
+        }
+        (Subcommand::StageDelete, arguments) => {
+            with_current(current, |goal| stage_delete(goal, arguments))
+        }
+        (Subcommand::Diff, b"--digest") => {
+            with_current(current, |goal| show_diff_digest(goal.handle))
+        }
         (Subcommand::Diff, arguments) => {
             let reviewer = match split_word(arguments) {
                 (b"", b"") => None,
@@ -171,7 +183,9 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
     let (word, rest) = split_word(arguments);
     let (target, path) = match GoalFlag::parse(word) {
         GoalFlag::Directory => {
-            let (path, b"") = split_literal(rest)? else { return None; };
+            let (path, b"") = split_literal(rest)? else {
+                return None;
+            };
             (FileTarget::Directory, path)
         }
         GoalFlag::StageRename => {
@@ -193,7 +207,10 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
                     return None;
                 }
                 let (argument, path) = split_literal(rest)?;
-                let delegation = goal::RenameDelegation { destination, argument };
+                let delegation = goal::RenameDelegation {
+                    destination,
+                    argument,
+                };
                 (FileTarget::RenameAndDelegate(program, delegation), path)
             } else {
                 (FileTarget::StageRename(destination), rest)
@@ -205,16 +222,22 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
         }
         GoalFlag::StageWrite => {
             let (contents, rest) = split_literal(rest)?;
-            let (path, b"") = split_literal(rest)? else { return None; };
+            let (path, b"") = split_literal(rest)? else {
+                return None;
+            };
             (FileTarget::StageReplacement(contents), path)
         }
         GoalFlag::StageDelete => {
-            let (path, b"") = split_literal(rest)? else { return None; };
+            let (path, b"") = split_literal(rest)? else {
+                return None;
+            };
             (FileTarget::StageDeletion, path)
         }
         GoalFlag::StageWriteLimit => {
             let (limit, rest) = split_word(rest);
-            let (path, b"") = split_literal(rest)? else { return None; };
+            let (path, b"") = split_literal(rest)? else {
+                return None;
+            };
             (FileTarget::ProposeReplacement(number(limit)?), path)
         }
         GoalFlag::Delegable => (FileTarget::Recipient(Some(FileRecipient::Any)), rest),
@@ -249,9 +272,13 @@ fn grant_file(goal: Option<usize>, arguments: &[u8]) {
         FileTarget::StageRename(Some(destination)) => {
             goal::grant_file_for_rename_to(goal, fd, destination)
         }
-        FileTarget::StageReplacement(contents) => goal::grant_file_for_replacement(goal, fd, contents),
+        FileTarget::StageReplacement(contents) => {
+            goal::grant_file_for_replacement(goal, fd, contents)
+        }
         FileTarget::StageDeletion => goal::grant_file_for_deletion(goal, fd),
-        FileTarget::ProposeReplacement(maximum) => goal::grant_file_for_limited_replacement(goal, fd, maximum),
+        FileTarget::ProposeReplacement(maximum) => {
+            goal::grant_file_for_limited_replacement(goal, fd, maximum)
+        }
         FileTarget::RenameAndDelegate(program, request) => {
             goal::grant_file_for_rename_and_delegate(goal, fd, program, request)
         }
@@ -316,7 +343,11 @@ fn stage_rename(goal: Option<usize>, arguments: &[u8]) {
 }
 
 fn stage_contents(current: &mut CurrentGoal, arguments: &[u8], create: bool) {
-    let entry = if create { Entry::StageCreate } else { Entry::StageWrite };
+    let entry = if create {
+        Entry::StageCreate
+    } else {
+        Entry::StageWrite
+    };
     let Some((path, contents)) = file_and_contents(arguments) else {
         return entry.usage();
     };
@@ -351,7 +382,11 @@ fn stage_delete(current: &mut CurrentGoal, arguments: &[u8]) {
     if staged {
         current.review = None;
     }
-    print(if staged { b"deletion staged\r\n" } else { b"cannot stage deletion\r\n" });
+    print(if staged {
+        b"deletion staged\r\n"
+    } else {
+        b"cannot stage deletion\r\n"
+    });
 }
 
 fn grant_creation(goal: usize, arguments: &[u8]) {
@@ -367,7 +402,9 @@ fn grant_creation(goal: usize, arguments: &[u8]) {
 
 fn file_and_contents(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
     let (path, rest) = split_literal(arguments)?;
-    let (contents, b"") = split_literal(rest)? else { return None };
+    let (contents, b"") = split_literal(rest)? else {
+        return None;
+    };
     Some((path, contents))
 }
 
@@ -377,12 +414,12 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<(&mut Children, Program)>)
     if goal.required_reviewer.is_none() {
         goal.review = None;
     }
-    let Some((changes, mut review)) =
-        goal::file_diff(goal.handle, reviewer.is_none(), &mut buffer)
+    let Some((changes, mut review)) = goal::file_diff(goal.handle, reviewer.is_none(), &mut buffer)
     else {
         return print(b"cannot read goal diff\r\n");
     };
-    goal.reviewed_changes = FileChangeCounts::count(changes.iter().flatten().map(|change| change.change.kind()));
+    goal.reviewed_changes =
+        FileChangeCounts::count(changes.iter().flatten().map(|change| change.change.kind()));
     if changes[0].is_none() {
         goal.review = None;
         return print(b"no staged changes\r\n");
@@ -466,7 +503,11 @@ pub(super) fn print_review(review: TimedRenameReview, program: Program) {
 }
 
 fn print_required_review(program: Program) {
-    print_line(&[b"supervisor review required (use goal diff --via ", program.name().as_bytes(), b")"]);
+    print_line(&[
+        b"supervisor review required (use goal diff --via ",
+        program.name().as_bytes(),
+        b")",
+    ]);
 }
 
 fn print_review_deadline(deadline_ns: u64) {
@@ -490,13 +531,36 @@ fn commit(goal: &mut CurrentGoal, digest: Option<&[u8; SHA256_BYTES]>) {
         None => goal::commit_with_receipt(goal.handle, token),
     });
     match outcome.map(|outcome| outcome.result) {
-        Some(CommitResult::Committed) => color::print_line(color::GREEN, match goal.reviewed_changes {
-            FileChangeCounts { renames: 0, replacements: 0, creations: 1, deletions: 0 } => b"creation committed",
-            FileChangeCounts { replacements: 0, creations: 0, deletions: 0, .. } => b"rename committed",
-            FileChangeCounts { renames: 0, replacements: 1, creations: 0, deletions: 0 } => b"replacement committed",
-            FileChangeCounts { renames: 0, replacements: 0, creations: 0, deletions: 1 } => b"deletion committed",
-            _ => b"file changes committed",
-        }),
+        Some(CommitResult::Committed) => color::print_line(
+            color::GREEN,
+            match goal.reviewed_changes {
+                FileChangeCounts {
+                    renames: 0,
+                    replacements: 0,
+                    creations: 1,
+                    deletions: 0,
+                } => b"creation committed",
+                FileChangeCounts {
+                    replacements: 0,
+                    creations: 0,
+                    deletions: 0,
+                    ..
+                } => b"rename committed",
+                FileChangeCounts {
+                    renames: 0,
+                    replacements: 1,
+                    creations: 0,
+                    deletions: 0,
+                } => b"replacement committed",
+                FileChangeCounts {
+                    renames: 0,
+                    replacements: 0,
+                    creations: 0,
+                    deletions: 1,
+                } => b"deletion committed",
+                _ => b"file changes committed",
+            },
+        ),
         Some(CommitResult::Conflict) => color::print_line(color::RED, b"commit conflict"),
         Some(CommitResult::ReviewExpired) => color::print_line(color::YELLOW, b"review expired"),
         Some(CommitResult::PostconditionFailed) => print(b"postcondition failed\r\n"),
@@ -542,8 +606,12 @@ fn discard(goal: &mut CurrentGoal) {
     };
     goal.review = None;
     print(match result {
-        DiscardResult::Discarded if flags & (DISCARDED_CREATION | DISCARDED_DELETION) != 0 => b"file changes discarded\r\n",
-        DiscardResult::Discarded if flags & DISCARDED_REPLACEMENT != 0 => b"replacement discarded\r\n",
+        DiscardResult::Discarded if flags & (DISCARDED_CREATION | DISCARDED_DELETION) != 0 => {
+            b"file changes discarded\r\n"
+        }
+        DiscardResult::Discarded if flags & DISCARDED_REPLACEMENT != 0 => {
+            b"replacement discarded\r\n"
+        }
         DiscardResult::Discarded => b"rename discarded\r\n",
         DiscardResult::Empty => b"no staged changes\r\n",
     });
@@ -998,7 +1066,9 @@ fn denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
 fn denial_operation_fields(selector: GoalMonitorKind) -> (&'static [u8], &'static [u8]) {
     match selector {
         GoalMonitorKind::EgressDenial(Some(operation)) => (b" operation=", operation.name()),
-        GoalMonitorKind::HttpsDenial(Some(operation)) => (b" operation=", EgressOperation::from(operation).name()),
+        GoalMonitorKind::HttpsDenial(Some(operation)) => {
+            (b" operation=", EgressOperation::from(operation).name())
+        }
         _ => (b"", b""),
     }
 }
@@ -1022,7 +1092,9 @@ pub(super) fn replay_denials(target: ReplayTarget, selector: GoalMonitorKind, th
             return replay_egress_denials(handle, operation, threshold);
         }
         GoalMonitorKind::FileStageDenial => return replay_file_stage_denials(handle, threshold),
-        GoalMonitorKind::HttpsDenial(operation) => return replay_https_denials(handle, operation, threshold),
+        GoalMonitorKind::HttpsDenial(operation) => {
+            return replay_https_denials(handle, operation, threshold);
+        }
         _ => {}
     }
     let unavailable: &[u8] = if selector == GoalMonitorKind::ReadDenial {
@@ -1137,13 +1209,22 @@ fn replay_file_stage_denials(handle: usize, threshold: usize) {
     } else {
         None
     };
-    print_denial_replay(handle, selector, threshold, rows.len().saturating_add(overwritten), overwritten, first);
+    print_denial_replay(
+        handle,
+        selector,
+        threshold,
+        rows.len().saturating_add(overwritten),
+        overwritten,
+        first,
+    );
 }
 
 fn replay_https_denials(handle: usize, operation: Option<HttpsRequest>, threshold: usize) {
     let unavailable = b"cannot read HTTPS admission audit for replay\r\n";
     let mut records = [Default::default(); AUDIT_CAPACITY];
-    let Some((rows, overwritten, total)) = goal::https_denial_rows_with_total(handle, operation, &mut records) else {
+    let Some((rows, overwritten, total)) =
+        goal::https_denial_rows_with_total(handle, operation, &mut records)
+    else {
         return print(unavailable);
     };
     let mut first = None;
@@ -1157,8 +1238,12 @@ fn replay_https_denials(handle: usize, operation: Option<HttpsRequest>, threshol
         }
     }
     print_denial_replay(
-        handle, GoalMonitorKind::HttpsDenial(operation), threshold,
-        total, overwritten, first,
+        handle,
+        GoalMonitorKind::HttpsDenial(operation),
+        threshold,
+        total,
+        overwritten,
+        first,
     );
 }
 
@@ -1409,26 +1494,43 @@ fn print_checkpoint_status() {
     };
     print_line(&[b"checkpoint=", state, policy, b" journal_writes=", writes]);
     print_line(&[b"checkpoint_generation=", &hex(status.generation as usize)]);
-    if let Some(executable) = agent::checkpoint_executable().filter(|saved| saved.generation == status.generation) {
+    if let Some(executable) =
+        agent::checkpoint_executable().filter(|saved| saved.generation == status.generation)
+    {
         print_line(&[
             b"checkpoint_program=",
             executable.program.name().as_bytes(),
             b" elf_sha256=",
             &hex_digest(&executable.digest),
             b" boot_image_matches=",
-            if executable.boot_image_matches { b"yes" } else { b"no" },
+            if executable.boot_image_matches {
+                b"yes"
+            } else {
+                b"no"
+            },
         ]);
     }
-    if let Some(native) = agent::checkpoint_native().filter(|saved| saved.generation == status.generation) {
+    if let Some(native) =
+        agent::checkpoint_native().filter(|saved| saved.generation == status.generation)
+    {
         print_line(&[
-            b"checkpoint_https_peer=", native.peer.name(),
-            b" policy_sha256=", &hex_digest(&native.fingerprint),
-            b" peer_policy_matches=", if native.peer_policy_matches { b"yes" } else { b"no" },
+            b"checkpoint_https_peer=",
+            native.peer.name(),
+            b" policy_sha256=",
+            &hex_digest(&native.fingerprint),
+            b" peer_policy_matches=",
+            if native.peer_policy_matches {
+                b"yes"
+            } else {
+                b"no"
+            },
         ]);
         if let Some([tx, rx]) = native.traffic {
             print_line(&[
-                b"checkpoint_https_tx_bytes=", decimal(tx as usize, &mut [0; DIGITS]),
-                b" https_rx_bytes=", decimal(rx as usize, &mut [0; DIGITS]),
+                b"checkpoint_https_tx_bytes=",
+                decimal(tx as usize, &mut [0; DIGITS]),
+                b" https_rx_bytes=",
+                decimal(rx as usize, &mut [0; DIGITS]),
             ]);
         }
     }

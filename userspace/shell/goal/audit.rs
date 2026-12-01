@@ -6,14 +6,17 @@ use crate::{
 use clv::goal;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DeletionRecord, DenialDetail, DenialReason,
-    EgressDenial, EgressOperation, EgressRecord, FileGrantAction, FileGrantDecision, FileGrantDenial,
-    PublicationAuditView, PublicationOutcome, PublicationRecord,
-    PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
-    ReplacementRecord, ReplyRecord,
+    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DeletionRecord, DenialDetail,
+    DenialReason, EgressDenial, EgressOperation, EgressRecord, FileGrantAction, FileGrantDecision,
+    FileGrantDenial, PublicationAuditView, PublicationOutcome, PublicationRecord,
+    PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord,
+    RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord,
 };
 use clv_abi::goal::{DenialAction, FileChangeKind};
-use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithCollection, HttpsAuditWithTiming, HttpsDenial, HttpsResultDigest};
+use clv_abi::net::{
+    HttpsAuditOutcome, HttpsAuditWithCollection, HttpsAuditWithTiming, HttpsDenial,
+    HttpsResultDigest,
+};
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -56,8 +59,12 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         b"--renames" => View::Renames,
         b"--replacements" => View::Replacements,
         b"--deletions" => View::Deletions,
-        b"--publication" => View::Publication { include_digest: false },
-        b"--publication-digest" => View::Publication { include_digest: true },
+        b"--publication" => View::Publication {
+            include_digest: false,
+        },
+        b"--publication-digest" => View::Publication {
+            include_digest: true,
+        },
         _ => return Entry::Audit.usage(),
     };
     let handle = if last_closed { closed_handle } else { handle };
@@ -78,7 +85,9 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         View::Publication { include_digest } => {
             // Expiry may append a terminal row between syscalls. Pick a stable view
             // for an open goal. A closed snapshot can include every terminal row.
-            let view = if last_closed || goal::status_with_deadline(handle)?.1 == goal::GoalDeadline::Expired {
+            let view = if last_closed
+                || goal::status_with_deadline(handle)?.1 == goal::GoalDeadline::Expired
+            {
                 PublicationAuditView::WithExpiry
             } else {
                 PublicationAuditView::Decisions
@@ -94,7 +103,13 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                     (_, _, reviewer) = read_row(index, &mut record)?;
                 }
                 let (entry, stager, digest) = PublicationRecord::decode_with_digest(&record)?;
-                print_publication(handle, entry, reviewer, stager, include_digest.then_some(digest));
+                print_publication(
+                    handle,
+                    entry,
+                    reviewer,
+                    stager,
+                    include_digest.then_some(digest),
+                );
             }
             Some(())
         }
@@ -111,12 +126,22 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         View::Replacements => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::replacement_audit_rows(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(ReplacementRecord::decode), print_replacement)
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(ReplacementRecord::decode),
+                print_replacement,
+            )
         }
         View::Deletions => {
             let mut records = [[[0; 8]; _]; AUDIT_CAPACITY];
             let (rows, overwritten) = goal::deletion_audit_rows(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(DeletionRecord::decode), print_deletion)
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(DeletionRecord::decode),
+                print_deletion,
+            )
         }
         View::Reads => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
@@ -153,7 +178,12 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         View::FileGrants => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::file_grant_audit_rows(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(FileGrantDecision::decode), print_file_grant)
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(FileGrantDecision::decode),
+                print_file_grant,
+            )
         }
         View::Egress => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
@@ -178,18 +208,31 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         View::HttpsResults => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::https_audit_with_collection(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(HttpsAuditWithCollection::decode), |record| {
-                print_https(record.exchange.timing, Some((record.collected, record.exchange.result)));
-            })
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(HttpsAuditWithCollection::decode),
+                |record| {
+                    print_https(
+                        record.exchange.timing,
+                        Some((record.collected, record.exchange.result)),
+                    );
+                },
+            )
         }
         View::HttpsDenials => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::https_denial_rows(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(HttpsDenial::decode), |denial| {
-                let mut line = ConsoleLine::new();
-                write_https_denial(&mut line, denial);
-                line.finish(&[]);
-            })
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(HttpsDenial::decode),
+                |denial| {
+                    let mut line = ConsoleLine::new();
+                    write_https_denial(&mut line, denial);
+                    line.finish(&[]);
+                },
+            )
         }
         View::Reflexes => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
@@ -204,7 +247,12 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         View::Wasm => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::wasm_audit_with_stdin(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(clv_abi::wasm::LaunchAuditWithStdin::decode), print_wasm_launch)
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(clv_abi::wasm::LaunchAuditWithStdin::decode),
+                print_wasm_launch,
+            )
         }
     }
 }
@@ -227,7 +275,11 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
     line.write(decimal(usize::from(row.arguments), &mut [0; DIGITS]));
     line.write(b" fuel=");
     line.write(decimal(usize::from(row.fuel), &mut [0; DIGITS]));
-    line.write(if row.capture_stdout { b" stdout=enabled" } else { b" stdout=disabled" });
+    line.write(if row.capture_stdout {
+        b" stdout=enabled"
+    } else {
+        b" stdout=disabled"
+    });
     if let Some(digest) = row.module_sha256 {
         line.write(hash_label);
         line.write(&hex_digest(&digest));
@@ -250,8 +302,16 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
         line.write(label);
         line.write(b" reply_bytes=");
         line.write(decimal(usize::from(reply.bytes), &mut [0; DIGITS]));
-        line.write(if reply.queued { b" queued=yes" } else { b" queued=no" });
-        line.write(if reply.collected { b" collected=yes" } else { b" collected=no" });
+        line.write(if reply.queued {
+            b" queued=yes"
+        } else {
+            b" queued=no"
+        });
+        line.write(if reply.collected {
+            b" collected=yes"
+        } else {
+            b" collected=no"
+        });
     } else {
         line.write(b" reply=none");
     }
@@ -381,7 +441,11 @@ fn print_https(timing: HttpsAuditWithTiming, metadata: Option<(bool, Option<Http
         line.write(part);
     }
     if let Some((collected, result)) = metadata {
-        line.write(if collected { b" collected=yes" } else { b" collected=no" });
+        line.write(if collected {
+            b" collected=yes"
+        } else {
+            b" collected=no"
+        });
         if let Some(result) = result {
             line.write(b" result_bytes=");
             line.write(decimal(result.length, &mut [0; DIGITS]));
@@ -534,10 +598,18 @@ fn print_rename(entry: RenameRecord<'_>) {
 
 fn print_replacement(entry: ReplacementRecord) {
     let mut digits = [0; DIGITS];
-    let bytes = entry.bytes.map_or(&b"<unavailable>"[..], |bytes| decimal(bytes, &mut digits));
+    let bytes = entry
+        .bytes
+        .map_or(&b"<unavailable>"[..], |bytes| decimal(bytes, &mut digits));
     let mut child = [0; 18];
     let (caller, identity) = caller_fields(entry.caller, &mut child);
-    print_line(&[b"replacement_bytes=", bytes, staging_decision_label(entry.outcome), caller, identity]);
+    print_line(&[
+        b"replacement_bytes=",
+        bytes,
+        staging_decision_label(entry.outcome),
+        caller,
+        identity,
+    ]);
 }
 
 fn print_deletion(entry: DeletionRecord<'_>) {
@@ -552,7 +624,11 @@ fn print_deletion(entry: DeletionRecord<'_>) {
     }
     let mut child = [0; 18];
     let (caller, identity) = caller_fields(entry.caller, &mut child);
-    line.finish(&[staging_decision_label(entry.outcome.map(|_| ())), caller, identity]);
+    line.finish(&[
+        staging_decision_label(entry.outcome.map(|_| ())),
+        caller,
+        identity,
+    ]);
 }
 
 pub(super) fn publication_outcome_label(outcome: PublicationOutcome) -> &'static [u8] {
@@ -598,11 +674,13 @@ fn print_publication(
     digest: Option<&[u8; SHA256_BYTES]>,
 ) {
     let mut line = ConsoleLine::new();
-    line.write(if matches!(entry.change, PublishedFileChange::Create { .. }) {
-        b"target="
-    } else {
-        b"source="
-    });
+    line.write(
+        if matches!(entry.change, PublishedFileChange::Create { .. }) {
+            b"target="
+        } else {
+            b"source="
+        },
+    );
     line.quoted(entry.source);
     match entry.change {
         PublishedFileChange::Rename(name) => {
@@ -722,7 +800,11 @@ pub(super) fn write_denial_detail(line: &mut ConsoleLine, detail: DenialDetail) 
         }
         DenialDetail::Egress(record) => write_egress(line, record),
         DenialDetail::Https(record) => write_https_denial(line, record),
-        DenialDetail::FileStage { caller, operation, reason } => {
+        DenialDetail::FileStage {
+            caller,
+            operation,
+            reason,
+        } => {
             line.write(match operation {
                 FileChangeKind::Rename => b"operation=rename",
                 FileChangeKind::Replace => b"operation=replacement",

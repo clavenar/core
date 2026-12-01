@@ -38,7 +38,8 @@ extern "C" fn _start(_task: usize, _file: usize, grant_kind: usize, io: usize) -
             kind: RequestKind::ReviewRename,
             ..
         }) => {
-            let mut diff = [0; clv_abi::agent::SHA256_BYTES + clv_abi::goal::FILE_CHANGE_BATCH_MAX_BYTES];
+            let mut diff =
+                [0; clv_abi::agent::SHA256_BYTES + clv_abi::goal::FILE_CHANGE_BATCH_MAX_BYTES];
             let verdict = clv::goal::preview_granted_file_changes(&mut diff)
                 .and_then(|(_, reviewed)| clv::goal::approve_granted_file_changes(&reviewed.hash));
             clv::exit(usize::from(verdict.is_none()))

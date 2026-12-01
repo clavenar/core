@@ -1,5 +1,5 @@
 use crate::memory::Memory;
-use crate::{Error, Fuel};
+use crate::{EntryKind, Error, Execution, Fuel, FunctionOutcome};
 
 pub const MAX_STDOUT_BYTES: usize = 60;
 pub const MAX_STDIN_BYTES: usize = 64;
@@ -64,9 +64,81 @@ impl Import {
     pub(crate) fn requires_memory(self) -> bool {
         !matches!(self, Self::Close | Self::Exit)
     }
+
+    pub(crate) fn check_bindings(
+        self,
+        entry: EntryKind,
+        bindings: WasiBindings,
+        required: &mut WasiBindings,
+    ) -> Result<(), Error> {
+        // Read and write imports require a buffer on every run. Close and stat
+        // can report BADF for a descriptor that the caller did not bind.
+        match self {
+            Self::Read if bindings.stdin => required.stdin = true,
+            Self::Write if bindings.stdout => required.stdout = true,
+            Self::Close | Self::Stat
+                if bindings.stdin || bindings.stdout || entry == EntryKind::Command => {}
+            Self::Exit | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env
+                if entry == EntryKind::Command => {}
+            _ => return Err(Error::UnsupportedModule),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn call(
+        self,
+        arguments: &[i32],
+        execution: &mut Execution<'_>,
+    ) -> Result<FunctionOutcome, Error> {
+        let Execution {
+            memory,
+            fuel,
+            stdin,
+            stdout,
+            command_arguments,
+            ..
+        } = execution;
+        // Module validation checked the argument count against this import's signature.
+        let result = match self {
+            Self::Read => {
+                let args = arguments.try_into().expect("validated fd_read signature");
+                stdin
+                    .as_mut()
+                    .ok_or(Error::MissingStdin)?
+                    .read(memory, fuel, args)?
+            }
+            Self::Write => {
+                let args = arguments.try_into().expect("validated fd_write signature");
+                stdout
+                    .as_mut()
+                    .ok_or(Error::MissingStdout)?
+                    .write(memory, fuel, args)?
+            }
+            Self::Close => close(arguments[0], stdin.as_mut(), stdout.as_mut()),
+            Self::Stat => fdstat(
+                [arguments[0], arguments[1]],
+                stdin.as_ref(),
+                stdout.as_ref(),
+                memory,
+                fuel,
+            )?,
+            Self::ArgSizes | Self::EnvSizes => {
+                let sizes = if self == Self::ArgSizes {
+                    command_arguments.sizes()
+                } else {
+                    [0, 0]
+                };
+                list_sizes([arguments[0], arguments[1]], sizes, memory, fuel)?
+            }
+            Self::Args => command_arguments.write([arguments[0], arguments[1]], memory, fuel)?,
+            Self::Env => SUCCESS, // An empty environment has no pointers or strings to copy.
+            Self::Exit => return Ok(FunctionOutcome::Exited(arguments[0] as u32)),
+        };
+        Ok(FunctionOutcome::Returned(result))
+    }
 }
 
-pub(crate) fn list_sizes(
+fn list_sizes(
     addresses: [i32; 2],
     values: [u32; 2],
     memory: &mut Memory,
@@ -113,11 +185,11 @@ impl<'a> ArgumentList<'a> {
         Ok(Self { arguments, bytes })
     }
 
-    pub(crate) fn sizes(self) -> [u32; 2] {
+    fn sizes(self) -> [u32; 2] {
         [self.arguments.len() as u32, self.bytes as u32]
     }
 
-    pub(crate) fn write(
+    fn write(
         self,
         [pointers, buffer]: [i32; 2],
         memory: &mut Memory,
@@ -147,7 +219,7 @@ impl<'a> ArgumentList<'a> {
     }
 }
 
-pub(crate) fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
+fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
     let closed = match fd {
         0 => stdin.map(|input| &mut input.closed),
         1 => stdout.map(|output| &mut output.closed),
@@ -160,7 +232,7 @@ pub(crate) fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut 
     }
 }
 
-pub(crate) fn fdstat(
+fn fdstat(
     [fd, result]: [i32; 2],
     stdin: Option<&Stdin<'_>>,
     stdout: Option<&Stdout>,
@@ -234,7 +306,7 @@ impl<'a> Stdin<'a> {
         })
     }
 
-    pub(crate) fn read(
+    fn read(
         &mut self,
         memory: &mut Memory,
         fuel: &mut Fuel,
@@ -293,7 +365,7 @@ impl Stdout {
         &self.bytes[..self.length]
     }
 
-    pub(crate) fn write(
+    fn write(
         &mut self,
         memory: &mut Memory,
         fuel: &mut Fuel,

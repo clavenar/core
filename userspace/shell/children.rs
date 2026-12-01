@@ -1,10 +1,10 @@
 use clv::{ChildCancelReason, ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
 use clv_abi::audit::EgressOperation;
-use clv_abi::net::HttpsRequest;
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{
     DenialAction, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions, MAX_DENIAL_THRESHOLD,
 };
+use clv_abi::net::HttpsRequest;
 use clv_abi::{
     ChildEvent, CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, OPEN_READ, PIPE_CAPACITY,
     PROGRAM_HELLO, PROGRAMS, Program, ReplyKind, RequestKind, WaitCompletion,
@@ -12,13 +12,14 @@ use clv_abi::{
 
 use super::{
     command::GoalFlag,
+    decode_hex,
     files::OpenHandle,
     goal::{
         CurrentGoal, DIGITS, GoalCommand, GoalOptions, ReplayTarget, decimal, denial_watch_label,
         print_denial_watch_status, replay_denials,
     },
     help::Entry,
-    decode_hex, hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
+    hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
 };
 
 pub(super) struct Children {
@@ -224,7 +225,9 @@ impl Children {
                     b"--on-egress-denial" | b"--replay-egress" => {
                         GoalMonitorKind::EgressDenial(None)
                     }
-                    b"--on-file-stage-denial" | b"--replay-file-stage" => GoalMonitorKind::FileStageDenial,
+                    b"--on-file-stage-denial" | b"--replay-file-stage" => {
+                        GoalMonitorKind::FileStageDenial
+                    }
                     b"--on-https-denial" | b"--replay-https" => GoalMonitorKind::HttpsDenial(None),
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
@@ -282,7 +285,9 @@ impl Children {
                         {
                             action = DenialAction::RevokeFile;
                         }
-                        b"--dry-run" if kind.permits_file_revocation() && !dry_run => dry_run = true,
+                        b"--dry-run" if kind.permits_file_revocation() && !dry_run => {
+                            dry_run = true
+                        }
                         b"--restart-once" if !monitor_options.restart_once => {
                             monitor_options.restart_once = true;
                         }
@@ -503,7 +508,11 @@ impl Children {
         true
     }
 
-    pub(super) fn review_rename(&mut self, goal: usize, program: Program) -> Result<clv::goal::RenameReviewReceipt, ReviewFailure> {
+    pub(super) fn review_rename(
+        &mut self,
+        goal: usize,
+        program: Program,
+    ) -> Result<clv::goal::RenameReviewReceipt, ReviewFailure> {
         let handle = clv::goal::launch_rename_reviewer_with_program(goal, program)
             .ok_or(ReviewFailure::Unavailable)?;
         if program == Program::Echo {
@@ -561,7 +570,9 @@ impl Children {
                         b"native MCP checkpoint denied by guest-only egress policy\r\n"
                     }
                     agent::AgentLaunchError::Unavailable => b"cannot start agent\r\n",
-                    agent::AgentLaunchError::ProgramDigestMismatch => b"agent program digest mismatch\r\n",
+                    agent::AgentLaunchError::ProgramDigestMismatch => {
+                        b"agent program digest mismatch\r\n"
+                    }
                     agent::AgentLaunchError::CheckpointGenerationMismatch => {
                         b"checkpoint replacement requires the matching completed generation\r\n"
                     }
@@ -666,8 +677,7 @@ impl Children {
         let (directory, payload) = split_word(arguments);
         let Some(program) = Program::named(name).filter(|&program| {
             !payload.is_empty() && (program == Program::Hello || program.external_slot().is_some())
-        })
-        else {
+        }) else {
             return Entry::AskAt.usage();
         };
         if let Some(handle) = spawn_scoped(program, directory, |program, fd| {
@@ -708,8 +718,9 @@ impl Children {
         let (name, rest) = split_word(arguments);
         match (name, rest) {
             (b"--checkpoint", name) => match Program::named(name) {
-                Some(program) if program == Program::Hello || program.external_slot().is_some() =>
-                    super::goal::recv_checkpoint(program, show_protected),
+                Some(program) if program == Program::Hello || program.external_slot().is_some() => {
+                    super::goal::recv_checkpoint(program, show_protected)
+                }
                 _ => Entry::Recv.usage(),
             },
             (name, b"") => match Program::named(name) {
@@ -802,10 +813,20 @@ fn agent_run_args<'a>(
         let external_request = program.external_slot().is_some()
             && matches!(
                 flag,
-                GoalFlag::Mock | GoalFlag::Plan | GoalFlag::Read | GoalFlag::StageRename | GoalFlag::StageWrite
-                    | GoalFlag::StageCreate | GoalFlag::StageDelete | GoalFlag::StageFilePair
-                    | GoalFlag::HttpsProbe | GoalFlag::McpInit | GoalFlag::McpList | GoalFlag::McpCall
-                    | GoalFlag::Wasm | GoalFlag::WasmFile
+                GoalFlag::Mock
+                    | GoalFlag::Plan
+                    | GoalFlag::Read
+                    | GoalFlag::StageRename
+                    | GoalFlag::StageWrite
+                    | GoalFlag::StageCreate
+                    | GoalFlag::StageDelete
+                    | GoalFlag::StageFilePair
+                    | GoalFlag::HttpsProbe
+                    | GoalFlag::McpInit
+                    | GoalFlag::McpList
+                    | GoalFlag::McpCall
+                    | GoalFlag::Wasm
+                    | GoalFlag::WasmFile
             );
         if program != Program::Hello && !external_request {
             return None;
@@ -815,7 +836,9 @@ fn agent_run_args<'a>(
                 agent::RunRequest::DelegateWithFile(Helper::parse(args)?.file_request()?)
             }
             GoalFlag::Read => {
-                let (path, b"") = split_literal(args)? else { return None; };
+                let (path, b"") = split_literal(args)? else {
+                    return None;
+                };
                 agent::RunRequest::ReadFile(path)
             }
             option @ (GoalFlag::Mock | GoalFlag::Plan) => {
@@ -823,16 +846,22 @@ fn agent_run_args<'a>(
                 if program != Program::Hello
                     && !matches!(
                         definition,
-                        agent::FIND_GREETING_V2 | agent::FIND_GREETING_V7
-                            | agent::ORGANIZE_FILE_V4 | agent::ORGANIZE_FILE_V5
+                        agent::FIND_GREETING_V2
+                            | agent::FIND_GREETING_V7
+                            | agent::ORGANIZE_FILE_V4
+                            | agent::ORGANIZE_FILE_V5
                     )
                 {
                     return None;
                 }
                 let live = matches!(
                     definition,
-                    agent::FIND_GREETING_V6 | agent::FIND_GREETING_V7 | agent::FIND_GREETING_V8
-                        | agent::ORGANIZE_FILE_V2 | agent::ORGANIZE_FILE_V4 | agent::ORGANIZE_FILE_V5
+                    agent::FIND_GREETING_V6
+                        | agent::FIND_GREETING_V7
+                        | agent::FIND_GREETING_V8
+                        | agent::ORGANIZE_FILE_V2
+                        | agent::ORGANIZE_FILE_V4
+                        | agent::ORGANIZE_FILE_V5
                 );
                 if matches!(option, GoalFlag::Plan) != live {
                     return None;
@@ -844,12 +873,16 @@ fn agent_run_args<'a>(
             GoalFlag::StageCreate if args.is_empty() => agent::RunRequest::StageCreation,
             GoalFlag::StageDelete if args.is_empty() => agent::RunRequest::StageDeletion,
             GoalFlag::StageWrite => {
-                let (contents, b"") = split_literal(args)? else { return None; };
+                let (contents, b"") = split_literal(args)? else {
+                    return None;
+                };
                 agent::RunRequest::ProposeReplacement(contents)
             }
             GoalFlag::StageFilePair => {
                 let (first, rest) = split_word(args);
-                let (second, b"") = split_word(rest) else { return None; };
+                let (second, b"") = split_word(rest) else {
+                    return None;
+                };
                 let change = |name: &[u8]| match name {
                     b"rename" => Some(agent::GrantedFileChange::Rename),
                     b"write" => Some(agent::GrantedFileChange::Replace),
@@ -896,16 +929,19 @@ fn agent_run_args<'a>(
     if options.checkpoint || options.replace_checkpoint_generation.is_some() {
         request = Some(match request {
             Some(agent::RunRequest::Definition(id))
-                if options.replace_checkpoint_generation.is_none() &&
-                    (id == agent::FIND_GREETING_V2 || (id == agent::FIND_GREETING_V7 && !options.suspended)) =>
+                if options.replace_checkpoint_generation.is_none()
+                    && (id == agent::FIND_GREETING_V2
+                        || (id == agent::FIND_GREETING_V7 && !options.suspended)) =>
             {
                 agent::RunRequest::Checkpoint(id)
             }
             Some(agent::RunRequest::McpCall)
-                if !options.suspended && (program == Program::Hello || program.external_slot().is_some()) =>
+                if !options.suspended
+                    && (program == Program::Hello || program.external_slot().is_some()) =>
             {
                 options.replace_checkpoint_generation.map_or(
-                    agent::RunRequest::CheckpointMcpCall, agent::RunRequest::ReplaceNativeCheckpoint,
+                    agent::RunRequest::CheckpointMcpCall,
+                    agent::RunRequest::ReplaceNativeCheckpoint,
                 )
             }
             _ => return None,
@@ -926,14 +962,19 @@ fn wasm_arguments(mut input: &[u8]) -> Option<agent::WasmArguments> {
     agent::WasmArguments::new(&values[..length])
 }
 
-fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Option<agent::RunRequest<'a>> {
+fn wasm_request<'a>(
+    input: &'a [u8],
+    file: bool,
+    mut options: &'a [u8],
+) -> Option<agent::RunRequest<'a>> {
     let mut fuel = None;
     let mut capture_stdout = false;
     let mut expected_sha256 = None;
     let mut stdin_path = None;
     let mut stdin_sha256 = None;
     let mut command = false;
-    let mut argv: [&[u8]; clv_abi::wasm::MAX_COMMAND_ARGUMENTS] = [b""; clv_abi::wasm::MAX_COMMAND_ARGUMENTS];
+    let mut argv: [&[u8]; clv_abi::wasm::MAX_COMMAND_ARGUMENTS] =
+        [b""; clv_abi::wasm::MAX_COMMAND_ARGUMENTS];
     let mut argc = 0;
     loop {
         let (option, rest) = split_word(options);
@@ -990,7 +1031,12 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
     if command && !arguments.values().is_empty() {
         return None;
     }
-    if fuel.is_some() || capture_stdout || expected_sha256.is_some() || stdin_path.is_some() || command {
+    if fuel.is_some()
+        || capture_stdout
+        || expected_sha256.is_some()
+        || stdin_path.is_some()
+        || command
+    {
         let request = agent::MeteredWasm {
             fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
             entry: if command {
@@ -1158,7 +1204,11 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 (b"WASI exit status ", b"", u32::from_le_bytes(*value))
             } else {
                 let value = i32::from_le_bytes(*value);
-                (b"Wasm result ", if value < 0 { b"-" } else { b"" }, value.unsigned_abs())
+                (
+                    b"Wasm result ",
+                    if value < 0 { b"-" } else { b"" },
+                    value.unsigned_abs(),
+                )
             };
             print_line(&[label, sign, decimal(number as usize, &mut [0; DIGITS])]);
             if !output.is_empty() {

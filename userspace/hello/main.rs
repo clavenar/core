@@ -75,7 +75,11 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             bytes,
             ..
         }) => decode_granted_file_pair(bytes).map_or(1, |changes| {
-            usize::from(!agent::stage_granted_file_pair(grant_kind, [handle, extra], changes))
+            usize::from(!agent::stage_granted_file_pair(
+                grant_kind,
+                [handle, extra],
+                changes,
+            ))
         }),
         Some(LaunchRequest::Received {
             kind: RequestKind::DelegateWithFile,
@@ -88,17 +92,29 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             ..
         }) => run_plan(kind, bytes, handle, grant_kind),
         Some(LaunchRequest::Received {
-            kind: kind @ (RequestKind::HttpsProbe | RequestKind::McpInit | RequestKind::McpList | RequestKind::McpCall),
+            kind:
+                kind @ (RequestKind::HttpsProbe
+                | RequestKind::McpInit
+                | RequestKind::McpList
+                | RequestKind::McpCall),
             ..
         }) => net::reply_to_https_request(kind).unwrap_or(1),
         Some(LaunchRequest::Received {
-            kind: kind @ (RequestKind::Wasm | RequestKind::WasmFile | RequestKind::WasmWithArgs
-                | RequestKind::WasmFileWithArgs | RequestKind::WasmMetered | RequestKind::WasmFileMetered),
+            kind:
+                kind @ (RequestKind::Wasm
+                | RequestKind::WasmFile
+                | RequestKind::WasmWithArgs
+                | RequestKind::WasmFileWithArgs
+                | RequestKind::WasmMetered
+                | RequestKind::WasmFileMetered),
             bytes,
             ..
-        }) =>
-            wasm::reply_to_request(kind, bytes, (grant_kind == GrantKind::Directory as usize).then_some(handle))
-                .unwrap_or(1),
+        }) => wasm::reply_to_request(
+            kind,
+            bytes,
+            (grant_kind == GrantKind::Directory as usize).then_some(handle),
+        )
+        .unwrap_or(1),
         _ if grant_kind == GrantKind::File as usize && extra != 0 => {
             let status = copy_file(handle, |bytes| pipe::write(extra, bytes));
             pipe::close(extra);
@@ -215,7 +231,9 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
                 include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v2.action")),
             )
         }
-        Some(id @ (agent::ORGANIZE_FILE_V3 | agent::ORGANIZE_FILE_V4 | agent::ORGANIZE_FILE_V5)) => {
+        Some(
+            id @ (agent::ORGANIZE_FILE_V3 | agent::ORGANIZE_FILE_V4 | agent::ORGANIZE_FILE_V5),
+        ) => {
             let (action, peer): (&[u8], _) = match id {
                 agent::ORGANIZE_FILE_V4 => (
                     include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v4.action")),
@@ -233,7 +251,9 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
             let Some(request) = agent::FileToolInvocation::decode(action) else {
                 return delegation_failed();
             };
-            if matches!(peer, OrganizerPeer::Broker) && let Err(reason) = bridge::plan_search() {
+            if matches!(peer, OrganizerPeer::Broker)
+                && let Err(reason) = bridge::plan_search()
+            {
                 return host_failure(ReplyKind::HostPlanFailed, reason);
             }
             organize_with_mcp(file, grant, &request, peer)
@@ -250,7 +270,10 @@ fn organize_file(file: usize, grant: usize, literal: &[u8]) -> usize {
     let Some(contents) = fs::read(file, &mut buffer) else {
         return 1;
     };
-    if contents.windows(literal.len()).any(|window| window == literal) {
+    if contents
+        .windows(literal.len())
+        .any(|window| window == literal)
+    {
         return usize::from(!agent::stage_granted_rename(file));
     }
     0
