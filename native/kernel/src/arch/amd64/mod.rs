@@ -37,6 +37,17 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     unsafe {
         asm!("int3")
     };
+    #[cfg(feature = "qemu-stack-guard-test")]
+    {
+        unsafe extern "C" {
+            static __boot_guard: u8;
+        }
+        let top = (&raw const __boot_guard).addr() + clavenar_kernel_portable::frame::FRAME_SIZE;
+        // Move to the first stack byte. Pushing crosses the boot stack guard;
+        // the double fault handler must still run on its independent IST stack.
+        unsafe { asm!("mov rsp, {}", "push 0", "ud2", in(reg) top, options(noreturn)) };
+    }
+    #[cfg(not(feature = "qemu-stack-guard-test"))]
     idle()
 }
 

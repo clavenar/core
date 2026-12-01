@@ -31,19 +31,29 @@ impl PageTable {
             static __rodata_start: u8;
             static __writable_start: u8;
             static __kernel_end: u8;
+            static __boot_guard: u8;
+            static __privilege_guard: u8;
+            static __double_fault_guard: u8;
         }
         let root = Self(frames.allocate_zeroed()?.address());
         let start = (&raw const __kernel_start).addr();
         let rodata = (&raw const __rodata_start).addr();
         let writable = (&raw const __writable_start).addr();
         let end = (&raw const __kernel_end).addr();
+        let guards = [
+            (&raw const __boot_guard).addr(),
+            (&raw const __privilege_guard).addr(),
+            (&raw const __double_fault_guard).addr(),
+        ];
         for (range, flags) in [
             (start..rodata, 0),
             (rodata..writable, NX),
             (writable..end, WRITE | NX),
         ] {
             for addr in range.step_by(FRAME_SIZE) {
-                root.map(frames, addr, addr, flags)?;
+                if !guards.contains(&addr) {
+                    root.map(frames, addr, addr, flags)?;
+                }
             }
         }
         Some(root)

@@ -19,6 +19,17 @@ SECTIONS {
     __writable_start = .;
     .data : { *(.data .data.* .got .got.*) } :data
     .bss (NOLOAD) : { *(.bss .bss.* COMMON) } :data
+    .stacks ALIGN(0x1000) (NOLOAD) : {
+        __boot_guard = .;
+        . += 0x1000 + 0x4000;
+        stack_top = .;
+        __privilege_guard = .;
+        . += 0x1000 + 0x4000;
+        privilege_stack_top = .;
+        __double_fault_guard = .;
+        . += 0x1000 + 0x2000;
+        double_fault_stack_top = .;
+    } :data
     __kernel_end = ALIGN(0x1000);
     /DISCARD/ : { *(.eh_frame* .comment .note.GNU-stack) }
 }

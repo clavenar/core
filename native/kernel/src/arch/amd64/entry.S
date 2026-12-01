@@ -67,16 +67,3 @@ directory:
     .quad address + 0x83
     .set address, address + 0x200000
 .endr
-
-.section .bss,"aw",@nobits
-.balign 16
-    .skip 16384
-stack_top:
-
-.balign 16
-    .skip 16384
-.global privilege_stack_top
-privilege_stack_top:
-    .skip 8192
-.global double_fault_stack_top
-double_fault_stack_top:
