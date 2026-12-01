@@ -96,6 +96,8 @@ def read_status(directory):
         data = load_state(directory)
         if data["state"] in ACTIVE:
             clear_runtime(directory)
+            if data.get("goal", {}).get("state") == "running":
+                data["goal"]["state"] = "interrupted"
             data.update(state="interrupted", exit_status=None, reconciled_unix_ns=time_ns())
             write_state(directory, data)
         return data

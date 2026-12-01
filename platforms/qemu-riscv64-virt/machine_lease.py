@@ -104,7 +104,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                             break
                         if goal and goal.receipt["state"] == "running":
                             try:
+                                previous = goal.index
                                 goal.advance(worker, min(remaining, 0.05))
+                                if record and previous != goal.index:
+                                    record.update(record.data["state"], goal=goal.receipt)
                             except (OSError, ValueError):
                                 code, result = 1, "failed"
                                 break

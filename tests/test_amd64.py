@@ -462,6 +462,13 @@ class Amd64Boot(unittest.TestCase):
                             "--run-goal", "model-search", "--mode", "ollama", "--ollama-model", "fixture",
                             "--ollama-port", str(server.server_port)], stderr=PIPE) as owner:
                     self.assertTrue(accepted.wait(8), "guest never reached the model")
+                    live = json.loads((record / "machine.json").read_bytes())
+                    deadline = monotonic() + 2
+                    while "child_id" not in live["goal"] and monotonic() < deadline:
+                        sleep(0.01)
+                        live = json.loads((record / "machine.json").read_bytes())
+                    self.assertRegex(live["goal"]["child_id"], r"^0x[0-9a-f]{16}$")
+                    self.assertGreater(live["goal"]["steps_completed"], 2)
                     result = run([sys.executable, bridge, "--cancel-machine", record],
                                  check=True, capture_output=True, timeout=6)
                     self.assertEqual(owner.wait(timeout=3), 143)
