@@ -316,8 +316,9 @@ type. An empty-result `if` can update locals and permits an omitted `else`.
 The interpreter checks both branches. A `block` can return an `i32` or
 leave the operand stack unchanged. The two forms share a limit of four
 nested control constructs.
-`br_if` can exit an enclosing block, conditional or function. A taken
-branch carries the target's result and discards its other operands.
+`br` and `br_if` can exit an enclosing block, conditional or function.
+`return` exits the function directly. A taken branch carries the target's
+result and discards its other operands.
 For an enclosing `loop`, the branch goes back to the loop entry with
 no arguments. Every evaluation allows 1,024 dispatched instructions.
 Exhaustion returns `Wasm execution limit reached` with a zero-byte reply.

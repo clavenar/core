@@ -50,7 +50,12 @@ enum Instruction {
     Select,
     If(u8),
     Jump(u8),
-    BranchIf { target: u8, base: u8, result: bool },
+    Branch {
+        target: u8,
+        base: u8,
+        result: bool,
+        conditional: bool,
+    },
     LocalGet(u8),
     LocalSet(u8),
     LocalTee(u8),
@@ -172,21 +177,25 @@ impl Module {
                     }
                 }
                 Instruction::Jump(target) => pc = usize::from(target),
-                Instruction::BranchIf {
+                Instruction::Branch {
                     target,
                     base,
                     result,
+                    conditional,
                 } => {
-                    depth -= 1;
-                    if operands[depth] != 0 {
-                        let old_depth = depth;
-                        depth = usize::from(base);
-                        if result {
-                            operands[depth] = operands[old_depth - 1];
-                            depth += 1;
+                    if conditional {
+                        depth -= 1;
+                        if operands[depth] == 0 {
+                            continue;
                         }
-                        pc = usize::from(target);
                     }
+                    let old_depth = depth;
+                    depth = usize::from(base);
+                    if result {
+                        operands[depth] = operands[old_depth - 1];
+                        depth += 1;
+                    }
+                    pc = usize::from(target);
                 }
                 Instruction::LocalGet(index) => {
                     operands[depth] = locals[usize::from(index)];
@@ -316,12 +325,13 @@ impl Label {
         }
     }
 
-    fn branch(&mut self, module: &mut Module) -> Result<(), Error> {
+    fn branch(&mut self, module: &mut Module, conditional: bool) -> Result<(), Error> {
         // Until the label closes, each branch links to the previous one.
-        let branch = module.push_instruction(Instruction::BranchIf {
+        let branch = module.push_instruction(Instruction::Branch {
             target: self.continue_at.unwrap_or(self.first_branch),
             base: self.base,
             result: self.result,
+            conditional,
         })?;
         if self.continue_at.is_none() {
             self.first_branch = branch as u8;
@@ -332,8 +342,7 @@ impl Label {
     fn resolve(self, module: &mut Module) {
         let mut branch = self.first_branch;
         while branch != Self::NO_BRANCH {
-            let Instruction::BranchIf { target, .. } =
-                &mut module.instructions[usize::from(branch)]
+            let Instruction::Branch { target, .. } = &mut module.instructions[usize::from(branch)]
             else {
                 unreachable!("pending label branch");
             };
@@ -367,14 +376,23 @@ fn parse_sequence(
                     Terminator::Else
                 });
             }
-            0x0d => {
-                let relative = body.leb32(false)? as usize;
-                let label = nesting.checked_sub(relative).ok_or(Error::InvalidModule)?;
+            0x0c | 0x0d | 0x0f => {
+                let label = if opcode == 0x0f {
+                    0
+                } else {
+                    let relative = body.leb32(false)? as usize;
+                    nesting.checked_sub(relative).ok_or(Error::InvalidModule)?
+                };
                 let label = &mut labels[label];
                 let carried = usize::from(label.result);
-                stack.pop(1 + carried)?;
-                stack.push(carried)?;
-                label.branch(module)?;
+                let conditional = opcode == 0x0d;
+                stack.pop(usize::from(conditional) + carried)?;
+                if conditional {
+                    stack.push(carried)?;
+                } else {
+                    stack.mark_unreachable();
+                }
+                label.branch(module, conditional)?;
                 continue;
             }
             0x02..=0x04 => {
@@ -941,6 +959,23 @@ mod tests {
         );
         assert_eq!(
             eval_i32(&module(&[0x00, 0x20, 0, 0x0b])),
+            Err(Error::InvalidModule)
+        );
+    }
+
+    #[test]
+    fn unconditional_branches_exit_blocks_functions_and_repeat_loops() {
+        let branch = module(&[0x02, 0x7f, 0x41, 42, 0x0c, 0, 0x6a, 0x0b, 0x0b]);
+        assert_eq!(eval_i32(&branch), Ok(42));
+        let returns = module(&[
+            0x41, 7, 0x02, 0x40, 0x41, 42, 0x0f, 0x0b, 0x1a, 0x41, 0, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&returns), Ok(42));
+        let infinite = module(&[0x03, 0x40, 0x0c, 0, 0x0b, 0x41, 42, 0x0b]);
+        assert_eq!(eval_i32(&infinite), Err(Error::FuelExhausted));
+        assert_eq!(eval_i32(&module(&[0x0f, 0x0b])), Err(Error::InvalidModule));
+        assert_eq!(
+            eval_i32(&module(&[0x02, 0x40, 0x0c, 2, 0x0b, 0x41, 42, 0x0b])),
             Err(Error::InvalidModule)
         );
     }
