@@ -48,6 +48,12 @@ pub(crate) enum DirectoryId {
     Child(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadSource {
+    File,
+    Directory,
+}
+
 impl DirectoryId {
     pub(crate) fn contains(self, fs: &RamFs, directory: Self) -> bool {
         core::iter::successors(Some(directory), |dir| match *dir {

@@ -676,11 +676,26 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertIn(name, shown)
                 self.shell.command("askat external / unused")
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
-                self.create_goal("")
+                goal = self.create_goal("")
                 self.expect_line("goal grant-file --directory /", b"file granted")
                 self.expect_line("goal audit --file-grants", b"mode=directory granted caller=shell")
-                self.assertIn(b"goal child=0x", self.shell.command("goal run external"))
+                child = self.agent_child_handle(self.shell.command("agent run external"))
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
+                self.expect_read_audit(goal, [
+                    b"child=%s requested=64 bytes=%d remaining_before=unlimited read" % (child, size)
+                    for size in (9, 9, 11, 4)
+                ], read_bytes=33)
+                self.expect_line("goal close", b"goal closed")
+
+                goal = self.create_goal("--read-bytes 9")
+                self.expect_line("goal grant-file --directory /", b"file granted")
+                child = self.agent_child_handle(self.shell.command("agent run external"))
+                self.expect_line("wait external", b"external exited 0x0000000000000001")
+                self.expect_read_audit(goal, [
+                    b"child=%s requested=64 bytes=9 remaining_before=9 read" % child,
+                    b"child=%s requested=64 bytes=9 remaining_before=0 denied=insufficient-read-bytes limit=goal" % child,
+                ], read_bytes=9)
+                self.expect_line("goal budget", b"read_bytes=9 read_limit_bytes=9 read_remaining_bytes=0")
                 self.expect_line("goal close", b"goal closed")
 
                 self.shell.command("write /work/revocation.txt retained")
@@ -693,7 +708,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.shell.read_until(ready, "directory descendants open")
                 self.expect_line("goal revoke-file", b"file revoked")
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
-                self.expect_line("goal audit --reads", b"read_bytes=0")
+                self.expect_line("goal audit --reads", b"read_bytes=33")
                 self.expect_line("goal close", b"goal closed")
                 self.shell.command("rm /work/revocation.txt")
 

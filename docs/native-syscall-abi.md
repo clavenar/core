@@ -132,6 +132,10 @@ directory grants expose ordinary entries. Calls 5 and 17 also check the
 policy before allocating a handle for a protected name. A refused lookup
 returns the same error as an absent path.
 
+Directory entries delivered to live goal members count towards their RamFS
+read allowances. The goal's read scope also applies to the enumerated
+directory. A denied entry leaves the directory cursor at its current position.
+
 File calls return -1 for general errors. Paths and write input must fit in a
 readable user mapping. Read destinations use writable user memory. Writes
 validate and copy the entire input before changing bytes or the cursor.
@@ -2512,6 +2516,9 @@ the whole goal or `a3 = 1` for its delegated helpers. Other allowance
 selectors return -1. A finite zero-byte limit has flag 1, and an unlimited
 allowance has flag 0. Spent bytes count successful copies and saturate at
 the largest unsigned RV64 value for an unlimited allowance.
+
+The allowance covers both file contents and directory entry names. End of
+directory returns zero without adding an audit record or spending bytes.
 
 A helper read charges both balances. An agent or ordinary child read
 charges the whole-goal balance. A helper's next read must fit the remaining

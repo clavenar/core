@@ -68,7 +68,7 @@ use crate::console::write_task;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, NetError, Nic};
 use crate::fs::ramfs::{
-    FileGrantMode, GrantArgument, GrantReplacement, OpenMode, RamFs, StagedFileChange,
+    FileGrantMode, GrantArgument, GrantReplacement, OpenMode, RamFs, ReadSource, StagedFileChange,
     StagedFileChanges, TaskFs, WRITABLE_FILE_CAPACITY,
 };
 use crate::ipc::pipe::PipeResult;
@@ -158,25 +158,20 @@ pub(crate) fn dispatch(
             scheduler.task_fs().open_at(fs, a0, path, allow_protected)
         })
         .unwrap_or(SYSCALL_ERROR),
-        SYS_READ
+        SYS_READ | SYS_READDIR
             if (a3 == 0 || (a3 == READ_SHOW_PROTECTED && scheduler.is_shell()))
                 && memory.can_write(a1, a2) =>
         {
+            let source = if number == SYS_READ {
+                ReadSource::File
+            } else {
+                ReadSource::Directory
+            };
             scheduler
-                .read_file(fs, a0, a2, a3 == READ_SHOW_PROTECTED, |bytes| {
+                .read_ramfs(fs, source, a0, a2, a3 == READ_SHOW_PROTECTED, |bytes| {
                     memory.copy_to_user(bytes, a1, a2)
                 })
                 .unwrap_or_else(|error| error as usize)
-        }
-        SYS_READDIR if a3 == 0 || (a3 == READ_SHOW_PROTECTED && scheduler.is_shell()) => {
-            let show_protected =
-                a3 == READ_SHOW_PROTECTED || scheduler.current_guest_only_launch().is_some();
-            scheduler
-                .task_fs()
-                .readdir(fs, a0, show_protected, |name| {
-                    memory.copy_to_user(name, a1, a2)
-                })
-                .unwrap_or(SYSCALL_ERROR)
         }
         SYS_CLOSE => scheduler.task_fs().close(fs, a0).unwrap_or(SYSCALL_ERROR),
         SYS_WRITE => {

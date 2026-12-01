@@ -85,6 +85,7 @@ extern "C" fn _start(_task: usize, directory: usize, grant: usize) -> ! {
     let expected: [&[u8]; 4] = [b"hello.txt", b"about.txt", b"visible.txt", b"work"];
     let visible = grant == DIRECTORY_GRANT
         && read_entry(directory, &mut buffer, SHOW_PROTECTED).is_none()
+        && read_entry(directory, &mut buffer[..1], 0).is_none()
         && expected
             .into_iter()
             .all(|name| read_entry(directory, &mut buffer, 0) == Some(name))

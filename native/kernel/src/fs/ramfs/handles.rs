@@ -850,20 +850,18 @@ impl TaskFs {
         fs: &RamFs,
         fd: usize,
         show_protected: bool,
-        deliver: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<usize> {
-        let handle = self.handle_mut(fd)?;
+        deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> Result<(), FileReadError>,
+    ) -> Result<usize, FileReadError> {
+        let handle = self.handle_mut(fd).ok_or(FileReadError::Unavailable)?;
         let Node::Directory(directory) = handle.node else {
-            return None;
+            return Err(FileReadError::Unavailable);
         };
         let (next, name) = fs
             .next_entry(directory, handle.cursor, show_protected)
             .unwrap_or((handle.cursor, &[]));
-        if !deliver(name) {
-            return None;
-        }
+        deliver(Some(directory), false, name)?;
         handle.cursor = next;
-        Some(name.len())
+        Ok(name.len())
     }
 
     pub(crate) fn close(&mut self, fs: &mut RamFs, fd: usize) -> Option<usize> {

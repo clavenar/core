@@ -7,7 +7,7 @@ use clv_abi::budget::ReadBudget;
 use clv_abi::goal::{GoalMonitorKind, ReadLimits};
 
 use super::audit::AuditHistory;
-use crate::fs::ramfs::{DirectoryId, RamFs};
+use crate::fs::ramfs::{DirectoryId, RamFs, ReadSource};
 use crate::scheduler::Scheduler;
 
 #[derive(Default)]
@@ -178,63 +178,70 @@ impl GoalReads {
 }
 
 impl Scheduler {
-    pub(crate) fn read_file(
+    pub(crate) fn read_ramfs(
         &mut self,
         fs: &RamFs,
+        source: ReadSource,
         fd: usize,
         requested: usize,
         show_protected: bool,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Result<usize, FileReadError> {
         let trusted_shell = self.is_shell();
+        let show_directory_names = source == ReadSource::Directory
+            && (show_protected || self.current_guest_only_launch().is_some());
         let task = &mut self.tasks[self.current];
         let mut denial = None;
-        // RamFS resolves the handle and file slice, then advances the cursor only on delivery.
-        let result = task
-            .fs
-            .read(fs, fd, requested, |parent, requires_guest_only, bytes| {
-                if let Some(launch) = &task.launch
-                    && let Some(goal) = &mut self.goal
-                    && let Some(member) = goal.live_member_mut(launch.handle)
-                {
-                    let is_helper = member.role.is_helper();
-                    if requires_guest_only && !goal.guest_only {
-                        return Err(FileReadError::Unavailable);
-                    }
-                    let reason = if !goal.reads.permits(fs, parent, launch.handle, requested) {
-                        DenialReason::OutsideScope
-                    } else {
-                        match goal
-                            .reads
-                            .deliver(launch.handle, is_helper, requested, bytes, copy)
-                        {
-                            Ok(()) => return Ok(()),
-                            Err(ReadDeliveryError::Budget(limit)) => DenialReason::Budget(limit),
-                            Err(ReadDeliveryError::CopyFailed) => {
-                                return Err(FileReadError::Unavailable);
-                            }
-                        }
-                    };
-                    goal.reads.history.record_denial(reason);
-                    denial = Some(DenialEvent {
-                        goal: goal.handle,
-                        detail: DenialDetail::ByteRequest {
-                            child: launch.handle,
-                            requested,
-                            reason,
-                        },
-                    });
+        // RamFS advances either kind of cursor only after the delivery succeeds.
+        let deliver = |parent, requires_guest_only, bytes: &[u8]| {
+            if let Some(launch) = &task.launch
+                && let Some(goal) = &mut self.goal
+                && let Some(member) = goal.live_member_mut(launch.handle)
+            {
+                let is_helper = member.role.is_helper();
+                if requires_guest_only && !goal.guest_only {
                     return Err(FileReadError::Unavailable);
                 }
-                if requires_guest_only && !(trusted_shell && show_protected) {
-                    return Err(if trusted_shell {
-                        FileReadError::Protected
-                    } else {
-                        FileReadError::Unavailable
-                    });
-                }
-                copy(bytes).then_some(()).ok_or(FileReadError::Unavailable)
-            });
+                let reason = if !goal.reads.permits(fs, parent, launch.handle, requested) {
+                    DenialReason::OutsideScope
+                } else if source == ReadSource::Directory && bytes.is_empty() {
+                    return copy(bytes).then_some(()).ok_or(FileReadError::Unavailable);
+                } else {
+                    match goal
+                        .reads
+                        .deliver(launch.handle, is_helper, requested, bytes, copy)
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(ReadDeliveryError::Budget(limit)) => DenialReason::Budget(limit),
+                        Err(ReadDeliveryError::CopyFailed) => {
+                            return Err(FileReadError::Unavailable);
+                        }
+                    }
+                };
+                goal.reads.history.record_denial(reason);
+                denial = Some(DenialEvent {
+                    goal: goal.handle,
+                    detail: DenialDetail::ByteRequest {
+                        child: launch.handle,
+                        requested,
+                        reason,
+                    },
+                });
+                return Err(FileReadError::Unavailable);
+            }
+            if requires_guest_only && !(trusted_shell && show_protected) {
+                return Err(if trusted_shell {
+                    FileReadError::Protected
+                } else {
+                    FileReadError::Unavailable
+                });
+            }
+            copy(bytes).then_some(()).ok_or(FileReadError::Unavailable)
+        };
+        let result = match source {
+            ReadSource::File => task.fs.read(fs, fd, requested, deliver),
+            ReadSource::Directory => task.fs.readdir(fs, fd, show_directory_names, deliver),
+        };
         if let Some(event) = denial {
             self.record_denial(event);
         }
