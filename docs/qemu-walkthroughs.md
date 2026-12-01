@@ -311,8 +311,8 @@ result of 42 appears as exit status `0x000000000000002a`.
 The example links the allocation-free `clv-wasm` library into the worker.
 The profile accepts an import-free module of up to 256 bytes with one
 `run` export with up to four `i32` arguments and one `i32` result.
-Up to six functions and six signatures can appear in the module, with
-up to five supported WASI imports counted among the functions.
+Up to eight functions and six signatures can appear in the module, with
+up to seven supported WASI imports counted among the functions.
 The loader checks up to eight named function, memory and global exports.
 The evaluator enters through the function named `run`.
 Every body is validated before `run` executes.
@@ -413,6 +413,9 @@ A normal return reports status zero and preserves any captured stdout.
 Commands can also import `wasi_snapshot_preview1.proc_exit`. It exits
 the whole command from any call depth with an unsigned 32-bit status and
 preserves stdout captured before the exit.
+The `args_sizes_get` and `args_get` imports expose an empty argument vector
+in command mode. The size query validates both output pointers and
+charges eight fuel units for writing the count and buffer size.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
 takes no positional arguments. `recv` prints the unsigned WASI status
 and any stdout permitted by the goal and launch. `wait` reports worker

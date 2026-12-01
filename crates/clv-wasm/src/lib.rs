@@ -21,8 +21,8 @@ const MAX_OPERANDS: usize = 8;
 const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
 const MAX_TYPES: usize = 6;
-const MAX_FUNCTIONS: usize = 6;
-const MAX_IMPORTS: usize = 5;
+const MAX_FUNCTIONS: usize = 8;
+const MAX_IMPORTS: usize = 7;
 const MAX_CALL_FRAMES: usize = 4;
 const MAX_GLOBALS: usize = 4;
 const MAX_MEMORY_PAGES: u32 = 1;
@@ -328,7 +328,8 @@ impl Module {
                         if bindings.stdin
                             || bindings.stdout
                             || entry_kind == EntryKind::Command => {}
-                    wasi::Import::Exit if entry_kind == EntryKind::Command => {}
+                    wasi::Import::Exit | wasi::Import::ArgSizes | wasi::Import::Args
+                        if entry_kind == EntryKind::Command => {}
                     _ => return Err(Error::UnsupportedModule),
                 }
                 let kind = FunctionKind::Wasi(import);
@@ -768,6 +769,15 @@ impl Module {
                             &mut execution.memory,
                             execution.fuel,
                         )?,
+                        FunctionKind::Wasi(wasi::Import::ArgSizes) => wasi::list_sizes(
+                            arguments
+                                .try_into()
+                                .expect("validated args_sizes_get signature"),
+                            [0, 0],
+                            &mut execution.memory,
+                            execution.fuel,
+                        )?,
+                        FunctionKind::Wasi(wasi::Import::Args) => wasi::empty_list(),
                         FunctionKind::Wasi(wasi::Import::Exit) => {
                             return Ok(FunctionOutcome::Exited(arguments[0] as u32));
                         }

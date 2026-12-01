@@ -27,6 +27,8 @@ pub(crate) enum Import {
     Write,
     Close,
     Stat,
+    ArgSizes,
+    Args,
     Exit,
 }
 
@@ -37,6 +39,8 @@ impl Import {
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
             b"fd_fdstat_get" => Self::Stat,
+            b"args_sizes_get" => Self::ArgSizes,
+            b"args_get" => Self::Args,
             b"proc_exit" => Self::Exit,
             _ => return None,
         })
@@ -46,14 +50,38 @@ impl Import {
         match self {
             Self::Read | Self::Write => (4, true),
             Self::Close => (1, true),
-            Self::Stat => (2, true),
+            Self::Stat | Self::ArgSizes | Self::Args => (2, true),
             Self::Exit => (1, false),
         }
     }
 
     pub(crate) fn requires_memory(self) -> bool {
-        matches!(self, Self::Read | Self::Write | Self::Stat)
+        !matches!(self, Self::Close | Self::Exit)
     }
+}
+
+pub(crate) fn list_sizes(
+    addresses: [i32; 2],
+    values: [u32; 2],
+    memory: &mut Memory,
+    fuel: &mut Fuel,
+) -> Result<i32, Error> {
+    let addresses = addresses.map(|address| address as u32);
+    if addresses
+        .iter()
+        .any(|&address| memory.check_range(address, size_of::<u32>()).is_err())
+    {
+        return Ok(FAULT);
+    }
+    fuel.charge(size_of_val(&values))?;
+    for (address, value) in addresses.into_iter().zip(values) {
+        memory.write(address, 0, &value.to_le_bytes())?;
+    }
+    Ok(SUCCESS)
+}
+
+pub(crate) const fn empty_list() -> i32 {
+    SUCCESS
 }
 
 pub(crate) fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
