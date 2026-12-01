@@ -1,16 +1,15 @@
 use crate::arch::riscv64::{boot_payload, idle, initialize_timer, trap};
+use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::{write_hex, write_hex_bytes};
 use crate::drivers::virtio::console::{Console, Port, ProbeError};
 use crate::drivers::virtio::{block, net, rng};
 use crate::drivers::{plic, rtc, uart};
-use crate::fs::ramfs::{InitrdAssets, RamFs, RenameJournalFormat, SavedFiles};
+use crate::fs::ramfs::{RamFs, RenameJournalFormat, SavedFiles};
 use crate::memory::frame::{FrameAllocator, boot_pool};
 use crate::memory::sv39;
 use crate::memory::user_image;
-use crate::programs::{self, EXTERNAL_FILE_NAMES, EXTERNAL_IMAGE_COUNT, EXTERNAL_IMAGE_INDEX};
+use crate::programs::{self, EXTERNAL_IMAGE_COUNT, EXTERNAL_IMAGE_INDEX};
 use crate::scheduler::Scheduler;
-use clavenar_kernel_portable::cpio;
-use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::net::NO_UNIX_TIME_OFFSET;
 use core::panic::PanicInfo;
@@ -18,9 +17,6 @@ use sha2::{Digest, Sha256};
 
 // Make Cargo rebuild the kernel when the linker script changes.
 const _: &str = include_str!("../../linker/riscv64.ld");
-const MAX_EXTERNAL_ELF_BYTES: usize = USER_IMAGE_MAX_BYTES * 2;
-const MAX_BOOT_PAYLOAD_BYTES: usize = MAX_EXTERNAL_ELF_BYTES * EXTERNAL_IMAGE_COUNT + 4096;
-
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
 extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
@@ -52,8 +48,15 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     // SAFETY: The single boot hart claims the frame pool here once.
     let mut frames = unsafe { boot_pool() };
     // SAFETY: QEMU places the supplied payload and DTB in contiguous RAM.
-    let (external, assets) = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }
-        .map_or_else(empty_boot_files, boot_files);
+    let (external, assets) = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }.map_or_else(
+        boot_files::empty,
+        |bytes| {
+            boot_files::parse(bytes).unwrap_or_else(|| {
+                uart::write(b"User initramfs archive invalid\r\n");
+                boot_files::empty()
+            })
+        },
+    );
     let mut measurements = [None; EXTERNAL_IMAGE_COUNT];
     let images: [_; programs::BOOT_IMAGE_COUNT] = core::array::from_fn(|index| {
         let slot = index.checked_sub(EXTERNAL_IMAGE_INDEX);
@@ -120,51 +123,6 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
             after_paging,
         )
     }
-}
-
-type BootFiles<'a> = ([Option<&'a [u8]>; EXTERNAL_IMAGE_COUNT], InitrdAssets);
-
-fn empty_boot_files<'a>() -> BootFiles<'a> {
-    ([None; EXTERNAL_IMAGE_COUNT], InitrdAssets::empty())
-}
-
-fn boot_files(payload: &[u8]) -> BootFiles<'_> {
-    if !cpio::is_newc(payload) {
-        return ([Some(payload), None], InitrdAssets::empty());
-    }
-    initramfs_files(payload).unwrap_or_else(|| {
-        uart::write(b"User initramfs archive invalid\r\n");
-        empty_boot_files()
-    })
-}
-
-fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
-    let mut external = [None; EXTERNAL_IMAGE_COUNT];
-    let mut assets = InitrdAssets::empty();
-    let mut wasm_directory = false;
-    cpio::scan(payload, |entry| {
-        if let Some(slot) = EXTERNAL_FILE_NAMES
-            .iter()
-            .position(|&name| entry.name == name)
-        {
-            if !entry.is_regular() || external[slot].is_some() {
-                return None;
-            }
-            external[slot] = Some(entry.contents);
-        } else if matches!(entry.name, b"wasm" | b"wasm/") {
-            if wasm_directory || !entry.is_directory() || !entry.contents.is_empty() {
-                return None;
-            }
-            wasm_directory = true;
-        } else if let Some(basename) = entry.name.strip_prefix(b"wasm/") {
-            if !entry.is_regular() || entry.links != 1 {
-                return None;
-            }
-            assets.insert(basename, entry.contents)?;
-        }
-        Some(())
-    })?;
-    Some((external, assets))
 }
 
 fn probe_bridge(bridge: Console) -> Option<Port> {

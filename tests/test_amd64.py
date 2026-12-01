@@ -5,13 +5,14 @@ from pathlib import Path
 from select import select
 from subprocess import PIPE, STDOUT, Popen, run
 import sys
+from tempfile import TemporaryDirectory
 from time import monotonic
 import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
-from qemu_artifacts import build_cargo_example
+from qemu_artifacts import build_cargo_example, newc_archive
 
 TARGET = "x86_64-unknown-none"
 BUILD = ROOT / "target"
@@ -78,6 +79,15 @@ class Amd64Boot(unittest.TestCase):
             (b"clsh> ", b"rm note\n"), (b"clsh> ", b"cd /\n"),
             (b"clsh> ", b"rmdir /work\n"), (b"clsh> ", b"exit\n"),
         ])
+
+    def test_newc_assets(self):
+        with TemporaryDirectory() as directory:
+            archive = Path(directory) / "boot.cpio"
+            archive.write_bytes(newc_archive([(b"wasm/readme.txt", b"archive asset\r\n")]))
+            boot_until(archive, b"AMD64 user exited status=0", interactions=[
+                (b"clsh> ", b"cat /initrd/readme.txt\n"), (b"archive asset\r\n", None),
+                (b"clsh> ", b"exit\n"),
+            ])
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

@@ -1,6 +1,6 @@
 use super::trap::TrapFrame;
 use crate::fs::calls::{open_mode, path_operation, with_user_path, write_file};
-use crate::fs::ramfs::{RamFs, TaskFs};
+use crate::fs::ramfs::{InitrdAssets, RamFs, TaskFs};
 use crate::memory::usercopy::UserMemory;
 use clv_abi::{
     FileReadError, READ_SHOW_PROTECTED, SYS_CHDIR, SYS_CLOSE, SYS_GETCWD, SYS_MKDIR, SYS_OPEN,
@@ -9,6 +9,11 @@ use clv_abi::{
 
 static mut RAMFS: RamFs = RamFs::new();
 static mut HANDLES: TaskFs = TaskFs::empty();
+
+pub(super) fn mount(assets: InitrdAssets) {
+    // Boot has exclusive access before the shell starts.
+    assert!(unsafe { (*(&raw mut RAMFS)).mount_initrd(assets) });
+}
 
 pub(super) fn initialize(shell: bool) {
     if shell {

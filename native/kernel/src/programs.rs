@@ -18,8 +18,7 @@ pub(crate) fn file_tool(id: ToolId) -> Option<(Program, &'static [u8; SHA256_BYT
 pub(crate) const INITIAL_TASK_INDEX: usize = task_index(Program::Hello);
 pub(crate) const SHELL_TASK_INDEX: usize = 1;
 // The built-in commands and shell precede the netd and external images.
-pub(crate) const EXTERNAL_FILE_NAMES: [&[u8]; 2] = [b"external.elf", b"external2.elf"];
-pub(crate) const EXTERNAL_IMAGE_COUNT: usize = EXTERNAL_FILE_NAMES.len();
+pub(crate) use crate::boot_files::EXTERNAL_IMAGE_COUNT;
 const COMMAND_IMAGE_COUNT: usize = 1 + PROGRAMS.len() - EXTERNAL_IMAGE_COUNT;
 const NETD_IMAGE_INDEX: usize = COMMAND_IMAGE_COUNT;
 pub(crate) const EXTERNAL_IMAGE_INDEX: usize = NETD_IMAGE_INDEX + 1;

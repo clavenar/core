@@ -2,6 +2,7 @@
 #![no_main]
 
 mod arch;
+mod boot_files;
 #[cfg(target_arch = "riscv64")]
 mod console;
 #[cfg(target_arch = "riscv64")]

@@ -30,30 +30,41 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
     let root = paging::PageTable::kernel(&mut frames).expect("could not map kernel");
-    let payload = map.payload();
-    let shell = matches!(payload, Ok(None));
+    let payload = map.payload().ok().and_then(|bytes| match bytes {
+        Some(bytes) => crate::boot_files::parse(bytes),
+        None => Some(crate::boot_files::empty()),
+    });
+    let shell = payload
+        .as_ref()
+        .is_some_and(|(images, _)| images.iter().all(Option::is_none));
     let user = match payload {
-        Ok(Some(bytes)) => {
-            let user = root.load_image(&mut frames, bytes, clv_abi::USER_IMAGE_MAX_BYTES);
-            if let Some(user) = &user {
-                let _ = write!(serial::Writer, "AMD64 user ELF entry={:#x}\r\n", user.ip);
+        Some(([external, None], assets)) => {
+            files::mount(assets);
+            if let Some(bytes) = external {
+                let user = (bytes.len() <= crate::boot_files::MAX_EXTERNAL_ELF_BYTES)
+                    .then(|| root.load_image(&mut frames, bytes, clv_abi::USER_IMAGE_MAX_BYTES))
+                    .flatten();
+                if let Some(user) = &user {
+                    let _ = write!(serial::Writer, "AMD64 user ELF entry={:#x}\r\n", user.ip);
+                } else {
+                    serial::write(b"AMD64 user ELF rejected\r\n");
+                }
+                user
             } else {
-                serial::write(b"AMD64 user ELF rejected\r\n");
+                Some(
+                    root.load_image(
+                        &mut frames,
+                        include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
+                        crate::image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
+                    )
+                    .expect("invalid boot shell"),
+                )
             }
-            user
         }
-        Err(()) => {
+        _ => {
             serial::write(b"AMD64 boot module rejected\r\n");
             None
         }
-        Ok(None) => Some(
-            root.load_image(
-                &mut frames,
-                include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
-                crate::image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
-            )
-            .expect("invalid boot shell"),
-        ),
     };
     root.activate();
     syscall::initialize();

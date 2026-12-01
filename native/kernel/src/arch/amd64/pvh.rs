@@ -79,7 +79,7 @@ impl BootInfo {
         let size = usize::try_from(module.size).map_err(|_| ())?;
         let start = usize::try_from(module.address).map_err(|_| ())?;
         if size == 0
-            || size > 2 * clv_abi::USER_IMAGE_MAX_BYTES
+            || size > crate::boot_files::MAX_BOOT_PAYLOAD_BYTES
             || !self.contains_ram(start, start.checked_add(size).ok_or(())?)
         {
             return Err(());
