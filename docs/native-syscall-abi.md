@@ -707,7 +707,7 @@ agent's reply-byte allowance.
 | 68 `goal_observe` | `a0` observer's writable user destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
 | 70 `agent_resume_granted` | None | 0 after resuming the bound child and queuing its receipt, or -1 on failure |
-| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial, 7 any guest-only egress denial, 8–15 [one egress operation](#egress-denial-watch)). Triggers 2–15 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
+| 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial, 7 any guest-only egress denial, 8–15 [one egress operation](#egress-denial-watch), 16 [file staging denial](#file-staging-denial-watch)). Triggers 2–16 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3). Set bit 2 in `a4` to include the original stager. | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
@@ -1072,6 +1072,15 @@ present. The first event carries the recorded operation and authenticated
 caller, including caller zero for a shell request.
 [Egress watch walkthrough](qemu-walkthroughs.md#watch-for-an-egress-denial)
 
+#### File staging denial watch
+
+Trigger 16 counts rejected rename and replacement staging calls from the
+owner or its authenticated agent. An atomic pair contributes one event for
+the failed operation. A rejected launch or an unmatched startup grant pair
+ends before the staging check. The trigger accepts action 0 for notification.
+The alert carries the attempted operation, caller and denial code.
+[File staging watch walkthrough](qemu-walkthroughs.md#watch-for-a-file-staging-denial)
+
 #### Denial watch lifecycle
 
 The shell can arm a denial watch on a ready or running goal. The kernel
@@ -1096,6 +1105,9 @@ is 0 for outside read scope, 1 for a goal read budget denial, 2 for a
 helper read budget denial or 3 for a reply-budget denial. For egress, the
 event holds the goal handle, caller's child launch handle or zero for the
 shell, [egress operation code](#egress-denial-audit) and reason code 4.
+For file staging, the event holds the goal handle, caller's child launch
+handle or zero for the shell, [staging denial code](#rename-staging-audit)
+and event code 5 for a rename or 6 for a replacement.
 Each sample can cover several denials. `echo` uses the configured
 threshold as its loop limit, with a maximum of 16 samples.
 

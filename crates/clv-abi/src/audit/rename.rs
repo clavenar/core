@@ -31,7 +31,7 @@ pub enum RenameDenial {
 }
 
 impl RenameDenial {
-    fn from_code(code: u64) -> Option<Self> {
+    pub(super) fn from_code(code: u64) -> Option<Self> {
         Some(match code {
             1 => Self::NoRenameGrant,
             2 => Self::InvalidBasename,

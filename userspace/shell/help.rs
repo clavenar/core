@@ -127,6 +127,8 @@ entries! {
             "Alert after N reply-budget denials (default 1, max 16)",
         "goal observe --on-egress-denial echo [--operation NAME] [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert after N guest-only egress denials (default 1, max 16)",
+        "goal observe --on-file-stage-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
+            "Alert on rejected rename or replacement staging",
         "  --operation NAME" => "Match one operation shown by goal audit --egress",
         "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",
         "goal observe --replay-read-scope [--last-closed] [--after-denials N]" =>

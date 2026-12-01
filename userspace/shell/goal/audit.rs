@@ -4,6 +4,7 @@ use crate::{
     help::Entry,
 };
 use clv::goal;
+use clv_abi::agent::GrantedFileChange;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
     EgressDenial, EgressOperation, EgressRecord, PublicationAuditView, PublicationOutcome, PublicationRecord,
@@ -510,6 +511,17 @@ pub(super) fn write_denial_detail(line: &mut ConsoleLine, detail: DenialDetail) 
             line.write(denial_reason_label(reason));
         }
         DenialDetail::Egress(record) => write_egress(line, record),
+        DenialDetail::FileStage { caller, operation, reason } => {
+            line.write(match operation {
+                GrantedFileChange::Rename => b"operation=rename",
+                GrantedFileChange::Replace => b"operation=replacement",
+            });
+            let mut child = [0; 18];
+            let (caller, identity) = caller_fields(caller, &mut child);
+            line.write(staging_decision_label(Err(reason)));
+            line.write(caller);
+            line.write(identity);
+        }
     }
 }
 

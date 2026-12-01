@@ -16,7 +16,7 @@ pub use rename::{
     RenameRecord, ReplacementRecord,
 };
 
-use crate::agent::SHA256_BYTES;
+use crate::agent::{GrantedFileChange, SHA256_BYTES};
 use crate::goal::DenialAction;
 use crate::tool::ToolId;
 use crate::{LaunchParent, NO_CHILD_HANDLE};
@@ -394,6 +394,11 @@ pub enum DenialDetail {
         reason: DenialReason,
     },
     Egress(EgressRecord),
+    FileStage {
+        caller: LaunchParent,
+        operation: GrantedFileChange,
+        reason: RenameDenial,
+    },
 }
 
 /// First denial that matched the armed watch.
@@ -405,6 +410,8 @@ pub struct DenialEvent {
 
 impl DenialEvent {
     const GUEST_ONLY_EGRESS: u64 = 4;
+    const RENAME_STAGE: u64 = 5;
+    const REPLACEMENT_STAGE: u64 = 6;
 
     pub fn encode(self) -> EncodedDenialEvent {
         let [caller, argument, code] = match self.detail {
@@ -428,6 +435,21 @@ impl DenialEvent {
                 };
                 [caller, operation, code.to_le_bytes()]
             }
+            DenialDetail::FileStage {
+                caller,
+                operation,
+                reason,
+            } => {
+                let code = match operation {
+                    GrantedFileChange::Rename => Self::RENAME_STAGE,
+                    GrantedFileChange::Replace => Self::REPLACEMENT_STAGE,
+                };
+                [
+                    encode_caller(caller),
+                    (reason as u64).to_le_bytes(),
+                    code.to_le_bytes(),
+                ]
+            }
         };
         [(self.goal as u64).to_le_bytes(), caller, argument, code]
     }
@@ -444,6 +466,15 @@ impl DenialEvent {
                 argument,
                 (EgressDenial::GuestOnly as u64).to_le_bytes(),
             ])?),
+            code @ (Self::RENAME_STAGE | Self::REPLACEMENT_STAGE) => DenialDetail::FileStage {
+                caller: decode_caller(caller)?,
+                operation: if code == Self::RENAME_STAGE {
+                    GrantedFileChange::Rename
+                } else {
+                    GrantedFileChange::Replace
+                },
+                reason: RenameDenial::from_code(u64::from_le_bytes(argument))?,
+            },
             code => DenialDetail::ByteRequest {
                 child: u64::from_le_bytes(caller).try_into().ok()?,
                 requested: u64::from_le_bytes(argument).try_into().ok()?,

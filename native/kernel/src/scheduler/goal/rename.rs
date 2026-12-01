@@ -1,7 +1,7 @@
 use clv_abi::agent::{DefinitionPin, GrantedFileChange, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4};
 use clv_abi::audit::{
-    PublicationObservation, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
-    ReplacementRecord,
+    DenialDetail, DenialEvent, PublicationObservation, PublicationOutcome, PublicationReviewer,
+    RenameDenial, RenameRecord, ReplacementRecord,
 };
 use clv_abi::goal::{
     CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FileChange, GoalDeadline,
@@ -178,7 +178,7 @@ impl Goal {
         caller: LaunchParent,
         requested: Option<usize>,
         staged: Result<StagedFileChange, RenameDenial>,
-    ) -> Option<usize> {
+    ) -> Result<(), RenameDenial> {
         let bytes = match &staged {
             Ok(change) => Some(change.diff().payload().len()),
             Err(RenameDenial::GuestOnly) => None,
@@ -193,7 +193,7 @@ impl Goal {
             }
             .encode(),
         );
-        outcome.ok().map(|()| 0)
+        outcome
     }
 
     fn add_file_change(
@@ -321,7 +321,13 @@ impl Scheduler {
                 .fs
                 .stage_replacement(fs, fd, length, &goal.rename_policy, copy)
         });
-        goal.record_replacement(fs, LaunchParent::Shell, Some(length), staged)
+        let outcome = goal.record_replacement(fs, LaunchParent::Shell, Some(length), staged);
+        self.file_stage_result(
+            handle,
+            LaunchParent::Shell,
+            GrantedFileChange::Replace,
+            outcome,
+        )
     }
 
     pub(crate) fn stage_agent_rename(
@@ -342,7 +348,8 @@ impl Scheduler {
         length: Option<usize>,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
-        let (_, member, _) = self.current_agent_member()?;
+        let (goal, member, _) = self.current_agent_member()?;
+        let handle = goal.handle;
         let child = member.handle;
         let goal = self.goal.as_mut()?;
         let staged = goal.check_replacement_staging().and_then(|()| {
@@ -356,7 +363,9 @@ impl Scheduler {
                 copy,
             )
         });
-        goal.record_replacement(fs, LaunchParent::Agent(child), length, staged)
+        let caller = LaunchParent::Agent(child);
+        let outcome = goal.record_replacement(fs, caller, length, staged);
+        self.file_stage_result(handle, caller, GrantedFileChange::Replace, outcome)
     }
 
     pub(crate) fn agent_file_change_preview(&self, fd: usize) -> Option<(FileChange<'_>, u64)> {
@@ -384,16 +393,16 @@ impl Scheduler {
         {
             return None;
         }
-        let [first, second] =
-            self.tasks[self.current]
-                .fs
-                .exact_file_pair(goal.handle, files, operations)?;
+        let handle = goal.handle;
+        let [first, second] = self.tasks[self.current]
+            .fs
+            .exact_file_pair(handle, files, operations)?;
         let staged = match first.stage(fs, &goal.rename_policy, caller) {
             Ok(staged) => staged,
             Err(reason) => {
                 goal.audit
                     .record_exact_file_stage(caller, first.change, Err(reason));
-                return None;
+                return self.file_stage_result(handle, caller, operations[0], Err(reason));
             }
         };
         let mut batch = StagedFileChanges::new(staged);
@@ -409,7 +418,7 @@ impl Scheduler {
             .record_exact_file_stage(caller, second.change, outcome);
         if outcome.is_err() {
             batch.discard(fs);
-            return None;
+            return self.file_stage_result(handle, caller, operations[1], outcome);
         }
         goal.install_file_changes(batch);
         Some(0)
@@ -447,7 +456,29 @@ impl Scheduler {
             }
             .encode(),
         );
-        outcome.ok().map(|()| 0)
+        let handle = goal.handle;
+        self.file_stage_result(handle, caller, GrantedFileChange::Rename, outcome)
+    }
+
+    fn file_stage_result(
+        &mut self,
+        goal: usize,
+        caller: LaunchParent,
+        operation: GrantedFileChange,
+        outcome: Result<(), RenameDenial>,
+    ) -> Option<usize> {
+        if let Err(reason) = outcome {
+            self.record_denial(DenialEvent {
+                goal,
+                detail: DenialDetail::FileStage {
+                    caller,
+                    operation,
+                    reason,
+                },
+            });
+            return None;
+        }
+        Some(0)
     }
 
     pub(crate) fn read_goal_diff(

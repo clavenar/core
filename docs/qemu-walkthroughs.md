@@ -120,7 +120,7 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The kernel build allows 72 KiB for `clsh`, 208 KiB for `netd` with
+The kernel build allows 76 KiB for `clsh`, 208 KiB for `netd` with
 `tls-probe` and the standard 64 KiB from `clv-abi` for other images.
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
@@ -148,8 +148,8 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, eight task stacks, up to six images and private writable
-pages for the external task. The standard build reserves 154 frames of 4 KiB
-each, `http-probe` alone reserves 156, and any build with `tls-probe` reserves 210.
+pages for the external task. The standard build reserves 155 frames of 4 KiB
+each, `http-probe` alone reserves 157, and any build with `tls-probe` reserves 211.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -4100,6 +4100,30 @@ queues an alert for the calling agent with `suppressed=0`.
 ```sh
 python3 -B -m unittest discover -s tests -k egress_denial_watch -v
 ```
+
+### Watch for a file staging denial
+
+At a fresh `clsh>` prompt, give a goal publication scope under `/work`, then
+try to stage a replacement outside that directory.
+
+```text
+mkdir /work
+write /outside.txt original
+goal create --publish-under /work
+goal observe --on-file-stage-denial echo
+goal stage-write /outside.txt proposed
+goal observe --status
+goal observe --collect
+cat /outside.txt
+goal close
+```
+
+The alert reports `operation=replacement denied=outside-rename-scope`
+and `caller=shell`. The file still contains `original`. An agent denial
+reports the original child launch. With `--after-denials N`, the monitor
+waits for the threshold, reports the first denial and counts additional
+ones as suppressed. An atomic pair failure counts once even when both
+file audit rows record its disposition.
 
 ### Replay an egress denial rule
 

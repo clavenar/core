@@ -133,7 +133,8 @@ impl Scheduler {
             | GoalMonitorKind::GoalReadBudgetDenial
             | GoalMonitorKind::HelperReadBudgetDenial
             | GoalMonitorKind::ReplyBudgetDenial
-            | GoalMonitorKind::EgressDenial(_) => {
+            | GoalMonitorKind::EgressDenial(_)
+            | GoalMonitorKind::FileStageDenial => {
                 (RequestKind::WatchDenials, watch_request.as_ref()?)
             }
         };

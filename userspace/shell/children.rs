@@ -183,6 +183,7 @@ impl Children {
                 | b"--on-read-budget-denial"
                 | b"--on-reply-budget-denial"
                 | b"--on-egress-denial"
+                | b"--on-file-stage-denial"
                 | b"--replay-read-scope"
                 | b"--replay-read-budget"
                 | b"--replay-reply-budget"
@@ -212,6 +213,7 @@ impl Children {
                     b"--on-egress-denial" | b"--replay-egress" => {
                         GoalMonitorKind::EgressDenial(None)
                     }
+                    b"--on-file-stage-denial" => GoalMonitorKind::FileStageDenial,
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;
@@ -383,7 +385,8 @@ impl Children {
             | GoalMonitorKind::GoalReadBudgetDenial
             | GoalMonitorKind::HelperReadBudgetDenial
             | GoalMonitorKind::ReplyBudgetDenial
-            | GoalMonitorKind::EgressDenial(_) => ReplyKind::DenialAlert,
+            | GoalMonitorKind::EgressDenial(_)
+            | GoalMonitorKind::FileStageDenial => ReplyKind::DenialAlert,
         };
         let denial_watch = monitor.kind.is_denial_watch();
         let mut buffer = [0; MESSAGE_MAX_BYTES];

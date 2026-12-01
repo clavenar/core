@@ -3746,6 +3746,32 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertTrue(all(row.endswith(b" staged_by=" + child) for row in rows), rows)
                 self.expect_line("goal close", b"goal closed")
 
+    def test_file_stage_denial_watch_coalesces_a_shell_burst(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/source.txt original")
+            self.shell.command("write /outside.txt sentinel")
+            goal = self.create_goal("--publish-under /work")
+            arm = "goal observe --on-file-stage-denial echo --after-denials 16"
+            self.assertIn(b"goal monitor=0x", self.shell.command(arm))
+            status = b"file-stage-denial watch goal=%s state=%s trigger=file-stage denials=%d/16 action=notify"
+            self.expect_line("goal stage-write /work/source.txt allowed", b"replacement staged")
+            self.expect_line("goal observe --status", status % (goal, b"armed", 0))
+            self.expect_line("goal discard", b"replacement discarded")
+            for _ in range(32):
+                self.expect_line("goal stage-write /outside.txt private", b"cannot stage replacement")
+            self.expect_line("event", b"goal monitor exited")
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line("goal observe --status", status % (goal, b"alert-queued", 32))
+            alert = self.expect_line(
+                "goal observe --collect",
+                b"file-stage-denial alert goal=%s operation=replacement denied=outside-rename-scope"
+                b" caller=shell suppressed=31" % goal,
+            )
+            self.assertNotIn(b"private", alert)
+            self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_line("cat /outside.txt", b"sentinel")
+
     def test_agent_exact_pair_rejection_leaves_no_partial_stage(self):
         for case in ("outside", "duplicate-destination", "pending-owner-change"):
             with self.subTest(case=case), self.boot_shell():
@@ -3763,6 +3789,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line(f"goal grant-file --stage-rename --destination final.txt {right}", b"file granted")
                 if case == "pending-owner-change":
                     self.expect_line("goal stage-rename /work/left.txt owner.txt", b"rename staged")
+                if case == "outside":
+                    monitor = self.shell.command("goal observe --on-file-stage-denial echo")
+                    self.assertIn(b"goal monitor=0x", monitor)
                 child = self.launch_agent(f"--stage-file-pair {operations}")
                 self.expect_line("wait hello", b"hello exited 0x0000000000000001")
                 caller = b" caller=agent caller_child=" + child
@@ -3781,6 +3810,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                     else:
                         self.assertEqual(renames, [b'name="final.txt" denied=outside-rename-scope' + caller])
                         self.expect_line("goal audit --replacements", b"replacement_bytes=8 denied=batch-aborted" + caller)
+                        self.expect_line(
+                            "goal observe --collect",
+                            b"file-stage-denial alert goal=%s operation=rename denied=outside-rename-scope" % goal
+                            + caller + b" suppressed=0",
+                        )
                 self.expect_line("cat /work/left.txt", b"original-left")
                 self.expect_line(f"cat {right}", b"original-right")
                 self.expect_line("cat /work/final.txt", b"cannot open path")

@@ -811,6 +811,7 @@ fn denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
         GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
         GoalMonitorKind::ReplyBudgetDenial => b" trigger=reply-budget",
         GoalMonitorKind::EgressDenial(_) => b" trigger=egress",
+        GoalMonitorKind::FileStageDenial => b" trigger=file-stage",
         GoalMonitorKind::Finish | GoalMonitorKind::Publication => return None,
     })
 }
@@ -826,6 +827,7 @@ pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
     match kind {
         GoalMonitorKind::ReplyBudgetDenial => b"reply-budget watch",
         GoalMonitorKind::EgressDenial(_) => b"egress-denial watch",
+        GoalMonitorKind::FileStageDenial => b"file-stage-denial watch",
         _ => b"read-denial watch",
     }
 }
@@ -1028,6 +1030,7 @@ pub(super) fn print_denial_alert(handle: usize, bytes: &[u8]) {
         } => b"reply-budget alert goal=",
         DenialDetail::ByteRequest { .. } => b"read-denial alert goal=",
         DenialDetail::Egress(_) => b"egress-denial alert goal=",
+        DenialDetail::FileStage { .. } => b"file-stage-denial alert goal=",
     };
     let mut line = ConsoleLine::new();
     line.write(heading);
