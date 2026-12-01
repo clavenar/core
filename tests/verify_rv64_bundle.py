@@ -1,19 +1,23 @@
 """Verify a packaged RV64 ELF and launch independently built programs in QEMU."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import sqlite3
 from subprocess import run
 from tempfile import TemporaryDirectory
 import tomllib
 
-from test_qemu_guest_only import HELLO_TEXT, ROOT, TARGET, QemuShell, build_external_probe, newc_archive
+from test_qemu_guest_only import (
+    HELLO_TEXT, ROOT, TARGET, QemuShell, bridge, build_external_probe, host_bridge,
+    mcp_search_fixture, newc_archive, ollama_plan_fixture,
+)
 
 
-def verify(bundle, revision):
+def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None):
     run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=bundle, check=True)
     metadata = json.loads((bundle / "build.json").read_text())
     if metadata["target"] != TARGET or (revision and metadata["git_revision"] != revision):
@@ -58,7 +62,15 @@ def verify(bundle, revision):
         archive.write_bytes(newc_archive((
             (b"external.elf", reviewer_elf), (b"external2.elf", stager_elf),
         )))
-        verify_external_review(kernel, archive, sha256(reviewer_elf).hexdigest(), sha256(stager_elf).hexdigest())
+        reviewer_digest = sha256(reviewer_elf).hexdigest()
+        verify_external_review(kernel, archive, reviewer_digest, sha256(stager_elf).hexdigest())
+        model = ollama_plan_fixture(("search", "search")) if ollama_model is None else nullcontext((ollama_port, None))
+        mcp = mcp_search_fixture() if mcp_port is None else nullcontext((mcp_port, None))
+        with model as (model_port, _), mcp as (tool_port, calls):
+            verify_brokered_review(
+                kernel, archive, reviewer_digest, Path(directory) / "broker.sqlite3",
+                ollama_model or "clavenar-fixture", model_port, tool_port, calls,
+            )
     print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
 
 
@@ -413,12 +425,101 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
             assert b"goal closed" in guest.command("goal close").splitlines()
 
 
+def verify_brokered_review(kernel, archive, reviewer_digest, journal, model, model_port, mcp_port, calls):
+    max_tokens = host_bridge.MAX_TOKENS
+    args = (
+        "--mode", "combined", "--kernel", kernel, "--initrd", archive, "--journal", journal,
+        "--ollama-model", model, "--ollama-port", str(model_port),
+        "--mcp-port", str(mcp_port), "--budget-tokens", str(2 * max_tokens), "--budget-calls", "2",
+    )
+    owners = []
+    with closing(QemuShell(broker_args=args)) as guest:
+        boot = guest.read_prompt("brokered review boot").splitlines()
+        assert b"host bridge ready" in boot, boot
+        assert b"User ELF measured program=external sha256=" + reviewer_digest.encode() in boot, boot
+        guest.command("mkdir /work")
+        for publish in (True, False):
+            contents = b"approved Hello from work"
+            guest.command(f"write /work/source.txt {contents.decode()}")
+            created = guest.command(
+                "goal create --children 2 --allow-tool text.search@1 --allow-tool host.text.search@1 "
+                "--reply-bytes 1042 --read-under /work --read-bytes 64 --publish-under /work "
+                "--preserve-file /work/source.txt --require-rename-review external "
+                f"--reviewer-sha256 {reviewer_digest}"
+            )
+            goal = re.search(rb"(?m)^goal created 0x([0-9a-f]{16})\r?$", created)
+            assert goal, created
+            observed = guest.command("goal observe --on-publication echo")
+            assert b"goal monitor=0x" in observed, observed
+            granted = guest.command(
+                "goal grant-file --stage-rename --destination final.txt "
+                "--delegate-to grep --argument Hello /work/source.txt"
+            )
+            assert b"file granted" in granted, granted
+            launched = guest.command("agent run hello --plan organize-file@4")
+            worker = re.search(rb"child=0x([0-9a-f]{16})", launched)
+            assert worker, launched
+            owners.append((goal[1].decode(), worker[1].decode()))
+            result = guest.command("wait hello")
+            assert b"hello exited 0x0000000000000000" in result.splitlines(), result
+            audit = guest.command("goal audit")
+            assert b"caller_child=0x" + worker[1] + b" tool=text.search@1" in audit, audit
+            assert contents in guest.command("cat /work/source.txt").splitlines()
+            assert b"cannot open path" in guest.command("cat /work/final.txt").splitlines()
+
+            staged = guest.command("goal diff --digest")
+            digest = re.search(rb"(?m)^file batch base=\d+ entries=1 sha256=([0-9a-f]{64})\r?$", staged)
+            assert digest, staged
+            reviewed = guest.command("goal diff --via external")
+            reviewer = re.search(rb"reviewed by supervisor=0x([0-9a-f]{16}) ", reviewed)
+            assert reviewer and reviewer[1] != worker[1] and b"ready to commit" in reviewed, reviewed
+            if publish:
+                result = guest.command(f"goal commit --digest {digest[1].decode()}")
+                assert b"rename committed" in result, result
+                assert contents in guest.command("cat /work/final.txt").splitlines()
+                assert b"cannot open path" in guest.command("cat /work/source.txt").splitlines()
+                outcome = b"published"
+            else:
+                assert b"rename discarded" in guest.command("goal discard").splitlines()
+                assert contents in guest.command("cat /work/source.txt").splitlines()
+                assert b"cannot open path" in guest.command("cat /work/final.txt").splitlines()
+                outcome = b"discarded"
+            monitored = guest.command("goal observe --collect")
+            report = b"outcome=" + outcome + b" renames=1 reviewer=0x" + reviewer[1]
+            assert report in monitored, monitored
+            assert b"goal closed" in guest.command("goal close").splitlines()
+            if publish:
+                guest.command("rm /work/final.txt")
+
+    with closing(sqlite3.connect(journal)) as db:
+        rows = db.execute(
+            "SELECT goal_id, launch_id, selector, state, max_units, used_units, session_id, request_id "
+            "FROM requests LEFT JOIN request_owners USING (session_id, request_id) ORDER BY request_id"
+        ).fetchall()
+    assert len(rows) == 4, rows
+    expected_calls = []
+    for (goal, worker), plan, tool in zip(owners, rows[::2], rows[1::2], strict=True):
+        assert plan[:5] == (goal, worker, bridge.ORGANIZER_MCP_PLAN, "settled", max_tokens), plan
+        assert 0 < plan[5] <= max_tokens, plan
+        assert tool[:6] == (goal, worker, bridge.ORGANIZER_MCP_TOOL, "settled", 1, 1), tool
+        assert plan[6] == tool[6] and plan[7] < tool[7], (plan, tool)
+        expected_calls.append((f"{tool[6]}/{tool[7]}", {
+            "name": "text.search", "arguments": {"pattern": "Hello"},
+        }))
+    if calls is not None:
+        assert calls == expected_calls, calls
+    print(f"Brokered publication and discard verified with {model} ({rows[0][5]} and {rows[2][5]} tokens).")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--revision", help="expected full Git commit ID")
+    parser.add_argument("--ollama-model", help="use an installed local Ollama model for the combined run")
+    parser.add_argument("--ollama-port", type=int, default=11434, help="Ollama port on 127.0.0.1")
+    parser.add_argument("--mcp-port", type=int, help="use a local MCP endpoint for the combined run")
     args = parser.parse_args()
-    verify(args.bundle.resolve(), args.revision)
+    verify(args.bundle.resolve(), args.revision, args.ollama_model, args.ollama_port, args.mcp_port)
 
 
 if __name__ == "__main__":

@@ -112,8 +112,12 @@ Successful `main` runs attach a bundle under **Artifacts** after QEMU boots
 its ELF and checks independently compiled programs for relaunch and typed
 file and directory grants. The check also commits a reviewed batch by digest
 and verifies the files and digest after reboot with the journal read-only.
-An independent reviewer accepts or rejects a separate agent's staged
-creation, and an isolated monitor observes publication or discard.
+An independent reviewer accepts or rejects staged file changes, and an
+isolated monitor observes publication or discard. The bundle verifier also
+connects the brokered organizer to that reviewer. It uses local protocol
+fixtures by default. See the walkthrough to run the same check with Ollama
+and your MCP fixture.
+[Brokered release verification](docs/qemu-walkthroughs.md#verify-brokered-publication-from-a-release-bundle)
 [RV64 acceptance runs](https://github.com/clavenar/core/actions/workflows/riscv64.yml)
 
 ### Test the guest-only shell in QEMU

@@ -416,7 +416,12 @@ def run_qemu(
     checkpoint_disk: Path | None = None,
     *,
     durable_disk: Path | None = None,
+    kernel: Path = KERNEL,
+    initrd: Path | None = None,
 ) -> int:
+    boot_files = ["-kernel", str(kernel)]
+    if initrd is not None:
+        boot_files.extend(["-initrd", str(initrd)])
     drives = []
     for drive_id, image in (("rename", durable_disk), ("checkpoint", checkpoint_disk)):
         if image is None:
@@ -435,7 +440,7 @@ def run_qemu(
             guest = subprocess.Popen([
                 "qemu-system-riscv64", "-machine", "virt", "-accel", "tcg",
                 "-m", "128M", "-smp", "1", "-bios", "default", "-nographic",
-                "-nic", "none", "-kernel", str(KERNEL),
+                "-nic", "none", *boot_files,
                 "-global", "virtio-mmio.force-legacy=off",
                 "-chardev", f"socket,id=bridge,path={path},server=off",
                 "-device", "virtio-serial-device,max_ports=1",
@@ -462,6 +467,8 @@ def run_qemu(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kernel", type=Path, default=KERNEL, help="RV64 kernel ELF to boot")
+    parser.add_argument("--initrd", type=Path, help="external ELF or newc boot archive")
     parser.add_argument("--journal", type=Path, help="SQLite journal for live requests or replay receipts")
     parser.add_argument("--checkpoint-disk", type=Path, help="host checkpoint image for MCP or recovery")
     parser.add_argument("--durable-disk", type=Path, help="existing raw rename journal image")
@@ -508,8 +515,10 @@ def main() -> int:
         args.mcp_port is None or not 1 <= args.mcp_port <= 65535
     ):
         parser.error(f"--mode {args.mode} requires --mcp-port between 1 and 65535")
-    if not KERNEL.is_file():
-        parser.error(f"build the RV64 release ELF from the Core repository first ({KERNEL})")
+    if not args.kernel.is_file():
+        parser.error(f"RV64 kernel ELF does not exist ({args.kernel})")
+    if args.initrd is not None and not args.initrd.is_file():
+        parser.error(f"initial RAM disk does not exist ({args.initrd})")
 
     default_journal = REPLAY_JOURNAL if args.mode == "replay" else JOURNAL
     path = (args.journal or default_journal).resolve()
@@ -527,7 +536,7 @@ def main() -> int:
         for sqlite_path in (path, args.replay_journal):
             if sqlite_path is not None and identity in journal_files(sqlite_path.resolve()):
                 parser.error("--durable-disk must be separate from SQLite journals and their sidecars")
-    boot = partial(run_qemu, durable_disk=durable_disk)
+    boot = partial(run_qemu, durable_disk=durable_disk, kernel=args.kernel, initrd=args.initrd)
 
     if args.mode == "replay":
         source = args.replay_journal.resolve()

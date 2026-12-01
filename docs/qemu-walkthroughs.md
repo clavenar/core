@@ -3433,6 +3433,35 @@ workspace unchanged. SQLite attributes
 plan selector 9 and tool selector 10 to the same goal and launch and
 records token and call usage under distinct request IDs.
 
+#### Verify brokered publication from a release bundle
+
+From a clean checkout in `core`, build the bundle and verify it with local
+[Ollama](../README.md#use-a-local-ollama-model) and the
+[MCP fixture](#search-a-host-mcp-fixture) already running.
+
+```sh
+bundle=$(python3 -B xtask/rv64_release.py --bundle-dir "$(mktemp -d)")
+python3 -B tests/verify_rv64_bundle.py "$bundle" --revision "$(git rev-parse HEAD)" \
+  --ollama-model qwen2.5:0.5b --ollama-port 11435 --mcp-port 8765
+```
+
+Omit the service options to use local protocol fixtures. The verifier
+boots the packaged kernel with an independently compiled reviewer, pins
+its ELF digest, and runs the organizer in two fresh goals. It verifies
+both the published and discarded trees, the monitor's report, and the
+two settled broker requests for each organizer launch. The output shows
+the token usage for each run.
+
+For an interactive boot, pass the packaged ELF to the broker's
+`--kernel` option and the compiled reviewer ELF or `newc` archive to
+`--initrd`. Start with `write /work/source.txt approved Hello from work`
+in the [combined organizer](#run-the-organizer-with-both-mcp-searches).
+Set `--require-rename-review external` and add
+`--reviewer-sha256 SHA256` using the reviewer's ELF digest. Run
+`goal diff --via external` for the decision. For publication, supply
+the hash from `goal diff --digest` to `goal commit --digest SHA256`.
+[Build the reviewer](#require-an-independent-reviewer)
+
 #### Replay an organizer decision
 
 Select the session and goal IDs from a settled `organize-file@2` model
