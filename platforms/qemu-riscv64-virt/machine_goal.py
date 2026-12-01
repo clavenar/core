@@ -15,6 +15,10 @@ CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
 
 
+BATCH = rb"(?m)^file batch base=[0-9]+ entries=1 sha256=(?P<batch_sha256>[0-9a-f]{64})\r?$"
+REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
+          + HANDLE + rb").*ready to commit")
+
 def read_goal(path, provenance=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
@@ -42,8 +46,9 @@ def publication(spec):
         (f"goal grant-create {name} {text}", b"creation granted"),
         ("agent run hello --stage-create", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
-        ("goal diff --via echo", b"ready to commit"),
-        ("goal commit", b"creation committed"),
+        ("goal diff --digest", BATCH),
+        ("goal diff --via echo", REVIEW),
+        ("goal commit --digest {batch_sha256}", b"creation committed"),
         ("goal close", b"goal closed"),
     )
     return steps, f"/work/{name}", sha256(text.encode("ascii")).hexdigest()
@@ -69,8 +74,9 @@ def rename_input(spec, provenance):
         (f"goal grant-file --stage-rename --destination {dest} {source}", b"file granted"),
         ("agent run hello --stage-rename", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
-        ("goal diff --via echo", b"ready to commit"),
-        ("goal commit", b"rename committed"),
+        ("goal diff --digest", BATCH),
+        ("goal diff --via echo", REVIEW),
+        ("goal commit --digest {batch_sha256}", b"rename committed"),
         ("goal close", b"goal closed"),
     )
     return steps, directory.rstrip("/") + "/" + dest, provenance["sha256"]
@@ -154,7 +160,11 @@ class MachineGoal:
         match = re.search(self.steps[self.index][1], response)
         if match is None:
             raise ValueError("guest did not confirm the requested goal step")
-        self.receipt.update({key: value.decode("ascii") for key, value in match.groupdict().items()})
+        fields = {key: value.decode("ascii") for key, value in match.groupdict().items()}
+        if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
+                                        or fields["reviewer_id"] == self.receipt["child_id"]):
+            raise ValueError("guest review did not come from a separate launch in this goal")
+        self.receipt.update(fields)
         self.index += 1
         self.receipt["steps_completed"] = self.index
         self.buffer = remainder
@@ -162,5 +172,6 @@ class MachineGoal:
             worker.stdin.write(b"\x01x")  # Exit the private QEMU serial multiplexer.
             self.receipt["state"] = "completed"
         else:
-            worker.stdin.write(self.steps[self.index][0].encode("ascii") + b"\n")
+            command = self.steps[self.index][0].format_map(self.receipt)
+            worker.stdin.write(command.encode("ascii") + b"\n")
         worker.stdin.flush()
