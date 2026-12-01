@@ -157,6 +157,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 drain(domain.path)
                 if result in ("finished", "failed") and counters(domain.path / "memory.events")["oom_kill"]:
                     code, result = 137, "memory-exhausted"
+                if result == "failed" and counters(domain.path / "pids.events")["max"]:
+                    code, result = 1, "task-limit"
                 if result == "finished" and cpu_exhausted(domain.path, limits.cpu_ms):
                     code, result = 124, "cpu-exhausted"
             if record and journal and record.data.get("broker_session"):
