@@ -287,7 +287,8 @@ class Amd64Boot(unittest.TestCase):
     def test_leased_worker_device_profile(self):
         args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
                 "--mode", "probe-only", "--lease-ms", "12000"]
-        with closing(QemuShell(broker_args=args)) as guest:
+        env = {**os.environ, "CLV_TEST_PROVIDER_SECRET": "only-for-the-broker"}
+        with closing(QemuShell(broker_args=args, env=env)) as guest:
             self.assertIn(b"host bridge ready", guest.read_prompt("restricted boot"))
             pid = guest.guest.pid
             for _ in range(2):
@@ -300,6 +301,10 @@ class Amd64Boot(unittest.TestCase):
             self.assertRegex(sockets[0], rb"^socket,id=bridge,fd=[0-9]+$")
             self.assertIn(b"-nodefaults", command)
             self.assertIn(b"-no-user-config", command)
+            worker_env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+            names = {field.split(b"=", 1)[0] for field in worker_env if field}
+            self.assertTrue(names <= {b"PATH", b"LC_ALL", b"TMPDIR", b"LC_CTYPE"}, names)
+            self.assertNotIn(b"CLV_TEST_PROVIDER_SECRET", names)
             status = Path(f"/proc/{pid}/status").read_text()
             self.assertRegex(status, r"(?m)^Seccomp:\s+2$")
             self.assertRegex(status, r"(?m)^NoNewPrivs:\s+1$")

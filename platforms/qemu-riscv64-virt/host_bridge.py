@@ -473,7 +473,10 @@ def run_qemu(
             "-device", "virtconsole,chardev=bridge,nr=0",
             *drives,
         ]
-        guest = subprocess.Popen(owned_command(command), pass_fds=(fd,))
+        # Provider credentials, language startup hooks and broker control state
+        # stay in the host service process. QEMU needs only its private temp root.
+        env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
+        guest = subprocess.Popen(owned_command(command), pass_fds=(fd,), env=env)
         link.close()  # A failed exec or guest exit must immediately produce EOF.
         try:
             with peer.makefile("rb") as wire:
