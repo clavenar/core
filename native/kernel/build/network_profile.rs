@@ -1,3 +1,4 @@
+use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::net::{HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES};
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
@@ -59,6 +60,7 @@ struct Peer {
     leaf_sha256: Option<LeafFingerprints>,
     https_path: Option<String>,
     https_timeout_ms: Option<u64>,
+    https_body: Option<String>,
     mcp_path: Option<String>,
     mcp_pattern: Option<String>,
     mcp_catalog_pages: Option<usize>,
@@ -187,6 +189,17 @@ impl Peer {
                 .is_none_or(|timeout| (1..=HTTPS_TIMEOUT_MAX_MS).contains(&timeout)),
             "network profile {field}.https_timeout_ms must be between 1 and {HTTPS_TIMEOUT_MAX_MS}"
         );
+        if let Some(body) = &self.https_body {
+            let line = body.strip_suffix('\n').unwrap_or(body);
+            assert!(
+                !line.is_empty()
+                    && body.len() <= MESSAGE_MAX_BYTES
+                    && !line.chars().any(|character| {
+                        character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
+                    }),
+                "network profile {field}.https_body must be one nonempty UTF-8 line within {MESSAGE_MAX_BYTES} bytes, including any final newline"
+            );
+        }
         if let Some(pattern) = &self.mcp_pattern {
             assert!(
                 (1..=MCP_PATTERN_MAX_BYTES).contains(&pattern.len())
@@ -204,6 +217,10 @@ impl Peer {
 
     fn source(&self, field: &str, ca_env: &str) -> String {
         let https_path = self.https_path.as_deref().unwrap_or("/probe");
+        let https_body = self.https_body.as_deref().map_or_else(
+            || String::from("clv::net::HTTPS_PROBE_BODY"),
+            |body| format!("{body:?}.as_bytes()"),
+        );
         let mcp_path = self.mcp_path.as_deref().unwrap_or("/mcp");
         let pattern = self.mcp_pattern.as_deref();
         let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
@@ -235,7 +252,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), {https_path:?}, {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), ({https_path:?}, {https_body}), {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
             self.hostname, self.port, self.mcp_version,
         )
     }

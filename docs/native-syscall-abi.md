@@ -503,6 +503,7 @@ five seconds.
 | 8 set MCP token | Boot shell, ready goal handle in `a1`, stack source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
 
 The HTTPS probe supplies the verified GET body to requesting callers.
+The body must match the peer's configured `https_body` exactly.
 The existing GET modes 0 and 1 still collect status alone. The boot
 agent queues the text as an ordinary reply under the goal reply budget.
 

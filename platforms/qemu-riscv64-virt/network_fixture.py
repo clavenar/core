@@ -40,6 +40,7 @@ dns_port = 53
 http_port = 8080
 tcp_fin, tcp_syn, tcp_rst, tcp_ack = 0x01, 0x02, 0x04, 0x10
 prompt = b"\x1b[32mclsh> \x1b[0m"
+DEFAULT_HTTPS_BODY = "Hello from native HTTPS\n"
 AUTHENTICATION_CHALLENGE = (
     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"fixture\"\r\n"
     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -78,6 +79,7 @@ class HttpsFixture(NamedTuple):
     mcp_catalog_pages: int | None = None
     https_path: str = "/probe"
     https_timeout_ms: int | None = None
+    https_body: str = DEFAULT_HTTPS_BODY
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -88,13 +90,14 @@ routed_https = HttpsFixture(
 secondary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.8"), hostname="mcp2.lab.clavenar.test",
     port=9444, selection="secondary", result_text="Hello from Lab", mcp_path="/api/v1/search-mcp/",
-    https_path="/diagnostics/ready", https_timeout_ms=1500,
+    https_path="/diagnostics/ready", https_timeout_ms=1500, https_body="Lab ready λ\n",
 )
 modern_https = secondary_https._replace(mcp_version="2026-07-28")
 authenticated_https = modern_https._replace(mcp_bearer_required=True)
 tertiary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.9"), hostname="mcp3.lab.clavenar.test",
     port=9445, selection="tertiary", result_text="Hello from Red", mcp_path="/services/search",
+    https_body="x" * 63 + "\n",
 )
 quaternary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.10"), hostname="mcp4.lab.clavenar.test",
@@ -951,9 +954,13 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "netd-hung-expiry": hang,
     }.get(case)
     if termination is None:
-        body = b"Hello from native HTTPS\n"
+        body = profile.https_body.encode()
+        complete_message = (
+            b"netd HTTPS probe received Hello from native HTTPS"
+            if profile.https_body == DEFAULT_HTTPS_BODY else b"netd HTTPS probe complete"
+        )
         expected = {
-            "complete": b"netd HTTPS probe received Hello from native HTTPS",
+            "complete": complete_message,
             "malformed": b"netd HTTPS probe invalid response",
             "conflicting-framing": b"netd HTTPS probe invalid response",
             "chunked-too-large": b"netd HTTPS probe invalid response",
@@ -1032,6 +1039,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         return True
 
     goal_timeout = 1500 if case == "netd-hung-expiry" else None
+    if reply_limit is None and case == "complete":
+        reply_limit = len(body)
     allowance = start_https_goal(
         guest, log, peer=profile.selection, tx_limit=tx_limit, timeout_ms=goal_timeout,
         allowance=reply_limit,
@@ -1081,7 +1090,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         return
 
     reply = {
-        "complete": b"Hello from native HTTPS",
+        "complete": body.removesuffix(b"\n"),
         "authentication-required": b"HTTPS probe authentication required",
         "forbidden": b"HTTPS probe forbidden by peer",
         "rate-limited": b"HTTPS probe rate limited",
@@ -2066,6 +2075,9 @@ def check_unconfigured_peer(host, guest, _log):
 def profile_endpoint(section, profile, ca):
     https_path = "" if profile.https_path == "/probe" else f'https_path = "{profile.https_path}"\n'
     timeout = "" if profile.https_timeout_ms is None else f"https_timeout_ms = {profile.https_timeout_ms}\n"
+    https_body = "" if profile.https_body == DEFAULT_HTTPS_BODY else (
+        f"https_body = {json.dumps(profile.https_body, ensure_ascii=False)}\n"
+    )
     path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
     version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
@@ -2074,7 +2086,8 @@ def profile_endpoint(section, profile, ca):
     pages = "" if profile.mcp_catalog_pages is None else f"mcp_catalog_pages = {profile.mcp_catalog_pages}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n{https_path}{timeout}{path}{version}{bearer}{pin}{pattern}{pages}'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n'
+        f'{https_path}{timeout}{https_body}{path}{version}{bearer}{pin}{pattern}{pages}'
     )
 
 
@@ -2319,6 +2332,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 check_tls_peer(host, guest, bytearray(), credentials=valid,
                                profile=profile, case="complete", cached=True)
                 print("Host verified the primary and secondary GETs use their own HTTPS paths", flush=True)
+                check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
+                               profile=secondary, case="wrong-body", cached=True)
+                print("Host verified the secondary rejects a body other than its configured text", flush=True)
                 started = monotonic()
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="stalled", cached=True)
@@ -2330,6 +2346,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 check_https_authority(host, guest, bytearray(), grant=True, profile=secondary, cached=True)
                 print("Host verified the secondary HTTPS deadline and recovery on the same link", flush=True)
                 for peer, credentials, _ in additional:
+                    if peer.https_body != DEFAULT_HTTPS_BODY:
+                        check_tls_peer(host, guest, bytearray(), credentials=credentials,
+                                       profile=peer, case="complete", cached=True)
+                        print(f"Host verified the {peer.selection} HTTPS body at {len(peer.https_body.encode())} bytes",
+                              flush=True)
                     if peer.mcp_catalog_pages == 1:
                         check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,
                                        operation="mcp-call", case="catalog-budget", cached=True)

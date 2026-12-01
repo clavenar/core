@@ -97,7 +97,7 @@ pub(super) fn run(
         Some(rng) => exchange(network, handle, dns_handle, &probe, rng, &mut output, token),
     };
     let length = result.as_ref().copied().unwrap_or(0);
-    let (status, message) = report(result, probe.kind);
+    let (status, message) = report(result, probe.kind, &output[..length]);
     network.https_request = 0;
     clv::print(
         match net::complete_https_probe(probe.request, status, &output[..length]) {
@@ -114,12 +114,19 @@ pub(super) fn run(
     );
 }
 
-fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &'static [u8]) {
+fn report(
+    result: Result<usize, Failure>,
+    kind: HttpsRequest,
+    output: &[u8],
+) -> (HttpsStatus, &'static [u8]) {
     match result {
         Ok(_) => (
             HttpsStatus::Complete,
             match kind {
-                HttpsRequest::Probe => b"netd HTTPS probe received Hello from native HTTPS\r\n",
+                HttpsRequest::Probe if output == HTTPS_PROBE_BODY => {
+                    b"netd HTTPS probe received Hello from native HTTPS\r\n"
+                }
+                HttpsRequest::Probe => b"netd HTTPS probe complete\r\n",
                 HttpsRequest::McpInit => b"netd MCP initialized\r\n",
                 HttpsRequest::McpList => b"netd MCP discovered text.search\r\n",
                 HttpsRequest::McpCall => b"netd MCP called text.search\r\n",
@@ -377,7 +384,7 @@ impl HttpsConnection<'_, '_> {
         }
         if let Ok(head) = &result
             && expected == ExpectedResponse::Ok
-            && &response[head.body.clone()] != HTTPS_PROBE_BODY
+            && &response[head.body.clone()] != self.endpoint.https_body
         {
             #[cfg(feature = "qemu-netd-restart-test")]
             match &response[head.body.clone()] {

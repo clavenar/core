@@ -190,6 +190,7 @@ port = 9444
 ca_der = "other.der"
 https_path = "/diagnostics/ready"
 https_timeout_ms = 1500
+https_body = "Clavenar lab ready\n"
 mcp_path = "/api/v1/search-mcp/"
 ```
 
@@ -226,6 +227,11 @@ or a leading double slash. [HTTP request targets](https://www.rfc-editor.org/rfc
 Set `https_timeout_ms` from 1 to 5000 to bound each HTTPS GET or MCP
 exchange with this peer. The default is 5000 ms from admission. An
 earlier goal deadline takes precedence.
+
+Set `https_body` to the exact expected GET response body. It takes one
+nonempty UTF-8 line within 64 bytes, including an optional final newline.
+The default is `Hello from native HTTPS\n`. The boot agent returns the
+verified text under the goal reply budget.
 
 Set `mcp_version = "2026-07-28"` in a peer section to select
 per-request MCP. The default is `2025-11-25`. With the newer revision,

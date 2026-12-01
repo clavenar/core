@@ -117,7 +117,7 @@ to one of those programs. [Program registry](../crates/clv-abi/src/program.rs) Â
 The loader accepts static, little-endian ELF64 executables with one
 read/execute segment at `0x00400000`. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The kernel build allows 68 KiB for `clsh`, 204 KiB for `netd` with
+The kernel build allows 68 KiB for `clsh`, 208 KiB for `netd` with
 `tls-probe` and the standard 64 KiB from `clv-abi` for other images.
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
@@ -814,6 +814,9 @@ A fresh goal succeeds when the same peer returns a complete first page.
 The fixture exercises calls to all four peers and HTTPS GETs to the primary
 and secondary in one VM. The primary uses the default `/probe` and the
 secondary sends its GET to `/diagnostics/ready` from `https_path`.
+The secondary probe returns its configured UTF-8 readiness line and
+rejects a mismatched body. The tertiary probe delivers a 64-byte line,
+including its newline, under an exact 64-byte reply allowance.
 A silent secondary request times out after the configured 1500 ms and a
 fresh GET succeeds on the same service. A separate goal cancels its caller
 at an earlier goal deadline.
