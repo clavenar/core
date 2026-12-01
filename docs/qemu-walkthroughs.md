@@ -6155,6 +6155,10 @@ the SHA-256 digest of the ordered paths and payloads. The same batch reports
 the same digest before and after the supervisor review. After a commit or
 discard, `goal audit --publication-digest` shows it on each decision row.
 Use `goal audit --last-closed --publication-digest` after closing the goal.
+To require that exact batch at commit, run `goal commit --digest <hex>`
+with the 64 hexadecimal digits printed by `goal diff --digest`. If the
+digest differs, the shell reports `batch digest mismatch` and the owner
+can retry with the same live review.
 
 For durable publication, attach a [tree journal](#persist-a-reviewed-workspace-rename)
 and add `--durable` to the mixed goal. The successful commit reports a

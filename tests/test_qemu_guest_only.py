@@ -2382,8 +2382,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_transaction_audit(fresh, "publication", 0, last_closed=True)
         return receipt
 
-    def expect_durable_commit(self, message=b"rename committed"):
-        committed = self.expect_line("goal commit", b"\x1b[32m" + message + b"\x1b[0m")
+    def expect_durable_commit(self, message=b"rename committed", *, digest=None):
+        command = "goal commit" if digest is None else f"goal commit --digest {digest.decode()}"
+        committed = self.expect_line(command, b"\x1b[32m" + message + b"\x1b[0m")
         receipt = re.search(
             rb"(?m)^durable commit (generation=0x[0-9a-f]{16} checksum=0x[0-9a-f]{16})\r?$",
             committed,
@@ -2708,7 +2709,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(f"cat {final}", b"cannot open path")
 
         def prepare_mixed_batch():
-            self.create_goal(f"--durable --publish-limit 2 --publish-under /work --preserve-file {draft}")
+            goal = self.create_goal(f"--durable --publish-limit 2 --publish-under /work --preserve-file {draft}")
             self.expect_line(f'goal stage-write {edit} "replacement bytes"', b"replacement staged")
             self.expect_line(f"goal grant-file --stage-rename --destination final.txt {draft}", b"file granted")
             self.launch_agent("--stage-rename")
@@ -2718,6 +2719,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertIn(f"rename {draft} -> final.txt".encode(), diff)
             self.assertTrue(any(line.startswith(b"ready to commit") for line in diff), diff)
             verify_previous()
+            return goal
 
         with TemporaryDirectory(prefix="clavenar-durable-mixed-") as temp:
             journal = Path(temp) / "tree.img"
@@ -2763,9 +2765,20 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"durable rename recovered " + previous, boot.splitlines())
                 self.expect_durable_receipt(journal_format, previous, writable=True, digest=previous_digest)
-                prepare_mixed_batch()
+                goal = prepare_mixed_batch()
                 self.assertEqual(batch_digest(), attempted_digest)
-                confirmed = self.expect_durable_commit(b"file changes committed")
+                if attempted_digest is not None:
+                    self.expect_line("goal commit --digest bogus", b"expected a 64-digit SHA-256 digest")
+                    self.expect_line(f"goal commit --digest {previous_digest.decode()}", b"\x1b[31mbatch digest mismatch\x1b[0m")
+                    verify_previous()
+                    self.expect_durable_receipt(journal_format, previous, writable=True, digest=previous_digest)
+                    for row in self.expect_transaction_audit(goal, "publication-digest", 2):
+                        self.assertIn(b" outcome=digest-mismatch ", row)
+                        self.assertTrue(row.endswith(b" batch_sha256=" + attempted_digest), row)
+                confirmed = self.expect_durable_commit(
+                    b"file changes committed",
+                    digest=attempted_digest.upper() if attempted_digest is not None else None,
+                )
                 self.assertEqual(confirmed, pending[1])
                 self.expect_durable_receipt(journal_format, confirmed, writable=True, digest=attempted_digest)
                 self.expect_line(f"cat {edit}", b"replacement bytes")

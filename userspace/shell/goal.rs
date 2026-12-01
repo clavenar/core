@@ -91,7 +91,16 @@ pub(super) fn command(
             };
             with_current(current, |goal| show_diff(goal, reviewer));
         }
-        (Subcommand::Commit, b"") => with_current(current, commit),
+        (Subcommand::Commit, b"") => with_current(current, |goal| commit(goal, None)),
+        (Subcommand::Commit, arguments) => {
+            let (b"--digest", digest) = split_word(arguments) else {
+                return Entry::GoalActions.usage();
+            };
+            let Some(digest) = parse_digest(digest) else {
+                return print(b"expected a 64-digit SHA-256 digest\r\n");
+            };
+            with_current(current, |goal| commit(goal, Some(&digest)));
+        }
         (Subcommand::Discard, b"") => with_current(current, discard),
         (Subcommand::RevokeFile, b"") => with_current(current, revoke_file),
         (Subcommand::Cancel, b"") => with_current(current, cancel),
@@ -400,9 +409,12 @@ fn print_review_deadline(deadline_ns: u64) {
     ]);
 }
 
-fn commit(goal: &mut CurrentGoal) {
+fn commit(goal: &mut CurrentGoal, digest: Option<&[u8; SHA256_BYTES]>) {
     let token = goal.review.take();
-    let outcome = token.and_then(|token| goal::commit_with_receipt(goal.handle, token));
+    let outcome = token.and_then(|token| match digest {
+        Some(digest) => goal::commit_with_digest(goal.handle, token, digest),
+        None => goal::commit_with_receipt(goal.handle, token),
+    });
     match outcome.map(|outcome| outcome.result) {
         Some(CommitResult::Committed) => color::print_line(color::GREEN, match goal.reviewed_changes {
             (_, 0) => b"rename committed",
@@ -417,6 +429,10 @@ fn commit(goal: &mut CurrentGoal) {
         }
         Some(CommitResult::StorageOutcomeUnknown) => {
             color::print_line(color::YELLOW, b"durable commit outcome unknown")
+        }
+        Some(CommitResult::DigestMismatch) => {
+            goal.review = token;
+            color::print_line(color::RED, b"batch digest mismatch");
         }
         None => {
             if matches!(
@@ -1250,6 +1266,17 @@ fn hex_digest(hash: &[u8; SHA256_BYTES]) -> [u8; 2 * SHA256_BYTES] {
         pair[1] = HEX_DIGITS[usize::from(byte & 15)];
     }
     text
+}
+
+fn parse_digest(text: &[u8]) -> Option<[u8; SHA256_BYTES]> {
+    let text: &[u8; 2 * SHA256_BYTES] = text.try_into().ok()?;
+    let mut digest = [0; SHA256_BYTES];
+    for (byte, &[high, low]) in digest.iter_mut().zip(text.as_chunks::<2>().0) {
+        let high = char::from(high).to_digit(16)? as u8;
+        let low = char::from(low).to_digit(16)? as u8;
+        *byte = (high << 4) | low;
+    }
+    Some(digest)
 }
 
 fn print_status(status: GoalStatus) {

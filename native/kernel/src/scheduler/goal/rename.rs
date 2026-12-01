@@ -578,10 +578,11 @@ impl Scheduler {
         &mut self,
         handle: usize,
         token: ReviewToken,
+        expected_digest: Option<&[u8; SHA256_BYTES]>,
         fs: &mut RamFs,
         frame: &mut TrapFrame,
     ) -> WaitResult<CommitOutcome> {
-        match self.commit_step(handle, token, fs) {
+        match self.commit_step(handle, token, expected_digest, fs) {
             Some(Poll::Ready(outcome)) => WaitResult::Ready(outcome),
             Some(Poll::Pending) => {
                 self.wait_for_journal_save(frame);
@@ -595,6 +596,7 @@ impl Scheduler {
         &mut self,
         handle: usize,
         token: ReviewToken,
+        expected_digest: Option<&[u8; SHA256_BYTES]>,
         fs: &mut RamFs,
     ) -> Option<Poll<CommitOutcome>> {
         let goal = self.shell_goal(handle)?;
@@ -629,12 +631,25 @@ impl Scheduler {
         }
         let goal = self.goal.as_mut()?;
         let pending = goal.rename.as_mut()?;
-        let approval = pending.approval.take_if(|approval| {
+        let approval = pending.approval.filter(|approval| {
             approval.review.token == token
                 && (!goal.require_rename_review
                     || matches!(approval.reviewer, PublicationReviewer::Supervisor(_)))
         })?;
-        let result = if review_is_live(approval.review, monotonic_nanos()) {
+        let live_review = review_is_live(approval.review, monotonic_nanos());
+        if live_review && expected_digest.is_some_and(|digest| *digest != pending.changes.digest())
+        {
+            return self
+                .record_commit(
+                    fs,
+                    approval.reviewer,
+                    Some(CommitResult::DigestMismatch),
+                    None,
+                )
+                .map(Poll::Ready);
+        }
+        pending.approval = None;
+        let result = if live_review {
             match pending.changes.prepare(fs, &goal.rename_policy) {
                 Ok(prepared) => {
                     if let Some(files) = prepared.durable_files(fs) {

@@ -19,15 +19,15 @@ use clv_abi::budget::{
     CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET,
 };
 use clv_abi::goal::{
-    CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
-    FILE_BATCH_DIGEST, FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
-    GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
-    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
-    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, RENAME_DELEGATION_MAX_BYTES,
-    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
-    ReviewToken, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
-    STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE,
+    COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction,
+    EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT,
+    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
+    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind,
+    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
+    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
+    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_REPLACEMENT,
+    STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
+    STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -366,18 +366,25 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A2] = base as usize;
                 SHA256_BYTES
             }),
-        SYS_GOAL_COMMIT => match ReviewToken::new(a1).map_or(WaitResult::Unavailable, |token| {
-            scheduler.commit_goal(a0, token, fs, frame)
-        }) {
-            WaitResult::Unavailable => SYSCALL_ERROR,
-            WaitResult::Blocked => return Outcome::Wait,
-            WaitResult::Ready(outcome) => {
-                let (result, generation, checksum) = outcome.registers();
-                frame.registers[REG_A2] = generation;
-                frame.registers[REG_A3] = checksum;
-                result
+        SYS_GOAL_COMMIT => {
+            let mut digest = [0; SHA256_BYTES];
+            let require_digest = frame.registers[REG_A4] == COMMIT_EXPECTED_DIGEST;
+            let token = ReviewToken::new(a1).filter(|_| {
+                !require_digest || (a3 == digest.len() && memory.copy_from_user(a2, &mut digest))
+            });
+            match token.map_or(WaitResult::Unavailable, |token| {
+                scheduler.commit_goal(a0, token, require_digest.then_some(&digest), fs, frame)
+            }) {
+                WaitResult::Unavailable => SYSCALL_ERROR,
+                WaitResult::Blocked => return Outcome::Wait,
+                WaitResult::Ready(outcome) => {
+                    let (result, generation, checksum) = outcome.registers();
+                    frame.registers[REG_A2] = generation;
+                    frame.registers[REG_A3] = checksum;
+                    result
+                }
             }
-        },
+        }
         SYS_GOAL_DISCARD => {
             scheduler
                 .discard_goal_rename(a0, fs)

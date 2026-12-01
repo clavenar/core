@@ -15,6 +15,15 @@ use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYT
 pub use clv_abi::budget::{
     CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplyBudget,
 };
+use clv_abi::goal::{
+    COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate,
+    FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
+    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
+    decode_rename_batch,
+};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitReceipt,
     CommitResult, CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase,
@@ -23,15 +32,6 @@ pub use clv_abi::goal::{
     GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits, RenameBatchDiff,
     RenameDelegation, RenameJournalFormat, RenameJournalStatus, RenameOptions, RenameReviewReceipt,
     RenameText, ReviewToken, TimedRenameReview, TimedReviewToken,
-};
-use clv_abi::goal::{
-    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, FILE_BATCH_DIGEST,
-    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
-    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
-    decode_rename_batch,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
@@ -443,6 +443,23 @@ pub fn commit(goal: usize, token: ReviewToken) -> Option<CommitResult> {
 
 pub fn commit_with_receipt(goal: usize, token: ReviewToken) -> Option<CommitOutcome> {
     let (result, _, generation, checksum) = ecall(SYS_GOAL_COMMIT, goal, token.get(), 0, 0, 0);
+    CommitOutcome::from_registers(result, generation, checksum)
+}
+
+/// Commits a reviewed batch only if it matches the supplied digest.
+pub fn commit_with_digest(
+    goal: usize,
+    token: ReviewToken,
+    digest: &[u8; SHA256_BYTES],
+) -> Option<CommitOutcome> {
+    let (result, _, generation, checksum) = ecall(
+        SYS_GOAL_COMMIT,
+        goal,
+        token.get(),
+        digest.as_ptr().expose_provenance(),
+        digest.len(),
+        COMMIT_EXPECTED_DIGEST,
+    );
     CommitOutcome::from_registers(result, generation, checksum)
 }
 

@@ -153,7 +153,7 @@ entries! {
         "goal diff --digest" => "Show the SHA-256 digest and base revision of the staged batch",
     },
     GoalActions {
-        "goal commit" => "Publish the rename before the review expires",
+        "goal commit [--digest SHA256]" => "Publish reviewed changes with an optional batch digest check",
         "goal discard" => "Drop the staged rename",
         "goal status [--https|--durable]" => "Show goal state, HTTPS settings or rename journal status",
         "goal budget [--last-closed]" => "Show reply, HTTPS traffic, CPU and read budgets",

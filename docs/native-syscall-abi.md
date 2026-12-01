@@ -698,7 +698,7 @@ agent's reply-byte allowance.
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
 | 61 `goal_stage_rename` | `a0` goal handle and `a1` owner's file handle. Mode 0 in `a4` takes the new basename at `a2` and its length (1–64) in `a3`. Mode 1 takes replacement bytes at `a2` and their length (0–256) in `a5`, with `a3=0`. | 0 when staged, or -1 on rejection |
-| 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
+| 62 `goal_commit` | `a0` goal handle, `a1` review token. With `a4=1`, `a2` points to the expected SHA-256 digest and `a3` is its length (32). | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, 11 on a digest mismatch, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement, 2 combined denials) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
@@ -1304,8 +1304,12 @@ Revoking a file grant discards the whole batch if a rename depended on that
 grant and invalidates its token.
 
 Call 62 checks the caller, goal state, token and any requirement for
-supervisor approval. It consumes a matching, authorized token
-and returns 3 if only the token has expired. The batch remains staged for
+supervisor approval. The optional digest check compares the caller's
+expected hash with the staged batch from call 74 mode 2. A mismatch on a
+live review returns 11 and records `digest-mismatch` in the publication
+audit. The owner can retry with the same approval while it is live.
+Other attempts with a matching, authorized token consume it. The call
+returns 3 if only the token has expired. The batch remains staged for
 review or discard. Once the goal expires, call 62 returns -1 for the former
 token and the diff is empty. With a live token, it repeats the RamFS checks
 before updating any names. A failed check preserves the public files and
@@ -2128,12 +2132,13 @@ decision carries the digest of the complete staged batch. Use
 | 8 | `discarded-by-expiry` |
 | 9 | `storage-failed` |
 | 10 | `storage-outcome-unknown` |
+| 11 | `digest-mismatch` |
 
 Register `a2` contains the supervisor's launch handle for a delegated
 approval, all ones for an owner's direct approval, or zero for a discard
 or an empty history.
 Register `a3` returns the goal handle on success. The identity comes from
-the approval the kernel consumed at commit, including conflicts, expired
+the approval the kernel checked at commit, including conflicts, expired
 reviews and unconfirmed storage outcomes. A passing review
 replaces the stored reviewer even when it reuses a live token. Another launch
 in the same task slot leaves earlier attribution intact. The shell prints the

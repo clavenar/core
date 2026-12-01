@@ -32,6 +32,8 @@ pub const MAX_GOAL_RENAMES: usize = 2;
 pub const FILE_BATCH_DIGEST: usize = 2;
 /// First bytes of the SHA-256 input, followed by the base, entry count and encoded diff.
 pub const FILE_BATCH_DIGEST_DOMAIN: &[u8] = b"clavenar:file-batch:v1\0";
+/// Require a matching batch digest by setting a4 in call 62.
+pub const COMMIT_EXPECTED_DIGEST: usize = 1;
 /// Selects the basename stored in the agent's file grant for call 64.
 pub const STAGE_GRANTED_RENAME: usize = 1;
 /// Reads the calling agent's pending basename through its live file grant in call 64.
@@ -342,6 +344,7 @@ pub enum CommitResult {
     // Publication audit reserves outcome codes 4 through 8.
     StorageFailed = 9,
     StorageOutcomeUnknown = 10,
+    DigestMismatch = 11,
 }
 
 impl CommitResult {
@@ -353,6 +356,7 @@ impl CommitResult {
             3 => Self::ReviewExpired,
             9 => Self::StorageFailed,
             10 => Self::StorageOutcomeUnknown,
+            11 => Self::DigestMismatch,
             _ => return None,
         })
     }
