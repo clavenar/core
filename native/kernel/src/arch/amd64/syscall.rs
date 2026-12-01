@@ -1,0 +1,38 @@
+use super::{idle, serial, trap::TrapFrame};
+use clv_abi::{SYS_EXIT, SYSCALL_ERROR};
+use core::arch::{asm, x86_64::__cpuid};
+use core::fmt::Write;
+
+fn write_msr(number: u32, value: u64) {
+    // SAFETY: Initialization uses the architectural SYSCALL MSRs after CPUID.
+    unsafe {
+        asm!("wrmsr", in("ecx") number, in("eax") value as u32, in("edx") (value >> 32) as u32, options(nostack))
+    };
+}
+
+pub(super) fn initialize() {
+    unsafe extern "C" {
+        fn amd64_syscall_entry();
+    }
+    assert!(
+        __cpuid(0x8000_0001).edx & (1 << 11) != 0,
+        "SYSCALL required"
+    );
+    // Kernel CS=8, SS=16. The user selectors are SS=0x1b and CS=0x23.
+    write_msr(0xc000_0081, (8u64 << 32) | (16u64 << 48));
+    write_msr(0xc000_0082, amd64_syscall_entry as *const () as u64);
+    // Clear TF, IF, DF, IOPL, NT and AC until the kernel stack is active.
+    write_msr(0xc000_0084, 0x47700);
+    unsafe {
+        asm!("rdmsr", "or eax, 1", "wrmsr", in("ecx") 0xc0000080u32,
+             out("eax") _, out("edx") _, options(nostack));
+    }
+}
+
+pub(super) fn dispatch(frame: &mut TrapFrame) {
+    if frame.rax == SYS_EXIT {
+        let _ = write!(serial::Writer, "AMD64 user exited status={}\r\n", frame.rdi);
+        idle()
+    }
+    frame.rax = SYSCALL_ERROR;
+}

@@ -34,3 +34,24 @@ exception_entries:
 .irp vector,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
     .quad exception_\vector
 .endr
+
+.section .bss,"aw",@nobits
+.balign 8
+syscall_user_sp:
+    .skip 8
+
+.section .text,"ax"
+.global amd64_syscall_entry
+amd64_syscall_entry:
+    // SYSCALL delivers RIP in RCX and flags in R11 but leaves RSP unchanged.
+    // IF is masked. Only this CPU uses the scratch slot and privilege stack.
+    mov [rip + syscall_user_sp], rsp
+    lea rsp, [rip + privilege_stack_top]
+    push 0x1b
+    push qword ptr [rip + syscall_user_sp]
+    push r11
+    push 0x23
+    push rcx
+    push 0
+    push 256
+    jmp exception_common

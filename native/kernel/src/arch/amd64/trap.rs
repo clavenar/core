@@ -57,8 +57,22 @@ pub(super) unsafe fn install() {
 }
 
 #[repr(C)]
-struct TrapFrame {
-    registers: [usize; 15],
+pub(super) struct TrapFrame {
+    pub(super) r15: usize,
+    pub(super) r14: usize,
+    pub(super) r13: usize,
+    pub(super) r12: usize,
+    pub(super) r11: usize,
+    pub(super) r10: usize,
+    pub(super) r9: usize,
+    pub(super) r8: usize,
+    pub(super) rbp: usize,
+    pub(super) rdi: usize,
+    pub(super) rsi: usize,
+    pub(super) rdx: usize,
+    pub(super) rcx: usize,
+    pub(super) rbx: usize,
+    pub(super) rax: usize,
     vector: usize,
     error: usize,
     ip: usize,
@@ -69,6 +83,9 @@ struct TrapFrame {
 // SAFETY: The assembly stubs normalize the CPU error word and save all GPRs.
 #[unsafe(no_mangle)]
 extern "C" fn amd64_trap(frame: &mut TrapFrame) {
+    if frame.vector == 256 && frame.cs & 3 == 3 {
+        return super::syscall::dispatch(frame);
+    }
     if frame.cs & 3 == 3 {
         let _ = write!(
             serial::Writer,
