@@ -16,7 +16,7 @@ pub use wasi::{
 };
 use wasi::{Stdin, Stdout};
 
-pub const MAX_MODULE_BYTES: usize = 256;
+pub const MAX_MODULE_BYTES: usize = 512;
 pub const MAX_PARAMETERS: usize = 4;
 pub const MAX_EXECUTION_STEPS: usize = 1_024;
 const MAX_INSTRUCTIONS: usize = 64;

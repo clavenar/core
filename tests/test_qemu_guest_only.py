@@ -1009,6 +1009,9 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_initrd_wasm_assets_mount_read_only_and_follow_directory_grants(self):
         module = bytes.fromhex(WASM_CONSTANT_MODULE)
+        # A custom section fills the asset up to 512 bytes without changing its result.
+        padding = 512 - len(module) - 3
+        module += bytes((0, (padding & 127) | 128, padding >> 7)) + bytes(padding)
         digest = sha256(module).hexdigest()
         with TemporaryDirectory(prefix="clavenar-initrd-assets-") as directory:
             path = Path(directory) / "assets.cpio"
@@ -1047,7 +1050,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             for invalid in (
                 files[:1] + ((b"./wasm/const-v2.wasm", module),),
-                (files[0], (b"wasm/stdin.bin", bytes(257))),
+                (files[0], (b"wasm/stdin.bin", bytes(513))),
                 files + ((b"wasm/overflow.bin", b"extra"),),
                 (files[0], (b"wasm/nested/module.wasm", module)),
                 (files[0], (b"wasm/control\x1b.bin", b"bad name")),

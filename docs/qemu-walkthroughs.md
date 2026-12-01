@@ -214,7 +214,7 @@ a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/dri
 
 The same archive can contain up to five regular files directly under
 `wasm/`. Boot copies them into read-only `/initrd` under their
-basenames. A file can hold up to 256 bytes. Names contain up to
+basenames. A file can hold up to 512 bytes. Names contain up to
 64 ASCII letters, digits, dots, underscores or hyphens. Use
 `goal grant-file --directory /initrd` for scoped reads. An oversized
 asset, reserved basename or invalid path invalidates the archive.
@@ -309,7 +309,7 @@ The example passes 1 to an exported function that adds 41. The module's
 result of 42 appears as exit status `0x000000000000002a`.
 
 The example links the allocation-free `clv-wasm` library into the worker.
-The profile accepts an import-free module of up to 256 bytes with one
+The profile accepts an import-free module of up to 512 bytes with one
 `run` export with up to four `i32` arguments and one `i32` result.
 Up to ten functions and six signatures can appear in the module, with
 up to nine supported WASI imports counted among the functions.

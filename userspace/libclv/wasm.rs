@@ -7,6 +7,7 @@ use clv_abi::wasm::{
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
+const _: () = assert!(clv_abi::wasm::MAX_MODULE_BYTES == clv_wasm::MAX_MODULE_BYTES);
 const _: () = assert!(MAX_COMMAND_ARGUMENTS == clv_wasm::MAX_COMMAND_ARGUMENTS);
 const _: () = assert!(MAX_COMMAND_ARGUMENT_BYTES == clv_wasm::MAX_COMMAND_ARGUMENT_BYTES);
 const DEFAULT_FUEL: usize = clv_wasm::MAX_EXECUTION_STEPS;
