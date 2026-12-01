@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import ctypes
 import os
+from time import monotonic, sleep
 from pathlib import Path
 from typing import NamedTuple
 from uuid import uuid4
@@ -48,6 +49,17 @@ def final_usage(group):
     return usage
 
 
+def drain(group):
+    if counters(group / "cgroup.events")["populated"] == 0:
+        return
+    (group / "cgroup.kill").write_text("1")
+    deadline = monotonic() + 3
+    while counters(group / "cgroup.events")["populated"]:
+        if monotonic() >= deadline:
+            raise OSError("the kernel has not confirmed cgroup teardown")
+        sleep(0.01)
+
+
 @contextmanager
 def worker_group(parent, record, limits):
     if parent is None:
@@ -75,6 +87,7 @@ def worker_group(parent, record, limits):
             try:
                 yield procs.fileno()
             finally:
+                drain(group)
                 if record:
                     record.update(record.data["state"], resource_usage=final_usage(group))
     finally:
