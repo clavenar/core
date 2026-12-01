@@ -292,6 +292,8 @@ With `CLV_NET_PROFILE` unset, the image uses the default QEMU addresses
 and the TLS build takes the primary CA from `CLV_TLS_CA_DER`. The routed
 walkthroughs generate their own profiles and certificate files. The Linux
 route walkthrough uses TAP, dnsmasq and the MCP fixture served by Uvicorn.
+The four-peer QEMU fixture checks the configured HTTPS probe before and
+after recovery of a durable rename and a local agent checkpoint.
 [Simulated gateway](docs/qemu-walkthroughs.md#call-mcp-through-an-ipv4-gateway) · [Select an HTTPS peer per goal](docs/qemu-walkthroughs.md#select-an-https-peer-per-goal) · [Linux route setup and prerequisites](docs/qemu-walkthroughs.md#call-mcp-across-a-linux-route)
 
 ## Run the QEMU host broker

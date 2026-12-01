@@ -2155,6 +2155,72 @@ def check_required_mcp_token(host, guest, log, *, credentials, profile):
                    profile=profile, case="complete", cached=True)
 
 
+def check_https_with_journals(image, directory, args, *, credentials, profile):
+    rename = directory / "native-rename.img"
+    checkpoint = directory / "native-checkpoint.img"
+    rename.write_bytes(b"CLVRNM03".ljust(7 * 512, b"\0"))
+    checkpoint.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+    args += (
+        "-drive", f"file={rename},format=raw,if=none,id=rename,cache=writeback",
+        "-device", "virtio-blk-device,drive=rename,bus=virtio-mmio-bus.0",
+        "-drive", f"file={checkpoint},format=raw,if=none,id=checkpoint,cache=writeback",
+        "-device", "virtio-blk-device,drive=checkpoint,bus=virtio-mmio-bus.1",
+    )
+    generation = b"0x0000000000000001"
+    saved_rename = b"durable_format=snapshot journal_writes=available generation=" + generation
+
+    def require(guest, commands):
+        for command, expected in commands:
+            if expected not in guest_command(guest, command):
+                raise RuntimeError(f"Expected {expected!r} after {command!r}")
+
+    def save(host, guest, log):
+        for marker in (b"durable rename journal ready", b"agent checkpoint journal ready"):
+            if marker not in log.splitlines():
+                raise RuntimeError(f"Missing journal boot line {marker!r}")
+        check_tls_peer(host, guest, log, credentials=credentials, profile=profile, case="complete")
+        guest_command(guest, "write /native-draft.txt saved with networking ready")
+        require(guest, (
+            ("goal create --durable --preserve-file /native-draft.txt", b"goal created 0x"),
+            ("goal grant-file --stage-rename /native-draft.txt", b"file granted"),
+            ("agent run hello --stage-rename native-ready.txt", b" child=0x"),
+            ("wait hello", b"hello exited 0x0000000000000000"),
+            ("goal diff --via echo", b"rename /native-draft.txt -> native-ready.txt"),
+            ("goal commit", b"rename committed"),
+            ("goal status --durable", saved_rename),
+            ("goal close", b"goal closed"),
+            ("goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36",
+             b"goal created 0x"),
+            ("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted"),
+        ))
+        launched = guest_command(guest, "agent run --checkpoint hello --mock find-greeting@2")
+        if b" child=0x" not in launched:
+            raise RuntimeError("Could not launch the local checkpoint")
+        paused = b"agent checkpoint saved (paused)\r\n"
+        if paused not in launched:
+            wait_for_serial(guest, paused)
+
+    def recover(host, guest, log):
+        if (b"durable rename recovered generation=" + generation not in log or
+                b"agent checkpoint recovered (paused)" not in log.splitlines()):
+            raise RuntimeError("The networking image did not recover both journal records")
+        require(guest, (
+            ("goal status --durable", saved_rename),
+            ("cat /native-ready.txt", b"saved with networking ready"),
+            ("agent status", b"checkpoint_generation=" + generation),
+            ("agent resume", b"agent checkpoint resumed"),
+            ("wait hello", b"hello exited 0x0000000000000000"),
+            ("recv hello", b"Hello from RamFS"),
+            ("goal close", b"goal closed"),
+        ))
+        check_tls_peer(host, guest, log, credentials=credentials, profile=profile, case="complete")
+
+    boot(image, extra_args=args, verify=save)
+    boot(image, extra_args=args, verify=recover)
+    print("Host verified native HTTPS, durable rename and local checkpoint recovery in the same image",
+          flush=True)
+
+
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
               restart=False, pin_secondary=False):
     def openssl(*args):
@@ -2417,6 +2483,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 boot(image, extra_args=args,
                      verify=partial(check_mcp_certificate_denial, credentials=wrong_peer_ca, profile=last_peer))
                 print("Host verified the fourth peer rejects the primary address and CA", flush=True)
+                check_https_with_journals(image, files, args, credentials=secondary_leaf, profile=secondary)
             if secondary.mcp_version == "2026-07-28":
                 for operation, case in (
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),

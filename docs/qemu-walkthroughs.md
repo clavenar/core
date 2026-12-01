@@ -863,6 +863,12 @@ secondary and fourth-peer cases reject an A record pointing to the primary
 and a leaf signed by the primary CA, even when its DNS name matches the
 selected peer. [Network profile](../README.md#configure-a-native-network-profile)
 
+The same fixture also boots the image with a writable rename snapshot
+journal and a separate local checkpoint journal. It runs the configured
+secondary GET, commits a rename and saves a paused checkpoint. After
+reboot, it verifies the saved file and both recovered generations,
+resumes the local search and runs the same HTTPS probe again.
+
 #### Exercise MCP 2026-07-28
 
 With the same loopback fixture running, run the mixed-version QEMU case
