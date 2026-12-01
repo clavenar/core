@@ -23,7 +23,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_artifact import artifact_path, decide_artifact
+from machine_artifact import artifact_path, decide_artifact, export_artifact
 from machine_record import MachineRecord, cancel_machine, read_status
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
@@ -506,6 +506,8 @@ def main() -> int:
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--export-artifact", type=Path, help="copy an approved machine artifact")
+    parser.add_argument("--output", type=Path, help="host destination for an approved artifact")
     actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
     actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
@@ -538,6 +540,13 @@ def main() -> int:
         help="host response to exercise",
     )
     args = parser.parse_args()
+    if args.export_artifact is not None:
+        if args.artifact_sha256 is None or args.output is None:
+            parser.error("artifact export requires --artifact-sha256 and --output")
+        print(json.dumps(export_artifact(args.export_artifact, args.artifact_sha256, args.output), sort_keys=True))
+        return 0
+    if args.output is not None:
+        parser.error("--output requires --export-artifact")
     review = args.approve_artifact or args.reject_artifact
     if review is not None:
         if args.artifact_sha256 is None:

@@ -98,6 +98,47 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Run the organizer with native MCP](#run-the-organizer-with-native-mcp)
 - [Helper accounting and revocation](#helper-accounting-and-revocation)
 
+## Review one artifact from a disposable Goal Machine
+
+Build the AMD64 release kernel first. In a host shell, choose a new machine
+directory and declare the exact guest file eligible for review.
+
+```sh
+bridge=platforms/qemu-riscv64-virt/host_bridge.py
+machine_dir=$(mktemp -d)/run
+python3 "$bridge" --arch amd64 --accel kvm --mode probe-only --lease-ms 120000 \
+  --machine-dir "$machine_dir" --scratch-tree --artifact-path /work/note.txt
+```
+
+At the guest prompt run the following commands. After the commit, press
+`Ctrl+a`, then `x` to finish QEMU.
+
+```text
+mkdir /work
+goal create --durable --publish-under /work
+goal stage-create note.txt approved
+goal run hello
+wait hello
+goal diff --via echo
+goal commit
+goal close
+```
+
+Back in the same host shell, inspect the candidate, approve its digest and
+export the bytes. A different file already at the destination is preserved.
+
+```sh
+python3 "$bridge" --machine-status "$machine_dir"
+od -An -tx1c "$machine_dir/candidate.bin"
+digest=$(sha256sum "$machine_dir/candidate.bin" | cut -d' ' -f1)
+python3 "$bridge" --approve-artifact "$machine_dir" --artifact-sha256 "$digest"
+python3 "$bridge" --export-artifact "$machine_dir" --artifact-sha256 "$digest" --output note.txt
+```
+
+To discard a pending candidate, use `--reject-artifact` with its digest.
+A host can revoke a running machine with `--cancel-machine "$machine_dir"`.
+Expiry and cancellation discard the scratch journal.
+
 ## Run the native AMD64 network service
 
 From the repository root, run these checks with QEMU's PC machine. Each check

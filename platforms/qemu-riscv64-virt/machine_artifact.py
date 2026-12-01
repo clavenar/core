@@ -150,8 +150,8 @@ def verified_bytes(path, artifact):
     return data
 
 
-def write_approved(directory, data, artifact):
-    final = directory / "approved.bin"
+def install_verified(final, data, artifact, mode):
+    directory = final.parent
     if final.exists():
         verified_bytes(final, artifact)
         return
@@ -160,9 +160,12 @@ def write_approved(directory, data, artifact):
         try:
             out.write(data)
             out.flush()
-            os.fchmod(out.fileno(), 0o400)
+            os.fchmod(out.fileno(), mode)
             os.fsync(out.fileno())
-            os.link(temporary, final)
+            try:
+                os.link(temporary, final)
+            except FileExistsError:
+                verified_bytes(final, artifact)
         finally:
             temporary.unlink(missing_ok=True)
     sync_directory(directory)
@@ -190,8 +193,19 @@ def decide_artifact(directory, digest, approve):
             artifact.update(state=intent, decision_unix_ns=time_ns())
             write_state(directory, machine)
         if approve:
-            write_approved(directory, data, artifact)
+            install_verified(directory / "approved.bin", data, artifact, 0o400)
         candidate.unlink(missing_ok=True)
         artifact["state"] = goal
         write_state(directory, machine)
         return machine
+
+
+def export_artifact(directory, digest, destination):
+    machine = read_status(directory)
+    artifact = machine.get("artifact", {})
+    if machine["state"] != "finished" or artifact.get("state") != "approved" or artifact.get("sha256") != digest:
+        raise ValueError("export requires an approved artifact with the requested digest")
+    data = verified_bytes(directory / "approved.bin", artifact)
+    install_verified(destination, data, artifact, 0o600)
+    return {"machine_id": machine["machine_id"], "guest_path": artifact["guest_path"],
+            "sha256": digest, "bytes": len(data)}

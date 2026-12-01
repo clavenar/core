@@ -446,6 +446,11 @@ class Amd64Boot(unittest.TestCase):
                 self.assertNotEqual(run([*command, "0" * 64], capture_output=True).returncode, 0)
                 self.assertFalse((record / "approved.bin").exists())
                 digest = sha256(b"approved").hexdigest()
+                output = Path(directory) / f"exported-{approve}"
+                export = [sys.executable, bridge, "--export-artifact", record, "--artifact-sha256", digest,
+                          "--output", output]
+                self.assertNotEqual(run(export, capture_output=True).returncode, 0)
+                self.assertFalse(output.exists())
                 first = run([*command, digest], check=True, capture_output=True)
                 decision = json.loads(first.stdout)["artifact"]
                 self.assertEqual(decision["state"], "approved" if approve else "rejected")
@@ -453,6 +458,16 @@ class Amd64Boot(unittest.TestCase):
                 self.assertEqual((record / "approved.bin").exists(), approve)
                 again = run([*command, digest], check=True, capture_output=True)
                 self.assertEqual(first.stdout, again.stdout)
+                if approve:
+                    run(export, check=True, capture_output=True)
+                    self.assertEqual(output.read_bytes(), b"approved")
+                    run(export, check=True, capture_output=True)
+                    output.write_bytes(b"existing file")
+                    self.assertNotEqual(run(export, capture_output=True).returncode, 0)
+                    self.assertEqual(output.read_bytes(), b"existing file")
+                else:
+                    self.assertNotEqual(run(export, capture_output=True).returncode, 0)
+
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
