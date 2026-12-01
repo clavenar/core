@@ -62,6 +62,13 @@ class Amd64Boot(unittest.TestCase):
         ])
         self.assertIn(b"Exit the shell", output)
 
+    def test_shell_reads_ramfs(self):
+        boot_until(None, b"AMD64 user exited status=0", interactions=[
+            (b"clsh> ", b"ls\n"), (b"hello.txt", None),
+            (b"clsh> ", b"cat /hello.txt\n"), (b"Hello from RamFS", None),
+            (b"clsh> ", b"exit\n"),
+        ])
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

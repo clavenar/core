@@ -43,9 +43,9 @@ use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::wasm::READ_VERIFY_WASI_STDIN;
 use clv_abi::{
     ABI_VERSION, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ,
-    OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, PROBE_ABI_VERSION, PROBE_VALUE,
-    PROGRAM_HELLO, PipeStream, Program, READ_CONSOLE_WAIT, READ_SHOW_PROTECTED, READ_VERIFY_SHA256,
-    ReplyKind, RequestKind, SPAWN_STDIO, SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE,
+    OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE, PROBE_ABI_VERSION, PROBE_VALUE, PROGRAM_HELLO,
+    PipeStream, Program, READ_CONSOLE_WAIT, READ_SHOW_PROTECTED, READ_VERIFY_SHA256, ReplyKind,
+    RequestKind, SPAWN_STDIO, SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE,
     SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL, SYS_AGENT_LAUNCH_SUPERVISOR,
     SYS_AGENT_RESUME, SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN, SYS_AGENT_RUN_SUSPENDED,
     SYS_AGENT_RUN_WITH_REPLY_BUDGET, SYS_AGENT_RUN_WITH_REQUEST, SYS_AGENT_STAGE_RENAME,
@@ -72,6 +72,7 @@ use crate::arch::riscv64::trap::TrapFrame;
 use crate::console::write_task;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, NetError, Nic};
+use crate::fs::calls::with_user_path;
 use crate::fs::ramfs::{
     FileGrantMode, GrantArgument, GrantReplacement, OpenMode, RamFs, ReadSource, StagedFileChange,
     StagedFileChanges, TaskFs, WRITABLE_FILE_CAPACITY,
@@ -1427,20 +1428,6 @@ fn open_file(
         let allow_protected = scheduler.can_access_protected_names();
         scheduler.task_fs().open(fs, path, mode, allow_protected)
     })
-}
-
-fn with_user_path(
-    memory: UserMemory,
-    address: usize,
-    length: usize,
-    operation: impl FnOnce(&[u8]) -> Option<usize>,
-) -> Option<usize> {
-    let mut buffer = [0; PATH_MAX_BYTES];
-    let path = buffer.get_mut(..length)?;
-    if !memory.copy_from_user(address, path) {
-        return None;
-    }
-    operation(path)
 }
 
 fn write_file(

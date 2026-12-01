@@ -6,7 +6,6 @@ mod arch;
 mod console;
 #[cfg(target_arch = "riscv64")]
 mod drivers;
-#[cfg(target_arch = "riscv64")]
 mod fs;
 #[cfg(target_arch = "riscv64")]
 mod host_bridge;

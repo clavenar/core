@@ -42,6 +42,7 @@ struct Current {
 static mut CURRENT: Option<Current> = None;
 
 pub(super) fn activate(memory: UserMemory, shell: bool) {
+    super::files::initialize(shell);
     unsafe { (&raw mut CURRENT).write(Some(Current { memory, shell })) };
 }
 
@@ -88,6 +89,6 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
                 SYSCALL_ERROR
             }
         }
-        _ => SYSCALL_ERROR,
+        _ => super::files::dispatch(frame, task.memory, task.shell),
     };
 }

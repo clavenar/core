@@ -1,3 +1,4 @@
+mod files;
 mod io;
 mod paging;
 mod pvh;

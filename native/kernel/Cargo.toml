@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.4.17"
+version = "0.4.18"
 edition = "2024"
 
 [features]
@@ -23,10 +23,8 @@ qemu-netd-restart-test = ["tls-probe"]
 qemu-organizer-policy-test = []
 qemu-uart-input-test = []
 
-[target.'cfg(target_arch = "riscv64")'.dependencies]
-sha2 = { version = "0.10", default-features = false }
-
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
 clv-abi = { path = "../../crates/clv-abi" }
 clavenar-kernel-portable = { path = "portable" }
 
