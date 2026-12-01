@@ -1,13 +1,13 @@
 """Bounded local checkpoint images for standalone native machines."""
 
-from fcntl import LOCK_SH, flock
+from fcntl import LOCK_EX, LOCK_SH, flock
 from hashlib import sha256
 import os
 import stat
-from struct import unpack_from
+from struct import pack_into, unpack_from
 from zlib import crc32
 
-from machine_record import load_state, read_status, sync_directory
+from machine_record import load_state, read_status, sync_directory, write_state
 
 
 SECTOR = 512
@@ -69,3 +69,33 @@ def checkpoint_seed(directory, expected):
             raise ValueError("checkpoint bytes differ from the producer receipt")
         return data, {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
                       "sha256": expected, "generation": receipt["generation"]}
+
+
+def claim_checkpoint(directory, source, consumer, definition):
+    # A durable claim precedes guest execution. A lost consumer cannot replay a reservation.
+    with (directory / "lease.lock").open("rb") as lock:
+        flock(lock, LOCK_EX)
+        machine = load_state(directory)
+        receipt = machine.get("checkpoint", {})
+        if (machine["machine_id"] != source["machine_id"] or machine["state"] != "finished"
+                or receipt.get("state") != "retained" or receipt.get("sha256") != source["sha256"]):
+            raise ValueError("the source checkpoint is no longer available")
+        receipt.update(state="claimed", consumer_id=consumer, operation=definition)
+        write_state(directory, machine)
+
+
+def confirm_terminal(image, original, phase):
+    # The second slot must settle the identical paused definition, reply and budgets.
+    if len(image) != MIN_BYTES or image[:2 * SECTOR] != original[:2 * SECTOR]:
+        raise ValueError("the checkpoint lost its original pause")
+    slot = image[2 * SECTOR:]
+    version, length, generation = unpack_from("<IIQ", slot)
+    original_length = unpack_from("<I", original, SECTOR + 4)[0]
+    expected = bytearray(original[SECTOR + 16:SECTOR + 16 + original_length])
+    expected[0] = 0x83  # Guest-only completed record.
+    # After the tag and 34-byte definition pin come five little-endian budget words.
+    pack_into("<QQ", expected, 35 + 3 * 8, 36, 0)
+    if (version != 1 or generation != 2 or length != len(expected) or slot[16:16 + length] != expected
+            or any(slot[16 + length:-4]) or crc32(slot[:-4]) != unpack_from("<I", slot, SECTOR - 4)[0]):
+        raise ValueError("unconfirmed local checkpoint transition")
+    return {"state": "discarded", "phase": phase, "generation": generation}

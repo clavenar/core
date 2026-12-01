@@ -12,7 +12,7 @@ from subprocess import PIPE, Popen, TimeoutExpired
 import time
 
 from machine_account import accounting
-from machine_checkpoint import retain_pause
+from machine_checkpoint import checkpoint_image, confirm_terminal, retain_pause
 from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
@@ -197,6 +197,11 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if retain_checkpoint and result == "finished":
                     try:
                         disposition = retain_pause(checkpoint_disk, record.directory)
+                    except (OSError, ValueError):
+                        code, result = 1, "failed"
+                elif result == "finished" and goal and goal.receipt["definition"] == "resume-search":
+                    try:
+                        disposition = confirm_terminal(checkpoint_image(checkpoint_disk), checkpoint, "completed")
                     except (OSError, ValueError):
                         code, result = 1, "failed"
                 record.data["checkpoint"] = disposition

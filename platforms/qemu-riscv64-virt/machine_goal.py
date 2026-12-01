@@ -127,7 +127,18 @@ INSPECT_SEARCH = (
     ("goal status", b"no current goal"),
 )
 
-SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, "inspect-search": INSPECT_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
+RESUME_SEARCH = (
+    (None, rb"agent checkpoint recovered \(paused\)"),
+    ("agent resume", b"agent checkpoint resumed"),
+    ("wait hello", rb"hello exited \(detail protected\)"),
+    ("recv hello", b"protected reply pending"),
+    ("goal audit --reads", b"read_bytes=18"),
+    ("goal budget", b"available=0 reserved=0 spent=36"),
+    ("goal close", b"goal closed"),
+)
+
+RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH}
+SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 DEFINITIONS = ("publish-note", "rename-input", "local-rank", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 

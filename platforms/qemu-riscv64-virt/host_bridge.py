@@ -24,11 +24,11 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed
+from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
 from machine_artifact import approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
+from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -678,8 +678,8 @@ def main() -> int:
     if args.retain_checkpoint and (goal is None or goal.receipt["definition"] != "pause-search"):
         parser.error("--retain-checkpoint requires the pause-search goal")
     definition = goal.receipt["definition"] if goal else None
-    if (definition == "inspect-search") != bool(checkpoint_source):
-        parser.error("inspect-search requires a pinned source checkpoint")
+    if (definition in RECOVERY_GOALS) != bool(checkpoint_source):
+        parser.error("checkpoint recovery goals require a pinned source checkpoint")
     if checkpoint is not None and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
         parser.error("a managed checkpoint requires a standalone machine with its own checkpoint disk slot")
     if args.checkpoint_read_only and (not args.standalone or args.checkpoint_disk is None):
@@ -728,7 +728,8 @@ def main() -> int:
             record.update("starting", transport="standalone" if args.standalone else "mediated")
         if checkpoint_source:
             record.update("starting", checkpoint_source=checkpoint_source)
-            worker_args.append("--checkpoint-read-only")
+            if definition == "inspect-search":
+                worker_args.append("--checkpoint-read-only")
         if record and provenance:
             record.update("starting", input_artifact=provenance)
         if record and release:
@@ -742,6 +743,12 @@ def main() -> int:
         elif record and args.mode == "replay" and args.journal is None:
             worker_args.extend(["--journal", str(record.directory / "broker.sqlite3")])
         try:
+            if checkpoint_source and definition != "inspect-search":
+                try:
+                    claim_checkpoint(args.checkpoint_from_machine, checkpoint_source, record.data["machine_id"], definition)
+                except (OSError, ValueError) as error:
+                    record.finish("failed", 1)
+                    parser.error(str(error))
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
