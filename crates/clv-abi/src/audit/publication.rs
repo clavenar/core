@@ -1,6 +1,7 @@
 use core::num::NonZeroUsize;
 
 use super::{decode_caller, encode_caller};
+use crate::agent::SHA256_BYTES;
 use crate::budget::ReplyBudget;
 use crate::goal::{
     CommitResult, FILE_REPLACEMENT_MAX_BYTES, MAX_GOAL_RENAMES, RENAME_DIFF_MAX_BYTES,
@@ -12,9 +13,14 @@ pub type EncodedPublicationRecord = [[u8; 8]; 5 + RENAME_DIFF_MAX_BYTES.div_ceil
 /// A publication record followed by the shell or original agent launch that staged it.
 pub type EncodedPublicationRecordWithStager =
     [[u8; 8]; size_of::<EncodedPublicationRecord>() / 8 + 1];
+/// A row with the original stager followed by the digest of the complete batch.
+pub type EncodedPublicationRecordWithDigest =
+    [[u8; 8]; (size_of::<EncodedPublicationRecordWithStager>() + SHA256_BYTES) / 8];
 
 /// Set this bit with the call 73 view selector to request the extended row.
 pub const PUBLICATION_AUDIT_WITH_STAGER: usize = 1 << 2;
+/// Requests the original stager and batch digest in call 73's view selector.
+pub const PUBLICATION_AUDIT_WITH_DIGEST: usize = 1 << 3;
 
 /// Selects the `goal_publication_decisions_with_reviewer` history in `a4`.
 #[derive(Clone, Copy)]
@@ -205,6 +211,14 @@ impl<'a> PublicationRecord<'a> {
         [record @ .., caller]: &'a EncodedPublicationRecordWithStager,
     ) -> Option<(Self, LaunchParent)> {
         Some((Self::decode(record)?, decode_caller(*caller)?))
+    }
+
+    pub fn decode_with_digest(
+        record: &'a EncodedPublicationRecordWithDigest,
+    ) -> Option<(Self, LaunchParent, &'a [u8; SHA256_BYTES])> {
+        let (record, digest) = record.split_last_chunk::<{ SHA256_BYTES / 8 }>()?;
+        let (entry, stager) = Self::decode_with_stager(record.try_into().ok()?)?;
+        Some((entry, stager, digest.as_flattened().try_into().ok()?))
     }
 
     fn valid(&self) -> bool {

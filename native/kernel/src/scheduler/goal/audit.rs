@@ -1,16 +1,17 @@
 use clv_abi::LaunchParent;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedDenialEvent, EncodedEgressRecord, EncodedPublicationRecordWithStager,
-    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord,
-    EncodedReplyRecord, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS,
-    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome,
-    PublicationReviewer, RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord,
+    EncodedDenialEvent, EncodedEgressRecord, EncodedPublicationRecordWithDigest,
+    EncodedPublicationRecordWithStager, EncodedRecordWithTool, EncodedReflexRecord,
+    EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
+    GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
+    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome, PublicationReviewer,
+    RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
 use clv_abi::net::EncodedHttpsAuditWithTiming;
 
-use crate::fs::ramfs::{RamFs, StagedFileChange};
+use crate::fs::ramfs::{RamFs, StagedFileChanges};
 use crate::scheduler::Scheduler;
 
 /// Histories retained together on close. `GoalReads` records file reads alongside their charges.
@@ -151,7 +152,7 @@ impl ReplyHistory {
 }
 
 // Keep the publication row prefix intact for callers of every audit view.
-type PublicationEntry = [[u8; 8]; size_of::<EncodedPublicationRecordWithStager>() / 8 + 1];
+type PublicationEntry = [[u8; 8]; size_of::<EncodedPublicationRecordWithDigest>() / 8 + 1];
 
 #[derive(Default)]
 pub(super) struct PublicationHistory {
@@ -167,27 +168,34 @@ impl PublicationHistory {
     pub(super) fn record(
         &mut self,
         fs: &RamFs,
-        change: &StagedFileChange,
+        changes: &StagedFileChanges,
         outcome: PublicationOutcome,
         reviewer: Option<PublicationReviewer>,
     ) {
-        let mut row: PublicationEntry = [[0; 8]; _];
-        let [record @ .., approval] = &mut row;
-        *record = change.publication_record(fs, outcome);
-        *approval = reviewer
+        let approval = reviewer
             .map_or(0, PublicationReviewer::register)
             .to_le_bytes();
-        match outcome {
-            PublicationOutcome::DiscardedByCancel | PublicationOutcome::DiscardedByExpiry => {
-                self.terminal.record(row);
-                self.terminal_outcome = Some(outcome);
-            }
-            PublicationOutcome::DiscardedByRevoke => self.with_revocations.record(row),
-            PublicationOutcome::Commit(_)
-            | PublicationOutcome::Unavailable
-            | PublicationOutcome::Discarded => {
-                self.explicit.record(row);
-                self.with_revocations.record(row);
+        let digest = changes.digest();
+        for change in changes.iter() {
+            let mut row: PublicationEntry = [[0; 8]; _];
+            let [record @ .., review] = &mut row;
+            let (entry, hash) =
+                record.split_at_mut(size_of::<EncodedPublicationRecordWithStager>() / 8);
+            entry.copy_from_slice(&change.publication_record(fs, outcome));
+            hash.as_flattened_mut().copy_from_slice(&digest);
+            *review = approval;
+            match outcome {
+                PublicationOutcome::DiscardedByCancel | PublicationOutcome::DiscardedByExpiry => {
+                    self.terminal.record(row);
+                    self.terminal_outcome = Some(outcome);
+                }
+                PublicationOutcome::DiscardedByRevoke => self.with_revocations.record(row),
+                PublicationOutcome::Commit(_)
+                | PublicationOutcome::Unavailable
+                | PublicationOutcome::Discarded => {
+                    self.explicit.record(row);
+                    self.with_revocations.record(row);
+                }
             }
         }
     }
@@ -196,7 +204,7 @@ impl PublicationHistory {
         &self,
         index: usize,
         view: PublicationAuditView,
-        include_stager: bool,
+        record_bytes: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
         let terminal = &self.terminal.entries[..self.terminal.len];
@@ -221,8 +229,10 @@ impl PublicationHistory {
                 .iter()
                 .chain(tail)
                 .nth(index)?;
-            let words = &record[..record.len() - usize::from(!include_stager)];
-            (words.as_flattened(), usize::from_le_bytes(*approval))
+            (
+                record.as_flattened().get(..record_bytes)?,
+                usize::from_le_bytes(*approval),
+            )
         };
         copy(bytes).then_some((count, history.overwritten.saturating_add(skipped), reviewer))
     }
@@ -331,11 +341,11 @@ impl Scheduler {
         handle: usize,
         index: usize,
         view: PublicationAuditView,
-        include_stager: bool,
+        record_bytes: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
         self.shell_audit(handle)?
             .publication
-            .read_row(index, view, include_stager, copy)
+            .read_row(index, view, record_bytes, copy)
     }
 }

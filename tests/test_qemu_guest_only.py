@@ -3702,7 +3702,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.shell.command("mkdir /work")
             self.shell.command("write /work/source.txt original source")
             self.shell.command("write /work/edit.txt original edit")
-            self.create_goal("--publish-under /work --publish-limit 2 --require-rename-review echo")
+            goal = self.create_goal("--publish-under /work --publish-limit 2 --require-rename-review echo")
             self.expect_line("goal diff --digest", b"no staged changes")
 
             rename = ("goal stage-rename /work/source.txt final.txt", b"rename staged")
@@ -3736,6 +3736,15 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal diff --digest", expected)
             self.expect_line("goal commit", b"\x1b[32mfile changes committed\x1b[0m")
             self.expect_line("goal diff --digest", b"no staged changes")
+            rows = self.expect_transaction_audit(goal, "publication-digest", 4)
+            for row in rows[:2]:
+                self.assertIn(b" outcome=discarded ", row)
+                self.assertTrue(row.endswith(b" batch_sha256=" + first[2]), row)
+            for row in rows[2:]:
+                self.assertIn(b" outcome=published ", row)
+                self.assertTrue(row.endswith(b" batch_sha256=" + second), row)
+            self.expect_line("goal close", b"goal closed")
+            self.assertEqual(self.expect_transaction_audit(goal, "publication-digest", 4, last_closed=True), rows)
 
     def test_agent_stages_two_exact_file_grants_in_order(self):
         for pair in (("write", "rename"), ("rename", "write"), ("write", "write")):

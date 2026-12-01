@@ -4,7 +4,7 @@ use crate::{
     help::Entry,
 };
 use clv::goal;
-use clv_abi::agent::GrantedFileChange;
+use clv_abi::agent::{GrantedFileChange, SHA256_BYTES};
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
     EgressDenial, EgressOperation, EgressRecord, PublicationAuditView, PublicationOutcome, PublicationRecord,
@@ -27,7 +27,7 @@ enum View {
     Reads,
     Renames,
     Replacements,
-    Publication,
+    Publication { include_digest: bool },
 }
 
 pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, arguments: &[u8]) {
@@ -45,7 +45,8 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         b"--reads" => View::Reads,
         b"--renames" => View::Renames,
         b"--replacements" => View::Replacements,
-        b"--publication" => View::Publication,
+        b"--publication" => View::Publication { include_digest: false },
+        b"--publication-digest" => View::Publication { include_digest: true },
         _ => return Entry::Audit.usage(),
     };
     let handle = if last_closed { closed_handle } else { handle };
@@ -63,7 +64,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
 
 fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
     match view {
-        View::Publication => {
+        View::Publication { include_digest } => {
             // Expiry may append a terminal row between syscalls. Pick a stable view
             // for an open goal. A closed snapshot can include every terminal row.
             let view = if last_closed || goal::status_with_deadline(handle)?.1 == goal::GoalDeadline::Expired {
@@ -72,7 +73,7 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 PublicationAuditView::Decisions
             };
             let read_row = |index, record: &mut _| {
-                goal::publication_decision_row_with_stager(handle, index, view, record)
+                goal::publication_decision_row_with_digest(handle, index, view, record)
             };
             let mut record = [[0; 8]; _];
             let (count, overwritten, mut reviewer) = read_row(0, &mut record)?;
@@ -81,8 +82,8 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 if index != 0 {
                     (_, _, reviewer) = read_row(index, &mut record)?;
                 }
-                let (entry, stager) = PublicationRecord::decode_with_stager(&record)?;
-                print_publication(handle, entry, reviewer, stager);
+                let (entry, stager, digest) = PublicationRecord::decode_with_digest(&record)?;
+                print_publication(handle, entry, reviewer, stager, include_digest.then_some(digest));
             }
             Some(())
         }
@@ -401,6 +402,7 @@ fn print_publication(
     entry: PublicationRecord<'_>,
     reviewer: Option<PublicationReviewer>,
     stager: LaunchParent,
+    digest: Option<&[u8; SHA256_BYTES]>,
 ) {
     let mut line = ConsoleLine::new();
     line.write(b"source=");
@@ -441,7 +443,13 @@ fn print_publication(
             &child[..]
         }
     };
-    line.finish(&[b" staged_by=", stager]);
+    line.write(b" staged_by=");
+    line.write(stager);
+    if let Some(digest) = digest {
+        line.write(b" batch_sha256=");
+        line.write(&hex_digest(digest));
+    }
+    line.finish(&[]);
 }
 
 fn print_reply(entry: ReplyRecord) {

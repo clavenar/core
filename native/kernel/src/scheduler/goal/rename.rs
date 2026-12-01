@@ -229,9 +229,9 @@ impl Goal {
             return DiscardResult::Empty;
         };
         if let Some(outcome) = outcome {
-            for change in rename.changes.iter() {
-                self.audit.publication.record(fs, change, outcome, None);
-            }
+            self.audit
+                .publication
+                .record(fs, &rename.changes, outcome, None);
             self.record_publication(
                 outcome,
                 rename.approval.map(|approval| approval.reviewer),
@@ -681,11 +681,9 @@ impl Scheduler {
         let goal = self.goal.as_mut()?;
         let pending = goal.rename.as_ref()?;
         let outcome = result.map_or(PublicationOutcome::Unavailable, PublicationOutcome::Commit);
-        for change in pending.changes.iter() {
-            goal.audit
-                .publication
-                .record(fs, change, outcome, Some(reviewer));
-        }
+        goal.audit
+            .publication
+            .record(fs, &pending.changes, outcome, Some(reviewer));
         if result == Some(CommitResult::Committed) {
             let counts = pending.changes.change_counts();
             goal.release_transaction(fs, None);

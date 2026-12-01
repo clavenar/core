@@ -3,13 +3,13 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
     DenialSnapshot, EgressOperation, EncodedDenialEvent, EncodedDenialSnapshot,
     EncodedEgressRecord, EncodedPublicationObservation, EncodedPublicationRecord,
-    EncodedPublicationRecordWithStager, EncodedReadDecision, EncodedReadRecordWithLimit,
-    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord,
-    EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_HTTPS,
-    GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
-    HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView,
-    PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
-    ReadRecordWithLimit, ReplyRecord,
+    EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, EncodedReadDecision,
+    EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
+    EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_FILE_STAGE_DENIALS,
+    GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
+    HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_DIGEST, PUBLICATION_AUDIT_WITH_STAGER,
+    PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
+    ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 pub use clv_abi::budget::{
@@ -740,6 +740,21 @@ pub fn publication_decision_row_with_stager(
         goal,
         index,
         view as usize | PUBLICATION_AUDIT_WITH_STAGER,
+        record,
+    )
+}
+
+/// Reads a publication decision together with its stager and the digest of the affected batch.
+pub fn publication_decision_row_with_digest(
+    goal: usize,
+    index: usize,
+    view: PublicationAuditView,
+    record: &mut EncodedPublicationRecordWithDigest,
+) -> Option<(usize, usize, Option<PublicationReviewer>)> {
+    read_publication_row(
+        goal,
+        index,
+        view as usize | PUBLICATION_AUDIT_WITH_DIGEST,
         record,
     )
 }

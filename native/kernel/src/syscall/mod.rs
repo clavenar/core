@@ -9,9 +9,10 @@ use clv_abi::agent::{
     decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::audit::{
-    DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
-    GOAL_AUDIT_REFLEXES, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView, ReadAuditView,
-    ReadLimitScope,
+    DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
+    EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, GOAL_AUDIT_EGRESS,
+    GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES, PUBLICATION_AUDIT_WITH_DIGEST,
+    PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView, ReadAuditView, ReadLimitScope,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
 use clv_abi::budget::{
@@ -460,19 +461,27 @@ pub(crate) fn dispatch(
         ),
         SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER => {
             let selector = frame.registers[REG_A4];
-            let include_stager = selector & PUBLICATION_AUDIT_WITH_STAGER != 0;
-            PublicationAuditView::from_register(selector & !PUBLICATION_AUDIT_WITH_STAGER)
-                .and_then(|view| {
-                    scheduler.goal_publication_audit(a0, a3, view, include_stager, |bytes| {
-                        memory.copy_to_user(bytes, a1, a2)
-                    })
+            let record_bytes = if selector & PUBLICATION_AUDIT_WITH_DIGEST != 0 {
+                size_of::<EncodedPublicationRecordWithDigest>()
+            } else if selector & PUBLICATION_AUDIT_WITH_STAGER != 0 {
+                size_of::<EncodedPublicationRecordWithStager>()
+            } else {
+                size_of::<EncodedPublicationRecord>()
+            };
+            PublicationAuditView::from_register(
+                selector & !(PUBLICATION_AUDIT_WITH_STAGER | PUBLICATION_AUDIT_WITH_DIGEST),
+            )
+            .and_then(|view| {
+                scheduler.goal_publication_audit(a0, a3, view, record_bytes, |bytes| {
+                    memory.copy_to_user(bytes, a1, a2)
                 })
-                .map_or(SYSCALL_ERROR, |(count, overwritten, reviewer)| {
-                    frame.registers[REG_A1] = overwritten;
-                    frame.registers[REG_A2] = reviewer;
-                    frame.registers[REG_A3] = a0;
-                    count
-                })
+            })
+            .map_or(SYSCALL_ERROR, |(count, overwritten, reviewer)| {
+                frame.registers[REG_A1] = overwritten;
+                frame.registers[REG_A2] = reviewer;
+                frame.registers[REG_A3] = a0;
+                count
+            })
         }
         SYS_GOAL_READ_AUDIT => ReadAuditView::from_register(a3)
             .and_then(|view| {

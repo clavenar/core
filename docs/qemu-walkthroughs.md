@@ -6143,7 +6143,9 @@ write to either source after review makes the whole commit conflict.
 
 `goal diff --digest` reports the captured base revision, two entries and
 the SHA-256 digest of the ordered paths and payloads. The same batch reports
-the same digest before and after the supervisor review.
+the same digest before and after the supervisor review. After a commit or
+discard, `goal audit --publication-digest` shows it on each decision row.
+Use `goal audit --last-closed --publication-digest` after closing the goal.
 
 For durable publication, attach a [tree journal](#persist-a-reviewed-workspace-rename)
 and add `--durable` to the mixed goal. The successful commit reports a

@@ -7,7 +7,8 @@ pub use egress::{
     EgressDenial, EgressOperation, EgressRecord, EncodedEgressRecord, GOAL_AUDIT_EGRESS,
 };
 pub use publication::{
-    EncodedPublicationObservation, EncodedPublicationRecord, EncodedPublicationRecordWithStager,
+    EncodedPublicationObservation, EncodedPublicationRecord, EncodedPublicationRecordWithDigest,
+    EncodedPublicationRecordWithStager, PUBLICATION_AUDIT_WITH_DIGEST,
     PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView, PublicationObservation,
     PublicationOutcome, PublicationRecord, PublicationReviewer, PublishedFileChange,
 };
