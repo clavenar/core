@@ -403,6 +403,9 @@ after a successful evaluation.
 For a command module, use `parse_wasi_command` and `run_wasi_command`.
 The command entry is an exported `_start` with no parameters or results.
 A normal return reports status zero and preserves any captured stdout.
+Commands can also import `wasi_snapshot_preview1.proc_exit`. It exits
+the whole command from any call depth with an unsigned 32-bit status and
+preserves stdout captured before the exit.
 
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
 `run_i32_with_wasi`. An explicit input slice supplies up to 64 bytes.

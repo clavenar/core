@@ -157,6 +157,12 @@ enum FunctionKind {
     Defined,
     StdoutWrite,
     StdinRead,
+    ProcExit,
+}
+
+enum FunctionOutcome {
+    Returned(i32),
+    Exited(u32),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -306,8 +312,9 @@ impl Module {
         let mut functions_by_index = [Function::default(); MAX_FUNCTIONS];
         let mut imported = 0;
         let mut used = WasiBindings::default();
+        let mut uses_proc_exit = false;
         if let Some(mut imports) = module.optional_section(2)? {
-            imported = imports.count(2)?;
+            imported = imports.count(3)?;
             for function in &mut functions_by_index[..imported] {
                 if imports.vector()? != b"wasi_snapshot_preview1" {
                     return Err(Error::UnsupportedModule);
@@ -321,6 +328,10 @@ impl Module {
                         used.stdout = true;
                         FunctionKind::StdoutWrite
                     }
+                    b"proc_exit" if entry_kind == EntryKind::Command && !uses_proc_exit => {
+                        uses_proc_exit = true;
+                        FunctionKind::ProcExit
+                    }
                     _ => return Err(Error::UnsupportedModule),
                 };
                 if imports.byte()? != 0 {
@@ -330,7 +341,12 @@ impl Module {
                 let signature = *signatures[..type_count]
                     .get(index)
                     .ok_or(Error::InvalidModule)?;
-                if signature.parameters != 4 || !signature.result {
+                let expected = if kind == FunctionKind::ProcExit {
+                    (1, false)
+                } else {
+                    (4, true)
+                };
+                if (signature.parameters, signature.result) != expected {
                     return Err(Error::InvalidModule);
                 }
                 *function = Function {
@@ -371,7 +387,7 @@ impl Module {
             }
             memories.finish()?;
         }
-        if imported != 0 && decoded.memory.is_none() {
+        if (used.stdin || used.stdout) && decoded.memory.is_none() {
             return Err(Error::InvalidModule);
         }
         if let Some(mut globals) = module.optional_section(6)? {
@@ -517,7 +533,11 @@ impl Module {
         if self.entry_kind != EntryKind::Function {
             return Err(Error::EntryKind);
         }
-        self.evaluate(arguments, fuel, stdin, stdout)
+        let (outcome, length) = self.evaluate(arguments, fuel, stdin, stdout)?;
+        let FunctionOutcome::Returned(value) = outcome else {
+            unreachable!("only a WASI command can call proc_exit");
+        };
+        Ok((value, length))
     }
 
     /// Runs `_start` with its bound descriptors and returns the exit status and output length.
@@ -531,7 +551,13 @@ impl Module {
             return Err(Error::EntryKind);
         }
         self.evaluate(&[], fuel, stdin, stdout)
-            .map(|(_, length)| (0, length))
+            .map(|(outcome, length)| {
+                let status = match outcome {
+                    FunctionOutcome::Returned(_) => 0,
+                    FunctionOutcome::Exited(status) => status,
+                };
+                (status, length)
+            })
     }
 
     fn evaluate(
@@ -540,7 +566,7 @@ impl Module {
         fuel: &mut Fuel,
         stdin: Option<&[u8]>,
         stdout: Option<&mut [u8]>,
-    ) -> Result<(i32, usize), Error> {
+    ) -> Result<(FunctionOutcome, usize), Error> {
         if self.imports.stdout && stdout.is_none() {
             return Err(Error::MissingStdout);
         }
@@ -576,7 +602,7 @@ impl Module {
         arguments: &[i32],
         execution: &mut Execution<'_>,
         frames: usize,
-    ) -> Result<i32, Error> {
+    ) -> Result<FunctionOutcome, Error> {
         let frames = frames.checked_sub(1).ok_or(Error::Trap)?;
         let mut operands = [0i32; MAX_OPERANDS];
         let mut locals = [0i32; MAX_PARAMETERS + MAX_LOCALS];
@@ -700,7 +726,10 @@ impl Module {
                     let arguments = &operands[input..depth];
                     let value = match callee.kind {
                         FunctionKind::Defined => {
-                            self.run_function(callee, arguments, execution, frames)?
+                            match self.run_function(callee, arguments, execution, frames)? {
+                                FunctionOutcome::Returned(value) => value,
+                                exit @ FunctionOutcome::Exited(_) => return Ok(exit),
+                            }
                         }
                         FunctionKind::StdoutWrite => {
                             let args = arguments.try_into().expect("validated fd_write signature");
@@ -717,6 +746,9 @@ impl Module {
                                 execution.fuel,
                                 args,
                             )?
+                        }
+                        FunctionKind::ProcExit => {
+                            return Ok(FunctionOutcome::Exited(arguments[0] as u32));
                         }
                     };
                     depth = input;
@@ -740,7 +772,7 @@ impl Module {
                 }
             }
         }
-        Ok(operands[0])
+        Ok(FunctionOutcome::Returned(operands[0]))
     }
 }
 
@@ -2043,6 +2075,36 @@ mod tests {
         invalid.splice(19..28, b"\x07\x0a\x01\x06_start\0\0".iter().copied());
         assert!(matches!(
             Module::parse_wasi_command(&invalid, WasiBindings::default()),
+            Err(Error::UnsupportedModule)
+        ));
+    }
+
+    #[test]
+    fn wasi_proc_exit_unwinds_calls_with_its_unsigned_status() {
+        let mut bytes = b"\0asm\x01\0\0\0\x01\x08\x02\x60\x01\x7f\0\x60\0\0".to_vec();
+        bytes.extend([2, 36, 1, 22]);
+        bytes.extend(b"wasi_snapshot_preview1");
+        bytes.push(9);
+        bytes.extend(b"proc_exit");
+        bytes.extend([0, 0, 3, 3, 2, 1, 1]);
+        bytes.extend(b"\x07\x0a\x01\x06_start\0\x02");
+        bytes.extend([
+            10, 15, 2, 7, 0, 0x41, 0x7f, 0x10, 0, 0x00, 0x0b, 5, 0, 0x10, 1, 0x00, 0x0b,
+        ]);
+        let command = Module::parse_wasi_command(&bytes, WasiBindings::default()).unwrap();
+        let mut fuel = Fuel::new(3).unwrap();
+        assert_eq!(
+            command.run_wasi_command(&mut fuel, None, None),
+            Ok((u32::MAX, 0))
+        );
+        assert_eq!(fuel.remaining(), 0);
+        let mut fuel = Fuel::new(2).unwrap();
+        assert_eq!(
+            command.run_wasi_command(&mut fuel, None, None),
+            Err(Error::FuelExhausted)
+        );
+        assert!(matches!(
+            Module::parse_with_wasi(&bytes, WasiBindings::default()),
             Err(Error::UnsupportedModule)
         ));
     }
