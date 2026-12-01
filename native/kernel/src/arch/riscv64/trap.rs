@@ -272,10 +272,9 @@ pub(crate) unsafe fn start(
     supervisor_memory_test::initialize();
     state.network.nic = nic;
     state.network.restart_entropy = entropy;
-    let scheduler =
-        state
-            .scheduler
-            .insert(Scheduler::new(tasks, supervisor_status(), unix_time_offset));
+    // SAFETY: Only the boot hart starts the scheduler, once per boot.
+    let scheduler = unsafe { Scheduler::new(tasks, supervisor_status(), unix_time_offset) };
+    let scheduler = state.scheduler.insert(scheduler);
     after_paging(scheduler, &mut state.ramfs);
     uart::set_receive_interrupt(false);
     plic::configure_uart();

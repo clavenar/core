@@ -326,7 +326,7 @@ impl Scheduler {
             Phase::FrameBudgetExhausted(status) => status,
             Phase::Finished { .. } => return None,
         };
-        exchange.finish(&mut self.tasks, self.goal.as_mut(), status, 0);
+        exchange.finish(self.tasks, self.goal.as_mut(), status, 0);
         if phase == Phase::Queued {
             return Some(HttpsServiceTimeout::Claim);
         }
@@ -434,7 +434,7 @@ impl Scheduler {
         } else {
             0
         };
-        exchange.finish(&mut self.tasks, self.goal.as_mut(), status, length);
+        exchange.finish(self.tasks, self.goal.as_mut(), status, length);
         Some(status)
     }
 
@@ -451,7 +451,7 @@ impl Scheduler {
                     Phase::Finished { .. } => return,
                     _ => HttpsStatus::Unavailable,
                 };
-                exchange.finish(&mut self.tasks, self.goal.as_mut(), status, 0);
+                exchange.finish(self.tasks, self.goal.as_mut(), status, 0);
             }
             return;
         }

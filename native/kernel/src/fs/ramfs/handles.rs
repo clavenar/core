@@ -28,11 +28,39 @@ pub(crate) enum FileGrantMode {
     StageRename {
         destination: Option<GrantArgument>,
     },
+    StageRenameAndDelegate {
+        destination: GrantArgument,
+        recipient: Program,
+        argument: GrantArgument,
+    },
 }
 
 impl FileGrantMode {
-    pub(crate) fn is_for_rename(self) -> bool {
-        matches!(self, Self::StageRename { .. })
+    pub(crate) fn is_for_rename(&self) -> bool {
+        self.rename_destination().is_ok()
+    }
+
+    fn rename_destination(&self) -> Result<Option<&GrantArgument>, RenameDenial> {
+        match self {
+            Self::StageRename { destination } => Ok(destination.as_ref()),
+            Self::StageRenameAndDelegate { destination, .. } => Ok(Some(destination)),
+            _ => Err(RenameDenial::NoRenameGrant),
+        }
+    }
+
+    fn delegation(&self) -> Option<(FileRecipient, Option<&GrantArgument>)> {
+        match self {
+            Self::Delegate {
+                recipient,
+                argument,
+            } => Some((*recipient, argument.as_ref())),
+            Self::StageRenameAndDelegate {
+                recipient,
+                argument,
+                ..
+            } => Some((FileRecipient::Program(*recipient), Some(argument))),
+            _ => None,
+        }
     }
 }
 
@@ -97,6 +125,13 @@ impl GrantArgument {
         Some(Self { bytes, length })
     }
 
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        Self::copy_from(bytes.len(), |output| {
+            output.copy_from_slice(bytes);
+            true
+        })
+    }
+
     fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.length]
     }
@@ -124,11 +159,7 @@ impl FileGrant {
         helper: Program,
         argument: &[u8],
     ) -> bool {
-        let FileGrantMode::Delegate {
-            recipient: FileRecipient::Program(allowed),
-            argument: Some(pinned),
-        } = self.mode
-        else {
+        let Some((FileRecipient::Program(allowed), Some(pinned))) = self.mode.delegation() else {
             return false;
         };
         allowed == helper
@@ -174,13 +205,10 @@ impl FileGrant {
         helper: Program,
         argument: Option<&[u8]>,
     ) -> Result<TaskFs, DelegationDenial> {
-        let FileGrantMode::Delegate {
-            recipient,
-            argument: pinned,
-        } = self.mode
-        else {
-            return Err(DelegationDenial::NoDelegableFile);
-        };
+        let (recipient, pinned) = self
+            .mode
+            .delegation()
+            .ok_or(DelegationDenial::NoDelegableFile)?;
         let required = Access::GoalFile {
             goal: self.goal,
             mode: self.mode,
@@ -253,7 +281,7 @@ impl TaskFs {
         if fs.requires_guest_only(node) && !guest_only {
             return None;
         }
-        if let FileGrantMode::StageRename { destination } = mode {
+        if let Ok(destination) = mode.rename_destination() {
             if destination.is_some_and(|target| !Name::valid(target.as_bytes())) {
                 return None;
             }
@@ -306,10 +334,9 @@ impl TaskFs {
     ) -> Result<(&Handle, Option<&GrantArgument>), RenameDenial> {
         let handle = self.handle(fd).ok_or(RenameDenial::NoRenameGrant)?;
         match &handle.access {
-            Access::GoalFile {
-                goal,
-                mode: FileGrantMode::StageRename { destination },
-            } if *goal == granting_goal => Ok((handle, destination.as_ref())),
+            Access::GoalFile { goal, mode } if *goal == granting_goal => {
+                Ok((handle, mode.rename_destination()?))
+            }
             _ => Err(RenameDenial::NoRenameGrant),
         }
     }

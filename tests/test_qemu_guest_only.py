@@ -3180,6 +3180,41 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
             self.expect_line("cat /final.txt", b"keep")
 
+    def test_file_grant_can_bind_a_rename_and_an_exact_helper(self):
+        source = "/work/source.txt"
+        grant = (
+            "goal grant-file --stage-rename --destination final.txt "
+            f"--delegate-to grep --argument Hello {source}"
+        )
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command(f"write {source} Hello local")
+
+            self.create_goal("--children 2 --read-bytes 13 --reply-bytes 36")
+            self.expect_line(grant, b"file granted")
+            self.launch_agent("--delegate --with-file --reply-bytes 18 grep -F Goodbye")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+            self.expect_line("recv hello", b"cannot delegate child")
+            self.assertIn(b"denied=argument-not-allowed", self.shell.command("goal audit"))
+            self.expect_line("goal budget", b"read_bytes=0 read_limit_bytes=13 read_remaining_bytes=13")
+            self.expect_line("goal close", b"goal closed")
+
+            self.create_goal("--children 2 --allow-tool text.search@1 --read-bytes 13 --reply-bytes 1042")
+            self.expect_line(grant, b"file granted")
+            self.launch_agent("--mock find-greeting@4")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", b"Hello local")
+            self.expect_line("goal budget", b"read_bytes=13 read_limit_bytes=13 read_remaining_bytes=0")
+            self.expect_line("goal close", b"goal closed")
+
+            self.create_goal("--rename-under /work --require-rename-review echo --preserve-file /work/source.txt")
+            self.expect_line(grant, b"file granted")
+            self.launch_agent("--stage-rename")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("goal diff --via echo", b"rename /work/source.txt -> final.txt")
+            self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            self.expect_line("cat /work/final.txt", b"Hello local")
+
     def test_pinned_organizer_stages_only_a_matching_granted_file(self):
         definition = ROOT / "userspace/hello/definitions/organize-file-v1.toml"
         pin = b"definition=organize-file@1 sha256=" + sha256(definition.read_bytes()).hexdigest().encode()

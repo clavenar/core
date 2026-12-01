@@ -153,9 +153,9 @@ each, `http-probe` alone reserves 155, and any build with `tls-probe` reserves 2
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
-fit within one aligned 2 MiB physical region. The stack accommodates the
-scheduler and task array during unoptimized boot. Once Sv39 is active, the
-shared supervisor page table leaves the page below the stack unmapped.
+fit within one aligned 2 MiB physical region. Boot initializes the task table
+in place in supervisor memory. Once Sv39 is active, the shared supervisor
+page table leaves the page below the stack unmapped.
 
 OpenSBI timer interrupts drive round-robin scheduling. A `timer switch` line
 shows which task was interrupted and which task will run next. The kernel
@@ -3313,6 +3313,18 @@ stages `final.txt` and the supervisor reviews the diff. Expect the same
 contents at `/work/final.txt` after commit. A file without `Hello` completes
 with status zero and an empty diff. Exhausting the read budget before the
 scan returns status 1 and leaves the original name and contents visible.
+
+With a two-child goal and `--allow-tool text.search@1`, the owner can
+also authorize one exact helper argument on the same file.
+
+```text
+goal grant-file --stage-rename --destination final.txt --delegate-to grep --argument Hello /work/source.txt
+```
+
+The direct agent can stage `final.txt` and delegate `Hello` to `grep`.
+The helper receives a separate read-only handle. The QEMU check uses
+`find-greeting@4` to exercise local MCP with this grant and verifies
+that a different literal receives `argument-not-allowed`.
 
 #### Run the organizer with a host model
 

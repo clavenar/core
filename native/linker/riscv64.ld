@@ -42,7 +42,7 @@ SECTIONS
     } :data
 
     .stack ALIGN(0x1000) (NOLOAD) : {
-        /* Unoptimized boot builds the scheduler and task array on this stack. */
+        /* Reserve room for unoptimized supervisor code paths. */
         . += 160K;
         __stack_top = .;
     } :data

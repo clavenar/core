@@ -699,7 +699,7 @@ agent's reply-byte allowance.
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
 | 61 `goal_stage_rename` | `a0` goal handle, `a1` owner's file handle, `a2` new basename address, `a3` length (1–64 bytes) | 0 when staged, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
-| 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, optional destination basename at `a2` with byte length in `a3` (0 for any permitted name) | 0 when the ready goal receives the grant, or -1 on rejection |
+| 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename with `a1=a2=0`. | 0 when the calling agent stages the rename, or -1 on rejection |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | 0 when a pending rename was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal |
@@ -1307,6 +1307,13 @@ can review it directly or delegate one review through call 72. Only the owner
 can commit it.
 Mode 1 takes the name from the live descriptor. A staging grant created
 without an exact basename is insufficient for this mode.
+
+Call 63 can also grant delegation to one helper. Set `a4` to one plus
+the helper selector. The input starts with a one-byte basename length,
+followed by the 1–64 basename bytes and 0–64 exact argument bytes. The
+derived helper descriptor carries read access and the original goal's
+revocation identity. Staging stays with the direct agent. The existing
+goal tool list and budgets apply to every helper launch.
 
 Call 66 accepts the owner's open goal handle in any goal state. It releases
 the references held by the pending batch and invalidates its review token.

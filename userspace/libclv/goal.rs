@@ -17,14 +17,15 @@ pub use clv_abi::goal::{
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
     DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalCancelReason,
     GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
-    PublicationError, ReadLimits, RenameBatchDiff, RenameJournalFormat, RenameJournalStatus,
-    RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
+    PublicationError, ReadLimits, RenameBatchDiff, RenameDelegation, RenameJournalFormat,
+    RenameJournalStatus, RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview,
+    TimedReviewToken,
 };
 use clv_abi::goal::{
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GoalCreateRequest, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
-    decode_rename_batch,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
+    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
@@ -208,6 +209,28 @@ pub fn grant_file_for_rename_to(goal: usize, fd: usize, destination: &[u8]) -> b
         && with_stack_bytes::<PATH_MAX_BYTES>(destination, |address, length| {
             ecall(SYS_GOAL_GRANT_FILE_FOR_RENAME, goal, fd, address, length, 0).0
         }) == Some(0)
+}
+
+/// Gives the agent a bound rename and permission to delegate a read to one exact helper.
+pub fn grant_file_for_rename_and_delegate(
+    goal: usize,
+    fd: usize,
+    helper: Program,
+    request: RenameDelegation<'_>,
+) -> bool {
+    let mut buffer = [0; RENAME_DELEGATION_MAX_BYTES];
+    let Some(bytes) = request.encode(&mut buffer) else {
+        return false;
+    };
+    ecall(
+        SYS_GOAL_GRANT_FILE_FOR_RENAME,
+        goal,
+        fd,
+        bytes.as_ptr().expose_provenance(),
+        bytes.len(),
+        helper as usize + 1,
+    )
+    .0 == 0
 }
 
 /// Also lets the goal's agent pass read access to its helper.

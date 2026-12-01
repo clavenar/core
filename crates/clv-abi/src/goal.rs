@@ -4,7 +4,9 @@ use crate::audit::{DenialDetail, DenialEvent, DenialReason, EgressOperation, Rea
 use crate::budget::ReplyBudget;
 use crate::net::HttpsPeer;
 use crate::tool::ToolId;
-use crate::{CompletionKind, NO_CHILD_HANDLE, NO_RAMFS_HANDLE, PATH_MAX_BYTES, Program};
+use crate::{
+    CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, NO_RAMFS_HANDLE, PATH_MAX_BYTES, Program,
+};
 
 /// Maximum number of successful member launches over the lifetime of a goal.
 pub const MAX_CHILDREN: usize = 3;
@@ -26,6 +28,42 @@ pub const RENAME_DIFF_MAX_BYTES: usize = 512;
 pub const MAX_GOAL_RENAMES: usize = 2;
 /// Selects the basename stored in the agent's file grant for call 64.
 pub const STAGE_GRANTED_RENAME: usize = 1;
+
+pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
+
+/// One bound rename basename and one exact helper argument in call 63.
+#[derive(Clone, Copy)]
+pub struct RenameDelegation<'a> {
+    pub destination: &'a [u8],
+    pub argument: &'a [u8],
+}
+
+impl<'a> RenameDelegation<'a> {
+    pub fn encode(self, output: &mut [u8; RENAME_DELEGATION_MAX_BYTES]) -> Option<&[u8]> {
+        let destination_len = self.destination.len();
+        if !(1..=PATH_MAX_BYTES).contains(&destination_len)
+            || self.argument.len() > MESSAGE_MAX_BYTES
+        {
+            return None;
+        }
+        let (header, bytes) = output.split_first_mut()?;
+        *header = destination_len as u8;
+        let (destination, rest) = bytes.split_at_mut(destination_len);
+        destination.copy_from_slice(self.destination);
+        rest[..self.argument.len()].copy_from_slice(self.argument);
+        Some(&output[..1 + destination_len + self.argument.len()])
+    }
+
+    pub fn decode(input: &'a [u8]) -> Option<Self> {
+        let (&length, bytes) = input.split_first()?;
+        let (destination, argument) = bytes.split_at_checked(usize::from(length))?;
+        ((1..=PATH_MAX_BYTES).contains(&destination.len()) && argument.len() <= MESSAGE_MAX_BYTES)
+            .then_some(Self {
+                destination,
+                argument,
+            })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

@@ -19,8 +19,9 @@ use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
     GOAL_STATUS_HTTPS, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
-    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, ReviewToken,
-    STAGE_GRANTED_RENAME, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
+    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_GRANTED_RENAME,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -427,6 +428,11 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A3] = denials;
                 count
             }),
+        SYS_GOAL_GRANT_FILE_FOR_RENAME if frame.registers[REG_A4] != 0 => {
+            rename_and_delegate_mode(memory, a2, a3, frame.registers[REG_A4])
+                .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
+                .map_or(SYSCALL_ERROR, |()| 0)
+        }
         SYS_GOAL_GRANT_FILE | SYS_GOAL_GRANT_DELEGABLE_FILE | SYS_GOAL_GRANT_FILE_FOR_RENAME => {
             let mode = match number {
                 SYS_GOAL_GRANT_DELEGABLE_FILE => Some(FileGrantMode::Delegate {
@@ -965,6 +971,26 @@ fn run_requested_agent(
             checkpoint,
         },
     )
+}
+
+fn rename_and_delegate_mode(
+    memory: UserMemory,
+    address: usize,
+    length: usize,
+    selector: usize,
+) -> Option<FileGrantMode> {
+    let recipient = Program::from_raw(selector.checked_sub(1)?)?;
+    let mut buffer = [0; RENAME_DELEGATION_MAX_BYTES];
+    let bytes = buffer.get_mut(..length)?;
+    if !memory.copy_from_user(address, bytes) {
+        return None;
+    }
+    let request = RenameDelegation::decode(bytes)?;
+    Some(FileGrantMode::StageRenameAndDelegate {
+        destination: GrantArgument::from_bytes(request.destination)?,
+        recipient,
+        argument: GrantArgument::from_bytes(request.argument)?,
+    })
 }
 
 fn spawn_with_request(

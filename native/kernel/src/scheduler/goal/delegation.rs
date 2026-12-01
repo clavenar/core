@@ -54,7 +54,7 @@ impl Scheduler {
             }
             let child_fs = goal.admit_helper(
                 fs,
-                &self.tasks,
+                self.tasks,
                 parent,
                 &launch,
                 request,

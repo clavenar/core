@@ -17,7 +17,7 @@ use clv_abi::{
     ChildEvent, CompletionKind, GrantKind, LaunchParent, Program, ReplyKind, RequestKind,
     TaskCompletion, WaitCompletion,
 };
-use core::task::Poll;
+use core::{mem::MaybeUninit, task::Poll};
 
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
 use crate::drivers::virtio::block::JournalDisk;
@@ -240,8 +240,12 @@ enum NetdState {
     Ready,
 }
 
+// Boot initializes the table in place so unoptimized builds need room for
+// one task at a time on the supervisor stack.
+static mut BOOT_TASKS: MaybeUninit<[Task; TASK_COUNT]> = MaybeUninit::uninit();
+
 pub(crate) struct Scheduler {
-    tasks: [Task; TASK_COUNT],
+    tasks: &'static mut [Task; TASK_COUNT],
     initial_status: usize,
     goal: Option<Goal>,
     last_closed_audit: Option<ClosedGoalAudit>,
@@ -262,16 +266,28 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(crate) fn new(
-        tasks: [(AddressSpace, usize); TASK_COUNT],
+    /// # Safety
+    ///
+    /// Only the boot hart may call this, and it may only call this once.
+    pub(crate) unsafe fn new(
+        images: [(AddressSpace, usize); TASK_COUNT],
         sstatus: usize,
         netd_time_offset: i64,
     ) -> Self {
+        let table = (&raw mut BOOT_TASKS).cast::<[Task; TASK_COUNT]>();
+        let slots = table.cast::<Task>();
+        for (index, (space, entry)) in images.into_iter().enumerate() {
+            // SAFETY: Each slot belongs to the boot hart and is written once.
+            unsafe {
+                slots
+                    .add(index)
+                    .write(Task::boot(index, space, entry, sstatus))
+            };
+        }
+        // SAFETY: Every slot is initialized, and the scheduler owns the table.
+        let tasks = unsafe { &mut *table };
         Self {
-            tasks: core::array::from_fn(|index| {
-                let (space, entry) = tasks[index];
-                Task::boot(index, space, entry, sstatus)
-            }),
+            tasks,
             initial_status: sstatus,
             goal: None,
             last_closed_audit: None,
@@ -859,7 +875,7 @@ impl Scheduler {
         }
         let mut can_finish = false;
         let mut can_wake_while_idle = false;
-        for task in &self.tasks {
+        for task in self.tasks.iter() {
             if let Some(launch) = &task.launch
                 && launch.parent == LaunchParent::Shell
                 && self.can_wait_for_monitor(launch.handle)
@@ -989,7 +1005,7 @@ impl Scheduler {
                 bridge.release(LaunchParent::Shell);
             }
             self.release_shell_goal(fs);
-            for task in &mut self.tasks {
+            for task in self.tasks.iter_mut() {
                 if let Some(launch) = &mut task.launch {
                     launch.reply = None;
                     launch.event = None;
@@ -1052,7 +1068,7 @@ impl Scheduler {
                     *state = TaskState::Runnable;
                 }
             }
-            for task in &mut self.tasks {
+            for task in self.tasks.iter_mut() {
                 if let Some(launch) = &mut task.launch
                     && launch.parent == LaunchParent::Agent(handle)
                 {

@@ -139,6 +139,7 @@ enum FileTarget<'a> {
     Recipient(Option<FileRecipient>),
     WithArgument(Program, &'a [u8]),
     StageRename(Option<&'a [u8]>),
+    RenameAndDelegate(Program, goal::RenameDelegation<'a>),
 }
 
 fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
@@ -152,10 +153,26 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
             } else {
                 (None, rest)
             };
-            let (path, b"") = split_literal(rest)? else {
+            let (option, after_option) = split_word(rest);
+            let (target, path) = if let Some(destination) = destination
+                && matches!(GoalFlag::parse(option), GoalFlag::DelegateTo)
+            {
+                let (helper, rest) = split_word(after_option);
+                let program = Program::named(helper)?;
+                let (option, rest) = split_word(rest);
+                if !matches!(GoalFlag::parse(option), GoalFlag::Argument) {
+                    return None;
+                }
+                let (argument, path) = split_literal(rest)?;
+                let delegation = goal::RenameDelegation { destination, argument };
+                (FileTarget::RenameAndDelegate(program, delegation), path)
+            } else {
+                (FileTarget::StageRename(destination), rest)
+            };
+            let (path, b"") = split_literal(path)? else {
                 return None;
             };
-            (FileTarget::StageRename(destination), path)
+            (target, path)
         }
         GoalFlag::Delegable => (FileTarget::Recipient(Some(FileRecipient::Any)), rest),
         GoalFlag::DelegateTo => {
@@ -187,6 +204,9 @@ fn grant_file(goal: Option<usize>, arguments: &[u8]) {
         FileTarget::StageRename(None) => goal::grant_file_for_rename(goal, fd),
         FileTarget::StageRename(Some(destination)) => {
             goal::grant_file_for_rename_to(goal, fd, destination)
+        }
+        FileTarget::RenameAndDelegate(program, request) => {
+            goal::grant_file_for_rename_and_delegate(goal, fd, program, request)
         }
         FileTarget::WithArgument(program, literal) => {
             goal::grant_file_to_with_arg(goal, fd, program, literal)
