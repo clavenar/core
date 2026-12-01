@@ -368,7 +368,9 @@ intermediates against the fixture CA. The verifier checks the validity
 dates, server-auth usage, DNS subject alternative name and the peer's TLS
 signature. The fixture accepts chains with one or two intermediates
 issued by the configured CA. It rejects chains issued by another CA or
-with three intermediates. After authenticating the peer, `netd` sends
+with three intermediates. With two intermediates, the fixture also
+accepts the exact configured CA as the final certificate and rejects
+an unrelated CA in that position. After authenticating the peer, `netd` sends
 `GET /probe` with `Host: probe.clavenar.test:8443` over TLS.
 [TLS certificate messages](https://www.rfc-editor.org/rfc/rfc9846.html#section-4.4.2)
 `netd` advertises `http/1.1` during TLS negotiation. The fixture

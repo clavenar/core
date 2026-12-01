@@ -563,10 +563,19 @@ impl TlsVerifier<Aes128GcmSha256> for PeerVerifier {
     fn verify_certificate(
         &mut self,
         transcript: &Sha256,
-        certificate: CertificateRef<'_>,
+        mut certificate: CertificateRef<'_>,
     ) -> Result<(), TlsError> {
         if self.state != Verification::Certificate {
             return Err(TlsError::InvalidCertificate);
+        }
+        // A server can send the configured trust anchor after its intermediates.
+        if certificate.entries.len() > 1
+            && matches!(
+                certificate.entries.last(),
+                Some(CertificateEntryRef::X509(last)) if *last == self.endpoint.trust_anchor
+            )
+        {
+            certificate.entries.pop();
         }
         let Some((CertificateEntryRef::X509(leaf), intermediates)) =
             certificate.entries.split_first()

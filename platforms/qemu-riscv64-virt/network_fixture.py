@@ -2282,6 +2282,15 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             boot(image, extra_args=system_rng + rtc(datetime.now(timezone.utc)),
                  verify=partial(check_tls_peer, credentials=credentials, case=case))
             print(f"Host verified {depth}-intermediate chain with {authority} CA is {case}", flush=True)
+            if authority == "fixture" and depth == 2:
+                chain, key = credentials
+                for appended, expected in (("fixture", "complete"), ("other", "rejected")):
+                    combined = files / f"chain-with-{appended}-ca.pem"
+                    combined.write_bytes(chain.read_bytes() + (files / f"{appended}.pem").read_bytes())
+                    boot(image, extra_args=system_rng + rtc(datetime.now(timezone.utc)),
+                         verify=partial(check_tls_peer, credentials=(combined, key), case=expected))
+                    print(f"Host verified the two-intermediate chain with appended {appended} CA is {expected}",
+                          flush=True)
 
         trace = files / "https-wait-interrupts.log"
 
