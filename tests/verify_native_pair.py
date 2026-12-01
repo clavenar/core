@@ -62,6 +62,18 @@ def verify_tree(source, target, directory):
         require(guest, "cat /work/origin.txt", source.arch.encode())
     assert disk.read_bytes() == frozen
 
+    with target.boot(disk) as guest:
+        guest.read_prompt("foreign tree writer")
+        updated = create_file(guest, "next.txt", target.arch)
+        assert b"generation=0x0000000000000002" in updated and updated != original
+    frozen = disk.read_bytes()
+    with source.boot(disk, read_only=True) as guest:
+        guest.read_prompt("return tree reader")
+        require(guest, "goal status --durable", updated.replace(b"writes=available", b"writes=unavailable"))
+        require(guest, "cat /work/origin.txt", source.arch.encode())
+        require(guest, "cat /work/next.txt", target.arch.encode())
+    assert disk.read_bytes() == frozen
+
 
 def verify_pair(first, second, revision=None):
     if {first.arch, second.arch} != {"rv64", "amd64"}:
