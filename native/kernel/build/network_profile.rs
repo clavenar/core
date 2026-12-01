@@ -29,6 +29,17 @@ struct Peer {
     port: u16,
     ca_der: PathBuf,
     mcp_path: Option<String>,
+    #[serde(default)]
+    mcp_version: McpVersion,
+}
+
+#[derive(Debug, Default, Deserialize)]
+enum McpVersion {
+    #[default]
+    #[serde(rename = "2025-11-25")]
+    Handshake,
+    #[serde(rename = "2026-07-28")]
+    PerRequest,
 }
 
 impl Profile {
@@ -124,8 +135,8 @@ impl Peer {
     fn source(&self, ca_env: &str) -> String {
         let path = self.mcp_path.as_deref().unwrap_or("/mcp");
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?})",
-            self.hostname, self.port,
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {:?})",
+            self.hostname, self.port, self.mcp_version,
         )
     }
 }

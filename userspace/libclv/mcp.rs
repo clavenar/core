@@ -139,16 +139,20 @@ impl<'a> Frame<'a> {
     }
 
     pub fn list_tools_page_request(&mut self, id: u8, cursor: Value<'_>) -> fmt::Result {
-        let cursor = cursor
-            .encoded()
-            .filter(|_| cursor.is_string())
-            .ok_or(fmt::Error)?;
         let id = char::from_digit(u32::from(id), 10).ok_or(fmt::Error)?;
         self.write_str(r#"{"jsonrpc":"2.0","id":"#)?;
         self.write_char(id)?;
         self.write_str(r#","method":"tools/list","params":{"cursor":"#)?;
-        self.write_str(cursor)?;
+        self.string_value(cursor)?;
         self.write_str("}}")
+    }
+
+    pub fn string_value(&mut self, value: Value<'_>) -> fmt::Result {
+        let encoded = value
+            .encoded()
+            .filter(|_| value.is_string())
+            .ok_or(fmt::Error)?;
+        self.write_str(encoded)
     }
 
     fn append(&mut self, bytes: &[u8]) -> fmt::Result {
@@ -291,6 +295,29 @@ pub fn accepts_initialize(result: Value<'_>) -> bool {
             .field(b"tools")
             .is_some_and(|tools| tools.is_object())
         && is_implementation(server)
+}
+
+/// Checks that a discovery reply advertises the pinned protocol and tools.
+pub fn accepts_discovery(result: Value<'_>, version: &str) -> bool {
+    let Some([Some(versions), Some(capabilities)]) =
+        result.fields([b"supportedVersions", b"capabilities"])
+    else {
+        return false;
+    };
+    let mut supported = false;
+    versions
+        .try_for_each_item(|value| {
+            if !value.is_string() {
+                return None;
+            }
+            supported |= value.string_is(version.as_bytes());
+            Some(())
+        })
+        .is_some()
+        && supported
+        && capabilities
+            .field(b"tools")
+            .is_some_and(|tools| tools.is_object())
 }
 
 /// Finds the search tool's schema in a complete, single-tool list.

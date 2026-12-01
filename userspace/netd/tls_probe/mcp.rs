@@ -1,16 +1,64 @@
 //! MCP initialization, tool discovery and search over HTTPS.
 
-use clv::mcp::{self, FRAME_BYTES, Frame};
+use clv::mcp::{self, FRAME_BYTES, Frame, Value};
 use clv::net::MESSAGE_MAX_BYTES;
 use core::fmt::{self, Write};
 
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
 use crate::http_response::MAX_SESSION_ID_BYTES;
+use crate::profile::McpVersion;
 
+const PER_REQUEST_VERSION: &str = "2026-07-28";
 // Invocation keeps ID 3 on both the single-page and paginated paths.
 const PAGE_IDS: [(u8, &str); 3] = [(2, "2"), (4, "4"), (5, "5")];
 // Two setup attempts may each use two initialization requests and all discovery pages.
 pub(super) const MAX_HTTPS_REQUESTS: usize = 2 * (2 + PAGE_IDS.len()) + 1;
+
+#[derive(Clone, Copy)]
+enum Method {
+    Initialize,
+    Initialized,
+    Discover,
+    List,
+    Search,
+}
+
+impl Method {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Initialize => "initialize",
+            Self::Initialized => "notifications/initialized",
+            Self::Discover => "server/discover",
+            Self::List => "tools/list",
+            Self::Search => "tools/call",
+        }
+    }
+
+    fn expected(self) -> ExpectedResponse {
+        match self {
+            Self::Initialize => ExpectedResponse::McpInitialize,
+            Self::Initialized => ExpectedResponse::McpAccepted,
+            _ => ExpectedResponse::McpReply,
+        }
+    }
+
+    fn per_request(self, buffer: &mut [u8; FRAME_BYTES], id: u8) -> Result<Frame<'_>, Failure> {
+        let mut frame = Frame::new(buffer);
+        write!(
+            frame,
+            concat!(
+                r#"{{"jsonrpc":"2.0","id":{},"method":"{}","params":{{"_meta":{{"#,
+                r#""io.modelcontextprotocol/protocolVersion":"{}","#,
+                r#""io.modelcontextprotocol/clientInfo":{{"name":"clavenar-netd","version":"1"}},"#,
+                r#""io.modelcontextprotocol/clientCapabilities":{{}}}}"#
+            ),
+            id,
+            self.name(),
+            PER_REQUEST_VERSION
+        )?;
+        Ok(frame)
+    }
+}
 
 impl From<fmt::Error> for Failure {
     fn from(_: fmt::Error) -> Self {
@@ -41,11 +89,33 @@ struct McpResponse<'a> {
     session: Option<&'a [u8]>,
 }
 
+impl<'a> McpResponse<'a> {
+    fn result(self, id: &str, version: McpVersion) -> Option<Value<'a>> {
+        let result = mcp::result(self.body, id)?;
+        if version == McpVersion::PerRequest && !result.field(b"resultType")?.string_is(b"complete")
+        {
+            return None;
+        }
+        Some(result)
+    }
+}
+
 pub(super) fn initialize(
     https: &mut HttpsConnection<'_, '_>,
     response: &mut [u8; RESPONSE_BYTES],
-) -> Result<Option<SessionId>, Failure> {
-    retry_expired_session(|| initialize_once(https, response))
+) -> Result<(), Failure> {
+    if https.endpoint.mcp_version == McpVersion::PerRequest {
+        let mut buffer = [0; FRAME_BYTES];
+        let mut request = Method::Discover.per_request(&mut buffer, 1)?;
+        request.write_str("}}")?;
+        let result = https.post(Method::Discover, request.into_bytes(), None, response)?;
+        return result
+            .result("1", McpVersion::PerRequest)
+            .filter(|result| mcp::accepts_discovery(*result, PER_REQUEST_VERSION))
+            .map(|_| ())
+            .ok_or(Failure::InvalidResponse);
+    }
+    retry_expired_session(|| initialize_once(https, response)).map(|_| ())
 }
 
 fn retry_expired_session<T>(mut prepare: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
@@ -65,20 +135,15 @@ fn initialize_once(
     let mut buffer = [0; FRAME_BYTES];
     let mut request = Frame::new(&mut buffer);
     request.initialize_request("clavenar-netd")?;
-    let result = https.post(
-        request.into_bytes(),
-        None,
-        ExpectedResponse::McpInitialize,
-        response,
-    )?;
+    let result = https.post(Method::Initialize, request.into_bytes(), None, response)?;
     if !mcp::result(result.body, "1").is_some_and(mcp::accepts_initialize) {
         return Err(Failure::InvalidResponse);
     }
     let session = result.session.map(SessionId::copy_from);
     https.post(
+        Method::Initialized,
         mcp::INITIALIZED_NOTIFICATION.as_bytes(),
         session.as_ref(),
-        ExpectedResponse::McpAccepted,
         response,
     )?;
     Ok(session)
@@ -88,6 +153,10 @@ pub(super) fn discover(
     https: &mut HttpsConnection<'_, '_>,
     response: &mut [u8; RESPONSE_BYTES],
 ) -> Result<Option<SessionId>, Failure> {
+    if https.endpoint.mcp_version == McpVersion::PerRequest {
+        find_search(https, None, response)?;
+        return Ok(None);
+    }
     retry_expired_session(|| {
         let session = initialize_once(https, response)?;
         find_search(https, session.as_ref(), response)?;
@@ -100,12 +169,18 @@ fn find_search(
     session: Option<&SessionId>,
     response: &mut [u8; RESPONSE_BYTES],
 ) -> Result<(), Failure> {
+    let version = https.endpoint.mcp_version;
     let mut buffer = [0; FRAME_BYTES];
-    let mut request = mcp::LIST_TOOLS_REQUEST.as_bytes();
+    let mut request = if version == McpVersion::PerRequest {
+        list_per_request(&mut buffer, PAGE_IDS[0].0, None)?
+    } else {
+        mcp::LIST_TOOLS_REQUEST.as_bytes()
+    };
     let mut found = false;
     for (index, &(_, response_id)) in PAGE_IDS.iter().enumerate() {
-        let result = https.post(request, session, ExpectedResponse::McpReply, response)?;
-        let page = mcp::result(result.body, response_id)
+        let result = https.post(Method::List, request, session, response)?;
+        let page = result
+            .result(response_id, version)
             .and_then(mcp::validate_search_page)
             .ok_or(Failure::InvalidResponse)?;
         if found && page.contains_search {
@@ -116,11 +191,29 @@ fn find_search(
             return found.then_some(()).ok_or(Failure::InvalidResponse);
         };
         let &(id, _) = PAGE_IDS.get(index + 1).ok_or(Failure::InvalidResponse)?;
-        let mut frame = Frame::new(&mut buffer);
-        frame.list_tools_page_request(id, cursor)?;
-        request = frame.into_bytes();
+        request = if version == McpVersion::PerRequest {
+            list_per_request(&mut buffer, id, Some(cursor))?
+        } else {
+            let mut frame = Frame::new(&mut buffer);
+            frame.list_tools_page_request(id, cursor)?;
+            frame.into_bytes()
+        };
     }
     Err(Failure::InvalidResponse)
+}
+
+fn list_per_request<'a>(
+    buffer: &'a mut [u8; FRAME_BYTES],
+    id: u8,
+    cursor: Option<Value<'_>>,
+) -> Result<&'a [u8], Failure> {
+    let mut frame = Method::List.per_request(buffer, id)?;
+    if let Some(cursor) = cursor {
+        frame.write_str(r#","cursor":"#)?;
+        frame.string_value(cursor)?;
+    }
+    frame.write_str("}}")?;
+    Ok(frame.into_bytes())
 }
 
 pub(super) fn call_search(
@@ -129,16 +222,27 @@ pub(super) fn call_search(
     output: &mut [u8; MESSAGE_MAX_BYTES],
 ) -> Result<usize, Failure> {
     let session = discover(https, response)?;
+    let version = https.endpoint.mcp_version;
     let mut buffer = [0; FRAME_BYTES];
-    let mut request = Frame::new(&mut buffer);
-    request.search_request("Hello")?;
+    let request = if version == McpVersion::PerRequest {
+        let mut frame = Method::Search.per_request(&mut buffer, 3)?;
+        frame.write_str(r#","name":"#)?;
+        frame.string(mcp::SEARCH_TOOL)?;
+        frame.write_str(r#","arguments":{"pattern":"Hello"}}}"#)?;
+        frame
+    } else {
+        let mut frame = Frame::new(&mut buffer);
+        frame.search_request("Hello")?;
+        frame
+    };
     let result = https.post(
+        Method::Search,
         request.into_bytes(),
         session.as_ref(),
-        ExpectedResponse::McpReply,
         response,
     )?;
-    let length = mcp::result(result.body, "3")
+    let length = result
+        .result("3", version)
         .and_then(|result| mcp::decode_search_result(result, output))
         .ok_or(Failure::InvalidResponse)?;
     let text = core::str::from_utf8(&output[..length]).map_err(|_| Failure::InvalidResponse)?;
@@ -157,18 +261,28 @@ pub(super) fn call_search(
 impl HttpsConnection<'_, '_> {
     fn post<'a>(
         &mut self,
+        method: Method,
         body: &[u8],
         session: Option<&SessionId>,
-        expected: ExpectedResponse,
         response: &'a mut [u8; RESPONSE_BYTES],
     ) -> Result<McpResponse<'a>, Failure> {
+        let expected = method.expected();
         let mut buffer = [0; FRAME_BYTES];
         let mut header = self.header(&mut buffer, "POST", self.endpoint.mcp_path)?;
         header.write_str(concat!(
             "Content-Type: application/json\r\n",
             "Accept: application/json, text/event-stream\r\n"
         ))?;
-        if expected != ExpectedResponse::McpInitialize {
+        if self.endpoint.mcp_version == McpVersion::PerRequest {
+            write!(
+                header,
+                "MCP-Protocol-Version: {PER_REQUEST_VERSION}\r\nMcp-Method: {}\r\n",
+                method.name()
+            )?;
+            if matches!(method, Method::Search) {
+                write!(header, "Mcp-Name: {}\r\n", mcp::SEARCH_TOOL)?;
+            }
+        } else if expected != ExpectedResponse::McpInitialize {
             let version = mcp::VERSION;
             write!(header, "MCP-Protocol-Version: {version}\r\n")?;
         }

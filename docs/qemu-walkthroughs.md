@@ -22,6 +22,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Call the MCP search tool over native HTTPS](#call-the-mcp-search-tool-over-native-https)
   - [Call MCP through an IPv4 gateway](#call-mcp-through-an-ipv4-gateway)
   - [Select an HTTPS peer per goal](#select-an-https-peer-per-goal)
+    - [Exercise MCP 2026-07-28](#exercise-mcp-2026-07-28)
   - [Call MCP across a Linux route](#call-mcp-across-a-linux-route)
   - [Probe a VirtIO block device](#probe-a-virtio-block-device)
   - [Recover a VirtIO block marker after reboot](#recover-a-virtio-block-marker-after-reboot)
@@ -740,6 +741,24 @@ record pointing to the primary, and rejects a leaf signed by the primary's
 CA even when the secondary hostname matches. With both probe features,
 the two-peer `netd` executable segment measures 179,456 bytes in
 kernel 0.1.4 against the 176 KiB limit. [Network profile](../README.md#configure-a-native-network-profile)
+
+#### Exercise MCP 2026-07-28
+
+With the same loopback fixture running, run the mixed-version QEMU case
+from `core`.
+
+```sh
+python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-modern
+```
+
+The primary peer uses the 2025-11-25 handshake. The secondary uses
+2026-07-28 at `/api/v1/search-mcp/`. The fixture checks the version,
+method and tool headers against the JSON requests. It invokes the search
+on both peers in one boot, then checks `server/discover` and a two-page
+tool catalog on the secondary. The secondary cases also reject a peer
+that omits the pinned version, an unsolicited session ID and a tool
+result that requests more input.
+[MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
 ### Call MCP across a Linux route
 

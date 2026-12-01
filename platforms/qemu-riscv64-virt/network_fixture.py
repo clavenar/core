@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from fcntl import LOCK_EX, flock
 from functools import partial
@@ -50,6 +51,7 @@ class HttpsFixture(NamedTuple):
     selection: str | None = None
     result_text: str | None = None
     mcp_path: str = "/mcp"
+    mcp_version: str = "2025-11-25"
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -61,6 +63,7 @@ secondary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.8"), hostname="mcp2.lab.clavenar.test",
     port=9444, selection="secondary", result_text="Hello from Lab", mcp_path="/api/v1/search-mcp/",
 )
+modern_https = secondary_https._replace(mcp_version="2026-07-28")
 
 
 def ethernet_frame(destination, source, ethertype, payload):
@@ -1037,6 +1040,26 @@ MCP_SESSION_RESTARTS = {
 }
 
 
+def modern_mcp_reply(method, message_id, case):
+    result = {"resultType": "complete"}
+    if method == "server/discover":
+        versions = ["2025-11-25"] if case == "unsupported-version" else ["2026-07-28"]
+        result.update(supportedVersions=versions, capabilities={"tools": {}}, ttlMs=0, cacheScope="private")
+    elif method == "tools/list":
+        result.update(tools=[{
+            "name": "text.search",
+            "inputSchema": {"type": "object", "properties": {"pattern": {"type": "string"}},
+                            "required": ["pattern"]},
+        }], ttlMs=0, cacheScope="private")
+    elif method == "tools/call":
+        result["content"] = [{"type": "text", "text": "Hello from MCP"}]
+        if case == "input-required":
+            result.update(resultType="input_required", inputRequests={})
+    else:
+        raise RuntimeError(f"Unexpected per-request MCP method {method}")
+    return json.dumps({"jsonrpc": "2.0", "id": message_id, "result": result}).encode()
+
+
 def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=default_https, hold_reply=None):
     head, separator, body = request.partition(b"\r\n\r\n")
     if len(head) > 1024 or len(body) > 1024:
@@ -1045,17 +1068,20 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         return False
     line, _, headers = head.partition(b"\r\n")
     headers = parse_headers(BytesIO(headers + b"\r\n\r\n"))
-    version = "2025-11-25"
+    version = profile.mcp_version
+    modern = version == "2026-07-28"
     protocol_header = None if method == "initialize" else version
     session = f"clavenar-qemu-session-{attempt}"
-    stateful = (case in ("stateful", "session-changed", "paginated", "chunked", "sse")
-                or case in MCP_SESSION_RESTARTS or case == "session-expired-call")
+    stateful = not modern and (case in ("stateful", "session-changed", "paginated", "chunked", "sse")
+                               or case in MCP_SESSION_RESTARTS or case == "session-expired-call")
     expected_session = [session] if stateful and method != "initialize" else []
     if (line != f"POST {profile.mcp_path} HTTP/1.1".encode() or
             headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
             headers.get("Accept") != "application/json, text/event-stream" or
-            headers.get("MCP-Protocol-Version") != protocol_header or
+            headers.get_all("MCP-Protocol-Version", []) != ([protocol_header] if protocol_header else []) or
+            headers.get_all("Mcp-Method", []) != ([method] if modern else []) or
+            headers.get_all("Mcp-Name", []) != (["text.search"] if modern and method == "tools/call" else []) or
             headers.get_all("MCP-Session-Id", []) != expected_session):
         raise RuntimeError(f"Unexpected MCP request headers {head!r}")
     length, = headers.get_all("Content-Length", [])
@@ -1070,11 +1096,19 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             "protocolVersion": version, "capabilities": {},
             "clientInfo": {"name": "clavenar-netd", "version": "1"},
         })
+    elif method == "server/discover":
+        message.update(id=1, params={})
     elif method == "tools/list":
         params = {"cursor": MCP_CURSORS[page - 2]} if page > 1 else {}
         message.update(id=MCP_PAGE_IDS[page - 1], params=params)
     elif method == "tools/call":
         message.update(id=3, params={"name": "text.search", "arguments": {"pattern": "Hello"}})
+    if modern:
+        message["params"]["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": {"name": "clavenar-netd", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
     if json.loads(body) != message:
         raise RuntimeError(f"Unexpected MCP message {body!r}")
 
@@ -1082,25 +1116,27 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         server.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         return True
 
-    if page > 1:
-        # Ask the loopback server for its fixture descriptor, then construct the page below.
-        body = json.dumps({**message, "params": {}}).encode()
-    forwarded = {name: headers[name] for name in ("Accept", "Content-Type", "MCP-Protocol-Version")
-                 if name in headers}
     notification = method == "notifications/initialized"
-    port = int(os.environ.get("CLV_MCP_FIXTURE_PORT", "8765"))
-    connection = HTTPConnection("127.0.0.1", port, timeout=2)
-    try:
-        connection.request("POST", "/mcp", body, forwarded)
-        response = connection.getresponse()
-        reply = response.read(1025)
-        status_line = f"HTTP/1.1 {response.status} {response.reason}\r\n"
-        content_type = response.getheader("Content-Type")
-        if (response.status != (202 if notification else 200) or len(reply) > 1024 or
-                (notification and reply) or (not notification and content_type != "application/json")):
-            raise RuntimeError(f"Unexpected MCP SDK response {status_line.strip()} {reply!r}")
-    finally:
-        connection.close()
+    if modern:
+        reply = modern_mcp_reply(method, message["id"], case)
+        status_line = "HTTP/1.1 200 OK\r\n"
+        content_type = "application/json"
+    else:
+        if page > 1:
+            # Ask the loopback server for its fixture descriptor, then construct the page below.
+            body = json.dumps({**message, "params": {}}).encode()
+        forwarded = {name: headers[name] for name in ("Accept", "Content-Type", "MCP-Protocol-Version")
+                     if name in headers}
+        port = int(os.environ.get("CLV_MCP_FIXTURE_PORT", "8765"))
+        with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+            connection.request("POST", "/mcp", body, forwarded)
+            response = connection.getresponse()
+            reply = response.read(1025)
+            status_line = f"HTTP/1.1 {response.status} {response.reason}\r\n"
+            content_type = response.getheader("Content-Type")
+            if (response.status != (202 if notification else 200) or len(reply) > 1024 or
+                    (notification and reply) or (not notification and content_type != "application/json")):
+                raise RuntimeError(f"Unexpected MCP SDK response {status_line.strip()} {reply!r}")
 
     if method == "initialize" and case in ("wrong-id", "wrong-version"):
         result = json.loads(reply)
@@ -1189,6 +1225,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         status_line += f"MCP-Session-Id: {returned}\r\n"
     elif case == "duplicate-session" and method == "initialize":
         status_line += f"MCP-Session-Id: {session}\r\nMCP-Session-Id: {session}\r\n"
+    elif case == "unexpected-session":
+        status_line += f"MCP-Session-Id: {session}\r\n"
     if case in ("chunked", "sse", "sse-notifications"):
         chunks = chunked_response(status_line.encode(), reply)
     else:
@@ -1226,8 +1264,12 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     else:
         resolve_tls_peer(host, profile=profile, cached=cached)
         context = tls_context(credentials, profile)
-        methods = ("initialize", "notifications/initialized", "tools/list", "tools/call")
-        count = {"mcp-init": 2, "mcp-list": 3, "mcp-call": 4}[operation]
+        if profile.mcp_version == "2026-07-28":
+            methods = ("server/discover",) if operation == "mcp-init" else ("tools/list", "tools/call")
+            count = 2 if operation == "mcp-call" else 1
+        else:
+            methods = ("initialize", "notifications/initialized", "tools/list", "tools/call")
+            count = {"mcp-init": 2, "mcp-list": 3, "mcp-call": 4}[operation]
         last_method = {
             "cancelled": methods[count - 2],
             "wrong-id": "initialize",
@@ -1246,7 +1288,9 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
         steps = [(method, 1, 1) for method in methods[:count]]
-        steps[3:3] = [("tools/list", page, 1) for page in range(2, page_count + 1)]
+        if page_count > 1:
+            list_end = methods.index("tools/list") + 1
+            steps[list_end:list_end] = [("tools/list", page, 1) for page in range(2, page_count + 1)]
         final_attempt = 1
         if case in MCP_SESSION_RESTARTS:
             expired_at = methods.index(MCP_SESSION_RESTARTS[case])
@@ -1703,9 +1747,10 @@ def check_unconfigured_peer(host, guest, _log):
 
 def profile_endpoint(section, profile, ca):
     path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
+    version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}'
     )
 
 
@@ -1717,7 +1762,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
     name = "mcp-routed" if routed else "tls-probe"
     if restart:
         name = "qemu-netd-restart-test"
-    target = core_root / "target" / ("mcp-peers" if secondary is not None else name)
+    if secondary is not None:
+        name = "mcp-modern" if secondary.mcp_version == "2026-07-28" else "mcp-peers"
+    target = core_root / "target" / name
     with TemporaryDirectory(prefix="clavenar-tls-") as directory:
         files = Path(directory)
         keygen = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc")
@@ -1882,6 +1929,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             boot(image, extra_args=args,
                  verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary))
             print("Host verified the secondary rejects the primary's CA", flush=True)
+            if secondary.mcp_version == "2026-07-28":
+                for operation, case in (
+                    ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),
+                    ("mcp-list", "paginated"), ("mcp-list", "unexpected-session"),
+                    ("mcp-call", "input-required"),
+                ):
+                    boot(image, extra_args=args,
+                         verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
+                                        operation=operation, case=case))
+                    print(f"Host verified MCP 2026-07-28 {operation} case {case}", flush=True)
             return
 
         if routed:
@@ -2045,7 +2102,7 @@ def main():
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
                         choices=("ethernet", "http", "rng", "rtc", "tls", "mcp", "mcp-list", "mcp-call",
-                                 "mcp-routed", "mcp-peers", "netd-restart"),
+                                 "mcp-routed", "mcp-peers", "mcp-modern", "netd-restart"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
     if mode == "ethernet":
@@ -2065,6 +2122,8 @@ def main():
         check_tls(mcp_operation="mcp-call", profile=routed_https)
     elif mode == "mcp-peers":
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https)
+    elif mode == "mcp-modern":
+        check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=modern_https)
     elif mode in ("tls", "mcp", "mcp-list", "mcp-call"):
         operation = {"tls": None, "mcp": "mcp-init", "mcp-list": "mcp-list", "mcp-call": "mcp-call"}[mode]
         check_tls(mcp_operation=operation)
