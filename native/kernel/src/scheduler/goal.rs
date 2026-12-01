@@ -33,7 +33,7 @@ use clv_abi::goal::{
     DiscardResult, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus,
     MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
-use clv_abi::net::HttpsPeer;
+use clv_abi::net::{HttpsPeer, McpToken};
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
@@ -130,6 +130,7 @@ pub(super) struct Goal {
     mcp_init_available: bool,
     mcp_list_available: bool,
     mcp_call_available: bool,
+    mcp_token: Option<McpToken>,
     reads: GoalReads,
     cpu: CpuUsage,
     helper_cpu: CpuUsage,
@@ -195,6 +196,7 @@ impl Goal {
             mcp_init_available: policy.allow_mcp_init,
             mcp_list_available: policy.allow_mcp_list,
             mcp_call_available: policy.allow_mcp_call,
+            mcp_token: None,
             reads,
             cpu: CpuUsage::new(policy.cpu_limit_ms),
             helper_cpu: CpuUsage::new(policy.helper_cpu_limit_ms),
@@ -997,6 +999,7 @@ impl Scheduler {
         };
         let goal = self.goal.as_mut()?;
         // Latch the cause of the terminal transition before waking the finish monitor.
+        goal.mcp_token = None;
         if matches!(status, GoalStatus::Ready | GoalStatus::Running { .. }) {
             goal.cancel_reason = reason;
         }

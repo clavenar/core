@@ -496,8 +496,16 @@ and the goal deadline.
 | --- | --- | --- |
 | 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
 | 4 collect result | Submitting agent, request ID in `a1`, mode in `a4` (0 poll, 1 wait). For a successful MCP call, stack destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` for a successful MCP call. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
-| 5 take | `netd` | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
+| 5 take | `netd`, with optional stack destination in `a1` and capacity 128 in `a2` for the one-use bearer token | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
 | 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful MCP call, stack source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
+| 8 set MCP token | Boot shell, ready goal handle in `a1`, stack source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
+
+Operation 8 requires an MCP grant and an egress-enabled goal. The token can
+contain up to 128 ASCII bearer-token bytes. For an MCP operation, claim
+copies the token into the service's empty stack buffer and consumes it
+from the goal. The GET probe leaves it in the goal. A claim with an
+invalid token destination stays unclaimed. Goal cancellation and close
+discard an unused token.
 
 HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid

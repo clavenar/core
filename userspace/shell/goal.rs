@@ -68,6 +68,14 @@ pub(super) fn command(
     let (name, args) = split_word(arguments);
     match (Subcommand::parse(name), args) {
         (Subcommand::Create, arguments) => create(arguments, current),
+        (Subcommand::McpToken, b"") => Entry::McpToken.usage(),
+        (Subcommand::McpToken, token) => with_current(current, |goal| {
+            print(if clv::net::set_mcp_token(goal.handle, token) {
+                b"MCP token set\r\n"
+            } else {
+                b"cannot set MCP token\r\n"
+            });
+        }),
         (Subcommand::GrantFile, arguments) => grant_file(handle, arguments),
         (Subcommand::StageRename, arguments) => stage_rename(handle, arguments),
         (Subcommand::Diff, arguments) => {
@@ -111,6 +119,14 @@ pub(super) fn command(
             help::goals();
         }
     }
+}
+
+pub(super) fn has_mcp_token(line: &[u8]) -> bool {
+    let (command, rest) = split_word(line.trim_ascii_start());
+    let (name, token) = split_word(rest);
+    command == b"goal"
+        && matches!(Subcommand::parse(name), Subcommand::McpToken)
+        && !token.is_empty()
 }
 
 enum FileTarget<'a> {

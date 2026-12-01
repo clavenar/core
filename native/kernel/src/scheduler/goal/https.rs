@@ -1,11 +1,13 @@
 use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::budget::HttpsTxBudget;
-use clv_abi::goal::GoalDeadline;
-use clv_abi::net::{HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus};
+use clv_abi::goal::{GoalDeadline, GoalStatus};
+use clv_abi::net::{
+    HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
+};
 
 use super::super::{Scheduler, Task, TaskState, TrapFrame};
 use crate::arch::monotonic_nanos;
-use crate::programs::NETD_TASK_INDEX;
+use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
 const PEER_ADDRESSES: [Option<[u8; 4]>; 2] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-addresses.rs"));
@@ -175,7 +177,38 @@ impl Scheduler {
             .is_some_and(|exchange| exchange.phase == Phase::Queued)
     }
 
-    pub(crate) fn take_https(&mut self) -> Option<(usize, usize, u64, HttpsRequest)> {
+    pub(crate) fn set_mcp_token(
+        &mut self,
+        handle: usize,
+        length: usize,
+        read: impl FnOnce(&mut [u8]) -> bool,
+    ) -> bool {
+        if self.current != SHELL_TASK_INDEX || !cfg!(feature = "tls-probe") {
+            return false;
+        }
+        let Some(goal) = self.goal.as_mut().filter(|goal| {
+            goal.handle == handle
+                && goal.status() == GoalStatus::Ready
+                && !goal.guest_only
+                && (goal.mcp_init_available || goal.mcp_list_available || goal.mcp_call_available)
+        }) else {
+            return false;
+        };
+        let mut token = McpToken::empty();
+        let Some(bytes) = token.buffer().get_mut(..length) else {
+            return false;
+        };
+        if !read(bytes) || !valid_mcp_token(bytes) {
+            return false;
+        }
+        goal.mcp_token = Some(token);
+        true
+    }
+
+    pub(crate) fn take_https(
+        &mut self,
+        copy_token: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize, u64, HttpsRequest)> {
         let exchange = self
             .https
             .exchange
@@ -184,6 +217,18 @@ impl Scheduler {
         if monotonic_nanos() >= exchange.deadline {
             // Leave the expired request queued for the timer to resolve and recover netd.
             return None;
+        }
+        if exchange.kind != HttpsRequest::Probe {
+            let goal = self
+                .goal
+                .as_mut()
+                .filter(|goal| goal.handle == exchange.goal)?;
+            if let Some(token) = goal.mcp_token.as_ref() {
+                if !copy_token(token.as_bytes()) {
+                    return None;
+                }
+                goal.mcp_token = None;
+            }
         }
         exchange.phase = Phase::Running;
         Some((

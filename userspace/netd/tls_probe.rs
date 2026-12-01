@@ -64,13 +64,14 @@ pub(super) fn run(
     dns_handle: SocketHandle,
     probe: net::HttpsProbe,
     rng: Option<&mut ChaCha20Rng>,
+    token: &net::McpToken,
 ) {
     network.https_request = probe.request;
     let mut output = [0; MESSAGE_MAX_BYTES];
     let result = match rng {
         None => Err(Failure::EntropyUnavailable),
         Some(_) if net::unix_time().is_none() => Err(Failure::ClockUnavailable),
-        Some(rng) => exchange(network, handle, dns_handle, &probe, rng, &mut output),
+        Some(rng) => exchange(network, handle, dns_handle, &probe, rng, &mut output, token),
     };
     let length = result.as_ref().copied().unwrap_or(0);
     let (status, message) = report(result, probe.kind);
@@ -160,8 +161,10 @@ fn exchange(
     probe: &net::HttpsProbe,
     rng: &mut ChaCha20Rng,
     output: &mut [u8; MESSAGE_MAX_BYTES],
+    token: &net::McpToken,
 ) -> Result<usize, Failure> {
     let endpoint = https_endpoint(probe.peer).ok_or(Failure::PeerUnavailable)?;
+    let token = core::str::from_utf8(token.as_bytes()).map_err(|_| Failure::InvalidResponse)?;
     network
         .receive(Some(Instant::ZERO))
         .ok_or(TlsError::IoError)?;
@@ -178,6 +181,7 @@ fn exchange(
         handle,
         peer,
         endpoint,
+        token,
         deadline,
         rng,
         recent_ports: Default::default(),
@@ -216,6 +220,7 @@ struct HttpsConnection<'a, 's> {
     handle: SocketHandle,
     peer: IpEndpoint,
     endpoint: &'static HttpsEndpoint,
+    token: &'a str,
     deadline: Instant,
     rng: &'a mut ChaCha20Rng,
     recent_ports: [u16; mcp::MAX_HTTPS_REQUESTS - 1],
@@ -224,7 +229,7 @@ struct HttpsConnection<'a, 's> {
 impl HttpsConnection<'_, '_> {
     fn header<'a>(
         &self,
-        buffer: &'a mut [u8; FRAME_BYTES],
+        buffer: &'a mut [u8],
         method: &str,
         path: &str,
     ) -> Result<Frame<'a>, Failure> {

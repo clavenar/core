@@ -91,6 +91,7 @@ entries! {
         "  --https-peer primary|secondary" => "Select the HTTPS peer for this goal (default primary)",
         "  --https-tx-bytes N" => "Limit Ethernet bytes sent for all HTTPS grants on this goal",
     },
+    McpToken { "goal mcp-token <token>" => "Silently enter a bearer token for one native MCP exchange" },
     GrantFile {
         "goal grant-file [mode] <path>" => "Grant a read-only file. Choose at most one mode",
         "  --stage-rename" => "Grant staging access (repeat for a two-rename goal)",
@@ -211,6 +212,7 @@ pub(super) fn goals() {
         b"Goals",
         &[
             GoalCreate,
+            McpToken,
             GrantFile,
             RevokeFile,
             GoalRun,

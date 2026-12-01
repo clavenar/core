@@ -28,11 +28,60 @@ pub const TAKE_HTTPS_PROBE: usize = 5;
 pub const COMPLETE_HTTPS_PROBE: usize = 6;
 /// Acknowledge startup from the dedicated network service through SYS_NET_FRAME.
 pub const ACK_NETD_READY: usize = 7;
+pub const SET_MCP_TOKEN: usize = 8;
+pub const MCP_TOKEN_BYTES: usize = 128;
 pub const HTTPS_PROBE_IPV4: [u8; 4] = [192, 0, 2, 3];
 pub const HTTPS_PROBE_TIMEOUT_NS: u64 = 5_000_000_000;
 pub const HTTPS_PROBE_BODY: &[u8] = b"Hello from native HTTPS\n";
 pub const MCP_INIT_REPLY: &[u8] = b"MCP initialized\n";
 pub const MCP_LIST_REPLY: &[u8] = b"text.search\n";
+
+pub struct McpToken([u8; MCP_TOKEN_BYTES]);
+
+impl McpToken {
+    pub const fn empty() -> Self {
+        Self([0; MCP_TOKEN_BYTES])
+    }
+
+    pub fn buffer(&mut self) -> &mut [u8; MCP_TOKEN_BYTES] {
+        &mut self.0
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        let length = self
+            .0
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(MCP_TOKEN_BYTES);
+        &self.0[..length]
+    }
+}
+
+impl Drop for McpToken {
+    fn drop(&mut self) {
+        erase_secret(&mut self.0);
+    }
+}
+
+pub fn erase_secret(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: Each byte has a unique writable borrow for this store.
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
+}
+
+pub fn valid_mcp_token(token: &[u8]) -> bool {
+    let start = token
+        .iter()
+        .position(|&byte| byte == b'=')
+        .unwrap_or(token.len());
+    start != 0
+        && token.len() <= MCP_TOKEN_BYTES
+        && token[..start]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(byte))
+        && token[start..].iter().all(|&byte| byte == b'=')
+}
 
 /// Peer selected by the goal owner from the image's HTTPS configuration.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

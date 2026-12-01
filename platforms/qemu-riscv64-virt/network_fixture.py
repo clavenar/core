@@ -43,6 +43,7 @@ AUTHENTICATION_CHALLENGE = (
     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"fixture\"\r\n"
     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
 )
+FIXTURE_BEARER = "clavenar-qemu-fixture.".ljust(127, "x") + "="
 
 
 class HttpsFixture(NamedTuple):
@@ -592,7 +593,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
-                     allowance=None, peer=None, tx_limit=None, guest_only=False):
+                     allowance=None, peer=None, tx_limit=None, guest_only=False, bearer=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -612,6 +613,13 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     if b"goal created" not in created:
         raise RuntimeError("Could not create the HTTPS goal")
     log.extend(created)
+    if bearer is not None:
+        token = bearer.encode()
+        guest.stdin.write(b"goal mcp-token " + token + b"\n")
+        guest.stdin.flush()
+        output = wait_for_shell(guest)
+        if token in output or b"MCP token set" not in output.splitlines():
+            raise RuntimeError("The guest did not accept the bearer token silently")
     if guest_only:
         granted_file = guest_command(guest, "goal grant-file /guest-only.txt")
         if b"file granted" not in granted_file:
@@ -1101,6 +1109,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     expected_params = (
         [("mcp-param-search-pattern", "Hello")] if case == "annotated-pattern" and method == "tools/call" else []
     )
+    expected_auth = [f"Bearer {FIXTURE_BEARER}"] if case == "bearer" else []
     params = [(name.lower(), value) for name, value in headers.items() if name.lower().startswith("mcp-param-")]
     if (line != f"POST {profile.mcp_path} HTTP/1.1".encode() or
             headers.get("Host") != f"{profile.hostname}:{profile.port}" or
@@ -1111,7 +1120,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             headers.get_all("Mcp-Name", []) != (["text.search"] if modern and method == "tools/call" else []) or
             params != expected_params or
             headers.get_all("MCP-Session-Id", []) != expected_session):
-        raise RuntimeError(f"Unexpected MCP request headers {head!r}")
+        raise RuntimeError(f"Unexpected MCP request line or headers for {method}")
+    if headers.get_all("Authorization", []) != expected_auth:
+        raise RuntimeError("The MCP request carried unexpected authentication")
     length, = headers.get_all("Content-Length", [])
     if len(body) < int(length):
         return False
@@ -1231,7 +1242,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             }[case]
         reply = json.dumps(result).encode()
 
-    if method == "tools/call" and case in ("complete", "annotated-pattern") and profile.result_text is not None:
+    if method == "tools/call" and case in ("complete", "annotated-pattern", "bearer") and profile.result_text is not None:
         result = json.loads(reply)
         result["result"]["content"][0]["text"] = profile.result_text
         reply = json.dumps(result).encode()
@@ -1287,6 +1298,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         allowance={"short-budget": 13, "max-result": 64,
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case), peer=profile.selection,
         tx_limit=tx_limit,
+        bearer=FIXTURE_BEARER if case == "bearer" else None,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -1382,7 +1394,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
                      "session-restored-list", "session-restored-notification", "informational", "max-result",
-                     "annotated-pattern"):
+                     "annotated-pattern", "bearer"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1972,7 +1984,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),
                     ("mcp-list", "paginated"), ("mcp-list", "unexpected-session"),
                     ("mcp-call", "input-required"), ("mcp-call", "annotated-pattern"),
-                    ("mcp-call", "invalid-pattern-header"),
+                    ("mcp-call", "invalid-pattern-header"), ("mcp-call", "bearer"),
                 ):
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
@@ -2015,6 +2027,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "sse", "sse-duplicate", "sse-incomplete", "sse-notifications", "sse-request",
                              "session-restored-list", "session-expired-list", "session-expired-call",
                              "stateless-not-found", "authentication-required-list", "authentication-required-call",
+                             "bearer",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "unicode-result", "unicode-control", "unicode-linebreak",

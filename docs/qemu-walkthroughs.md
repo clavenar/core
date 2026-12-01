@@ -20,6 +20,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Initialize MCP over native HTTPS](#initialize-mcp-over-native-https)
   - [Discover the MCP search tool over native HTTPS](#discover-the-mcp-search-tool-over-native-https)
   - [Call the MCP search tool over native HTTPS](#call-the-mcp-search-tool-over-native-https)
+    - [Authorize one native MCP exchange](#authorize-one-native-mcp-exchange)
   - [Call MCP through an IPv4 gateway](#call-mcp-through-an-ipv4-gateway)
   - [Select an HTTPS peer per goal](#select-an-https-peer-per-goal)
     - [Exercise MCP 2026-07-28](#exercise-mcp-2026-07-28)
@@ -687,6 +688,36 @@ With the default network profile, kernel 0.1.2 and Rust 1.100.1, the
 After a successful call, the lowest nonzero stack bytes were about
 64.6 KiB and 68.5 KiB below the stack top, respectively. That revision
 allowed a 176 KiB image and reserved 96 KiB for the stack.
+
+#### Authorize one native MCP exchange
+
+Boot a TLS image with the authenticated MCP endpoint in its network
+profile. At `clsh>`, open a goal with the call grant.
+
+```text
+goal create --allow-mcp-call --reply-bytes 14
+```
+
+Use `--https-peer secondary` at goal creation when the configured endpoint
+is the second peer. Type `goal mcp-token` followed by a space and your
+bearer token. The token may contain up to 128 bytes and the shell keeps
+its input silent. After `MCP token set`, launch the call.
+
+```text
+agent run hello --mcp-call
+wait hello
+recv hello
+goal close
+```
+
+`netd` sends the token with the MCP POSTs for this one exchange, including
+any required initialization and catalog requests. It sends those headers
+after verifying the configured peer's certificate. A rejected credential
+reports `MCP call authentication required` when the peer sends a 401
+challenge. Request a fresh grant in a new goal for subsequent calls.
+The `mcp-call` and `mcp-modern` fixtures use a synthetic token and verify
+silent entry and the authorization header in each protocol revision.
+[Bearer authorization header](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1)
 
 ### Call MCP through an IPv4 gateway
 

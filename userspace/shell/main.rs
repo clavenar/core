@@ -23,6 +23,7 @@ extern "C" fn _start() -> ! {
     let mut line = [0; LINE_LIMIT];
     let mut length = 0;
     let mut overflow = false;
+    let mut sensitive = false;
     let mut previous_was_cr = false;
     let mut children = Children::new();
     let mut current_goal = None;
@@ -51,13 +52,17 @@ extern "C" fn _start() -> ! {
                 } else {
                     run_command(&line[..length], &mut children, &mut current_goal);
                 }
+                if sensitive {
+                    clv::net::erase_secret(&mut line);
+                    sensitive = false;
+                }
                 length = 0;
                 overflow = false;
                 print(color::PROMPT);
             }
             8 | 127 if length > 0 && !overflow => {
                 // Check the line before erasing so the first hidden byte stays silent.
-                if !files::has_protected_write_text(&line[..length]) {
+                if !hidden_input(&line[..length]) {
                     print(b"\x08 \x08");
                 }
                 length -= 1;
@@ -66,7 +71,9 @@ extern "C" fn _start() -> ! {
                 if let Some(slot) = line.get_mut(length) {
                     *slot = byte;
                     length += 1;
-                    if !files::has_protected_write_text(&line[..length]) {
+                    if hidden_input(&line[..length]) {
+                        sensitive = true;
+                    } else {
                         print(&[byte]);
                     }
                 } else {
@@ -76,6 +83,10 @@ extern "C" fn _start() -> ! {
             _ => {}
         }
     }
+}
+
+fn hidden_input(line: &[u8]) -> bool {
+    files::has_protected_write_text(line) || goal::has_mcp_token(line)
 }
 
 fn run_command(line: &[u8], children: &mut Children, current_goal: &mut Option<goal::CurrentGoal>) {

@@ -163,16 +163,20 @@ extern "C" fn _start(
     let mut deadline = probe.as_ref().map(|_| Instant::ZERO);
     #[cfg(not(feature = "http-probe"))]
     let deadline = None;
+    #[cfg(feature = "tls-probe")]
+    let mut mcp_token = net::McpToken::empty();
     loop {
         #[cfg(feature = "tls-probe")]
-        if let Some(probe) = net::take_https_probe() {
+        if let Some(probe) = net::take_https_probe(&mut mcp_token) {
             tls_probe::run(
                 &mut network,
                 tls_handle,
                 dns_handle,
                 probe,
                 probe_rng.as_mut(),
+                &mcp_token,
             );
+            net::erase_secret(mcp_token.buffer());
         }
         if network.receive(deadline).is_none() {
             clv::exit(1);

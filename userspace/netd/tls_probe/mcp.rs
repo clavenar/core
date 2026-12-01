@@ -1,7 +1,7 @@
 //! MCP initialization, tool discovery and search over HTTPS.
 
 use clv::mcp::{self, FRAME_BYTES, Frame, Value};
-use clv::net::MESSAGE_MAX_BYTES;
+use clv::net::{MCP_TOKEN_BYTES, MESSAGE_MAX_BYTES, erase_secret};
 use core::fmt::{self, Write};
 
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
@@ -11,6 +11,7 @@ use crate::profile::McpVersion;
 const PER_REQUEST_VERSION: &str = "2026-07-28";
 const SEARCH_PATTERN: &str = "Hello";
 const PATTERN_HEADER_BYTES: usize = 64;
+const REQUEST_HEADER_BYTES: usize = FRAME_BYTES + MCP_TOKEN_BYTES + 32;
 // Invocation keeps ID 3 on both the single-page and paginated paths.
 const PAGE_IDS: [(u8, &str); 3] = [(2, "2"), (4, "4"), (5, "5")];
 // Two setup attempts may each use two initialization requests and all discovery pages.
@@ -318,34 +319,44 @@ impl HttpsConnection<'_, '_> {
         response: &'a mut [u8; RESPONSE_BYTES],
     ) -> Result<McpResponse<'a>, Failure> {
         let expected = method.expected();
-        let mut buffer = [0; FRAME_BYTES];
-        let mut header = self.header(&mut buffer, "POST", self.endpoint.mcp_path)?;
-        header.write_str(concat!(
-            "Content-Type: application/json\r\n",
-            "Accept: application/json, text/event-stream\r\n"
-        ))?;
-        if self.endpoint.mcp_version == McpVersion::PerRequest {
-            write!(
-                header,
-                "MCP-Protocol-Version: {PER_REQUEST_VERSION}\r\nMcp-Method: {}\r\n",
-                method.name()
-            )?;
-            if let Method::Search(pattern_header) = method {
-                write!(header, "Mcp-Name: {}\r\n", mcp::SEARCH_TOOL)?;
-                if let Some(name) = pattern_header {
-                    write!(header, "Mcp-Param-{name}: {SEARCH_PATTERN}\r\n")?;
-                }
-            }
-        } else if expected != ExpectedResponse::McpInitialize {
-            let version = mcp::VERSION;
-            write!(header, "MCP-Protocol-Version: {version}\r\n")?;
-        }
         let request_session = session.map(SessionId::as_str);
-        if let Some(id) = request_session {
-            write!(header, "MCP-Session-Id: {id}\r\n")?;
+        let mut buffer = [0; REQUEST_HEADER_BYTES];
+        let result = (|| {
+            let mut header = self.header(&mut buffer, "POST", self.endpoint.mcp_path)?;
+            header.write_str(concat!(
+                "Content-Type: application/json\r\n",
+                "Accept: application/json, text/event-stream\r\n"
+            ))?;
+            if self.endpoint.mcp_version == McpVersion::PerRequest {
+                write!(
+                    header,
+                    "MCP-Protocol-Version: {PER_REQUEST_VERSION}\r\nMcp-Method: {}\r\n",
+                    method.name()
+                )?;
+                if let Method::Search(pattern_header) = method {
+                    write!(header, "Mcp-Name: {}\r\n", mcp::SEARCH_TOOL)?;
+                    if let Some(name) = pattern_header {
+                        write!(header, "Mcp-Param-{name}: {SEARCH_PATTERN}\r\n")?;
+                    }
+                }
+            } else if expected != ExpectedResponse::McpInitialize {
+                let version = mcp::VERSION;
+                write!(header, "MCP-Protocol-Version: {version}\r\n")?;
+            }
+            if let Some(id) = request_session {
+                write!(header, "MCP-Session-Id: {id}\r\n")?;
+            }
+            write!(header, "Content-Length: {}\r\n", body.len())?;
+            if !self.token.is_empty() {
+                write!(header, "Authorization: Bearer {}\r\n", self.token)?;
+            }
+            header.write_str("\r\n")?;
+            self.request(header.into_bytes(), body, expected, response)
+        })();
+        if !self.token.is_empty() {
+            erase_secret(&mut buffer);
         }
-        write!(header, "Content-Length: {}\r\n\r\n", body.len())?;
-        let mut head = match self.request(header.into_bytes(), body, expected, response) {
+        let mut head = match result {
             Err(Failure::HttpNotFound) if request_session.is_some() => {
                 return Err(Failure::SessionExpired);
             }

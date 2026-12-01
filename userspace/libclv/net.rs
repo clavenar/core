@@ -1,13 +1,13 @@
 pub use clv_abi::MESSAGE_MAX_BYTES;
 pub use clv_abi::net::{
     CRYPTO_SEED_BYTES, HTTPS_PROBE_BODY, HttpsPeer, HttpsRequest, HttpsStatus, MAX_FRAME_BYTES,
-    NETD_RESTARTED, crypto_seed, unix_nanos,
+    MCP_TOKEN_BYTES, McpToken, NETD_RESTARTED, crypto_seed, erase_secret, unix_nanos,
 };
 
 use clv_abi::SYS_NET_FRAME;
 use clv_abi::net::{
     ACK_NETD_READY, COMPLETE_HTTPS_PROBE, FrameOperation, HTTPS_RESULT_WAIT, NO_RECEIVE_DEADLINE,
-    POLL_HTTPS_PROBE, READ_UNIX_TIME, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
+    POLL_HTTPS_PROBE, READ_UNIX_TIME, SET_MCP_TOKEN, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
 };
 
 use super::{ecall, syscall, syscall_result};
@@ -85,9 +85,30 @@ pub struct HttpsProbe {
     pub deadline: u64,
 }
 
+/// Sets a one-use credential as the boot shell for a ready MCP goal.
+pub fn set_mcp_token(goal: usize, token: &[u8]) -> bool {
+    let (result, ..) = ecall(
+        SYS_NET_FRAME,
+        SET_MCP_TOKEN,
+        goal,
+        token.as_ptr().expose_provenance(),
+        token.len(),
+        0,
+    );
+    result == 0
+}
+
 /// Claim a goal-bound HTTPS operation as the dedicated network service.
-pub fn take_https_probe() -> Option<HttpsProbe> {
-    let (request, address, deadline, kind) = ecall(SYS_NET_FRAME, TAKE_HTTPS_PROBE, 0, 0, 0, 0);
+pub fn take_https_probe(token: &mut McpToken) -> Option<HttpsProbe> {
+    let buffer = token.buffer();
+    let (request, address, deadline, kind) = ecall(
+        SYS_NET_FRAME,
+        TAKE_HTTPS_PROBE,
+        buffer.as_mut_ptr().expose_provenance(),
+        buffer.len(),
+        0,
+        0,
+    );
     let request = syscall_result(request).filter(|&request| request != 0)?;
     let (peer, ipv4) = HttpsPeer::from_address_register(address)?;
     Some(HttpsProbe {

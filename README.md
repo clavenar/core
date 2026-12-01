@@ -208,6 +208,12 @@ their version and capabilities in each request. Calls still use the
 pinned `text.search` schema and accept a completed single-line result.
 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
+For an MCP peer that requires a bearer token, the boot shell can give the
+ready goal a one-use credential with `goal mcp-token <token>`. The shell
+keeps the input silent and `netd` sends the token in the HTTPS authorization
+header for that goal's next authorized MCP exchange.
+[Authenticated MCP walkthrough](docs/qemu-walkthroughs.md#authorize-one-native-mcp-exchange)
+
 From `core`, build a TLS image with the profile.
 
 ```sh

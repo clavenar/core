@@ -107,12 +107,12 @@ impl Stdio {
 }
 
 pub struct Frame<'a> {
-    buffer: &'a mut [u8; FRAME_BYTES],
+    buffer: &'a mut [u8],
     length: usize,
 }
 
 impl<'a> Frame<'a> {
-    pub fn new(buffer: &'a mut [u8; FRAME_BYTES]) -> Self {
+    pub fn new(buffer: &'a mut [u8]) -> Self {
         Self { buffer, length: 0 }
     }
 

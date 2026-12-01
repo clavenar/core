@@ -2,8 +2,8 @@ use clv_abi::SYSCALL_ERROR;
 use clv_abi::budget::HttpsTxBudget;
 use clv_abi::net::{
     ACK_NETD_READY, COMPLETE_HTTPS_PROBE, ETHERNET_HEADER_BYTES, FrameOperation, HTTPS_RESULT_WAIT,
-    HttpsRequest, HttpsStatus, MAX_FRAME_BYTES, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE,
-    READ_UNIX_TIME, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
+    HttpsRequest, HttpsStatus, MAX_FRAME_BYTES, MCP_TOKEN_BYTES, NO_RECEIVE_DEADLINE,
+    POLL_HTTPS_PROBE, READ_UNIX_TIME, SET_MCP_TOKEN, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
 };
 
 use super::{REG_A0, REG_A1, REG_A2, REG_A3, REG_A4};
@@ -53,6 +53,20 @@ pub(super) fn dispatch(
             }
             return Ok(WaitResult::Ready(status));
         }
+        SET_MCP_TOKEN => {
+            let stack = scheduler.address_space().stack;
+            let address = frame.registers[REG_A2];
+            let length = frame.registers[REG_A3];
+            return Ok(
+                if scheduler.set_mcp_token(argument, length, |bytes| {
+                    stack.copy_from_user(address, bytes)
+                }) {
+                    WaitResult::Ready(0)
+                } else {
+                    WaitResult::Unavailable
+                },
+            );
+        }
         _ => {}
     }
     if !scheduler.is_netd() {
@@ -74,7 +88,11 @@ pub(super) fn dispatch(
                 .map_or(WaitResult::Unavailable, WaitResult::Ready));
         }
         TAKE_HTTPS_PROBE => {
-            let Some((request, address, deadline, kind)) = scheduler.take_https() else {
+            let stack = scheduler.address_space().stack;
+            let capacity = frame.registers[REG_A2];
+            let Some((request, address, deadline, kind)) = scheduler.take_https(|token| {
+                capacity == MCP_TOKEN_BYTES && stack.copy_to_user(token, argument, capacity)
+            }) else {
                 return Ok(WaitResult::Ready(0));
             };
             frame.registers[REG_A1] = address;

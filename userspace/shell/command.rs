@@ -45,6 +45,7 @@ keywords!(Command {
 
 keywords!(Subcommand {
     Create => "create",
+    McpToken => "mcp-token",
     GrantFile => "grant-file",
     StageRename => "stage-rename",
     Diff => "diff",
