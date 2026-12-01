@@ -513,8 +513,8 @@ HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired, 12 authentication required, 13 receive budget
-exhausted, 14 rate limited, 15 redirect denied, 16 MCP tool failed and
-17 MCP RPC error.
+exhausted, 14 rate limited, 15 redirect denied, 16 MCP tool failed,
+17 MCP RPC error and 18 MCP input required.
 Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
@@ -542,6 +542,11 @@ A matching JSON-RPC error returns status 17 during setup, discovery or
 invocation. The bounded reply must carry the request ID, an integer
 error code and a string message. The agent receives the one-byte status.
 [JSON-RPC response object](https://www.jsonrpc.org/specification#response_object)
+
+A matching per-request MCP invocation can end with status 18 if the peer
+returns an `input_required` result with an input-request object or
+continuation state. The goal's one invocation ends with that status.
+[MCP multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
 
 Since 0.1.49, the kernel records a timeout at the exchange deadline even
 if `netd` has yet to complete it. An earlier goal deadline still cancels

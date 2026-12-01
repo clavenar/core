@@ -1099,6 +1099,7 @@ MCP_PATTERN_HEADERS = {
 MCP_UNICODE_RESULT = "Hello from Łódź 🌿"
 MCP_TOOL_ERROR_DETAIL = "private diagnostic from the fixture tool"
 MCP_RPC_ERROR_DETAIL = "private diagnostic from the fixture RPC"
+MCP_INPUT_STATE = "private continuation state from the fixture MCP peer"
 MCP_RPC_ERRORS = {
     "rpc-error-initialize": "initialize",
     "rpc-error-discover": "server/discover",
@@ -1141,7 +1142,11 @@ def modern_mcp_reply(method, message_id, case):
     elif method == "tools/call":
         result["content"] = [{"type": "text", "text": "Hello from MCP"}]
         if case == "input-required":
-            result.update(resultType="input_required", inputRequests={})
+            result = {"resultType": "input_required", "requestState": MCP_INPUT_STATE}
+        elif case == "input-required-malformed":
+            result = {"resultType": "input_required", "requestState": MCP_INPUT_STATE, "inputRequests": []}
+        elif case == "input-required-incomplete":
+            result = {"resultType": "input_required"}
     else:
         raise RuntimeError(f"Unexpected per-request MCP method {method}")
     return json.dumps({"jsonrpc": "2.0", "id": message_id, "result": result}).encode()
@@ -1490,6 +1495,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" redirect denied", 1
         elif case == "tool-error":
             reply, spent = label + b" tool failed", 1
+        elif case == "input-required":
+            reply, spent = label + b" input required", 1
         elif case in MCP_RPC_ERRORS and case not in ("rpc-error-wrong-id", "rpc-error-malformed"):
             reply, spent = label + b" RPC error", 1
         elif case == "unicode-result":
@@ -1517,6 +1524,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         raise RuntimeError("The guest console displayed the MCP tool error content")
     if case in MCP_RPC_ERRORS and MCP_RPC_ERROR_DETAIL.encode() in log:
         raise RuntimeError("The guest console displayed the MCP RPC error content")
+    if case.startswith("input-required") and MCP_INPUT_STATE.encode() in log:
+        raise RuntimeError("The guest console displayed the MCP continuation state")
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -2226,6 +2235,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),
                     ("mcp-list", "paginated"), ("mcp-list", "unexpected-session"),
                     ("mcp-call", "input-required"), ("mcp-call", "annotated-pattern"),
+                    ("mcp-call", "input-required-malformed"), ("mcp-call", "input-required-incomplete"),
                     ("mcp-call", "invalid-pattern-header"), ("mcp-call", "bearer"),
                     ("mcp-call", "token-in-result"), ("mcp-call", "rate-limited-call"),
                     ("mcp-call", "redirected-call"),

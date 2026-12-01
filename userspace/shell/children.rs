@@ -918,6 +918,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(RedirectDenied) => b" redirect denied",
                 Some(McpToolFailed) => b" tool failed",
                 Some(McpRpcError) => b" RPC error",
+                Some(McpInputRequired) => b" input required",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);

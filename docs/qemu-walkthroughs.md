@@ -849,12 +849,15 @@ The primary peer uses the 2025-11-25 handshake. The secondary uses
 method and tool headers against the JSON requests. It invokes the search
 on both peers in one boot, then checks `server/discover` and a two-page
 tool catalog on the secondary. The secondary cases also reject a peer
-that omits the pinned version, an unsolicited session ID and a tool
-result that requests more input.
+that omits the pinned version or sends an unsolicited session ID.
+A valid `input_required` result ends the call with
+`MCP call input required`. QEMU checks for one invocation and keeps
+the peer's continuation state out of the shell transcript.
+[MCP multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
 
 When the pinned schema includes an `x-mcp-header` on `pattern`, the guest
-requires an HTTP field-name token of 1–64 bytes. It mirrors `Hello` from
-the JSON argument into the corresponding `Mcp-Param-*` header. The
+requires an HTTP field-name token of 1–64 bytes. It mirrors the pinned
+JSON argument into the corresponding `Mcp-Param-*` header. The
 fixture serves the annotation on the first catalog page and checks the
 header on the later call. A name with a space stops discovery before
 the call.

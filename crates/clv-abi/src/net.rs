@@ -168,6 +168,7 @@ pub enum HttpsStatus {
     RedirectDenied = 15,
     McpToolFailed = 16,
     McpRpcError = 17,
+    McpInputRequired = 18,
 }
 
 impl HttpsStatus {
@@ -190,6 +191,7 @@ impl HttpsStatus {
             15 => Some(Self::RedirectDenied),
             16 => Some(Self::McpToolFailed),
             17 => Some(Self::McpRpcError),
+            18 => Some(Self::McpInputRequired),
             _ => None,
         }
     }

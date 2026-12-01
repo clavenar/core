@@ -68,6 +68,7 @@ enum Failure {
     RedirectDenied,
     McpToolFailed,
     McpRpcError,
+    McpInputRequired,
     TruncatedResponse,
     UnexpectedBody,
 }
@@ -171,6 +172,10 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
         ),
         Err(Failure::McpToolFailed) => (HttpsStatus::McpToolFailed, b"netd MCP tool failed\r\n"),
         Err(Failure::McpRpcError) => (HttpsStatus::McpRpcError, b"netd MCP RPC error\r\n"),
+        Err(Failure::McpInputRequired) => (
+            HttpsStatus::McpInputRequired,
+            b"netd MCP input required\r\n",
+        ),
         Err(Failure::TruncatedResponse) => (
             HttpsStatus::InvalidResponse,
             b"netd HTTPS probe truncated response\r\n",
