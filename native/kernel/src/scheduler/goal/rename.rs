@@ -11,6 +11,7 @@ use core::task::Poll;
 
 use super::{Goal, Scheduler};
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
+use crate::drivers::uart;
 use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
 use crate::fs::ramfs::{PreparedRenames, RamFs, RenamePolicy, StagedRenames, TaskFs};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
@@ -382,8 +383,9 @@ impl Scheduler {
                     commit.prepared.publish(fs);
                     (CommitResult::Committed, Some(record))
                 }
-                Err(JournalSaveError::OutcomeUnknown(record)) => {
-                    (CommitResult::StorageOutcomeUnknown, Some(record))
+                Err(JournalSaveError::OutcomeUnknown { attempt, cause }) => {
+                    uart::write(cause.diagnostic());
+                    (CommitResult::StorageOutcomeUnknown, Some(attempt))
                 }
                 Err(JournalSaveError::Failed) => (CommitResult::StorageFailed, None),
             };

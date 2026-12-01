@@ -486,7 +486,8 @@ impl CheckpointJournal {
                 uart::write(b"agent checkpoint storage failed\r\n");
                 None
             }
-            Err(JournalSaveError::OutcomeUnknown(attempt)) => {
+            Err(JournalSaveError::OutcomeUnknown { attempt, cause }) => {
+                uart::write(cause.diagnostic());
                 uart::write(b"agent checkpoint storage outcome unknown generation=");
                 write_hex(attempt.generation as usize);
                 uart::write(b" checksum=");

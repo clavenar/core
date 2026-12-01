@@ -146,7 +146,7 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
                     }
                 },
                 JournalLoadError::InvalidSlots => b"durable rename journal invalid slots\r\n",
-                JournalLoadError::Io(error) => block_error_message(error),
+                JournalLoadError::Io(error) => error.diagnostic(),
             });
             return None;
         }
@@ -201,20 +201,20 @@ fn report_block_probe(
                     }
                     Ok(DemoOutcome::Occupied) => b"virtio block demo sector 1 occupied\r\n",
                     Ok(DemoOutcome::TooSmall) => b"virtio block demo needs two sectors\r\n",
-                    Err(error) => block_error_message(error),
+                    Err(error) => error.diagnostic(),
                 }),
                 Some(ScratchProbe::Journal(Ok(probe))) => report_journal(probe),
                 Some(ScratchProbe::Journal(Err(error))) => uart::write(match error {
                     JournalLoadError::TooSmall => b"virtio block journal needs three sectors\r\n",
                     JournalLoadError::InvalidSlots => b"virtio block journal invalid slots\r\n",
-                    JournalLoadError::Io(error) => block_error_message(error),
+                    JournalLoadError::Io(error) => error.diagnostic(),
                 }),
                 None => {}
             }
             probe.journal
         }
         Err(error) => {
-            uart::write(block_error_message(error));
+            uart::write(error.diagnostic());
             None
         }
     }
@@ -239,7 +239,7 @@ fn report_journal(probe: block::JournalProbe) {
             uart::write(b"virtio block journal generation exhausted\r\n");
         }
         JournalUpdate::Failed(error) | JournalUpdate::Unconfirmed(error, _) => {
-            uart::write(block_error_message(error));
+            uart::write(error.diagnostic());
         }
     }
 }
@@ -254,24 +254,6 @@ fn write_journal_record(action: &[u8], record: &block::JournalRecord) {
     uart::write(b" payload_prefix=");
     write_hex(u64::from_be_bytes(record.prefix) as usize);
     uart::write(b"\r\n");
-}
-
-fn block_error_message(error: block::ProbeError) -> &'static [u8] {
-    match error {
-        block::ProbeError::Device => b"virtio block unavailable\r\n",
-        block::ProbeError::DuplicateJournal { checkpoint: false } => {
-            b"multiple durable rename journals\r\n"
-        }
-        block::ProbeError::DuplicateJournal { checkpoint: true } => {
-            b"multiple agent checkpoint journals\r\n"
-        }
-        block::ProbeError::Empty => b"virtio block empty\r\n",
-        block::ProbeError::Read => b"virtio block read failed\r\n",
-        block::ProbeError::Write => b"virtio block write failed\r\n",
-        block::ProbeError::Flush => b"virtio block flush failed\r\n",
-        block::ProbeError::InvalidCompletion => b"virtio block invalid completion\r\n",
-        block::ProbeError::Timeout => b"virtio block timed out\r\n",
-    }
 }
 
 fn load_user_program<'a>(

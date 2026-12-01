@@ -134,6 +134,24 @@ pub(crate) enum ProbeError {
     Timeout,
 }
 
+impl ProbeError {
+    pub(crate) const fn diagnostic(self) -> &'static [u8] {
+        match self {
+            Self::Device => b"virtio block unavailable\r\n",
+            Self::DuplicateJournal { checkpoint: false } => b"multiple durable rename journals\r\n",
+            Self::DuplicateJournal { checkpoint: true } => {
+                b"multiple agent checkpoint journals\r\n"
+            }
+            Self::Empty => b"virtio block empty\r\n",
+            Self::Read => b"virtio block read failed\r\n",
+            Self::Write => b"virtio block write failed\r\n",
+            Self::Flush => b"virtio block flush failed\r\n",
+            Self::InvalidCompletion => b"virtio block invalid completion\r\n",
+            Self::Timeout => b"virtio block timed out\r\n",
+        }
+    }
+}
+
 struct Transfer {
     expected_length: usize,
     io_error: ProbeError,
@@ -247,7 +265,10 @@ pub(crate) struct JournalDisk {
 
 pub(crate) enum JournalSaveError {
     Failed,
-    OutcomeUnknown(JournalRecord),
+    OutcomeUnknown {
+        attempt: JournalRecord,
+        cause: ProbeError,
+    },
 }
 
 impl JournalDisk {
@@ -330,9 +351,9 @@ impl JournalDisk {
         self.append = None;
         Poll::Ready(match outcome {
             JournalUpdate::Flushed(record) => Ok(record),
-            JournalUpdate::Unconfirmed(_, record) => {
+            JournalUpdate::Unconfirmed(cause, attempt) => {
                 self.retire();
-                Err(JournalSaveError::OutcomeUnknown(record))
+                Err(JournalSaveError::OutcomeUnknown { attempt, cause })
             }
             _ => unreachable!("a submitted append either flushed or has an unknown outcome"),
         })

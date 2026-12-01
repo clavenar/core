@@ -3528,6 +3528,8 @@ The next line shows the confirmed `checkpoint_generation`.
 After an unconfirmed cancellation, the status shows the last validated state
 and generation with `journal_writes=unavailable`. The next boot validates the
 slot again and can recover the attempted generation.
+The cancellation report includes the VirtIO diagnostic, such as a write
+failure, flush failure or timeout.
 
 The QEMU suite compares the journal byte for byte after status queries
 on writable and read-only boots. The damaged record case reports
@@ -5435,8 +5437,9 @@ cannot stage another file at that name. The audit reports
 
 Another case rejects the third sector write of generation 2 after the
 first two sectors reach the backing image. The guest keeps the staged
-names unpublished and reports an unknown storage outcome. A healthy
-boot recovers generation 1 and reports the skipped slot's starting
+names unpublished and reports `virtio block write failed` with an
+unknown storage outcome. A healthy boot recovers generation 1 and
+reports the skipped slot's starting
 sector `0x0000000000000004`. The same commit can then retry at
 generation 2, and the next boot recovers it without a slot warning.
 [QEMU block error injection](https://www.qemu.org/docs/master/devel/testing/blkdebug.html#rules)

@@ -2587,6 +2587,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 review_new_pair()
                 failed = self.shell.command("goal commit")
                 self.assertIn(b"durable commit outcome unknown", failed)
+                self.assertIn(b"virtio block write failed", failed.splitlines())
                 self.assertRegex(failed, rb"durable commit generation=0x0+2 checksum=0x[0-9a-f]+")
                 for source, target, text in zip(sources, targets, texts):
                     self.expect_line(f"cat {source}", text.encode())
@@ -3416,6 +3417,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=1)
                 result = self.shell.read_prompt("checkpoint cancellation storage deadline")
                 self.assertGreaterEqual(monotonic() - start, 0.45)
+                self.assertIn(b"virtio block timed out", result.splitlines())
                 self.assertRegex(
                     result,
                     rb"(?m)^agent checkpoint storage outcome unknown "
@@ -3572,6 +3574,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.boot_shell(f"blkdebug:{config}:{journal}") as boot:
             self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
             output = self.expect_line("goal cancel --checkpoint", b"checkpoint cancellation unconfirmed")
+            failure = {"write_aio": b"virtio block write failed", "flush_to_disk": b"virtio block flush failed"}
+            self.assertIn(failure[event], output.splitlines())
             self.assertRegex(
                 output,
                 rb"(?m)^agent checkpoint storage outcome unknown "
