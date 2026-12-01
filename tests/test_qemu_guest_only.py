@@ -2404,8 +2404,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_line("goal diff --via echo", f"rename {source} -> {destination}".encode())
 
     @contextmanager
-    def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False,
-                                  kernel=KERNEL):
+    def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False):
         path = journal.with_suffix(".sock")
         peer, link = socket.socketpair(type=socket.SOCK_DGRAM)
         with peer, link, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
@@ -2421,12 +2420,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             if broker:
                 session = self.boot_controlled_bridge(
                     journal.parent, checkpoint=journal, trace=trace, qemu_args=args, pass_fds=(fd,),
-                    kernel=kernel,
                 )
             else:
                 args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
                 drive = f"blkdebug::{journal}" if blkdebug else journal
-                session = self.boot_shell(drive, qemu_args=args, pass_fds=(fd,), kernel=kernel)
+                session = self.boot_shell(drive, qemu_args=args, pass_fds=(fd,))
             with session as guest:
                 link.close()
                 control.connect(str(path))
@@ -2467,18 +2465,18 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIn(b"ready to commit", review)
         return created_at
 
-    def set_journal_write_rate(self, qmp, rate):
-        qmp("block_set_io_throttle", device="journal", bps=0, bps_rd=0, bps_wr=0,
+    def set_journal_write_rate(self, qmp, rate, *, bytes_per_second=0):
+        qmp("block_set_io_throttle", device="journal", bps=0, bps_rd=0, bps_wr=bytes_per_second,
             iops=0, iops_rd=0, iops_wr=rate)
 
     def journal_stats(self, qmp):
         return next(node["stats"] for node in qmp("query-blockstats") if node.get("device") == "journal")
 
-    def start_slow_durable_commit(self, qmp):
-        # The first write completes, and the next is delayed past the guest deadline.
-        self.set_journal_write_rate(qmp, 1)
+    def start_slow_durable_commit(self, qmp, *, bytes_per_second=0):
+        # Observe the first sector completion while the next write is throttled.
+        self.set_journal_write_rate(qmp, 1, bytes_per_second=bytes_per_second)
         self.shell.send(b"goal commit\n")
-        deadline = monotonic() + 1
+        deadline = monotonic() + 2
         while self.journal_stats(qmp)["wr_operations"] == 0:
             self.assertLess(monotonic(), deadline, "The commit never wrote a sector")
             sleep(0.001)
@@ -2915,13 +2913,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /next-b.txt", b"beta")
 
     def test_durable_commit_waits_for_disk_and_recovers(self):
-        kernel = build_kernel(TARGET_DIR / "qemu-storage-wait-test",
-                              feature="qemu-storage-wait-test")
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"
             journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
             trace = journal.with_suffix(".log")
-            with self.boot_journal_with_network(journal, trace, kernel=kernel) as (peer, qmp, boot):
+            with self.boot_journal_with_network(journal, trace) as (peer, qmp, boot):
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
                 check_ethernet_echo(peer)
                 created_at = self.stage_durable_pair(timeout_ms=350)
@@ -2966,10 +2962,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
                 self.stage_durable_pair()
                 start = monotonic()
-                self.start_slow_durable_commit(qmp)
+                self.start_slow_durable_commit(qmp, bytes_per_second=128)
                 check_ethernet_echo(peer)
                 output = self.shell.read_prompt("durable commit storage timeout")
-                self.assertGreaterEqual(monotonic() - start, 0.45)
+                self.assertGreaterEqual(monotonic() - start, 1.8)
                 self.assertIn(b"durable commit outcome unknown", output)
                 self.assertRegex(output, rb"durable commit generation=0x0+1 checksum=0x[0-9a-f]+")
                 self.expect_line("goal status --durable",

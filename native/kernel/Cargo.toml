@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.3.26"
+version = "0.3.27"
 edition = "2024"
 
 [features]
@@ -20,7 +20,6 @@ qemu-reply-denial-test = []
 qemu-retained-handle-test = []
 qemu-guest-only-stream-test = []
 qemu-netd-restart-test = ["tls-probe"]
-qemu-storage-wait-test = []
 qemu-uart-input-test = []
 
 [dependencies]

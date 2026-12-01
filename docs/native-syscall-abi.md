@@ -1261,7 +1261,7 @@ revision once and clears the diff.
 For a durable goal, call 62 validates the approval and prepares the batch
 before writing to the alternate journal slot. The tree format includes
 the saved files' ancestor directories. All sector writes and the flush share a
-500 ms guest deadline. [Tree journal walkthrough](qemu-walkthroughs.md#persist-a-reviewed-workspace-rename)
+two-second guest deadline. [Tree journal walkthrough](qemu-walkthroughs.md#persist-a-reviewed-workspace-rename)
 Since 0.2.9, the shell sleeps while VirtIO block interrupts advance the
 append. Other tasks can run. The kernel retains the prepared batch until
 the storage result is known. A competing file revocation or preview waits

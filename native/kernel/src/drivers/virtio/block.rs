@@ -17,12 +17,8 @@ const BLOCK_FLUSH: u32 = 1 << 9;
 const JOURNAL_TYPES: usize = 2;
 const DMA_SLOTS: usize = JOURNAL_TYPES + 1;
 const REQUEST_QUEUE: u32 = 0;
-// The held-write success fixture releases the request after a host-controlled delay.
-const IO_TIMEOUT_NS: u64 = if cfg!(feature = "qemu-storage-wait-test") {
-    2_000_000_000
-} else {
-    500_000_000
-};
+const IO_TIMEOUT_NS: u64 = 500_000_000;
+const RENAME_JOURNAL_TIMEOUT_NS: u64 = 2_000_000_000;
 const SECTOR_BYTES: usize = 512;
 const READ: u32 = 0;
 const WRITE: u32 = 1;
@@ -208,6 +204,14 @@ impl JournalKind {
             Self::Checkpoint(_) => None,
         }
     }
+
+    fn io_deadline(self) -> u64 {
+        let timeout = match self {
+            Self::Renames(_) => RENAME_JOURNAL_TIMEOUT_NS,
+            Self::Checkpoint(_) => IO_TIMEOUT_NS,
+        };
+        monotonic_nanos().saturating_add(timeout)
+    }
 }
 
 impl JournalDevice {
@@ -234,7 +238,7 @@ impl JournalDevice {
         mut self,
         decode: impl Fn(&[u8]) -> Option<T>,
     ) -> Result<(JournalDisk, Option<T>, Option<T>), JournalLoadError> {
-        self.block.deadline = io_deadline();
+        self.block.deadline = self.kind.io_deadline();
         let mode = if self.is_checkpoint() {
             RecoveryMode::Checkpoint
         } else {
@@ -331,7 +335,7 @@ impl JournalDisk {
         {
             return Err(JournalSaveError::Failed);
         }
-        self.block.deadline = io_deadline();
+        self.block.deadline = self.kind.io_deadline();
         match self.journal.begin_append(&mut self.block, payload) {
             Ok(append) => {
                 self.append = Some(append);
