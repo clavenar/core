@@ -372,6 +372,8 @@ argument count, fuel and stdout option. It also shows the completion kind,
 the typed reply, attempted bytes and whether the reply queued or was
 collected. Inline modules have a measured
 digest and file-backed modules show the expected digest when supplied.
+After a matching file read, `verified_module_bytes` reports how many bytes
+the kernel checked and delivered.
 Guest-only rows omit digests. Use `goal audit --last-closed --wasm` after
 the goal closes.
 

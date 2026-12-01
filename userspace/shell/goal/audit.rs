@@ -259,6 +259,10 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
         Some(CompletionKind::Faulted) => b" completion=faulted",
         Some(CompletionKind::Cancelled) => b" completion=cancelled",
     });
+    if let Some(bytes) = row.verified_module_bytes {
+        line.write(b" verified_module_bytes=");
+        line.write(decimal(usize::from(bytes), &mut [0; DIGITS]));
+    }
     line.finish(&[]);
 }
 

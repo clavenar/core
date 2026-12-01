@@ -178,8 +178,13 @@ pub(crate) fn dispatch(
                     (_, true) => ReadSource::VerifiedFile,
                     _ => ReadSource::File,
                 };
-                scheduler
-                    .read_ramfs(fs, source, a0, a2, a3 & READ_SHOW_PROTECTED != 0, |bytes| {
+                let delivery = scheduler.read_ramfs(
+                    fs,
+                    source,
+                    a0,
+                    a2,
+                    a3 & READ_SHOW_PROTECTED != 0,
+                    |bytes| {
                         if verify {
                             let actual: [u8; SHA256_BYTES] = Sha256::digest(bytes).into();
                             if actual != expected {
@@ -190,8 +195,12 @@ pub(crate) fn dispatch(
                             .copy_to_user(bytes, a1, a2)
                             .then_some(())
                             .ok_or(FileReadError::Unavailable)
-                    })
-                    .unwrap_or_else(|error| error as usize)
+                    },
+                );
+                if verify && let Ok(bytes) = delivery {
+                    scheduler.record_verified_wasm_input(&expected, bytes);
+                }
+                delivery.unwrap_or_else(|error| error as usize)
             }
         }
         SYS_CLOSE => scheduler.task_fs().close(fs, a0).unwrap_or(SYSCALL_ERROR),

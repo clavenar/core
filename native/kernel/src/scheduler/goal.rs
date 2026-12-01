@@ -89,6 +89,7 @@ struct Member {
     completion: Option<TaskCompletion>,
     host_step: HostStep,
     native_search_source: Option<RenameSourceVersion>,
+    wasm_file_sha256: Option<[u8; SHA256_BYTES]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -407,8 +408,13 @@ impl Goal {
         let role = agent.map_or(MemberRole::Child, MemberRole::Agent);
         self.admit(slot, child, role, replies, fs);
         if let (Some(agent), Some(request)) = (agent, request) {
-            self.audit
-                .record_wasm_launch(agent.handle, child, request, self.guest_only);
+            let expected =
+                self.audit
+                    .record_wasm_launch(agent.handle, child, request, self.guest_only);
+            self.members[slot]
+                .as_mut()
+                .expect("admitted child")
+                .wasm_file_sha256 = expected;
         }
         Some(child_fs)
     }
@@ -434,6 +440,7 @@ impl Goal {
             completion: None,
             host_step: HostStep::Ready,
             native_search_source: None,
+            wasm_file_sha256: None,
         });
         if slot + 1 == self.options.child_limit {
             // Launch slots are never reused. Issued handles keep their own file references.

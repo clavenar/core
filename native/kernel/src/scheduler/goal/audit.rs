@@ -1,3 +1,4 @@
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DeletionRecord, DenialDetail, DenialEvent, EgressDenial, EgressOperation,
     EgressRecord, EncodedDeletionRecord, EncodedDenialEvent, EncodedEgressRecord,
@@ -48,9 +49,9 @@ impl GoalAudit {
         child: usize,
         request: &Message,
         protected: bool,
-    ) {
+    ) -> Option<[u8; SHA256_BYTES]> {
         let MessageKind::Request(kind) = request.kind else {
-            return;
+            return None;
         };
         let source = match kind {
             RequestKind::Wasm | RequestKind::WasmWithArgs | RequestKind::WasmMetered => {
@@ -59,7 +60,7 @@ impl GoalAudit {
             RequestKind::WasmFile
             | RequestKind::WasmFileWithArgs
             | RequestKind::WasmFileMetered => ModuleSource::File,
-            _ => return,
+            _ => return None,
         };
         let mut row = LaunchAudit {
             agent,
@@ -71,20 +72,17 @@ impl GoalAudit {
             module_sha256: None,
             reply: None,
             completion: None,
+            verified_module_bytes: None,
         };
         let bytes = request.bytes(false);
         let input = match kind {
             RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs => {
-                let Some((arguments, input)) = Arguments::decode(bytes) else {
-                    return;
-                };
+                let (arguments, input) = Arguments::decode(bytes)?;
                 row.arguments = arguments.values().len() as u8;
                 input
             }
             RequestKind::WasmMetered | RequestKind::WasmFileMetered => {
-                let Some((metered, input)) = Metered::decode(bytes) else {
-                    return;
-                };
+                let (metered, input) = Metered::decode(bytes)?;
                 row.arguments = metered.arguments.values().len() as u8;
                 row.fuel = metered.fuel;
                 row.capture_stdout = metered.capture_stdout;
@@ -93,12 +91,18 @@ impl GoalAudit {
             }
             _ => bytes,
         };
+        let expected = if source == ModuleSource::File {
+            row.module_sha256
+        } else {
+            None
+        };
         if protected {
             row.module_sha256 = None;
         } else if source == ModuleSource::Inline {
             row.module_sha256 = Some(Sha256::digest(input).into());
         }
         self.wasm.record(row.encode());
+        expected
     }
 
     fn wasm_row_mut(&mut self, child: usize) -> Option<&mut EncodedLaunchAudit> {
@@ -418,6 +422,27 @@ impl super::Goal {
 }
 
 impl Scheduler {
+    pub(crate) fn record_verified_wasm_input(&mut self, digest: &[u8; SHA256_BYTES], bytes: usize) {
+        let Some(child) = self.tasks[self.current]
+            .launch
+            .as_ref()
+            .map(|launch| launch.handle)
+        else {
+            return;
+        };
+        if let Some(goal) = &mut self.goal
+            && goal
+                .live_member(child)
+                .is_some_and(|member| member.wasm_file_sha256.as_ref() == Some(digest))
+            && let Some(row) = goal.audit.wasm_row_mut(child)
+            && let Ok(bytes) = u16::try_from(bytes)
+        {
+            let mut launch = LaunchAudit::decode(row).expect("stored Wasm launch row");
+            launch.verified_module_bytes = Some(bytes);
+            *row = launch.encode();
+        }
+    }
+
     pub(in crate::scheduler) fn record_wasm_collection(&mut self, child: usize, kind: ReplyKind) {
         if let Some(goal) = &mut self.goal {
             goal.audit.record_wasm_collection(child, kind);

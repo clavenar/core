@@ -2217,7 +2217,7 @@ verified result size and SHA-256 when available.
 ### WebAssembly launch audit
 
 Call 50 with view 6 and selector 0 reads up to four admitted launches
-from the open or most recently closed goal. Each 56-byte row holds
+from the open or most recently closed goal. Each 64-byte row holds
 the 64-bit agent and child handles, then eight option bytes containing
 source (1 inline, 2 file), argument count, little-endian 16-bit fuel,
 stdout and completion, digest presence, reply tag and reply delivery.
@@ -2227,8 +2227,11 @@ the reply tag records collection and bits 0–6 contain the tag. The
 delivery byte uses bit 7 for a queued reply and bits 0–6 for the
 attempted byte count. Both reply fields are zero before a typed send.
 The history retains the first queued reply, or the latest attempt
-while the reply allowance withholds delivery. The last 32 bytes
+while the reply allowance withholds delivery. The next 32 bytes
 hold the inline module's measured digest or the expected file digest.
+The last little-endian word holds the number of verified module bytes
+plus one, or zero before verified delivery. A successful call 6
+must use the same digest as the admitted Wasm launch to set this field.
 Guest-only rows set digest presence and the digest bytes to zero.
 The history stores launch metadata and omits module bytes, paths and
 argument values.

@@ -13,7 +13,7 @@ const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 pub const GOAL_AUDIT_WASM: usize = 6;
 
-pub type EncodedLaunchAudit = [[u8; 8]; 7];
+pub type EncodedLaunchAudit = [[u8; 8]; 8];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -82,12 +82,13 @@ pub struct LaunchAudit {
     pub module_sha256: Option<[u8; SHA256_BYTES]>,
     pub reply: Option<EvaluationReply>,
     pub completion: Option<CompletionKind>,
+    pub verified_module_bytes: Option<u16>,
 }
 
 impl LaunchAudit {
     pub fn encode(self) -> EncodedLaunchAudit {
-        let mut row = [[0; 8]; 7];
-        let [agent, child, options, digest @ ..] = &mut row;
+        let mut row = [[0; 8]; 8];
+        let [agent, child, options, digest @ .., verified] = &mut row;
         *agent = (self.agent as u64).to_le_bytes();
         *child = (self.child as u64).to_le_bytes();
         let [low, high] = self.fuel.to_le_bytes();
@@ -105,11 +106,15 @@ impl LaunchAudit {
         if let Some(sha256) = self.module_sha256 {
             digest.as_flattened_mut().copy_from_slice(&sha256);
         }
+        *verified = self
+            .verified_module_bytes
+            .map_or(0, |bytes| u64::from(bytes) + 1)
+            .to_le_bytes();
         row
     }
 
     pub fn decode(row: &EncodedLaunchAudit) -> Option<Self> {
-        let [agent, child, options, digest @ ..] = row;
+        let [agent, child, options, digest @ .., verified] = row;
         let [
             source,
             arguments,
@@ -146,6 +151,11 @@ impl LaunchAudit {
             0 => None,
             kind => Some(CompletionKind::from_raw(usize::from(kind - 1))?),
         };
+        let verified_module_bytes = match u64::from_le_bytes(*verified) {
+            0 => None,
+            count if source == ModuleSource::File => Some(u16::try_from(count - 1).ok()?),
+            _ => return None,
+        };
         Some(Self {
             agent,
             child,
@@ -156,6 +166,7 @@ impl LaunchAudit {
             module_sha256,
             reply,
             completion,
+            verified_module_bytes,
         })
     }
 }
@@ -305,6 +316,7 @@ mod tests {
             module_sha256: Some([9; SHA256_BYTES]),
             reply: EvaluationReply::new(ReplyKind::WasmOutput, 5, true),
             completion: Some(CompletionKind::Exited),
+            verified_module_bytes: Some(78),
         }
         .encode();
         let decoded = LaunchAudit::decode(&row).unwrap();
@@ -319,6 +331,7 @@ mod tests {
         );
         assert!(decoded.source == ModuleSource::File && decoded.capture_stdout);
         assert!(decoded.completion == Some(CompletionKind::Exited));
+        assert_eq!(decoded.verified_module_bytes, Some(78));
         assert_eq!(decoded.module_sha256, Some([9; SHA256_BYTES]));
         let reply = decoded.reply.unwrap();
         assert!(reply.queued && !reply.collected && reply.kind == ReplyKind::WasmOutput);

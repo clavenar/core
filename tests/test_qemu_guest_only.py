@@ -560,7 +560,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal budget", f"available={4 - spent} reserved=0 spent={spent}".encode())
                 metadata = f"source=file args=0 fuel=1024 stdout=disabled expected_sha256={digest}".encode()
                 report = metadata + f" reply={outcome} reply_bytes={spent} queued=yes".encode()
-                self.assertIn(report, self.shell.command("goal audit --wasm"))
+                audit = self.shell.command("goal audit --wasm")
+                self.assertIn(report, audit)
+                if read:
+                    self.assertIn(f"verified_module_bytes={read}".encode(), audit)
+                else:
+                    self.assertNotIn(b"verified_module_bytes", audit)
                 self.expect_line("goal close", b"goal closed")
                 self.assertIn(report, self.shell.command("goal audit --last-closed --wasm"))
 
@@ -607,6 +612,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertNotIn(b"Hi\x1b", output)
                 audit = self.shell.command("goal audit --wasm")
                 self.assertIn(b"source=file args=1", audit)
+                self.assertIn(f"verified_module_bytes={len(module)}".encode(), audit)
                 if result == b"no message":
                     self.assertIn(b"reply=stdout reply_bytes=8 queued=no", audit)
                 elif visible:
