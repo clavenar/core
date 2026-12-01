@@ -20,8 +20,9 @@ const MAX_INSTRUCTIONS: usize = 64;
 const MAX_OPERANDS: usize = 8;
 const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
-const MAX_TYPES: usize = 4;
-const MAX_FUNCTIONS: usize = 4;
+const MAX_TYPES: usize = 6;
+const MAX_FUNCTIONS: usize = 6;
+const MAX_IMPORTS: usize = 4;
 const MAX_CALL_FRAMES: usize = 4;
 const MAX_GLOBALS: usize = 4;
 const MAX_MEMORY_PAGES: u32 = 1;
@@ -83,6 +84,7 @@ pub struct Module {
     functions: [Function; MAX_FUNCTIONS],
     function_count: usize,
     imports: WasiBindings,
+    bindings: WasiBindings,
     entry: usize,
     entry_kind: EntryKind,
     globals: [Global; MAX_GLOBALS],
@@ -155,9 +157,7 @@ struct Function {
 enum FunctionKind {
     #[default]
     Defined,
-    StdoutWrite,
-    StdinRead,
-    ProcExit,
+    Wasi(wasi::Import),
 }
 
 enum FunctionOutcome {
@@ -312,44 +312,42 @@ impl Module {
         let mut functions_by_index = [Function::default(); MAX_FUNCTIONS];
         let mut imported = 0;
         let mut used = WasiBindings::default();
-        let mut uses_proc_exit = false;
         if let Some(mut imports) = module.optional_section(2)? {
-            imported = imports.count(3)?;
-            for function in &mut functions_by_index[..imported] {
+            imported = imports.count(MAX_IMPORTS)?;
+            for index in 0..imported {
                 if imports.vector()? != b"wasi_snapshot_preview1" {
                     return Err(Error::UnsupportedModule);
                 }
-                let kind = match imports.vector()? {
-                    b"fd_read" if bindings.stdin && !used.stdin => {
-                        used.stdin = true;
-                        FunctionKind::StdinRead
-                    }
-                    b"fd_write" if bindings.stdout && !used.stdout => {
-                        used.stdout = true;
-                        FunctionKind::StdoutWrite
-                    }
-                    b"proc_exit" if entry_kind == EntryKind::Command && !uses_proc_exit => {
-                        uses_proc_exit = true;
-                        FunctionKind::ProcExit
-                    }
+                let import =
+                    wasi::Import::named(imports.vector()?).ok_or(Error::UnsupportedModule)?;
+                match import {
+                    wasi::Import::Read if bindings.stdin => used.stdin = true,
+                    wasi::Import::Write if bindings.stdout => used.stdout = true,
+                    wasi::Import::Close
+                        if bindings.stdin
+                            || bindings.stdout
+                            || entry_kind == EntryKind::Command => {}
+                    wasi::Import::Exit if entry_kind == EntryKind::Command => {}
                     _ => return Err(Error::UnsupportedModule),
-                };
+                }
+                let kind = FunctionKind::Wasi(import);
+                if functions_by_index[..index]
+                    .iter()
+                    .any(|function| function.kind == kind)
+                {
+                    return Err(Error::UnsupportedModule);
+                }
                 if imports.byte()? != 0 {
                     return Err(Error::UnsupportedModule);
                 }
-                let index = imports.leb32(false)? as usize;
+                let signature_index = imports.leb32(false)? as usize;
                 let signature = *signatures[..type_count]
-                    .get(index)
+                    .get(signature_index)
                     .ok_or(Error::InvalidModule)?;
-                let expected = if kind == FunctionKind::ProcExit {
-                    (1, false)
-                } else {
-                    (4, true)
-                };
-                if (signature.parameters, signature.result) != expected {
+                if (signature.parameters, signature.result) != import.signature() {
                     return Err(Error::InvalidModule);
                 }
-                *function = Function {
+                functions_by_index[index] = Function {
                     signature,
                     kind,
                     ..Function::default()
@@ -367,6 +365,7 @@ impl Module {
             functions: functions_by_index,
             function_count,
             imports: used,
+            bindings,
             entry: 0,
             entry_kind,
             globals: [Global::default(); MAX_GLOBALS],
@@ -581,8 +580,14 @@ impl Module {
             fuel,
             globals: self.globals.map(|global| global.initial),
             memory: self.memory.clone().unwrap_or_else(|| Memory::new(None)),
-            stdout: stdout.as_ref().map(|bytes| Stdout::new(bytes.len())),
-            stdin: stdin.map(Stdin::new).transpose()?,
+            stdout: stdout
+                .as_ref()
+                .filter(|_| self.bindings.stdout)
+                .map(|bytes| Stdout::new(bytes.len())),
+            stdin: stdin
+                .filter(|_| self.bindings.stdin)
+                .map(Stdin::new)
+                .transpose()?,
         };
         let value = self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)?;
         let written = match (stdout, execution.stdout) {
@@ -731,7 +736,7 @@ impl Module {
                                 exit @ FunctionOutcome::Exited(_) => return Ok(exit),
                             }
                         }
-                        FunctionKind::StdoutWrite => {
+                        FunctionKind::Wasi(wasi::Import::Write) => {
                             let args = arguments.try_into().expect("validated fd_write signature");
                             execution
                                 .stdout
@@ -739,7 +744,7 @@ impl Module {
                                 .expect("authorized stdout")
                                 .write(&mut execution.memory, execution.fuel, args)?
                         }
-                        FunctionKind::StdinRead => {
+                        FunctionKind::Wasi(wasi::Import::Read) => {
                             let args = arguments.try_into().expect("validated fd_read signature");
                             execution.stdin.as_mut().expect("authorized stdin").read(
                                 &mut execution.memory,
@@ -747,7 +752,12 @@ impl Module {
                                 args,
                             )?
                         }
-                        FunctionKind::ProcExit => {
+                        FunctionKind::Wasi(wasi::Import::Close) => wasi::close(
+                            arguments[0],
+                            execution.stdin.as_mut(),
+                            execution.stdout.as_mut(),
+                        ),
+                        FunctionKind::Wasi(wasi::Import::Exit) => {
                             return Ok(FunctionOutcome::Exited(arguments[0] as u32));
                         }
                     };

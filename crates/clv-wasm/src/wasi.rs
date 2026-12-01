@@ -18,6 +18,47 @@ pub struct WasiBindings {
     pub stdout: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Import {
+    Read,
+    Write,
+    Close,
+    Exit,
+}
+
+impl Import {
+    pub(crate) fn named(name: &[u8]) -> Option<Self> {
+        Some(match name {
+            b"fd_read" => Self::Read,
+            b"fd_write" => Self::Write,
+            b"fd_close" => Self::Close,
+            b"proc_exit" => Self::Exit,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn signature(self) -> (u8, bool) {
+        match self {
+            Self::Read | Self::Write => (4, true),
+            Self::Close => (1, true),
+            Self::Exit => (1, false),
+        }
+    }
+}
+
+pub(crate) fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
+    let closed = match fd {
+        0 => stdin.map(|input| &mut input.closed),
+        1 => stdout.map(|output| &mut output.closed),
+        _ => None,
+    };
+    if closed.is_some_and(|closed| !core::mem::replace(closed, true)) {
+        SUCCESS
+    } else {
+        BADF
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Iovec {
     address: u32,
@@ -54,6 +95,7 @@ fn read_iovecs(
 
 pub(crate) struct Stdin<'a> {
     remaining: &'a [u8],
+    closed: bool,
 }
 
 impl<'a> Stdin<'a> {
@@ -61,7 +103,10 @@ impl<'a> Stdin<'a> {
         if bytes.len() > MAX_STDIN_BYTES {
             return Err(Error::LimitExceeded);
         }
-        Ok(Self { remaining: bytes })
+        Ok(Self {
+            remaining: bytes,
+            closed: false,
+        })
     }
 
     pub(crate) fn read(
@@ -70,7 +115,7 @@ impl<'a> Stdin<'a> {
         fuel: &mut Fuel,
         [fd, iovecs, count, result]: [i32; 4],
     ) -> Result<i32, Error> {
-        if fd != 0 {
+        if fd != 0 || self.closed {
             return Ok(BADF);
         }
         let (descriptors, count) = match read_iovecs(memory, iovecs, count, result) {
@@ -106,6 +151,7 @@ pub(crate) struct Stdout {
     bytes: [u8; MAX_STDOUT_BYTES],
     length: usize,
     capacity: usize,
+    closed: bool,
 }
 
 impl Stdout {
@@ -114,6 +160,7 @@ impl Stdout {
             bytes: [0; MAX_STDOUT_BYTES],
             length: 0,
             capacity: capacity.min(MAX_STDOUT_BYTES),
+            closed: false,
         }
     }
 
@@ -127,7 +174,7 @@ impl Stdout {
         fuel: &mut Fuel,
         [fd, iovecs, count, written]: [i32; 4],
     ) -> Result<i32, Error> {
-        if fd != 1 {
+        if fd != 1 || self.closed {
             return Ok(BADF);
         }
         let (descriptors, count) = match read_iovecs(memory, iovecs, count, written) {
@@ -165,6 +212,38 @@ impl Stdout {
 mod tests {
     use super::*;
     use crate::MemoryLimits;
+
+    #[test]
+    fn closing_a_stream_preserves_prior_output_and_other_streams() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        memory.write(0, 0, &[16, 0, 0, 0, 1, 0, 0, 0]).unwrap();
+        memory.write(16, 0, b"A").unwrap();
+        let mut fuel = Fuel::new(2).unwrap();
+        let mut stdin = Stdin::new(b"B").unwrap();
+        let mut stdout = Stdout::new(2);
+        assert_eq!(
+            stdout.write(&mut memory, &mut fuel, [1, 0, 1, 32]),
+            Ok(SUCCESS)
+        );
+        assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout)), SUCCESS);
+        assert_eq!(close(1, Some(&mut stdin), Some(&mut stdout)), BADF);
+        assert_eq!(close(2, Some(&mut stdin), Some(&mut stdout)), BADF);
+        assert_eq!(close(0, None, Some(&mut stdout)), BADF);
+        assert_eq!(
+            stdout.write(&mut memory, &mut fuel, [1, 0, 1, 32]),
+            Ok(BADF)
+        );
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32]),
+            Ok(SUCCESS)
+        );
+        assert_eq!(close(0, Some(&mut stdin), Some(&mut stdout)), SUCCESS);
+        assert_eq!(stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32]), Ok(BADF));
+        assert_eq!(stdout.captured(), b"A");
+    }
 
     #[test]
     fn stdin_scatter_read_advances_only_after_valid_delivery() {

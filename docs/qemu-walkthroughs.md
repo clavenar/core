@@ -311,7 +311,8 @@ result of 42 appears as exit status `0x000000000000002a`.
 The example links the allocation-free `clv-wasm` library into the worker.
 The profile accepts an import-free module of up to 256 bytes with one
 `run` export with up to four `i32` arguments and one `i32` result.
-Up to four functions and four signatures can appear in the module.
+Up to six functions and six signatures can appear in the module, with
+up to four supported WASI imports counted among the functions.
 The loader checks up to eight named function, memory and global exports.
 The evaluator enters through the function named `run`.
 Every body is validated before `run` executes.
@@ -398,6 +399,9 @@ slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1
 `fd_write` import for descriptor 1. Each call accepts up to four iovecs
 and charges fuel per captured byte. Up to 60 bytes reach the caller
 after a successful evaluation.
+The `fd_close` import closes descriptor 0 or 1 for the current evaluation
+when the caller bound that descriptor. A closed descriptor returns
+`BADF` on later use. Captured bytes remain available after closing stdout.
 [WASI Preview 1 interface](https://raw.githubusercontent.com/WebAssembly/WASI/snapshot-01/phases/snapshot/witx/wasi_snapshot_preview1.witx)
 
 For a command module, use `parse_wasi_command` and `run_wasi_command`.

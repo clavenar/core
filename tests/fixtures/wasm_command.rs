@@ -1,5 +1,7 @@
 #![no_std]
 
+use core::mem::MaybeUninit;
+
 #[repr(C)]
 struct Ciovec {
     base: *const u8,
@@ -9,6 +11,7 @@ struct Ciovec {
 #[link(wasm_import_module = "wasi_snapshot_preview1")]
 unsafe extern "C" {
     fn fd_write(fd: u32, iovecs: *const Ciovec, count: usize, written: *mut usize) -> i32;
+    fn fd_close(fd: u32) -> i32;
     fn proc_exit(status: u32) -> !;
 }
 
@@ -19,11 +22,11 @@ pub extern "C" fn _start() -> ! {
         base: MESSAGE.as_ptr(),
         length: MESSAGE.len(),
     };
-    let mut written = 0;
+    let mut written = MaybeUninit::uninit();
     // Both pointers remain valid until fd_write returns.
     unsafe {
-        fd_write(1, &iovec, 1, &mut written);
-        proc_exit(7);
+        fd_write(1, &iovec, 1, written.as_mut_ptr());
+        proc_exit(7 + fd_close(1) as u32);
     }
 }
 
