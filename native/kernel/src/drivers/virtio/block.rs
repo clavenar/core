@@ -155,6 +155,13 @@ enum JournalKind {
     Checkpoint(Option<CheckpointId>),
 }
 
+enum DiskKind {
+    Durable(JournalKind),
+    ScratchMarker,
+    ScratchJournal,
+    Other,
+}
+
 impl JournalKind {
     fn format(self) -> Format {
         match self {
@@ -329,6 +336,8 @@ pub(crate) unsafe fn probe() -> [Option<Result<Probe, ProbeError>>; JOURNAL_TYPE
     let mut selected = [None, None];
     let mut assigned = 0;
     let mut fallback = None;
+    // Scratch diagnostics can write at boot. Defer them until the scan finds no durable journal.
+    let mut scratch = None;
     for device in devices {
         if assigned == JOURNAL_TYPES {
             break;
@@ -340,19 +349,9 @@ pub(crate) unsafe fn probe() -> [Option<Result<Probe, ProbeError>>; JOURNAL_TYPE
         }
         // SAFETY: The slot is in bounds and past any retained queue. Any prior
         // device using this slot acknowledged reset before the scan continued.
-        let mut block = unsafe {
-            let memory = dma.add(assigned);
-            Block {
-                device,
-                queue: Ring::new(&raw mut (*memory).queue, REQUEST_QUEUE),
-                request: &raw mut (*memory).request,
-                sectors: 0,
-                features: 0,
-                deadline,
-            }
-        };
-        let report = match block.start().and_then(|()| block.inspect(assigned == 0)) {
-            Ok((mut probe, Some(kind))) => {
+        let mut block = unsafe { Block::new(device, dma.add(assigned), deadline) };
+        let report = match block.start().and_then(|()| block.inspect()) {
+            Ok((mut probe, DiskKind::Durable(kind))) => {
                 let slot = usize::from(matches!(kind, JournalKind::Checkpoint(_)));
                 if selected[slot].is_none() {
                     probe.journal = Some(JournalDevice { block, kind });
@@ -360,27 +359,55 @@ pub(crate) unsafe fn probe() -> [Option<Result<Probe, ProbeError>>; JOURNAL_TYPE
                     assigned += 1;
                     continue;
                 }
-                Ok(probe)
+                Ok((probe, DiskKind::Durable(kind)))
             }
-            report => report.map(|(probe, _)| probe),
+            report => report,
         };
         // An unacknowledged reset leaves the DMA storage reserved for that device.
         if !block.device.reset(deadline) {
-            fallback = Some(Err(ProbeError::Timeout));
-            break;
+            if assigned == 0 {
+                selected[0] = Some(Err(ProbeError::Timeout));
+            }
+            return selected;
         }
-        if report.as_ref().is_ok_and(|probe| probe.scratch.is_some()) {
-            return [Some(report), None];
+        if matches!(
+            report,
+            Ok((_, DiskKind::ScratchMarker | DiskKind::ScratchJournal))
+        ) {
+            scratch.get_or_insert(block.device);
         }
-        fallback.get_or_insert(report);
+        fallback.get_or_insert(report.map(|(probe, _)| probe));
     }
     if assigned == 0 {
-        selected[0] = fallback;
+        selected[0] = match scratch {
+            Some(device) => {
+                // SAFETY: The scan retained no queues and reset every device that used DMA.
+                let mut block = unsafe { Block::new(device, dma, io_deadline()) };
+                Some(block.run_scratch())
+            }
+            None => fallback,
+        };
     }
     selected
 }
 
 impl Block {
+    /// # Safety
+    /// The device must be in reset and the DMA slot idle and identity-mapped.
+    unsafe fn new(device: Device, memory: *mut BlockMemory, deadline: u64) -> Self {
+        // SAFETY: The caller guarantees exclusive access to this idle slot.
+        unsafe {
+            Self {
+                device,
+                queue: Ring::new(&raw mut (*memory).queue, REQUEST_QUEUE),
+                request: &raw mut (*memory).request,
+                sectors: 0,
+                features: 0,
+                deadline,
+            }
+        }
+    }
+
     fn start(&mut self) -> Result<(), ProbeError> {
         self.features = self
             .device
@@ -398,28 +425,44 @@ impl Block {
         Ok(())
     }
 
-    fn inspect(&mut self, run_scratch: bool) -> Result<(Probe, Option<JournalKind>), ProbeError> {
+    fn inspect(&mut self) -> Result<(Probe, DiskKind), ProbeError> {
         let first = self.read_sector(0)?;
-        let scratch = match first {
-            DEMO_HEADER if run_scratch => Some(ScratchProbe::Marker(self.persist_marker())),
-            journal::HEADER if run_scratch => Some(ScratchProbe::Journal(journal::run(self))),
-            _ => None,
+        let kind = match first {
+            DEMO_HEADER => DiskKind::ScratchMarker,
+            journal::HEADER => DiskKind::ScratchJournal,
+            DURABLE_HEADER => DiskKind::Durable(JournalKind::Renames(Format::Single)),
+            DURABLE_PAIR_HEADER => DiskKind::Durable(JournalKind::Renames(Format::Pair)),
+            CHECKPOINT_HEADER => DiskKind::Durable(JournalKind::Checkpoint(None)),
+            _ => host_checkpoint_operation(&first).map_or(DiskKind::Other, |operation| {
+                DiskKind::Durable(JournalKind::Checkpoint(Some(operation)))
+            }),
         };
         Ok((
             Probe {
                 sectors: self.sectors,
                 prefix: *first.first_chunk().expect("a sector holds eight bytes"),
-                scratch,
+                scratch: None,
                 journal: None,
             },
-            match first {
-                DURABLE_HEADER => Some(JournalKind::Renames(Format::Single)),
-                DURABLE_PAIR_HEADER => Some(JournalKind::Renames(Format::Pair)),
-                CHECKPOINT_HEADER => Some(JournalKind::Checkpoint(None)),
-                _ => host_checkpoint_operation(&first)
-                    .map(|operation| JournalKind::Checkpoint(Some(operation))),
-            },
+            kind,
         ))
+    }
+
+    fn run_scratch(&mut self) -> Result<Probe, ProbeError> {
+        let report = (|| {
+            self.start()?;
+            let (mut probe, kind) = self.inspect()?;
+            probe.scratch = match kind {
+                DiskKind::ScratchMarker => Some(ScratchProbe::Marker(self.persist_marker())),
+                DiskKind::ScratchJournal => Some(ScratchProbe::Journal(journal::run(self))),
+                _ => None,
+            };
+            Ok(probe)
+        })();
+        if !self.device.reset(self.deadline) {
+            return Err(ProbeError::Timeout);
+        }
+        report
     }
 
     fn read_sector(&mut self, sector: u64) -> Result<Sector, ProbeError> {

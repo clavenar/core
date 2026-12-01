@@ -2370,6 +2370,36 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /final-b.txt", b"beta")
             self.assertEqual(unformatted.read_bytes(), original)
 
+    def test_durable_journal_discovery_leaves_scratch_disks_untouched(self):
+        with TemporaryDirectory(prefix="clavenar-scratch-discovery-") as directory:
+            path = Path(directory)
+            for magic, flushed, recovered in (
+                (b"CLVDEMO1", b"virtio block demo flushed", b"virtio block demo recovered"),
+                (b"CLVJNL01", b"virtio block journal flushed", b"virtio block journal recovered"),
+            ):
+                with self.subTest(magic=magic):
+                    scratch = path / (magic.decode() + ".img")
+                    durable = path / "rename.img"
+                    original = magic.ljust(5 * 512, b"\0")
+                    scratch.write_bytes(original)
+                    durable.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+                    earlier_disk = (
+                        "-drive", f"file={scratch},format=raw,if=none,id=scratch,cache=writeback",
+                        "-device", "virtio-blk-device,drive=scratch,bus=virtio-mmio-bus.0",
+                    )
+                    with self.boot_shell(durable, qemu_args=earlier_disk) as boot:
+                        self.assertIn(b"durable rename journal ready", boot.splitlines())
+                        self.assertNotIn(flushed, boot)
+                        self.stage_durable_pair()
+                        self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                    self.assertEqual(scratch.read_bytes(), original)
+
+                    with self.boot_shell(scratch) as boot:
+                        self.assertIn(flushed, boot)
+                    self.assertNotEqual(scratch.read_bytes(), original)
+                    with self.boot_shell(scratch, read_only=True) as boot:
+                        self.assertIn(recovered, boot)
+
     def test_durable_and_checkpoint_journals_share_a_boot(self):
         with self.local_checkpoint_journal() as checkpoint:
             durable = checkpoint.with_name("rename.img")

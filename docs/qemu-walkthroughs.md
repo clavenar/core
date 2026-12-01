@@ -1002,6 +1002,9 @@ queue memory. The QEMU suite attaches an unformatted disk before a
 durable journal, commits a rename batch and recovers it after reboot.
 Boot can attach one rename journal and one agent checkpoint journal,
 each with its own VirtIO queue and interrupt.
+If boot finds a supported durable journal header, it leaves marker and
+scratch journal disks untouched. With only a scratch disk attached, its
+normal flush and recovery walkthrough still applies.
 
 ```text
 virtio block sectors=0x0000000000000800 sector0=0x434c56424c4b3031
