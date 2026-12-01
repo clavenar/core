@@ -84,6 +84,19 @@ fn eval_body(mut body: Reader<'_>) -> Result<i32, Error> {
         }
         match opcode {
             0x01 => {} // nop
+            0x1a => {
+                depth = depth.checked_sub(1).ok_or(Error::InvalidModule)?;
+            }
+            0x1b | 0x1c => {
+                if opcode == 0x1c && (body.leb32(false)? != 1 || body.byte()? != 0x7f) {
+                    return Err(Error::UnsupportedModule);
+                }
+                let first = depth.checked_sub(3).ok_or(Error::InvalidModule)?;
+                if operands[first + 2] == 0 {
+                    operands[first] = operands[first + 1];
+                }
+                depth -= 2;
+            }
             0x41 => {
                 let next = operands.get_mut(depth).ok_or(Error::LimitExceeded)?;
                 *next = body.leb32(true)? as i32;
@@ -313,6 +326,22 @@ mod tests {
         assert_eq!(eval_i32(&module(&[0x41, 0, 0x67, 0x0b])), Ok(32));
         assert_eq!(eval_i32(&module(&[0x41, 8, 0x68, 0x0b])), Ok(3));
         assert_eq!(eval_i32(&module(&[0x41, 0x7f, 0x69, 0x0b])), Ok(32));
+    }
+
+    #[test]
+    fn selects_and_drops_integer_operands() {
+        let instructions = [0x41, 28, 0x41, 10, 0x41, 0, 0x1b, 0x0b];
+        assert_eq!(eval_i32(&module(&instructions)), Ok(10));
+        let typed = [0x41, 28, 0x41, 10, 0x41, 0x7f, 0x1c, 1, 0x7f, 0x0b];
+        assert_eq!(eval_i32(&module(&typed)), Ok(28));
+        let dropped = [0x41, 28, 0x41, 10, 0x1a, 0x0b];
+        assert_eq!(eval_i32(&module(&dropped)), Ok(28));
+        assert_eq!(eval_i32(&module(&[0x1a, 0x0b])), Err(Error::InvalidModule));
+        assert_eq!(eval_i32(&module(&[0x1b, 0x0b])), Err(Error::InvalidModule));
+        assert_eq!(
+            eval_i32(&module(&[0x1c, 1, 0x7e, 0x0b])),
+            Err(Error::UnsupportedModule)
+        );
     }
 
     #[test]

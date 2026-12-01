@@ -301,7 +301,8 @@ The profile accepts an import-free module of up to 256 bytes with one
 `run` export of type `() -> i32`. It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and
 bitwise and bit-counting operations. Shift and rotation counts use the low
-five bits of their operand.
+five bits of their operand. `drop` removes an operand and `select` chooses
+between two `i32` values using a third operand as the condition.
 An evaluation can execute up to 64 instructions and hold up to eight
 operands.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
