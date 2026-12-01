@@ -164,7 +164,9 @@ after a recovery timeout, a later fault or a clean exit.
 ### Configure a native network profile
 
 The builder selects static IPv4 settings and the primary HTTPS peer
-through `CLV_NET_PROFILE`. Add `[https_secondary]` to approve a second peer.
+through `CLV_NET_PROFILE`. Add `[https_secondary]`, `[https_tertiary]`,
+or `[https_quaternary]` to approve additional peers. Each optional section
+can be supplied independently with the same fields as `[https]`.
 Save a TOML file like this as `network.toml` and put the DER CA certificates
 alongside it.
 
@@ -193,8 +195,8 @@ Supply an on-subnet gateway when the resolver or HTTPS peer is off-subnet.
 selected peer's `ipv4`. The server's P-256 leaf certificate must match
 that peer's `hostname` and chain to its CA with up to two intermediates.
 Hostnames are limited to 64 bytes by the TLS verifier. A relative
-`ca_der` path resolves from the
-profile's directory. The kernel build checks that each trust anchor is an
+`ca_der` path resolves from the profile's directory. The kernel build
+checks that each trust anchor is an
 X.509 certificate in DER form and reports its path if parsing fails.
 An optional `leaf_sha256` in either peer section adds a 64-digit
 hexadecimal fingerprint of the complete DER leaf certificate. TLS also
@@ -244,9 +246,9 @@ CLV_NET_PROFILE="$PWD/network.toml" \
 Attach a modern VirtIO-net device on the configured link, a VirtIO RNG
 and a usable guest RTC when booting the TLS image.
 
-At `clsh>`, select the peer when creating a goal with
-`--https-peer primary|secondary`. The default is primary. Each HTTPS
-operation still requires its own goal grant.
+At `clsh>`, use `--https-peer PEER` on goal creation. The choices are
+`primary` (the default), `secondary`, `tertiary`, and `quaternary`.
+Each HTTPS operation requires its own goal grant.
 Each operation uses its configured peer and path. An HTTPS redirect
 ends the operation with `redirect denied`.
 

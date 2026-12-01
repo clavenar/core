@@ -478,10 +478,11 @@ and the boot offset. Only `netd` can call it.
 
 On a `tls-probe` build, policy bits 8–11 independently grant one
 `GET /probe`, MCP initialization, MCP tool discovery, or MCP tool call,
-respectively. The MCP operations use `/mcp`. A goal selects one configured
-peer for all its HTTPS grants. Policy bit 12 selects the secondary peer.
-A clear bit selects the primary peer, which is `probe.clavenar.test:8443`
-at `192.0.2.3` in the default QEMU profile.
+respectively. MCP uses the selected peer's configured path, with `/mcp`
+as the default. A goal selects one configured peer for all its HTTPS
+grants. Bits 12 and 16 of the [goal policy](#goal-creation) encode
+the selection. The default profile configures the primary peer at
+`probe.clavenar.test:8443` with address `192.0.2.3`.
 [Network profile](../README.md#configure-a-native-network-profile)
 
 For a guest-only goal, submit returns status 10 before grant consumption
@@ -560,7 +561,7 @@ charged to its goal. The restarted service takes newly authorized requests.
 
 For operation 5, the low 32 bits of `a1` hold the permitted IPv4 address
 as four little-endian octets. The high 32 bits hold the peer selector,
-0 for primary and 1 for secondary.
+0 for primary, 1 for secondary, 2 for tertiary and 3 for quaternary.
 
 For frame I/O during the exchange, `netd` puts the request ID in `a4`.
 The kernel checks it before accessing the device, including when a parked
@@ -783,9 +784,10 @@ a writable journal with flush support. Use the single-file format
 A supplied rename directory must be the root for either format.
 Bit 8 grants one [native HTTPS probe](#goal-authorized-https) to a live
 agent in this goal. Bits 9–11 independently grant one native MCP
-initialization, discovery, or invocation, respectively. Bit 12 selects
-the secondary HTTPS peer for those grants. Goal creation fails when bit 12
-selects an unconfigured peer.
+initialization, discovery, or invocation, respectively. Bits 12 and 16
+encode the low and high bits of the HTTPS peer selector. Zero selects
+the primary peer, 1 selects secondary, 2 selects tertiary and 3 selects
+quaternary. Goal creation fails if the selected slot is unconfigured.
 Bit 13 enables a finite HTTPS transmit allowance in versions 4–7. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 

@@ -81,6 +81,15 @@ secondary_https = routed_https._replace(
 )
 modern_https = secondary_https._replace(mcp_version="2026-07-28")
 authenticated_https = modern_https._replace(mcp_bearer_required=True)
+tertiary_https = routed_https._replace(
+    peer_ip=inet_aton("198.51.100.9"), hostname="mcp3.lab.clavenar.test",
+    port=9445, selection="tertiary", result_text="Hello from Red", mcp_path="/services/search",
+)
+quaternary_https = routed_https._replace(
+    peer_ip=inet_aton("198.51.100.10"), hostname="mcp4.lab.clavenar.test",
+    port=9446, selection="quaternary", result_text="Hello from Sun", mcp_path="/rpc/text",
+    mcp_version="2026-07-28",
+)
 
 
 def ethernet_frame(destination, source, ethertype, payload):
@@ -1882,9 +1891,10 @@ def check_mcp_certificate_denial(host, guest, log, *, credentials, profile, bear
 
 
 def check_unconfigured_peer(host, guest, _log):
-    result = guest_command(guest, "goal create --https-peer secondary --allow-mcp-call")
-    if b"cannot create goal" not in result or select([host], [], [], 0.1)[0]:
-        raise RuntimeError("Expected goal creation to reject an unconfigured HTTPS peer")
+    for selection in ("secondary", "tertiary", "quaternary"):
+        result = guest_command(guest, f"goal create --https-peer {selection} --allow-mcp-call")
+        if b"cannot create goal" not in result or select([host], [], [], 0.1)[0]:
+            raise RuntimeError(f"Expected goal creation to reject unconfigured peer {selection}")
 
 
 def profile_endpoint(section, profile, ca):
@@ -1921,7 +1931,8 @@ def check_required_mcp_token(host, guest, log, *, credentials, profile):
                    profile=profile, case="complete", cached=True)
 
 
-def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, restart=False, pin_secondary=False):
+def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
+              restart=False, pin_secondary=False):
     def openssl(*args):
         run(["openssl", *args], check=True)
 
@@ -1938,6 +1949,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         files = Path(directory)
         keygen = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc")
         authorities = ("fixture", "other") if routed or not (mcp_operation or restart) else ("fixture",)
+        authorities += tuple(peer.selection for peer in extra_peers)
         for authority in authorities:
             openssl("req", "-x509", *keygen, "-days", "4", "-subj", f"/CN={authority} CA",
                     "-addext", "basicConstraints=critical,CA:TRUE",
@@ -1962,6 +1974,15 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             return pem, key
 
         valid = leaf("valid", profile.hostname, "fixture", 1)
+        additional = []
+        for peer in extra_peers:
+            authority = peer.selection
+            peer_ca = files / f"{authority}.der"
+            openssl("x509", "-in", files / f"{authority}.pem", "-outform", "DER", "-out", peer_ca)
+            additional.append((peer, leaf(f"{authority}-leaf", peer.hostname, authority, 1), peer_ca))
+        if additional:
+            last_peer = additional[-1][0]
+            wrong_peer_ca = leaf("wrong-extra-peer-ca", last_peer.hostname, "fixture", 3)
         if secondary is not None:
             secondary_leaf = leaf("secondary", secondary.hostname, "other", 1)
             if pin_secondary:
@@ -1986,6 +2007,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             )
             if secondary is not None:
                 text += profile_endpoint("https_secondary", secondary, secondary_ca)
+            for peer, _, peer_ca in additional:
+                text += profile_endpoint(f"https_{peer.selection}", peer, peer_ca)
             profile_path.write_text(text)
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
@@ -2097,7 +2120,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                     print("Host verified the leaf pin rejects a trusted same-name certificate", flush=True)
                 return
 
-            def check_both(host, guest, log):
+            def check_peers(host, guest, log):
                 link = CountingLink(host)
                 tx_limit = 32768
                 budget = check_mcp_peer(link, guest, log, credentials=valid, profile=profile,
@@ -2118,9 +2141,12 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                tx_limit=tx_limit)
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="complete", cached=True)
+                for peer, credentials, _ in additional:
+                    check_mcp_peer(host, guest, bytearray(), credentials=credentials,
+                                   profile=peer, operation="mcp-call", case="complete", cached=True)
 
-            boot(image, extra_args=args, verify=check_both)
-            print("Host verified both peers and a fresh goal after exhaustion in one QEMU boot",
+            boot(image, extra_args=args, verify=check_peers)
+            print(f"Host verified {2 + len(additional)} peers and a fresh goal after exhaustion in one QEMU boot",
                   flush=True)
             boot(image, extra_args=args,
                  verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
@@ -2133,6 +2159,13 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             boot(image, extra_args=args,
                  verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary))
             print("Host verified the secondary rejects the primary's CA", flush=True)
+            if additional:
+                boot(image, extra_args=args,
+                     verify=partial(check_dns_failure, profile=last_peer, operation="mcp-call",
+                                    case="outside-grant", outside_address=profile.peer_ip))
+                boot(image, extra_args=args,
+                     verify=partial(check_mcp_certificate_denial, credentials=wrong_peer_ca, profile=last_peer))
+                print("Host verified the fourth peer rejects the primary address and CA", flush=True)
             if secondary.mcp_version == "2026-07-28":
                 for operation, case in (
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),
@@ -2346,7 +2379,8 @@ def main():
     elif mode == "mcp-routed":
         check_tls(mcp_operation="mcp-call", profile=routed_https)
     elif mode == "mcp-peers":
-        check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https)
+        check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https,
+                  extra_peers=(tertiary_https, quaternary_https))
     elif mode == "mcp-modern":
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=modern_https)
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=authenticated_https,

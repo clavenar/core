@@ -481,10 +481,11 @@ impl CreatePolicy {
     const ALLOW_MCP_INIT: usize = 1 << 9;
     const ALLOW_MCP_LIST: usize = 1 << 10;
     const ALLOW_MCP_CALL: usize = 1 << 11;
-    const HTTPS_SECONDARY: usize = 1 << 12;
+    const HTTPS_PEER_LOW: usize = 1 << 12;
     const LIMIT_HTTPS_TX: usize = 1 << 13;
     const GUEST_ONLY: usize = 1 << 14;
     const LIMIT_HTTPS_RX: usize = 1 << 15;
+    const HTTPS_PEER_HIGH: usize = 1 << 16;
 
     pub fn registers(&self) -> Option<[usize; 6]> {
         if let [first, Some(second)] = self.allowed_tools
@@ -518,9 +519,12 @@ impl CreatePolicy {
         if self.allow_mcp_call {
             words[1] |= Self::ALLOW_MCP_CALL;
         }
-        if self.https_peer == HttpsPeer::Secondary {
-            words[1] |= Self::HTTPS_SECONDARY;
-        }
+        words[1] |= match self.https_peer {
+            HttpsPeer::Primary => 0,
+            HttpsPeer::Secondary => Self::HTTPS_PEER_LOW,
+            HttpsPeer::Tertiary => Self::HTTPS_PEER_HIGH,
+            HttpsPeer::Quaternary => Self::HTTPS_PEER_HIGH | Self::HTTPS_PEER_LOW,
+        };
         if self.https_tx_limit.is_some() {
             words[1] |= Self::LIMIT_HTTPS_TX;
         }
@@ -548,11 +552,9 @@ impl CreatePolicy {
         let allow_mcp_list = words[1] & Self::ALLOW_MCP_LIST != 0;
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
         let guest_only = words[1] & Self::GUEST_ONLY != 0;
-        let https_peer = if words[1] & Self::HTTPS_SECONDARY != 0 {
-            HttpsPeer::Secondary
-        } else {
-            HttpsPeer::Primary
-        };
+        let peer_low = u64::from(words[1] & Self::HTTPS_PEER_LOW != 0);
+        let peer_high = u64::from(words[1] & Self::HTTPS_PEER_HIGH != 0);
+        let https_peer = HttpsPeer::from_selector(peer_low | (peer_high << 1))?;
         let frame_limit = |flag, word| match (words[1] & flag != 0, word) {
             (true, Some(limit)) => Some(Some(limit)),
             (false, None | Some(0)) => Some(None),
@@ -572,7 +574,8 @@ impl CreatePolicy {
             | Self::ALLOW_MCP_INIT
             | Self::ALLOW_MCP_LIST
             | Self::ALLOW_MCP_CALL
-            | Self::HTTPS_SECONDARY
+            | Self::HTTPS_PEER_LOW
+            | Self::HTTPS_PEER_HIGH
             | Self::LIMIT_HTTPS_TX
             | Self::GUEST_ONLY
             | Self::LIMIT_HTTPS_RX);

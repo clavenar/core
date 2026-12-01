@@ -679,7 +679,7 @@ goal close
 The server logs one `tools/call text.search`. The guest prints the
 server's `Hello from MCP`, reports `available=0 reserved=0 spent=14`
 and shows `entries=0 overwritten=0` in the egress audit.
-The other boots check an unconfigured secondary peer, the separate grant,
+The other boots check unconfigured peer slots, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting.
 The fixture checks that a Unicode result reaches the shell and charges its
 UTF-8 byte length. It rejects control characters and embedded line breaks. A
@@ -786,13 +786,13 @@ from `core` in a second Linux terminal.
 python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-peers
 ```
 
-The fixture builds one image with primary and secondary peers on the same
-simulated routed network. Each peer has its own DNS name, address, HTTPS
-port and CA. Both fixture endpoints forward to the loopback MCP server.
-The primary returns `Hello from MCP` and the secondary returns
-`Hello from Lab`. Each successful search spends 14 reply bytes.
+The fixture builds one image with four peers on the same simulated
+routed network. Each peer has its own DNS name, address, port and CA.
+The three handshake endpoints use the loopback MCP server. The fourth
+uses the per-request fixture. Each peer returns its own search result
+and each successful search spends 14 reply bytes.
 
-The fixture exercises calls to both peers and a secondary HTTPS GET in one
+The fixture exercises calls to all four peers and a secondary HTTPS GET in one
 VM. A primary MCP call succeeds with a 32,768-byte transmit allowance. The
 fixture compares the kernel's sent count with the Ethernet bytes it receives.
 With a warm gateway entry, a secondary goal with a 192-byte allowance sends
@@ -815,11 +815,10 @@ goal close
 `https_tx_sent` and `https_tx_remaining`. An omitted `--https-tx-bytes`
 prints an unlimited balance and still counts sent bytes.
 
-Other boots check that the secondary requires the call grant, rejects an A
-record pointing to the primary, and rejects a leaf signed by the primary's
-CA even when the secondary hostname matches. With both probe features,
-the two-peer `netd` executable segment measures 179,456 bytes in
-kernel 0.1.4 against the 176 KiB limit. [Network profile](../README.md#configure-a-native-network-profile)
+Other boots check that the secondary requires the call grant. Separate
+secondary and fourth-peer cases reject an A record pointing to the primary
+and a leaf signed by the primary CA, even when its DNS name matches the
+selected peer. [Network profile](../README.md#configure-a-native-network-profile)
 
 #### Exercise MCP 2026-07-28
 

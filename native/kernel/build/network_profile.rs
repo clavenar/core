@@ -24,6 +24,14 @@ const PEER_SECTIONS: [PeerSection; HttpsPeer::COUNT] = [
         name: "https_secondary",
         ca_env: "CLV_TLS_SECONDARY_CA_DER",
     },
+    PeerSection {
+        name: "https_tertiary",
+        ca_env: "CLV_TLS_TERTIARY_CA_DER",
+    },
+    PeerSection {
+        name: "https_quaternary",
+        ca_env: "CLV_TLS_QUATERNARY_CA_DER",
+    },
 ];
 
 #[derive(Deserialize)]
@@ -35,6 +43,8 @@ struct Profile {
     resolver: Ipv4Addr,
     https: Peer,
     https_secondary: Option<Peer>,
+    https_tertiary: Option<Peer>,
+    https_quaternary: Option<Peer>,
 }
 
 #[derive(Deserialize)]
@@ -70,7 +80,12 @@ enum McpVersion {
 
 impl Profile {
     fn peers(&self) -> [Option<&Peer>; HttpsPeer::COUNT] {
-        [Some(&self.https), self.https_secondary.as_ref()]
+        [
+            Some(&self.https),
+            self.https_secondary.as_ref(),
+            self.https_tertiary.as_ref(),
+            self.https_quaternary.as_ref(),
+        ]
     }
 
     fn validate(&self) {

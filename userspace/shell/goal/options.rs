@@ -150,6 +150,8 @@ impl<'a> GoalOptions<'a> {
                     options.https_peer = Some(match name {
                         b"primary" => HttpsPeer::Primary,
                         b"secondary" => HttpsPeer::Secondary,
+                        b"tertiary" => HttpsPeer::Tertiary,
+                        b"quaternary" => HttpsPeer::Quaternary,
                         _ => return None,
                     });
                     rest

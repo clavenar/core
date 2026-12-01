@@ -6,5 +6,7 @@ network_profile! {
     peers: [
         Some(https_endpoint!("probe.clavenar.test", 8443, env!("CLV_TLS_CA_DER"), "/mcp", Handshake, &[])),
         None,
+        None,
+        None,
     ],
 }

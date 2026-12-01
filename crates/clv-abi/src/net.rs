@@ -90,10 +90,22 @@ pub enum HttpsPeer {
     #[default]
     Primary = 0,
     Secondary = 1,
+    Tertiary = 2,
+    Quaternary = 3,
 }
 
 impl HttpsPeer {
-    pub const COUNT: usize = Self::Secondary as usize + 1;
+    pub const COUNT: usize = Self::Quaternary as usize + 1;
+
+    pub const fn from_selector(selector: u64) -> Option<Self> {
+        match selector {
+            0 => Some(Self::Primary),
+            1 => Some(Self::Secondary),
+            2 => Some(Self::Tertiary),
+            3 => Some(Self::Quaternary),
+            _ => None,
+        }
+    }
 
     /// Pack the peer selector and its pinned address into the RV64 claim result.
     pub const fn address_register(self, ipv4: [u8; 4]) -> usize {
@@ -101,10 +113,8 @@ impl HttpsPeer {
     }
 
     pub const fn from_address_register(word: usize) -> Option<(Self, [u8; 4])> {
-        let peer = match (word as u64) >> 32 {
-            0 => Self::Primary,
-            1 => Self::Secondary,
-            _ => return None,
+        let Some(peer) = Self::from_selector((word as u64) >> 32) else {
+            return None;
         };
         Some((peer, (word as u32).to_le_bytes()))
     }
