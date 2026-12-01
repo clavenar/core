@@ -221,6 +221,15 @@ class Amd64Boot(unittest.TestCase):
                     self.assertIn(b"CPU fixture spinning", launched + waited)
                 self.assertIn(b"goal closed", guest.command("goal close"))
 
+    @unittest.skipIf(os.getenv("CLV_AMD64_ACCEL") == "kvm", "TCG can omit the virtual CPU's APIC")
+    def test_pit_fallback_wakes_a_parked_guest(self):
+        # The deadline spans several maximum-length 16-bit PIT counts.
+        boot_until(None, b"hello cancelled reason=deadline", qemu_args=("-cpu", "qemu64,-apic"), interactions=[
+            (b"clsh> ", b"goal create --timeout-ms 600\n"),
+            (b"clsh> ", b"agent run --suspended hello\n"),
+            (b"clsh> ", b"wait hello\n"),
+        ], required=[b"AMD64 scheduler timer=PIT one-shot", b"child=0x"])
+
     def test_idle_deadlines_are_ordered(self):
         args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"), "--mode", "probe-only"]
         with closing(QemuShell(broker_args=args)) as guest:

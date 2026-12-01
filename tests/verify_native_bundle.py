@@ -26,7 +26,8 @@ def verify_managed_goal(bundle, directory):
     host = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
     record = directory / "managed-machine"
     manifest = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
-    launch = [sys.executable, host, "--bundle", bundle, "--bundle-sha256", manifest,
+    pins = ["--bundle", bundle, "--bundle-sha256", manifest]
+    launch = [sys.executable, host, *pins,
               "--lease-ms", "15000", "--machine-dir", record, "--run-goal", "publish-note"]
     if ARCH == "amd64":
         launch.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
@@ -43,7 +44,39 @@ def verify_managed_goal(bundle, directory):
     run([sys.executable, host, "--export-artifact", record, "--artifact-sha256", digest,
          "--output", output], check=True, capture_output=True)
     assert output.read_bytes() == b"approved"
+    verify_revoked_machine(pins, directory, host)
     print("Verified a pinned disposable machine, owner review, artifact export and teardown.")
+
+
+def verify_revoked_machine(pins, directory, host):
+    record = directory / "revoked-machine"
+    options = [*pins, "--machine-dir", record, "--lease-ms", "15000", "--mode", "probe-only",
+               "--scratch-tree", "--artifact-path", "/work/note.txt"]
+    with closing(QemuShell(broker_args=options)) as guest:
+        guest.read_prompt("packaged lease boot")
+        for command, expected in (
+            ("goal create --timeout-ms 900", b"goal created"),
+            ("agent run --suspended hello", b"child=0x"),
+            ("wait hello", b"hello cancelled reason=deadline"),
+            ("goal close", b"goal closed"),
+            ("mkdir /work", b"mkdir /work"),
+            ("goal create --durable --publish-under /work --replacement-bytes 8 --require-rename-review echo",
+             b"goal created"),
+            ("goal grant-create note.txt withheld", b"creation granted"),
+            ("agent run hello --stage-create", b"child=0x"),
+            ("wait hello", b"hello exited 0x0000000000000000"),
+            ("goal diff --via echo", b"ready to commit"),
+        ):
+            output = guest.command(command)
+            assert expected in output, (command, output)
+        result = run([sys.executable, host, "--cancel-machine", record], check=True,
+                     capture_output=True, timeout=7)
+        assert guest.guest.wait(timeout=3) == 143
+    machine = json.loads(result.stdout)
+    assert machine["state"] == "cancelled" and machine["storage"]["state"] == "discarded", machine
+    assert machine["artifact"]["state"] == "unavailable", machine
+    assert not list(record.glob("*.bin")) and not (record / "runtime").exists()
+    print("Verified a guest deadline and host revocation after review, before publication.")
 
 
 def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None):

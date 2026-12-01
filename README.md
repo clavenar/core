@@ -54,7 +54,14 @@ A raw ELF supplied with `-initrd` starts directly. A `newc` archive registers
 `external.elf` and `external2.elf` for explicit launch. For example, type
 `run external` or grant the program to a goal.
 
-Run the independently linked user ABI probe with `python3 tests/test_amd64.py`.
+The PC measures its local APIC timer against PIT channel two at boot. It uses
+one-shot interrupts for task CPU allowances and absolute deadlines. A quiet
+shell with no pending deadline sleeps until a device interrupt. With the local
+APIC disabled, the kernel uses PIT channel zero and chains its 16-bit counts
+for longer deadlines.
+
+Run the scheduler, fallback timer and independently linked ABI checks with
+`python3 tests/test_amd64.py`.
 On a Linux host with access to `/dev/kvm`, use
 `CLV_AMD64_ACCEL=kvm python3 tests/test_amd64.py` for hardware acceleration.
 

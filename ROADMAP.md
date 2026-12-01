@@ -25,6 +25,13 @@ and exports a committed file after a separate owner decision. Cancelling an
 in-flight model request preserves its outstanding host reservation.
 [Run a disposable goal from a release](docs/qemu-walkthroughs.md#run-a-disposable-goal-from-a-release)
 
+At kernel 0.4.99 the packaged guest deadline and host machine lease are
+checked independently. Both native bundles exercise host cancellation after
+guest review and before commit. The AMD64 network fixture observes a quiet
+100 ms interval and then sees the local APIC wake the scheduler at the
+deadline. The PC also runs with a PIT-only timer on QEMU TCG.
+[AMD64 timer and boot checks](README.md#boot-the-amd64-prototype)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
