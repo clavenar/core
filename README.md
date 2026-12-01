@@ -398,16 +398,17 @@ Kernel sources live in [native/kernel](native/kernel/) and the linker script
 in [native/linker](native/linker/). The kernel and [user programs](userspace/)
 share [ABI definitions](crates/clv-abi/) and the programs call the kernel
 through [libclv](userspace/libclv/).
+The root Cargo workspace locks the kernel and network service dependencies
+together. The kernel builder compiles `netd` with its size-optimized Cargo
+profile. [Workspace manifest](Cargo.toml)
 
 ## Formatting
 
 Run the formatting checks from the Core repository root.
 
 ```sh
-cargo fmt --manifest-path native/kernel/Cargo.toml --check
-cargo fmt --manifest-path crates/clv-abi/Cargo.toml --check
-cargo fmt --manifest-path userspace/netd/Cargo.toml --check
+cargo fmt --all --check
 rustfmt --edition 2024 --check \
-  userspace/libclv/lib.rs userspace/echo/main.rs userspace/grep/main.rs \
-  userspace/hello/main.rs userspace/shell/main.rs
+  userspace/echo/main.rs userspace/grep/main.rs userspace/hello/main.rs \
+  userspace/shell/main.rs
 ```

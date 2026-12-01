@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 
 [features]
@@ -37,9 +37,3 @@ webpki = { package = "rustls-webpki", version = "=0.103.17", default-features = 
 name = "clavenar-kernel"
 path = "src/main.rs"
 test = false
-
-[profile.dev]
-panic = "abort"
-
-[profile.release]
-panic = "abort"

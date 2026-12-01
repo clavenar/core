@@ -32,12 +32,12 @@ When introducing a test framework, document where tests live, how test files are
 ## Commits and Pull Requests
 
 For every commit in `core`, increment the patch version of `clavenar-kernel` in
-`native/kernel/Cargo.toml` and include the matching `native/kernel/Cargo.lock`
+`native/kernel/Cargo.toml` and include the matching root `Cargo.lock`
 update in the same commit. The kernel boot banner reads this package version.
 
 When a commit changes the shared `clv-abi` crate, increment its patch version
-in `crates/clv-abi/Cargo.toml` and update its entries in
-`native/kernel/Cargo.lock` and `userspace/netd/Cargo.lock` in the same commit.
+in `crates/clv-abi/Cargo.toml` and update its entry in the root `Cargo.lock`
+in the same commit.
 
 For both version bumps, the highest patch number is 199. After patch 199,
 increment the minor number and reset the patch to 0. For example,

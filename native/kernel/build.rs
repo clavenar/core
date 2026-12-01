@@ -22,6 +22,10 @@ use std::process::Command;
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // The nested netd build uses the workspace profile and lockfile.
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        println!("cargo:rerun-if-changed={}", root.join(file).display());
+    }
     let userspace = root.join("userspace");
     let profile = network_profile::build(userspace.join("netd/qemu-profile.rs"), &output);
     for id in [
@@ -168,7 +172,7 @@ fn build_netd(
     let target_dir = output.join("netd-target");
     let mut cargo = Command::new(env::var_os("CARGO").unwrap());
     cargo
-        .args(["rustc", "--locked", "--release", "--manifest-path"])
+        .args(["rustc", "--locked", "--profile", "netd", "--manifest-path"])
         .arg(source.join("Cargo.toml"))
         .args(["--target", &target, "--target-dir"])
         .arg(&target_dir)
@@ -193,7 +197,7 @@ fn build_netd(
         .expect("could not invoke Cargo for netd");
     assert!(status.success(), "could not build netd");
     fs::copy(
-        target_dir.join(target).join("release/netd"),
+        target_dir.join(target).join("netd/netd"),
         output.join("netd.elf"),
     )
     .expect("could not stage the netd image");
