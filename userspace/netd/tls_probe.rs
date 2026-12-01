@@ -99,19 +99,19 @@ pub(super) fn run(
     let length = result.as_ref().copied().unwrap_or(0);
     let (status, message) = report(result, probe.kind, &output[..length]);
     network.https_request = 0;
-    clv::print(
-        match net::complete_https_probe(probe.request, status, &output[..length]) {
-            Some(HttpsStatus::TransmitBudgetExhausted) => {
-                b"netd HTTPS transmit budget exhausted\r\n"
-            }
-            Some(HttpsStatus::ReceiveBudgetExhausted) => b"netd HTTPS receive budget exhausted\r\n",
-            Some(HttpsStatus::TimedOut) if status != HttpsStatus::TimedOut => {
-                b"netd HTTPS probe timed out\r\n"
-            }
-            Some(_) => message,
-            None => b"netd HTTPS probe cancelled\r\n",
-        },
-    );
+    let message: &[u8] = match net::complete_https_probe(probe.request, status, &output[..length]) {
+        Some(HttpsStatus::TransmitBudgetExhausted) => b"netd HTTPS transmit budget exhausted\r\n",
+        Some(HttpsStatus::ReceiveBudgetExhausted) => b"netd HTTPS receive budget exhausted\r\n",
+        Some(HttpsStatus::TimedOut) if status != HttpsStatus::TimedOut => {
+            b"netd HTTPS probe timed out\r\n"
+        }
+        Some(_) => message,
+        None => b"netd HTTPS probe cancelled\r\n",
+    };
+    if !token.as_bytes().is_empty() {
+        net::erase_secret(&mut output);
+    }
+    clv::print(message);
 }
 
 fn report(
@@ -237,7 +237,7 @@ fn exchange(
         recent_ports: Default::default(),
     };
     let mut response = [0; RESPONSE_BYTES];
-    match probe.kind {
+    let result = (|| match probe.kind {
         HttpsRequest::Probe => {
             let mut buffer = [0; FRAME_BYTES];
             let mut header = https.header(&mut buffer, "GET", endpoint.https_path)?;
@@ -258,7 +258,12 @@ fn exchange(
         HttpsRequest::McpInit => mcp::initialize(&mut https, &mut response).map(|_| 0),
         HttpsRequest::McpList => mcp::discover(&mut https, &mut response).map(|_| 0),
         HttpsRequest::McpCall => mcp::call_search(&mut https, &mut response, output),
+    })();
+    if !token.is_empty() {
+        // A peer may echo a credential before a response can be validated.
+        net::erase_secret(&mut response);
     }
+    result
 }
 
 fn print_peer(prefix: &str, hostname: &str) {

@@ -514,6 +514,9 @@ copies it into the service's empty stack buffer. A claim with an invalid
 token destination stays unclaimed. Cancellation or timeout clears a
 queued token. The GET probe leaves it in the goal until an MCP submission,
 goal cancellation or close.
+After a token-bearing exchange, the service clears its buffered HTTP
+response and temporary result. Any validated result is handed to the
+kernel before the result buffer is cleared.
 
 HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid

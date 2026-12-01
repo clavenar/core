@@ -750,9 +750,10 @@ any required initialization and catalog requests. It sends those headers
 after verifying the configured peer's certificate. A rejected credential
 reports `MCP call authentication required` when the peer sends a 401
 challenge. Request a fresh grant in a new goal for subsequent calls.
-Token-bearing exchanges clear their TLS record buffers when they finish
-or return an error. The fixture checks that a credentialed goal reaches
-certificate rejection before sending any MCP POST.
+Token-bearing exchanges clear their TLS record buffers, HTTP response
+buffer and temporary result buffer on success or error. The fixture
+checks that certificate rejection ends the credentialed exchange before
+any MCP POST.
 QEMU tests a single leaf fingerprint and a two-fingerprint rotation pair.
 A third certificate with the correct CA and DNS name fails before a POST.
 Set `mcp_bearer_required = true` in the peer's profile to require a

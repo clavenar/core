@@ -328,8 +328,6 @@ pub(super) fn call_search(
             .windows(token.len())
             .any(|part| part == token)
     {
-        erase_secret(output);
-        erase_secret(response);
         return Err(Failure::InvalidResponse);
     }
     let text = core::str::from_utf8(&output[..length]).map_err(|_| Failure::InvalidResponse)?;
