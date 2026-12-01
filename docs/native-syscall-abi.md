@@ -716,7 +716,7 @@ agent's reply-byte allowance.
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
 | 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) and `a4` selecting the read-denial total (0 or 2–5) | Retained read entry count (0–4), overwritten count in `a1`, lifetime bytes delivered in `a2` and selected denial total in `a3`, or -1 on failure |
-| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, 2 for an agent ELF digest mismatch, or 3 for a guest-only native MCP checkpoint denial. |
+| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, 2 for an agent ELF digest mismatch, 3 for a guest-only native MCP checkpoint denial, or 4 for a native checkpoint replacement that cannot use the supplied generation. |
 | 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, and `a2` holds its discarded content flags. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
@@ -2021,6 +2021,14 @@ After reboot, `checkpoint=native-completed` reports the terminal record.
 network operation. The boot configuration must match the saved peer policy.
 The saved reply counts its own bytes even if the original agent stopped
 before it could send them to the live shell.
+
+`agent run --replace-checkpoint GEN <program> --mcp-call` starts a new
+authorized call on the same journal once `GEN` identifies its completed
+native record. Call 56 uses the native checkpoint flags and an eight-byte
+little-endian generation in the request buffer. The agent still receives an
+empty MCP call request. The kernel checks the generation and flushes the
+next pending record before dispatch. Ordinary checkpoint launches leave
+completed records available for inspection.
 
 For `agent_status` with `a0=0` and `a1=3`, the boot shell supplies an
 output address in `a2` and a capacity of at least 48 bytes in `a3`. With

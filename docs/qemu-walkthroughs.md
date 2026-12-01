@@ -921,6 +921,13 @@ reserves 13 and verifies `MCP call checkpoint reply allowance exceeded`
 in both the live reply and the journal read after reboot. The journal
 contains the receipt metadata without the over-budget result text.
 
+Read `checkpoint_generation` with `agent status` after closing the goal.
+To authorize a fresh call on the same disk, create a new goal and use
+`agent run --replace-checkpoint 0x0000000000000002 hello --mcp-call`
+when the saved generation is two. The fixture tries a stale generation
+first and verifies zero frames and unchanged storage. The new call writes
+generation three for pending and four for its completed result.
+
 A checkpointed launch can use `goal create --timeout-ms 1000 --reply-bytes 64
 --allow-mcp-call`. The fixture leaves the request unanswered and verifies
 that `wait hello` reports deadline cancellation and the journal retains the

@@ -190,6 +190,7 @@ entries! {
         "agent run [--suspended] [--checkpoint] [--reply-bytes N] <program> [request]" =>
             "Start an agent with an optional typed request",
         "  --checkpoint" => "Save a durable checkpoint for find-greeting@2, @7 or a native MCP call",
+        "  --replace-checkpoint GEN" => "Replace the completed native MCP checkpoint at generation GEN",
         "  --stage-rename [<new-name>]" => "Use the granted name or supply one (repeat with names for two files)",
         "  --stage-write [<literal>]" => "Use the exact grant or propose bytes within a size-limited grant",
         "  --stage-create" => "Stage the new file authorized by goal grant-create",

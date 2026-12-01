@@ -44,6 +44,7 @@ pub(crate) struct GoalOptions<'a> {
     pub durable: bool,
     pub suspended: bool,
     pub checkpoint: bool,
+    pub replace_checkpoint_generation: Option<u64>,
     pub with_file: bool,
 }
 
@@ -213,6 +214,21 @@ impl<'a> GoalOptions<'a> {
                     if matches!(command, GoalCommand::AgentRun) && !options.checkpoint =>
                 {
                     options.checkpoint = true;
+                    rest
+                }
+                GoalFlag::ReplaceCheckpoint
+                    if matches!(command, GoalCommand::AgentRun)
+                        && options.replace_checkpoint_generation.is_none() =>
+                {
+                    let (digits, rest) = split_word(rest);
+                    let (digits, radix) = digits.strip_prefix(b"0x")
+                        .map_or((digits, 10), |digits| (digits, 16));
+                    let digits = core::str::from_utf8(digits).ok()?;
+                    let generation = u64::from_str_radix(digits, radix).ok()?;
+                    if generation == 0 {
+                        return None;
+                    }
+                    options.replace_checkpoint_generation = Some(generation);
                     rest
                 }
                 GoalFlag::WithFile

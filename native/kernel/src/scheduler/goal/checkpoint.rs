@@ -336,6 +336,12 @@ impl CheckpointRecord {
                 1,
                 generation,
             ) => generation != u64::MAX,
+            (
+                Self::Native(_, NativeOutcome::Pending),
+                Some(Self::Native(_, NativeOutcome::Completed(_))),
+                1,
+                generation,
+            ) => generation != u64::MAX,
             (Self::Completed(completed), Some(Self::Paused(paused)), 2, _) => {
                 *completed == paused.completed()
             }
@@ -526,6 +532,17 @@ impl CheckpointJournal {
             }
     }
 
+    fn can_replace_native(&self, generation: u64) -> bool {
+        self.disk.is_writable()
+            && matches!(
+                self.record,
+                Some(CheckpointRecord::Native(_, NativeOutcome::Completed(_)))
+            )
+            && self.disk.latest_record().is_some_and(|entry| {
+                entry.generation == generation && generation.checked_add(2).is_some()
+            })
+    }
+
     fn is_pending(&self) -> bool {
         matches!(
             self.record,
@@ -708,7 +725,7 @@ impl Scheduler {
         let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
         self.shell_goal(handle).ok_or(Unavailable)?;
         let goal = self.goal.as_mut().ok_or(Unavailable)?;
-        if !journal.can_start() || goal.status() != GoalStatus::Ready {
+        if goal.status() != GoalStatus::Ready {
             return Err(Unavailable);
         }
         let executable = goal
@@ -719,6 +736,13 @@ impl Scheduler {
             .as_ref()
             .is_some_and(|request| request.kind == MessageKind::Request(RequestKind::McpCall))
         {
+            match options.replace_checkpoint_generation {
+                Some(generation) if !journal.can_replace_native(generation) => {
+                    return Err(AgentLaunchError::CheckpointGenerationMismatch);
+                }
+                None if !journal.can_start() => return Err(Unavailable),
+                _ => {}
+            }
             if goal.guest_only {
                 self.record_guest_only_egress(None, HttpsRequest::McpCall.into());
                 return Err(AgentLaunchError::NativeEgressDenied);
@@ -733,7 +757,7 @@ impl Scheduler {
                 .map(CheckpointLaunch::Native)
                 .ok_or(Unavailable);
         }
-        if goal.deadline != GoalDeadline::Unlimited {
+        if !journal.can_start() || goal.deadline != GoalDeadline::Unlimited {
             return Err(Unavailable);
         }
         if let Some(operation) = journal.operation {

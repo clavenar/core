@@ -645,7 +645,8 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
                      allowance=None, peer=None, tx_limit=None, rx_limit=None, guest_only=False,
-                     bearer=None, program="hello", agent_digest=None, checkpoint=False):
+                     bearer=None, program="hello", agent_digest=None, checkpoint=False,
+                     replace_checkpoint=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -686,10 +687,12 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
             raise RuntimeError("Could not arm the HTTPS goal's egress denial watch")
         log.extend(armed)
     flags = "--checkpoint " if checkpoint else ""
+    if replace_checkpoint is not None:
+        flags = f"--replace-checkpoint {replace_checkpoint:#018x} "
     launched = guest_command(guest, f"agent run {flags}{program} --{operation}")
     if b"child=0x" not in launched:
         raise RuntimeError("Could not launch the HTTPS goal")
-    if checkpoint and b"agent native MCP checkpoint saved (pending)" not in launched.splitlines():
+    if flags and b"agent native MCP checkpoint saved (pending)" not in launched.splitlines():
         raise RuntimeError("The agent launched without a confirmed checkpoint")
     log.extend(launched)
     return allowance
@@ -1542,7 +1545,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None,
-                   checkpoint=False, hold_tool_reply=None, timeout_ms=None):
+                   checkpoint=False, hold_tool_reply=None, timeout_ms=None, replace_checkpoint=None):
     if case == "guest-only":
         return check_guest_only_https(host, guest, log, operation=operation, profile=profile,
                                       tx_limit=tx_limit, program=program, agent_digest=agent_digest)
@@ -1558,6 +1561,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         tx_limit=tx_limit,
         bearer=MCP_FIXTURE_BEARERS.get(case),
         program=program, agent_digest=agent_digest, checkpoint=checkpoint, timeout_ms=timeout_ms,
+        replace_checkpoint=replace_checkpoint,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -2612,6 +2616,38 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     if journal.read_bytes() != completed:
         raise RuntimeError("Read-only recovery changed the native checkpoint")
     print(f"Host verified {program} native MCP {case} recovery without a peer request", flush=True)
+    if worker is None and case == "complete":
+        check_native_checkpoint_replacement(image, journal, args, credentials=credentials, profile=profile)
+
+
+def check_native_checkpoint_replacement(image, journal, args, *, credentials, profile):
+    original = journal.read_bytes()
+
+    def replace(host, guest, log):
+        created = guest_command(guest, "goal create --reply-bytes 14 --allow-mcp-call")
+        if b"goal created" not in created:
+            raise RuntimeError("Could not create the checkpoint replacement goal")
+        implicit = guest_command(guest, "agent run --checkpoint hello --mcp-call").splitlines()
+        stale = guest_command(guest, "agent run --replace-checkpoint 1 hello --mcp-call").splitlines()
+        if (b"cannot start agent" not in implicit or
+                b"checkpoint replacement requires the matching completed generation" not in stale or
+                journal.read_bytes() != original or select([host], [], [], 0.1)[0]):
+            raise RuntimeError("An implicit or stale native checkpoint replacement changed state")
+        guest_command(guest, "goal close")
+        check_mcp_peer(host, guest, log, credentials=credentials, profile=profile,
+                       case="tool-error", operation="mcp-call", checkpoint=True, replace_checkpoint=2)
+
+    def recover(host, guest, log):
+        status = guest_command(guest, "agent status").splitlines()
+        reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+        if (b"checkpoint=native-completed journal_writes=unavailable" not in status or
+                b"checkpoint_generation=0x0000000000000004" not in status or
+                b"MCP call tool failed" not in reply or select([host], [], [], 0.1)[0]):
+            raise RuntimeError("The replacement result did not recover as generation four")
+
+    boot(image, extra_args=args + checkpoint_journal_args(journal), verify=replace)
+    boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover)
+    print("Host verified generation-checked native checkpoint replacement", flush=True)
 
 
 def check_native_checkpoint_interruption(image, directory, args, *, credentials, profile):

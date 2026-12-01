@@ -105,6 +105,7 @@ keywords!(GoalFlag {
     Durable => "--durable",
     Suspended => "--suspended",
     Checkpoint => "--checkpoint",
+    ReplaceCheckpoint => "--replace-checkpoint",
     WithFile => "--with-file",
     Directory => "--directory",
     Delegable => "--delegable",

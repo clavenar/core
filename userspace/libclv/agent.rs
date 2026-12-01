@@ -118,6 +118,7 @@ pub enum RunRequest<'a> {
     McpList,
     McpCall,
     CheckpointMcpCall,
+    ReplaceNativeCheckpoint(u64),
 }
 
 /// Launches an agent with an optional typed request in its mailbox.
@@ -224,6 +225,12 @@ pub fn try_launch(
                 flags |= RUN_CHECKPOINT;
             }
             &[]
+        }
+        RunRequest::ReplaceNativeCheckpoint(generation) => {
+            flags |= RUN_MCP_CALL | RUN_CHECKPOINT;
+            let bytes = generation.to_le_bytes();
+            buffer[..bytes.len()].copy_from_slice(&bytes);
+            &buffer[..bytes.len()]
         }
     };
     let (agent, child_or_error, ..) = ecall6(

@@ -14,7 +14,8 @@ pub const RUN_PLAN_DEFINITION: usize = 8;
 pub const RUN_STAGE_RENAME: usize = 16;
 /// Selects two destination basenames in rename grant order.
 pub const RUN_STAGE_RENAME_PAIR: usize = 32;
-/// Pause the pinned search at its durable checkpoint.
+/// Checkpoint a pinned search or native MCP call.
+/// For native MCP, an optional little-endian u64 is the completed generation to replace.
 pub const RUN_CHECKPOINT: usize = 64;
 /// Selects an empty request to fetch the approved HTTPS fixture.
 pub const RUN_HTTPS_PROBE: usize = 128;
@@ -370,6 +371,7 @@ pub enum AgentLaunchError {
     EgressDenied = 1,
     ProgramDigestMismatch = 2,
     NativeEgressDenied = 3,
+    CheckpointGenerationMismatch = 4,
 }
 
 impl AgentLaunchError {
@@ -378,6 +380,7 @@ impl AgentLaunchError {
             1 => Self::EgressDenied,
             2 => Self::ProgramDigestMismatch,
             3 => Self::NativeEgressDenied,
+            4 => Self::CheckpointGenerationMismatch,
             _ => Self::Unavailable,
         }
     }

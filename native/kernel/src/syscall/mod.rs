@@ -1246,10 +1246,29 @@ fn run_requested_agent(
         RUN_HTTPS_PROBE if empty_agent_request => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_agent_request => RequestKind::McpInit,
         RUN_MCP_LIST if empty_agent_request => RequestKind::McpList,
-        RUN_MCP_CALL if empty_agent_request => RequestKind::McpCall,
+        RUN_MCP_CALL
+            if hello_or_external && (length == 0 || checkpoint && length == size_of::<u64>()) =>
+        {
+            RequestKind::McpCall
+        }
         _ => return Err(AgentLaunchError::Unavailable),
     };
-    let request = copy_request(scheduler, kind, frame.registers[REG_A4], length)
+    let address = frame.registers[REG_A4];
+    let (replace_checkpoint_generation, request_length) =
+        if kind == RequestKind::McpCall && length != 0 {
+            let mut bytes = [0; size_of::<u64>()];
+            if !scheduler
+                .address_space()
+                .memory
+                .copy_from_user(address, &mut bytes)
+            {
+                return Err(AgentLaunchError::Unavailable);
+            }
+            (Some(u64::from_le_bytes(bytes)), 0)
+        } else {
+            (None, length)
+        };
+    let request = copy_request(scheduler, kind, address, request_length)
         .filter(|request| {
             kind != RequestKind::StageRenamePair
                 || decode_rename_pair(request.bytes(false)).is_some()
@@ -1264,6 +1283,7 @@ fn run_requested_agent(
             reply_bytes: (flags & RUN_REPLY_LIMIT != 0).then_some(frame.registers[REG_A3]),
             request: Some(request),
             checkpoint,
+            replace_checkpoint_generation,
         },
     )
 }

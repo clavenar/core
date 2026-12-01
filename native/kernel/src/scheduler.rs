@@ -151,6 +151,7 @@ pub(crate) struct AgentRunOptions {
     pub(crate) reply_bytes: Option<usize>,
     pub(crate) request: Option<Message>,
     pub(crate) checkpoint: bool,
+    pub(crate) replace_checkpoint_generation: Option<u64>,
 }
 
 #[derive(Clone, Copy)]

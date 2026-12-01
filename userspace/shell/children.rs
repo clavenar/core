@@ -561,6 +561,9 @@ impl Children {
                     }
                     agent::AgentLaunchError::Unavailable => b"cannot start agent\r\n",
                     agent::AgentLaunchError::ProgramDigestMismatch => b"agent program digest mismatch\r\n",
+                    agent::AgentLaunchError::CheckpointGenerationMismatch => {
+                        b"checkpoint replacement requires the matching completed generation\r\n"
+                    }
                 });
                 return None;
             }
@@ -874,17 +877,20 @@ fn agent_run_args(
             _ => return None,
         })
     };
-    if options.checkpoint {
+    if options.checkpoint || options.replace_checkpoint_generation.is_some() {
         request = Some(match request {
             Some(agent::RunRequest::Definition(id))
-                if id == agent::FIND_GREETING_V2 || (id == agent::FIND_GREETING_V7 && !options.suspended) =>
+                if options.replace_checkpoint_generation.is_none() &&
+                    (id == agent::FIND_GREETING_V2 || (id == agent::FIND_GREETING_V7 && !options.suspended)) =>
             {
                 agent::RunRequest::Checkpoint(id)
             }
             Some(agent::RunRequest::McpCall)
                 if !options.suspended && (program == Program::Hello || program.external_slot().is_some()) =>
             {
-                agent::RunRequest::CheckpointMcpCall
+                options.replace_checkpoint_generation.map_or(
+                    agent::RunRequest::CheckpointMcpCall, agent::RunRequest::ReplaceNativeCheckpoint,
+                )
             }
             _ => return None,
         });
