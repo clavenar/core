@@ -1611,7 +1611,7 @@ The kernel binds the child to the goal before its first instruction.
 The agent run calls also create and bind the agent in that operation.
 Call 56 queues a typed request before the agent starts. Bit 0 starts it
 suspended. Bit 1 selects the explicit agent reply allowance in `a3`.
-Otherwise the agent inherits the available balance. Bits 2–5 and 7–17 select
+Otherwise the agent inherits the available balance. Bits 2–5 and 7–18 select
 the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 7 `PlanDefinition` request or for a native MCP call.
 
@@ -1633,6 +1633,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 15 only | `StageDeletion` (tag 24) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 8 with its granted file handle. |
 | Bit 16 only | `ReadFile` (tag 2) | A path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The agent resolves the path with call 17 and reads using its goal budget. |
 | Bit 17 only | `Wasm` (tag 25) | An inline module of 1–64 bytes for `hello`, `external` or `external2`. The built-in worker evaluates the import-free module in user mode and sends its typed result under the reply budget. |
+| Bit 18 only | `WasmFile` (tag 26) | A relative path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The built-in worker reads up to 256 module bytes under the read scope and budget before evaluating them. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the

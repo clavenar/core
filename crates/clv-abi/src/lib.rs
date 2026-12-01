@@ -184,6 +184,7 @@ pub enum RequestKind {
     StageCreation = 23,
     StageDeletion = 24,
     Wasm = 25,
+    WasmFile = 26,
 }
 
 impl RequestKind {
@@ -219,6 +220,7 @@ impl RequestKind {
             value if value == Self::StageCreation as usize => Some(Self::StageCreation),
             value if value == Self::StageDeletion as usize => Some(Self::StageDeletion),
             value if value == Self::Wasm as usize => Some(Self::Wasm),
+            value if value == Self::WasmFile as usize => Some(Self::WasmFile),
             _ => None,
         }
     }

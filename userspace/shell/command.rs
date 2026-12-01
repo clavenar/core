@@ -93,6 +93,7 @@ keywords!(GoalFlag {
     AllowMcpCall => "--allow-mcp-call",
     McpCall => "--mcp-call",
     Wasm => "--wasm",
+    WasmFile => "--wasm-file",
     PreserveFile => "--preserve-file",
     RequireText => "--require-text",
     RenameUnder => "--rename-under",

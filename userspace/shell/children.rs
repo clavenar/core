@@ -804,7 +804,8 @@ fn agent_run_args<'a>(
                 flag,
                 GoalFlag::Mock | GoalFlag::Plan | GoalFlag::Read | GoalFlag::StageRename | GoalFlag::StageWrite
                     | GoalFlag::StageCreate | GoalFlag::StageDelete | GoalFlag::StageFilePair
-                    | GoalFlag::HttpsProbe | GoalFlag::McpInit | GoalFlag::McpList | GoalFlag::McpCall | GoalFlag::Wasm
+                    | GoalFlag::HttpsProbe | GoalFlag::McpInit | GoalFlag::McpList | GoalFlag::McpCall
+                    | GoalFlag::Wasm | GoalFlag::WasmFile
             );
         if program != Program::Hello && !external_request {
             return None;
@@ -813,9 +814,13 @@ fn agent_run_args<'a>(
             GoalFlag::Delegate => {
                 agent::RunRequest::DelegateWithFile(Helper::parse(args)?.file_request()?)
             }
-            GoalFlag::Read => {
+            GoalFlag::Read | GoalFlag::WasmFile => {
                 let (path, b"") = split_literal(args)? else { return None; };
-                agent::RunRequest::ReadFile(path)
+                if matches!(flag, GoalFlag::WasmFile) {
+                    agent::RunRequest::WasmFile(path)
+                } else {
+                    agent::RunRequest::ReadFile(path)
+                }
             }
             option @ (GoalFlag::Mock | GoalFlag::Plan) => {
                 let definition = named_definition(args)?;

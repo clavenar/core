@@ -39,6 +39,8 @@ pub const RUN_STAGE_DELETION: usize = 32768;
 pub const RUN_READ_FILE: usize = 65536;
 /// Run a module supplied as raw WebAssembly bytes in the request.
 pub const RUN_WASM: usize = 1 << 17;
+/// Run a module from a relative path under a startup directory grant.
+pub const RUN_WASM_FILE: usize = 1 << 18;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

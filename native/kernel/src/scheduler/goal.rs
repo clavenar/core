@@ -356,11 +356,14 @@ impl Goal {
         {
             return None;
         }
-        if request
-            .is_some_and(|request| request.kind == MessageKind::Request(RequestKind::ReadFile))
-            && self.file_grants[0]
-                .as_ref()
-                .is_none_or(|grant| !grant.is_directory())
+        if request.is_some_and(|request| {
+            matches!(
+                request.kind,
+                MessageKind::Request(RequestKind::ReadFile | RequestKind::WasmFile)
+            )
+        }) && self.file_grants[0]
+            .as_ref()
+            .is_none_or(|grant| !grant.is_directory())
         {
             return None;
         }

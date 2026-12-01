@@ -28,7 +28,12 @@ impl MessageKind {
 
     fn accepts_length(self, length: usize) -> bool {
         match self {
-            Self::Request(RequestKind::Echo | RequestKind::ReadFile | RequestKind::Wasm)
+            Self::Request(
+                RequestKind::Echo
+                | RequestKind::ReadFile
+                | RequestKind::Wasm
+                | RequestKind::WasmFile,
+            )
             | Self::Reply(ReplyKind::Echo) => (1..=MESSAGE_MAX_BYTES).contains(&length),
             Self::Request(
                 RequestKind::Argument

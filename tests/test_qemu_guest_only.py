@@ -45,6 +45,7 @@ BOOT_PROTECTED_TEXT = b"Hello from guest-only RamFS"
 HELLO_TEXT = b"Hello from RamFS"
 HELLO_GREETING = b"Hello from user mode"
 HOST_SEARCH_TEXT = b"Hello from MCP"
+WASM_CONSTANT_MODULE = "0061736d010000000105016000017f030201000707010372756e00000a06010400412a0b"
 LOCAL_CHECKPOINT_COMMAND = "agent run --checkpoint hello --mock find-greeting@2"
 HOST_CHECKPOINT_COMMAND = "agent run --checkpoint hello --plan find-greeting@7"
 LOCAL_CHECKPOINT_LEGACY_BYTES = 93
@@ -416,7 +417,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def test_agent_wasm_result_is_charged_to_its_reply_budget(self):
-        module = "0061736d010000000105016000017f030201000707010372756e00000a06010400412a0b"
+        module = WASM_CONSTANT_MODULE
         arithmetic = module[:-16] + "0a09010700412841026a0b"
         with self.boot_shell():
             cases = (
@@ -433,6 +434,37 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("wait hello", f"hello exited 0x{exit_code:016x}".encode())
                     self.expect_line("recv hello", reply)
                     self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
+                    self.expect_line("goal close", b"goal closed")
+
+    def test_agent_wasm_file_uses_its_directory_grant_and_read_budget(self):
+        module = WASM_CONSTANT_MODULE + "0024016e" + "00" * 34
+        length = len(module) // 2
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            for path in ("/work/const.wasm", "/outside.wasm"):
+                self.shell.command(f"write --hex {path} {module}")
+            self.shell.command(f"write --guest-only --hex /work/private.wasm {module}")
+            for name, limit, protected, succeeds in (
+                ("const.wasm", length, False, True),
+                ("const.wasm", length - 1, False, False),
+                ("private.wasm", length, False, False),
+                ("private.wasm", length, True, True),
+                ("../outside.wasm", length, False, False),
+            ):
+                with self.subTest(name=name, limit=limit, protected=protected):
+                    egress = " --egress guest-only" if protected else ""
+                    self.create_goal(f"--read-under /work --read-bytes {limit} --reply-bytes 4{egress}")
+                    if name == "const.wasm":
+                        self.expect_line("agent run hello --wasm-file const.wasm", b"cannot start agent")
+                    self.expect_line("goal grant-file --directory /work", b"file granted")
+                    self.launch_agent(f"--wasm-file {name}")
+                    display = " --show-protected" if protected else ""
+                    self.expect_line(f"wait{display} hello", f"hello exited 0x{int(not succeeds):016x}".encode())
+                    if protected:
+                        self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+                    self.expect_line(f"recv{display} hello",
+                                     b"Wasm result 42" if succeeds else b"cannot read requested file")
+                    self.expect_line("goal audit --reads", f"read_bytes={length if succeeds else 0}".encode())
                     self.expect_line("goal close", b"goal closed")
 
     def test_external_elf_loads_from_a_valid_newc_archive(self):

@@ -91,14 +91,9 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             kind: kind @ (RequestKind::HttpsProbe | RequestKind::McpInit | RequestKind::McpList | RequestKind::McpCall),
             ..
         }) => net::reply_to_https_request(kind).unwrap_or(1),
-        Some(LaunchRequest::Received { kind: RequestKind::Wasm, bytes, .. }) => {
-            match clv_wasm::eval_i32(bytes) {
-                Ok(value) => usize::from(!clv::send_reply(ReplyKind::WasmValue, &value.to_le_bytes())),
-                Err(_) => {
-                    clv::send_reply(ReplyKind::WasmRejected, &[]);
-                    1
-                }
-            }
+        Some(LaunchRequest::Received { kind: RequestKind::Wasm, bytes, .. }) => reply_with_wasm(bytes),
+        Some(LaunchRequest::Received { kind: RequestKind::WasmFile, bytes, .. }) => {
+            reply_with_wasm_file(handle, bytes)
         }
         _ if grant_kind == GrantKind::File as usize && extra != 0 => {
             let status = copy_file(handle, |bytes| pipe::write(extra, bytes));
@@ -136,6 +131,30 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             SYSCALL_ERROR
         }
     }
+}
+
+fn reply_with_wasm(bytes: &[u8]) -> usize {
+    match clv_wasm::eval_i32(bytes) {
+        Ok(value) => usize::from(!clv::send_reply(ReplyKind::WasmValue, &value.to_le_bytes())),
+        Err(_) => {
+            clv::send_reply(ReplyKind::WasmRejected, &[]);
+            1
+        }
+    }
+}
+
+fn reply_with_wasm_file(directory: usize, path: &[u8]) -> usize {
+    // An extra byte keeps a longer file from being evaluated as a truncated module.
+    let mut buffer = [0; clv_wasm::MAX_MODULE_BYTES + 1];
+    let status = match read_and_close(fs::open_at(directory, path), &mut buffer) {
+        Some(bytes) => reply_with_wasm(bytes),
+        None => {
+            clv::send_reply(ReplyKind::ReadFailed, &[]);
+            1
+        }
+    };
+    net::erase_secret(&mut buffer);
+    status
 }
 
 fn delegate_file(bytes: &[u8]) -> Option<usize> {
@@ -400,18 +419,20 @@ fn supervise_stdio_tool(request: &agent::FileToolInvocation<'_>) -> usize {
 
 fn reply_with_file(file: Option<usize>) -> usize {
     let mut buffer = [0; MESSAGE_MAX_BYTES];
-    let contents = file.and_then(|handle| {
-        let contents = fs::read(handle, &mut buffer);
-        fs::close(handle);
-        contents
-    });
-    match contents {
+    match read_and_close(file, &mut buffer) {
         Some(bytes) => usize::from(!clv::send_reply(ReplyKind::FileData, bytes)),
         None => {
             clv::send_reply(ReplyKind::ReadFailed, &[]);
             1
         }
     }
+}
+
+fn read_and_close(handle: Option<usize>, buffer: &mut [u8]) -> Option<&[u8]> {
+    let handle = handle?;
+    let bytes = fs::read(handle, buffer);
+    fs::close(handle);
+    bytes
 }
 
 extern "C" fn print_granted_hello(directory: usize) -> usize {

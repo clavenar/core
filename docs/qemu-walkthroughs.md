@@ -318,6 +318,25 @@ The agent exits with status zero, `recv` prints `Wasm result 42`, and the
 goal spends four reply bytes. A three-byte allowance leaves the reply
 mailbox empty. A malformed module returns `Wasm module rejected`.
 
+To run a module from RamFS, give the goal a read-only directory grant.
+
+```text
+mkdir /code
+write --hex /code/constant.wasm 0061736d010000000105016000017f030201000707010372756e00000a06010400412a0b
+goal create --read-under /code --read-bytes 36 --reply-bytes 4
+goal grant-file --directory /code
+agent run hello --wasm-file constant.wasm
+wait hello
+recv hello
+goal budget
+goal close
+```
+
+The goal reads 36 bytes and spends four reply bytes. A path outside the
+grant or a read allowance below the file size leaves the read balance
+untouched. A guest-only module needs a guest-only goal and explicit result
+collection with `recv --show-protected hello`.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256
