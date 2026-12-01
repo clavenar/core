@@ -4,6 +4,7 @@ pub(super) mod paging;
 pub(crate) mod pci;
 pub(crate) mod pic;
 mod pvh;
+mod rtc;
 mod segments;
 pub(crate) mod serial;
 mod syscall;

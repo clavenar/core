@@ -38,7 +38,7 @@ pub(super) fn start(
         Scheduler::new(
             tasks.map(|task| (task.space, task.ip)),
             0,
-            clv_abi::net::NO_UNIX_TIME_OFFSET,
+            super::rtc::monotonic_offset(),
         )
     });
     let scheduler = state.scheduler.as_mut().unwrap();
