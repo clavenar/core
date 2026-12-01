@@ -107,8 +107,9 @@ In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
 Successful `main` runs attach a bundle under **Artifacts** after QEMU boots
-its ELF, reads RamFS, and checks independently compiled programs for
-relaunch, typed file and directory grants, and reviewed publication.
+its ELF and checks independently compiled programs for relaunch and typed
+file and directory grants. The check also commits a reviewed batch by digest
+and verifies the files and digest after reboot with the journal read-only.
 [RV64 acceptance runs](https://github.com/clavenar/core/actions/workflows/riscv64.yml)
 
 ### Test the guest-only shell in QEMU

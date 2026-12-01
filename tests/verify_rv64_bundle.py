@@ -45,7 +45,9 @@ def verify(bundle, revision):
 
         target_dir = Path(directory) / "cargo"
         verify_external_grants(kernel, build_cargo_example(target_dir, "read_grant"))
-        verify_external_publication(kernel, build_cargo_example(target_dir, "stage_rename"))
+        verify_external_publication(
+            kernel, build_cargo_example(target_dir, "stage_rename"), Path(directory) / "publication.img",
+        )
     print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
 
 
@@ -101,10 +103,12 @@ def verify_external_grants(kernel, program):
             assert b"external exited 0x0000000000000001" in result, result
 
 
-def verify_external_publication(kernel, program):
-    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
+def verify_external_publication(kernel, program, journal):
+    journal.write_bytes(b"CLVRNM05".ljust(9 * 512, b"\0"))
+    with closing(QemuShell(journal, kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
         boot = guest.read_prompt("external publication boot")
         assert b" program=external" in boot, boot
+        assert b"durable rename journal ready" in boot.splitlines(), boot
         guest.command("mkdir /work")
         guest.command("write /work/source-a.txt alpha")
         guest.command("write /work/source-b.txt beta")
@@ -195,7 +199,7 @@ def verify_external_publication(kernel, program):
         assert b"goal closed" in guest.command("goal close").splitlines()
 
         created = guest.command(
-            "goal create --rename-under /work --rename-limit 2 --require-rename-review echo "
+            "goal create --durable --rename-under /work --rename-limit 2 --require-rename-review echo "
             "--preserve-file /work/source-a.txt --preserve-file /work/source-b.txt"
         )
         assert b"goal created 0x" in created, created
@@ -213,17 +217,39 @@ def verify_external_publication(kernel, program):
         assert b"final-a.txt" not in named and b"final-b.txt" not in named, named
         denied = guest.command("goal commit")
         assert b"supervisor review required" in denied, denied
+        staged = guest.command("goal diff --digest")
+        digest_match = re.search(rb"(?m)^file batch base=\d+ entries=2 sha256=([0-9a-f]{64})\r?$", staged)
+        assert digest_match, staged
+        digest = digest_match[1]
         reviewed = guest.command("goal diff --via echo")
         reviewer = re.search(rb"(?m)^reviewed by supervisor=(0x[0-9a-f]{16}) ", reviewed)
         assert reviewer and b"ready to commit" in reviewed, reviewed
-        result = guest.command("goal commit")
+        result = guest.command(f"goal commit --digest {digest.decode()}")
         assert b"rename committed" in result, result
+        receipt = re.search(rb"(?m)^durable commit (generation=0x0+1 checksum=0x[0-9a-f]{16})\r?$", result)
+        assert receipt, result
+        digest_field = b" batch_sha256=" + digest
+        confirmed = receipt[1] + digest_field
+        status = guest.command("goal status --durable").splitlines()
+        assert b"durable_format=tree-digest journal_writes=available " + confirmed in status, status
         for name, contents in (("final-a.txt", b"alpha"), ("final-b.txt", b"beta")):
             result = guest.command(f"cat /work/{name}").splitlines()
             assert contents in result, result
-        audit = guest.command("goal audit --publication").splitlines()
+        audit = guest.command("goal audit --publication-digest").splitlines()
         published = [row for row in audit if b"outcome=published" in row]
-        assert len(published) == 2 and all(b"reviewer=" + reviewer[1] in row for row in published), audit
+        assert len(published) == 2, audit
+        assert all(b"reviewer=" + reviewer[1] in row and row.endswith(digest_field) for row in published), audit
+
+    durable_image = journal.read_bytes()
+    with closing(QemuShell(journal, read_only=True, kernel=kernel)) as guest:
+        boot = guest.read_prompt("read-only publication recovery").splitlines()
+        assert b"durable rename recovered " + receipt[1] in boot, boot
+        status = guest.command("goal status --durable").splitlines()
+        assert b"durable_format=tree-digest journal_writes=unavailable " + confirmed in status, status
+        for name, contents in (("final-a.txt", b"alpha"), ("final-b.txt", b"beta")):
+            result = guest.command(f"cat /work/{name}").splitlines()
+            assert contents in result, result
+    assert journal.read_bytes() == durable_image, "The read-only boot changed the journal."
 
 
 def main():
