@@ -117,10 +117,10 @@ to one of those programs. [Program registry](../crates/clv-abi/src/program.rs) Â
 The loader accepts static, little-endian ELF64 executables with one
 read/execute segment at `0x00400000`. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The kernel build takes the 64 KiB limit
-from `clv-abi` and allows up to 204 KiB for `netd` with `tls-probe`. When
-linking a shell program directly with `userspace/user.ld`, pass
-`--defsym=USER_IMAGE_MAX_BYTES=65536` to the linker. The loader allocates
+The kernel build allows 68 KiB for `clsh`, 204 KiB for `netd` with
+`tls-probe` and the standard 64 KiB from `clv-abi` for other images.
+When linking directly with `userspace/user.ld`, pass the applicable
+`--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
 all frames for the segment's memory size (`p_memsz`) together and zero-fills any
 bytes beyond the file data. Boot reports each program's validated entry
 address. If loading fails, it prints

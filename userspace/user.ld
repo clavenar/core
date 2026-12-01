@@ -2,7 +2,7 @@ ENTRY(_start)
 
 MEMORY
 {
-    /* The kernel build passes the boot ABI limit to the linker. */
+    /* The kernel build passes this program's image limit to the linker. */
     user_image : ORIGIN = 0x00400000, LENGTH = USER_IMAGE_MAX_BYTES
 }
 

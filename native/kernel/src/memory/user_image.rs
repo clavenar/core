@@ -1,9 +1,14 @@
-use crate::image_limits::NETD_IMAGE_MAX_BYTES;
+use crate::image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES};
 
 use super::frame::{FRAME_SIZE, Frame, FrameAllocator};
 
 pub(crate) const USER_TEXT_BASE: usize = 0x0040_0000;
-pub(super) const MAX_USER_IMAGE_PAGES: usize = NETD_IMAGE_MAX_BYTES.div_ceil(FRAME_SIZE);
+const MAX_BOOT_IMAGE_BYTES: usize = if SHELL_IMAGE_MAX_BYTES > NETD_IMAGE_MAX_BYTES {
+    SHELL_IMAGE_MAX_BYTES
+} else {
+    NETD_IMAGE_MAX_BYTES
+};
+pub(super) const MAX_USER_IMAGE_PAGES: usize = MAX_BOOT_IMAGE_BYTES.div_ceil(FRAME_SIZE);
 
 const ELF_HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
@@ -93,7 +98,7 @@ fn load_segment<'a>(
         || !offset.is_multiple_of(FRAME_SIZE)
         || file_size == 0
         || file_size > memory_size
-        || memory_size > max_bytes.min(NETD_IMAGE_MAX_BYTES)
+        || memory_size > max_bytes.min(MAX_BOOT_IMAGE_BYTES)
     {
         return None;
     }

@@ -2,7 +2,7 @@ use clv_abi::agent::SHA256_BYTES;
 use clv_abi::tool::{FILE_TOOLS, ToolId};
 use clv_abi::{PROGRAMS, Program, USER_IMAGE_MAX_BYTES};
 
-use crate::image_limits::NETD_IMAGE_MAX_BYTES;
+use crate::image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES};
 
 static TOOL_IMAGE_HASHES: [[u8; SHA256_BYTES]; FILE_TOOLS.len()] =
     include!(concat!(env!("OUT_DIR"), "/tool-image-hashes.rs"));
@@ -71,7 +71,7 @@ pub(crate) const BOOT_IMAGES: [BootImage; BOOT_IMAGE_COUNT] = {
     let mut images = [BootImage {
         name: "shell",
         elf: include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
-        max_bytes: USER_IMAGE_MAX_BYTES,
+        max_bytes: SHELL_IMAGE_MAX_BYTES,
     }; BOOT_IMAGE_COUNT];
     let mut i = 0;
     while i < PROGRAMS.len() {
