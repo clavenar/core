@@ -57,6 +57,7 @@ class HttpsFixture(NamedTuple):
     result_text: str | None = None
     mcp_path: str = "/mcp"
     mcp_version: str = "2025-11-25"
+    mcp_bearer_required: bool = False
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -69,6 +70,7 @@ secondary_https = routed_https._replace(
     port=9444, selection="secondary", result_text="Hello from Lab", mcp_path="/api/v1/search-mcp/",
 )
 modern_https = secondary_https._replace(mcp_version="2026-07-28")
+authenticated_https = modern_https._replace(mcp_bearer_required=True)
 
 
 def ethernet_frame(destination, source, ethertype, payload):
@@ -1798,10 +1800,34 @@ def check_unconfigured_peer(host, guest, _log):
 def profile_endpoint(section, profile, ca):
     path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
     version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
+    bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}{bearer}'
     )
+
+
+def check_required_mcp_token(host, guest, log, *, credentials, profile):
+    limit = 32768
+
+    def expect_local_denial(grant, reason):
+        allowance = start_https_goal(
+            guest, log, operation="mcp-call", peer=profile.selection, grant=grant, tx_limit=limit,
+        )
+        budget = finish_https_goal(guest, reason, spent=1, allowance=allowance)
+        require_transmit_balance(budget, 0, limit)
+        if select([host], [], [], 0.1)[0]:
+            raise RuntimeError("The denied MCP goal sent network traffic")
+
+    expect_local_denial(False, b"MCP call grant required")
+    expect_local_denial(True, b"MCP call authentication required")
+    link = CountingLink(host)
+    budget = check_mcp_peer(link, guest, log, credentials=credentials, profile=profile,
+                            operation="mcp-call", case="bearer", tx_limit=limit)
+    require_transmit_balance(budget, link.guest_bytes, limit)
+    expect_local_denial(True, b"MCP call authentication required")
+    check_tls_peer(host, guest, log, credentials=credentials,
+                   profile=profile, case="complete", cached=True)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, restart=False):
@@ -1814,6 +1840,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         name = "qemu-netd-restart-test"
     if secondary is not None:
         name = "mcp-modern" if secondary.mcp_version == "2026-07-28" else "mcp-peers"
+        if secondary.mcp_bearer_required:
+            name = "mcp-required"
     target = core_root / "target" / name
     with TemporaryDirectory(prefix="clavenar-tls-") as directory:
         files = Path(directory)
@@ -1940,8 +1968,13 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
 
         if secondary is not None:
             secondary_leaf = leaf("secondary", secondary.hostname, "other", 1)
-            wrong_ca = leaf("wrong-secondary-ca", secondary.hostname, "fixture", 2)
             args = system_rng + rtc(now)
+            if secondary.mcp_bearer_required:
+                boot(image, extra_args=args,
+                     verify=partial(check_required_mcp_token, credentials=secondary_leaf, profile=secondary))
+                print("Host verified required MCP tokens, zero-frame denials and a regular HTTPS GET", flush=True)
+                return
+            wrong_ca = leaf("wrong-secondary-ca", secondary.hostname, "fixture", 2)
 
             def check_both(host, guest, log):
                 link = CountingLink(host)
@@ -2177,6 +2210,7 @@ def main():
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https)
     elif mode == "mcp-modern":
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=modern_https)
+        check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=authenticated_https)
     elif mode in ("tls", "mcp", "mcp-list", "mcp-call"):
         operation = {"tls": None, "mcp": "mcp-init", "mcp-list": "mcp-list", "mcp-call": "mcp-call"}[mode]
         check_tls(mcp_operation=operation)

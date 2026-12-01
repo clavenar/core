@@ -31,6 +31,8 @@ struct Peer {
     mcp_path: Option<String>,
     #[serde(default)]
     mcp_version: McpVersion,
+    #[serde(default)]
+    mcp_bearer_required: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -139,6 +141,10 @@ impl Peer {
             self.hostname, self.port, self.mcp_version,
         )
     }
+
+    fn kernel_settings(&self) -> ([u8; 4], bool) {
+        (self.ipv4.octets(), self.mcp_bearer_required)
+    }
 }
 
 pub(super) struct BuildProfile {
@@ -149,7 +155,7 @@ pub(super) struct BuildProfile {
 
 pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
     println!("cargo:rerun-if-env-changed=CLV_NET_PROFILE");
-    let (source, addresses, ca_der, secondary_ca_der) = if let Some(path) =
+    let (source, peers, ca_der, secondary_ca_der) = if let Some(path) =
         env::var_os("CLV_NET_PROFILE")
     {
         let path = PathBuf::from(path);
@@ -179,16 +185,13 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         )
         .expect("write compiled network profile");
         let directory = path.parent().unwrap();
-        let addresses = [
-            Some(profile.https.ipv4.octets()),
-            profile
-                .https_secondary
-                .as_ref()
-                .map(|peer| peer.ipv4.octets()),
+        let peers = [
+            Some(profile.https.kernel_settings()),
+            profile.https_secondary.as_ref().map(Peer::kernel_settings),
         ];
         (
             source,
-            addresses,
+            peers,
             Some(directory.join(&profile.https.ca_der)),
             profile
                 .https_secondary
@@ -198,17 +201,17 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         println!("cargo:rerun-if-env-changed=CLV_TLS_CA_DER");
         (
             default_source,
-            [Some(HTTPS_PROBE_IPV4), None],
+            [Some((HTTPS_PROBE_IPV4, false)), None],
             env::var_os("CLV_TLS_CA_DER").map(PathBuf::from),
             None,
         )
     };
 
     fs::write(
-        output.join("https-peer-addresses.rs"),
-        format!("{addresses:?}\n"),
+        output.join("https-peer-settings.rs"),
+        format!("{peers:?}\n"),
     )
-    .expect("write approved IPv4 addresses");
+    .expect("write approved HTTPS peer settings");
     let (ca_der, secondary_ca_der) = if cfg!(feature = "tls-probe") {
         let ca_der = ca_der.expect("set CLV_NET_PROFILE or CLV_TLS_CA_DER for tls-probe");
         (

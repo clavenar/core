@@ -212,6 +212,8 @@ For an MCP peer that requires a bearer token, the boot shell can give the
 ready goal a one-use credential with `goal mcp-token <token>`. The shell
 keeps the input silent and `netd` sends the token in the HTTPS authorization
 header for that goal's next authorized MCP exchange.
+Set `mcp_bearer_required = true` in the peer section to require a token
+before the kernel queues any MCP request to that peer.
 [Authenticated MCP walkthrough](docs/qemu-walkthroughs.md#authorize-one-native-mcp-exchange)
 
 From `core`, build a TLS image with the profile.

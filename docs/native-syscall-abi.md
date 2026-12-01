@@ -513,8 +513,11 @@ response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired and 12 authentication required. Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
-Status 12 means the authenticated HTTPS peer sent HTTP 401 with a
-nonempty `WWW-Authenticate` header. The request ends with that status.
+Status 12 means authentication is required. A build profile can
+require a bearer token before submitting an MCP operation, or an
+authenticated peer can return HTTP 401 with a nonempty
+`WWW-Authenticate` header. Both end the request. The local check leaves
+the operation's grant available and sends zero frames.
 [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)
 
 Since 0.1.49, the kernel records a timeout at the exchange deadline even

@@ -9,8 +9,8 @@ use super::super::{Scheduler, Task, TaskState, TrapFrame};
 use crate::arch::monotonic_nanos;
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
-const PEER_ADDRESSES: [Option<[u8; 4]>; 2] =
-    include!(concat!(env!("OUT_DIR"), "/https-peer-addresses.rs"));
+const PEER_SETTINGS: [Option<([u8; 4], bool)>; 2] =
+    include!(concat!(env!("OUT_DIR"), "/https-peer-settings.rs"));
 const HTTPS_CLEANUP_GRACE_NS: u64 = 250_000_000;
 
 pub(crate) enum HttpsServiceTimeout {
@@ -18,8 +18,8 @@ pub(crate) enum HttpsServiceTimeout {
     Cleanup,
 }
 
-pub(super) fn peer_address(peer: HttpsPeer) -> Option<[u8; 4]> {
-    PEER_ADDRESSES[peer as usize]
+pub(super) fn peer_settings(peer: HttpsPeer) -> Option<([u8; 4], bool)> {
+    PEER_SETTINGS[peer as usize]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,7 +85,7 @@ impl Scheduler {
             self.record_guest_only_egress(Some(launch), kind.into());
             return Err(HttpsStatus::EgressDenied);
         }
-        let ipv4 = peer_address(goal.https_peer).ok_or(HttpsStatus::Denied)?;
+        let (ipv4, bearer_required) = peer_settings(goal.https_peer).ok_or(HttpsStatus::Denied)?;
         let address = goal.https_peer.address_register(ipv4);
         let grant = match kind {
             HttpsRequest::Probe => &mut goal.https_available,
@@ -95,6 +95,9 @@ impl Scheduler {
         };
         if !*grant {
             return Err(HttpsStatus::Denied);
+        }
+        if kind != HttpsRequest::Probe && bearer_required && goal.mcp_token.is_none() {
+            return Err(HttpsStatus::AuthenticationRequired);
         }
         let now = monotonic_nanos();
         let limit = now.saturating_add(HTTPS_PROBE_TIMEOUT_NS);

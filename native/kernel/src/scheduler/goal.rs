@@ -431,7 +431,7 @@ impl Scheduler {
         } else {
             None
         };
-        https::peer_address(policy.https_peer)?;
+        https::peer_settings(policy.https_peer)?;
         for id in policy.allowed_tools.into_iter().flatten() {
             if id != HOST_TEXT_SEARCH_V1 {
                 crate::programs::file_tool(id)?;

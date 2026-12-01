@@ -715,6 +715,11 @@ any required initialization and catalog requests. It sends those headers
 after verifying the configured peer's certificate. A rejected credential
 reports `MCP call authentication required` when the peer sends a 401
 challenge. Request a fresh grant in a new goal for subsequent calls.
+Set `mcp_bearer_required = true` in the peer's profile to require a
+token before DNS or TCP begins. The fixture checks that a missing token
+leaves the transmit balance untouched and that the next goal needs its
+own token. It also checks that the diagnostic HTTPS GET still succeeds
+on the same peer.
 The `mcp-call` and `mcp-modern` fixtures use a synthetic token and verify
 silent entry and the authorization header in each protocol revision.
 [Bearer authorization header](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1)
