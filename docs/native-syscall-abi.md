@@ -1971,11 +1971,10 @@ including its reservation when the outcome is unknown.
 
 Call 56 accepts `RUN_CHECKPOINT` with `RUN_MCP_CALL` for the built-in
 `hello` agent or a digest-pinned external agent. The ready goal needs one
-child slot, only the HTTPS
-MCP call grant, no file grant and a finite reply reservation of at least
-64 bytes. It also needs a configured TLS peer and a writable `CLVCHK01`
-journal. Guest-only policy blocks launch and records a shell-attributed
-`mcp-call` denial.
+child slot, only the HTTPS MCP call grant, no file grant and a positive,
+finite reply reservation. It also needs a configured TLS peer and a
+writable `CLVCHK01` journal. Guest-only policy blocks launch and records
+a shell-attributed `mcp-call` denial.
 
 Before the agent can run, the kernel flushes tag 9, the one-byte peer
 selector and the 32-byte peer policy fingerprint. A write failure stops the
@@ -2004,6 +2003,11 @@ A verified MCP tool failure also settles the checkpoint. Tag 15 for
 `hello` or 16 for an external worker retains the same peer binding and
 frame totals. The saved reply is `McpCallFailed` with one status byte.
 The provider's error body stays outside the journal.
+
+If the verified result exceeds the agent's remaining reply reservation,
+tag 17 for `hello` or 18 for an external worker keeps the peer binding and
+frame totals. The kernel withholds the result bytes and delivers status 24
+to the live agent and on recovery.
 
 External native records use tags 11 and 12 for pending and completed.
 They place the program selector and its 32-byte ELF digest directly

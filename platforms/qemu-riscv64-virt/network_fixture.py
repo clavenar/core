@@ -1547,10 +1547,13 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         return check_guest_only_https(host, guest, log, operation=operation, profile=profile,
                                       tx_limit=tx_limit, program=program, agent_digest=agent_digest)
 
+    reply_limit = {"short-budget": 13, "max-result": 64,
+                   "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case)
+    if checkpoint and reply_limit is None:
+        reply_limit = len((profile.result_text or "Hello from MCP").encode()) if case == "complete" else 1
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
-        allowance=64 if checkpoint else {"short-budget": 13, "max-result": 64,
-                                         "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case),
+        allowance=reply_limit,
         peer=profile.selection,
         tx_limit=tx_limit,
         bearer=MCP_FIXTURE_BEARERS.get(case),
@@ -1652,7 +1655,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = b"no message", 0
             cancel_reason = "requested"
         elif case == "short-budget":
-            reply, spent = b"no message", 0
+            reply, spent = (label + b" checkpoint reply allowance exceeded", 1) if checkpoint else (b"no message", 0)
         elif case.startswith("session-expired-"):
             reply, spent = label + b" session expired", 1
         elif case in MCP_AUTHENTICATION_CHALLENGES:
@@ -2572,6 +2575,8 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
                 raise RuntimeError("External checkpoint identity differs from the pinned worker")
         if case == "tool-error":
             expected, reply_bytes = b"MCP call tool failed", 1
+        elif case == "short-budget":
+            expected, reply_bytes = b"MCP call checkpoint reply allowance exceeded", 1
         else:
             expected = (profile.result_text or "Hello from MCP").encode()
             reply_bytes = len(expected)
@@ -2599,6 +2604,8 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         raise RuntimeError("The completed test call left no record")
     if MCP_TOOL_ERROR_DETAIL.encode() in completed:
         raise RuntimeError("The native checkpoint stored the tool's error text")
+    if case == "short-budget" and (profile.result_text or "Hello from MCP").encode() in completed:
+        raise RuntimeError("The checkpoint stored result bytes outside the agent's reply allowance")
     boot(image, extra_args=journal_args(True), verify=recover)
     if worker is not None:
         boot(image, extra_args=journal_args(True, include_worker=False), verify=missing_worker)
@@ -2692,7 +2699,7 @@ def check_native_checkpoint_deadline(image, directory, args, *, profile):
 
 def check_native_checkpoints(image, directory, args, *, credentials, profile):
     worker = build_cargo_example(directory / "external", "read_grant")
-    for options in ({}, {"worker": worker}, {"case": "tool-error"}):
+    for options in ({}, {"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"}):
         check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile, **options)
     check_native_checkpoint_interruption(image, directory, args, credentials=credentials, profile=profile)
     check_native_checkpoint_deadline(image, directory, args, profile=profile)

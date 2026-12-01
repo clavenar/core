@@ -1006,6 +1006,7 @@ pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static 
         LocalSearchRequired => b"local search required",
         FileGrantRevoked => b"file grant revoked",
         CheckpointUnconfirmed => b"checkpoint write unconfirmed",
+        CheckpointReplyLimit => b"checkpoint reply allowance exceeded",
     }
 }
 

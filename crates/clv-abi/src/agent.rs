@@ -410,7 +410,8 @@ impl<'a> CheckpointReply<'a> {
                 if metadata >> 8 == 0
                     && read_spent == 0
                     && reply_spent == 1
-                    && bytes == [HttpsStatus::McpToolFailed as u8] => {}
+                    && (bytes == [HttpsStatus::McpToolFailed as u8]
+                        || bytes == [HttpsStatus::CheckpointReplyLimit as u8]) => {}
             _ => return None,
         }
         Some(Self {

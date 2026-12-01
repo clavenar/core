@@ -189,6 +189,7 @@ pub enum HttpsStatus {
     LocalSearchRequired = 21,
     FileGrantRevoked = 22,
     CheckpointUnconfirmed = 23,
+    CheckpointReplyLimit = 24,
 }
 
 impl HttpsStatus {
@@ -217,6 +218,7 @@ impl HttpsStatus {
             21 => Some(Self::LocalSearchRequired),
             22 => Some(Self::FileGrantRevoked),
             23 => Some(Self::CheckpointUnconfirmed),
+            24 => Some(Self::CheckpointReplyLimit),
             _ => None,
         }
     }

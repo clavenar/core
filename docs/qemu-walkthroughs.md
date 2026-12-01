@@ -916,6 +916,11 @@ reboots and verifies that `recv --checkpoint hello` prints
 `MCP call tool failed` with a one-byte reply count. It also checks the
 journal for the absence of the tool's error text.
 
+The successful run reserves exactly 14 reply bytes. A separate run
+reserves 13 and verifies `MCP call checkpoint reply allowance exceeded`
+in both the live reply and the journal read after reboot. The journal
+contains the receipt metadata without the over-budget result text.
+
 A checkpointed launch can use `goal create --timeout-ms 1000 --reply-bytes 64
 --allow-mcp-call`. The fixture leaves the request unanswered and verifies
 that `wait hello` reports deadline cancellation and the journal retains the

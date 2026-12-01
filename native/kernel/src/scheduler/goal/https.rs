@@ -548,10 +548,20 @@ impl Scheduler {
                 .goal
                 .as_ref()
                 .filter(|goal| goal.checkpoint_child == Some(launch))
+            && let Some(member) = goal.live_member(launch)
         {
+            let (status, text) = if member
+                .replies
+                .remaining()
+                .is_some_and(|remaining| length > remaining)
+            {
+                (HttpsStatus::CheckpointReplyLimit, &[][..])
+            } else {
+                (status, &exchange.result[..length])
+            };
             NativeReceipt::capture(
                 status,
-                &exchange.result[..length],
+                text,
                 goal.https_tx.sent.saturating_sub(exchange.tx_start),
                 goal.https_rx.received.saturating_sub(exchange.rx_start),
             )
