@@ -26,6 +26,7 @@ from bridge_protocol import (
 )
 from machine_artifact import artifact_path, decide_artifact, export_artifact, owner_status
 from machine_record import MachineRecord, cancel_machine
+from machine_resources import Limits
 from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
@@ -511,6 +512,7 @@ def main() -> int:
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     lease_options.add_argument("--cgroup-parent", type=Path, help="delegated Linux cgroup v2 parent for the worker")
+    lease_options.add_argument("--memory-mib", type=int, help="host memory limit for the VM and broker (default 512 MiB)")
     lease_options.add_argument("--max-tasks", type=int, help="maximum broker and VM threads (default 64 with cgroups)")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
@@ -623,6 +625,8 @@ def main() -> int:
         parser.error("--machine-dir requires --lease-ms")
     if args.cgroup_parent is not None and (sys.platform != "linux" or args.lease_ms is None):
         parser.error("--cgroup-parent requires a Linux machine lease")
+    if args.memory_mib is not None and (args.cgroup_parent is None or not 1 <= args.memory_mib < 2**43):
+        parser.error("--memory-mib requires a cgroup parent and a positive memory limit")
     if args.max_tasks is not None and (args.cgroup_parent is None or not 1 <= args.max_tasks < 2**31):
         parser.error("--max-tasks requires a cgroup parent and a positive task limit")
     if args.lease_ms is not None:
@@ -647,7 +651,7 @@ def main() -> int:
         try:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal, journal=journal,
-                             cgroup_parent=args.cgroup_parent, max_tasks=args.max_tasks or 64)
+                             cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512))
         finally:
             if record:
                 record.close()

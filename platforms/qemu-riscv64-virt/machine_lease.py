@@ -14,7 +14,7 @@ from time import monotonic
 from machine_account import accounting
 from machine_artifact import EMPTY_TREE, inspect_scratch
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
-from machine_resources import worker_group
+from machine_resources import Limits, worker_group
 
 
 def owned_command(command, *, cgroup_fd=None):
@@ -63,7 +63,7 @@ def record_readiness(events, record):
 
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
-              cgroup_parent=None, max_tasks=64):
+              cgroup_parent=None, limits=Limits()):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -81,7 +81,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
         # broker is stopped in the middle of a host request.
         owner_events, worker_events = socket.socketpair(type=socket.SOCK_DGRAM)
         with (owner_events, worker_events, control_endpoint(record) as control,
-              runtime_directory(record) as directory, worker_group(cgroup_parent, record, max_tasks) as cgroup_fd):
+              runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as cgroup_fd):
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             if scratch:
                 disk = Path(directory) / "scratch-tree.img"

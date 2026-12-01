@@ -4,9 +4,15 @@ from contextlib import contextmanager
 import ctypes
 import os
 from pathlib import Path
+from typing import NamedTuple
 from uuid import uuid4
 
 CGROUP2_SUPER_MAGIC = 0x63677270
+
+
+class Limits(NamedTuple):
+    tasks: int = 64
+    memory_mib: int = 512
 
 
 def check_cgroup_parent(path):
@@ -24,7 +30,7 @@ def check_cgroup_parent(path):
 
 
 @contextmanager
-def worker_group(parent, record, max_tasks):
+def worker_group(parent, record, limits):
     if parent is None:
         yield None
         return
@@ -35,9 +41,14 @@ def worker_group(parent, record, max_tasks):
     group.mkdir()
     try:
         # Configure the empty domain before the broker can execute or fork QEMU.
-        (group / "pids.max").write_text(str(max_tasks))
+        (group / "pids.max").write_text(str(limits.tasks))
+        memory_bytes = limits.memory_mib * 1024**2
+        (group / "memory.max").write_text(str(memory_bytes))
+        (group / "memory.swap.max").write_text("0")
+        (group / "memory.oom.group").write_text("1")
         if record:
-            record.update(record.data["state"], resources={"pids_max": max_tasks})
+            record.update(record.data["state"], resources={"pids_max": limits.tasks, "memory_bytes": memory_bytes,
+                                                          "swap_bytes": 0})
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:
             yield procs.fileno()
     finally:
