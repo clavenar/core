@@ -98,6 +98,34 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Run the organizer with native MCP](#run-the-organizer-with-native-mcp)
 - [Helper accounting and revocation](#helper-accounting-and-revocation)
 
+## Run inference entirely inside a native guest
+
+The bundled `text_rank.wasm` scores two token counts with a small linear
+perceptron trained from six labeled examples at build time. It returns a
+positive score for greeting-heavy text, a negative score for farewell-heavy
+text, and zero for a tie. The owner supplies counts from 0 to 127. The
+worker loads the measured module and returns a four-byte signed integer.
+The current fixture measures CPU time in the VM.
+
+```sh
+out=$(mktemp -d)
+bundle=$(python3 -B xtask/native_release.py --arch amd64 --bundle-dir "$out")
+bridge=platforms/qemu-riscv64-virt/host_bridge.py
+python3 "$bridge" --bundle "$bundle" --accel kvm --lease-ms 15000 \
+  --machine-dir "$out/rank" --run-goal local-rank
+python3 "$bridge" --machine-status "$out/rank"
+```
+
+The example supplies counts 4 and 1 and records score 9. The receipt includes
+the result digest, instruction allowance, module bytes read, four reply bytes
+and guest CPU nanoseconds. For RV64 use `--arch rv64` when building and omit
+`--accel kvm`. In either guest, the model runs without an inference provider.
+A `--goal-spec` file can choose its own counts or withhold the score.
+
+```json
+{"schema":1,"definition":"local-rank","greetings":0,"farewells":3,"fuel":32,"private":true}
+```
+
 ## Exchange journals between native releases
 
 From a clean Core checkout with both QEMU system emulators installed, build
