@@ -1,3 +1,4 @@
+use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V2};
 use clv_abi::audit::{
     PublicationObservation, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
 };
@@ -10,7 +11,7 @@ use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::task::Poll;
 
-use super::{Goal, Scheduler};
+use super::{Goal, HostStep, MemberRole, Scheduler};
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
 use crate::drivers::uart;
 use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
@@ -118,6 +119,17 @@ impl Goal {
     ) -> Result<(), RenameDenial> {
         if !self.is_active() {
             return Err(RenameDenial::GoalInactive);
+        }
+        if let LaunchParent::Agent(child) = caller
+            && let Some(member) = self.live_member(child)
+            && member.host_step != HostStep::SearchApproved
+            && let MemberRole::Agent(binding) = member.role
+            && binding
+                .definition
+                .and_then(DefinitionPin::decode)
+                .is_some_and(|pin| pin.id == ORGANIZE_FILE_V2)
+        {
+            return Err(RenameDenial::PlanRequired);
         }
         if self
             .rename

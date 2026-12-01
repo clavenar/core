@@ -22,6 +22,7 @@ pub enum RenameDenial {
     GuestOnly = 12,
     DestinationNotGranted = 13,
     DestinationRequired = 14,
+    PlanRequired = 15,
 }
 
 impl RenameDenial {
@@ -41,6 +42,7 @@ impl RenameDenial {
             12 => Self::GuestOnly,
             13 => Self::DestinationNotGranted,
             14 => Self::DestinationRequired,
+            15 => Self::PlanRequired,
             _ => return None,
         })
     }

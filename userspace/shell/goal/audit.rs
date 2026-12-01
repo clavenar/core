@@ -322,6 +322,7 @@ fn print_rename(entry: RenameRecord<'_>) {
         Err(RenameDenial::GuestOnly) => b" denied=guest-only",
         Err(RenameDenial::DestinationNotGranted) => b" denied=destination-not-granted",
         Err(RenameDenial::DestinationRequired) => b" denied=destination-required",
+        Err(RenameDenial::PlanRequired) => b" denied=plan-required",
     };
     let mut line = ConsoleLine::new();
     line.write(b"name=");

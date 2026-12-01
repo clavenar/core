@@ -3330,6 +3330,9 @@ selector 8 identify the request, goal and launch and record token spending.
 The loopback QEMU regression exercises both decisions, a missing exact
 destination grant and exhausted host tokens. These cases distinguish a
 broker refusal from a dispatch that reports an ordinary skip.
+The kernel checks the collected decision during staging. A test worker
+that attempts to stage before collecting `search` receives
+`denied=plan-required` in the rename audit.
 
 ### Inspect a pinned agent definition
 

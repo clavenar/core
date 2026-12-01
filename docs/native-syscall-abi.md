@@ -763,8 +763,9 @@ little-endian 64-bit goal and launch IDs at offsets 12 and 20. The kernel
 assigns a fresh request ID and verifies that the agent has an exact rename
 destination grant before dispatch. The broker journals the three IDs and
 uses the fixed organizer task. Status 1 allows the local read and literal
-check before requesting staging. The guest reads the file and resolves the
-destination through its grant.
+check before requesting staging. Call 64 for this definition requires a
+valid status 1 reply collected by the same launch. The guest reads the file
+and resolves the destination through its grant.
 
 Failure codes in `a1` are 1 for unavailable or denied, 2 for timeout and 3
 for an invalid reply. The agent uses the same codes in a `HostPlanFailed`
@@ -1930,6 +1931,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 12 | `guest-only` — the goal's egress policy denies rename staging |
 | 13 | `destination-not-granted` — the agent proposed a basename different from the one granted for this file |
 | 14 | `destination-required` — the agent requested the granted basename from a staging grant without an exact destination |
+| 15 | `plan-required` — the model-backed organizer has yet to collect a valid `search` decision |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and

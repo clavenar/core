@@ -4052,6 +4052,45 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertEqual(request.selector, selector)
         return request
 
+    def test_organizer_staging_requires_a_collected_search_decision(self):
+        feature = "qemu-organizer-policy-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with TemporaryDirectory(prefix="clavenar-organizer-policy-") as directory:
+            with self.boot_controlled_bridge(directory, kernel=kernel) as (peer, wire):
+                self.shell.command("write /source.txt keep")
+                for action in (bridge.SKIP, bridge.SEARCH_GREETING):
+                    with self.subTest(action=action):
+                        goal = self.create_goal("--require-rename-review echo --preserve-file /source.txt")
+                        self.expect_line("goal grant-file --stage-rename --destination final.txt /source.txt",
+                                         b"file granted")
+                        child = self.launch_agent("--plan organize-file@2")
+                        request = self.read_bridge_request(wire, bridge.ORGANIZER_PLAN)
+                        self.assertEqual((request.goal_id, request.launch_id), (int(goal, 16), int(child, 16)))
+                        caller = b" caller=agent caller_child=" + child
+                        prefix = b'name="final.txt"'
+                        self.assertEqual(self.expect_transaction_audit(goal, "renames", 1),
+                                         [prefix + b" denied=plan-required" + caller])
+                        self.expect_line("goal diff", b"no staged changes")
+
+                        peer.sendall(bridge.encode_reply(request, bridge.Reply(action)))
+                        status = 0 if action == bridge.SEARCH_GREETING else 1
+                        self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                        audit = self.expect_transaction_audit(goal, "renames", 2)
+                        second = b" staged" if status == 0 else b" denied=plan-required"
+                        self.assertEqual(audit, [
+                            prefix + b" denied=plan-required" + caller,
+                            prefix + second + caller,
+                        ])
+                        self.expect_line("cat /source.txt", b"keep")
+                        self.expect_line("cat /final.txt", b"cannot open path")
+                        if status == 0:
+                            self.expect_line("goal diff --via echo", b"rename /source.txt -> final.txt")
+                            self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                            self.expect_line("cat /final.txt", b"keep")
+                        else:
+                            self.expect_line("goal diff", b"no staged changes")
+                        self.expect_line("goal close", b"goal closed")
+
     def test_host_model_can_choose_the_scoped_file_organizer(self):
         failures = {
             "unbound": b"host bridge unavailable",

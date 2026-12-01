@@ -74,6 +74,9 @@ fn main() {
             "hello" if cfg!(feature = "qemu-helper-cpu-wait-test") => {
                 root.join("tests/fixtures/helper_cpu_wait_hello.rs")
             }
+            "hello" if cfg!(feature = "qemu-organizer-policy-test") => {
+                root.join("tests/fixtures/organizer_policy_hello.rs")
+            }
             "echo" if cfg!(feature = "qemu-reflex-fault-test") => {
                 root.join("tests/fixtures/reflex_fault_echo.rs")
             }
