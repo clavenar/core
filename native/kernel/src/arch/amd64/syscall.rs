@@ -1,5 +1,5 @@
 use super::{idle, serial, trap::TrapFrame};
-use clv_abi::{SYS_EXIT, SYSCALL_ERROR};
+use clv_abi::{ABI_VERSION, PROBE_ABI_VERSION, PROBE_VALUE, SYS_EXIT, SYS_PROBE, SYSCALL_ERROR};
 use core::arch::{asm, x86_64::__cpuid};
 use core::fmt::Write;
 
@@ -34,5 +34,14 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
         let _ = write!(serial::Writer, "AMD64 user exited status={}\r\n", frame.rdi);
         idle()
     }
-    frame.rax = SYSCALL_ERROR;
+    frame.rax = match frame.rax {
+        SYS_PROBE if frame.rdi == PROBE_ABI_VERSION => {
+            frame.rsi = ABI_VERSION.major;
+            frame.rdx = ABI_VERSION.minor;
+            frame.r10 = ABI_VERSION.patch;
+            PROBE_ABI_VERSION
+        }
+        SYS_PROBE => PROBE_VALUE,
+        _ => SYSCALL_ERROR,
+    };
 }

@@ -1,6 +1,6 @@
 #![no_std]
 
-//! Native RV64 user calls. Paths and outgoing messages are staged on the stack.
+//! Native user calls. Paths and outgoing messages are staged on the stack.
 //! Receive buffers and direct file and console I/O use caller-owned memory.
 
 pub mod agent;
@@ -36,6 +36,7 @@ fn ecall(
     ecall6(number, a0, a1, a2, a3, a4, 0)
 }
 
+#[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn ecall6(
     number: usize,
@@ -62,6 +63,29 @@ fn ecall6(
         );
     }
     (a0, a1, a2, a3)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn ecall6(
+    number: usize,
+    a0: usize,
+    mut a1: usize,
+    mut a2: usize,
+    mut a3: usize,
+    a4: usize,
+    a5: usize,
+) -> (usize, usize, usize, usize) {
+    let result;
+    // SYSCALL overwrites RCX and R11. The kernel returns four logical results.
+    unsafe {
+        asm!("syscall",
+            inlateout("rax") number => result, in("rdi") a0,
+            inlateout("rsi") a1, inlateout("rdx") a2, inlateout("r10") a3,
+            in("r8") a4, in("r9") a5, lateout("rcx") _, lateout("r11") _,
+            options(nostack));
+    }
+    (result, a1, a2, a3)
 }
 
 fn syscall(number: usize, a0: usize, a1: usize, a2: usize) -> usize {

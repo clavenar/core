@@ -42,6 +42,15 @@ or the stack.
   - [Goal CPU time](#goal-cpu-time)
 - [Traps and exit](#traps-and-exit)
 
+## AMD64 calling convention
+
+On the QEMU PC, `SYSCALL` takes the number in `rax` and six arguments in
+`rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`. Results use `rax`, `rsi`,
+`rdx` and `r10`. The instruction clobbers `rcx` and `r11`. The kernel
+returns through `iretq`. The port supports `SYS_PROBE` and `SYS_EXIT`.
+A separately linked AMD64 ELF can call `clv::running_abi_version()` to
+compare the running kernel's ABI version with `clv_abi::ABI_VERSION`.
+
 ## Console and timer calls
 
 Call 0 with `a0 = 0x434c5641` returns the same marker in `a0` and the
