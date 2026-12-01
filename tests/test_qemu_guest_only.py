@@ -1596,7 +1596,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.agent_child_handle(launched)
             waited = self.expect_line("wait hello", b"hello exited 0x0000000000000000")
             self.assertIn(HELLO_GREETING, (launched + waited).splitlines())
-            self.assertIn(b"task 1 user probe", (launched + waited).splitlines())
+            ordinary = b"task 1 user probe" if ARCH == "rv64" else b"AMD64 user exited status=0 task=1"
+            self.assertIn(ordinary, (launched + waited).splitlines())
             self.expect_line("recv hello", b"hello ready")
             self.expect_egress_audit([], overwritten=0)
             self.expect_line("goal close", b"goal closed")
@@ -1609,6 +1610,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             child = self.agent_child_handle(launched)
             output = launched + self.expect_protected_wait()
             self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
+            self.assertNotIn(b"AMD64 user exited status=", output, "PC diagnostics printed protected completion")
             self.assertNotIn(b"task 1 user exit status=", output, "UART log printed the protected exit status")
             self.assertNotIn(b"task 1 user probe", output, "UART log printed the guest-only probe")
             self.assertNotRegex(
