@@ -41,8 +41,7 @@ macro_rules! network_profile {
         prefix: $prefix:expr,
         gateway: $gateway:expr,
         resolver: $dns:expr,
-        primary: $primary:expr,
-        secondary: $secondary:expr,
+        peers: $peers:expr,
     ) => {
         pub(crate) const GUEST_SUBNET: Ipv4Cidr =
             Ipv4Cidr::new(Ipv4Address::from_bits(u32::from_be_bytes($guest)), $prefix);
@@ -52,7 +51,7 @@ macro_rules! network_profile {
         pub(crate) const RESOLVER: IpAddress =
             IpAddress::Ipv4(Ipv4Address::from_bits(u32::from_be_bytes($dns)));
         #[cfg(feature = "tls-probe")]
-        static HTTPS_ENDPOINTS: [Option<HttpsEndpoint>; 2] = [Some($primary), $secondary];
+        static HTTPS_ENDPOINTS: [Option<HttpsEndpoint>; HttpsPeer::COUNT] = $peers;
     };
 }
 

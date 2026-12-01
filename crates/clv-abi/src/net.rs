@@ -93,6 +93,8 @@ pub enum HttpsPeer {
 }
 
 impl HttpsPeer {
+    pub const COUNT: usize = Self::Secondary as usize + 1;
+
     /// Pack the peer selector and its pinned address into the RV64 claim result.
     pub const fn address_register(self, ipv4: [u8; 4]) -> usize {
         ((self as u64) << 32 | u32::from_le_bytes(ipv4) as u64) as usize

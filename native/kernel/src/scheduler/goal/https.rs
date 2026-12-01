@@ -10,7 +10,7 @@ use super::Goal;
 use crate::arch::monotonic_nanos;
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
-const PEER_SETTINGS: [Option<([u8; 4], bool)>; 2] =
+const PEER_SETTINGS: [Option<([u8; 4], bool)>; HttpsPeer::COUNT] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-settings.rs"));
 const HTTPS_CLEANUP_GRACE_NS: u64 = 250_000_000;
 

@@ -1,4 +1,4 @@
-use clv_abi::net::HTTPS_PROBE_IPV4;
+use clv_abi::net::{HTTPS_PROBE_IPV4, HttpsPeer};
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
 use std::env;
@@ -9,6 +9,22 @@ use std::path::{Path, PathBuf};
 // embedded-tls's rustpki verifier stores the hostname in a fixed-size buffer.
 const TLS_HOSTNAME_MAX_BYTES: usize = 64;
 const MCP_PATH_MAX_BYTES: usize = 128;
+
+struct PeerSection {
+    name: &'static str,
+    ca_env: &'static str,
+}
+
+const PEER_SECTIONS: [PeerSection; HttpsPeer::COUNT] = [
+    PeerSection {
+        name: "https",
+        ca_env: "CLV_TLS_CA_DER",
+    },
+    PeerSection {
+        name: "https_secondary",
+        ca_env: "CLV_TLS_SECONDARY_CA_DER",
+    },
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +69,10 @@ enum McpVersion {
 }
 
 impl Profile {
+    fn peers(&self) -> [Option<&Peer>; HttpsPeer::COUNT] {
+        [Some(&self.https), self.https_secondary.as_ref()]
+    }
+
     fn validate(&self) {
         assert!(
             self.prefix <= 32,
@@ -65,18 +85,7 @@ impl Profile {
         let broadcast = network | !mask;
         let on_link = |address: Ipv4Addr| address.to_bits() & mask == network;
 
-        let addresses = [
-            ("guest_ipv4", Some(self.guest_ipv4)),
-            ("gateway", self.gateway),
-            ("resolver", Some(self.resolver)),
-            ("https.ipv4", Some(self.https.ipv4)),
-            (
-                "https_secondary.ipv4",
-                self.https_secondary.as_ref().map(|peer| peer.ipv4),
-            ),
-        ];
-        for (field, address) in addresses {
-            let Some(address) = address else { continue };
+        let validate_address = |field: &str, address: Ipv4Addr| {
             let first = address.octets()[0];
             assert!(
                 (1..224).contains(&first) && !address.is_loopback(),
@@ -91,6 +100,17 @@ impl Profile {
                 field == "guest_ipv4" || address != self.guest_ipv4,
                 "network profile {field} must differ from guest_ipv4"
             );
+        };
+        validate_address("guest_ipv4", self.guest_ipv4);
+        if let Some(gateway) = self.gateway {
+            validate_address("gateway", gateway);
+        }
+        validate_address("resolver", self.resolver);
+        let peers = self.peers();
+        for (section, peer) in PEER_SECTIONS.iter().zip(peers) {
+            if let Some(peer) = peer {
+                validate_address(&format!("{}.ipv4", section.name), peer.ipv4);
+            }
         }
         if let Some(gateway) = self.gateway {
             assert!(
@@ -100,17 +120,14 @@ impl Profile {
         } else {
             assert!(
                 on_link(self.resolver)
-                    && on_link(self.https.ipv4)
-                    && self
-                        .https_secondary
-                        .as_ref()
-                        .is_none_or(|peer| on_link(peer.ipv4)),
+                    && peers.into_iter().flatten().all(|peer| on_link(peer.ipv4)),
                 "network profile needs a gateway for off-subnet destinations"
             );
         }
-        self.https.validate("https");
-        if let Some(peer) = &self.https_secondary {
-            peer.validate("https_secondary");
+        for (section, peer) in PEER_SECTIONS.iter().zip(peers) {
+            if let Some(peer) = peer {
+                peer.validate(section.name);
+            }
         }
     }
 }
@@ -184,15 +201,12 @@ impl Peer {
 
 pub(super) struct BuildProfile {
     pub source: PathBuf,
-    pub ca_der: Option<PathBuf>,
-    pub secondary_ca_der: Option<PathBuf>,
+    pub trust_anchors: Vec<(&'static str, PathBuf)>,
 }
 
 pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
     println!("cargo:rerun-if-env-changed=CLV_NET_PROFILE");
-    let (source, peers, ca_der, secondary_ca_der) = if let Some(path) =
-        env::var_os("CLV_NET_PROFILE")
-    {
+    let (source, settings, ca_paths) = if let Some(path) = env::var_os("CLV_NET_PROFILE") {
         let path = PathBuf::from(path);
         println!("cargo:rerun-if-changed={}", path.display());
         let contents = fs::read_to_string(&path)
@@ -201,22 +215,21 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
             .unwrap_or_else(|error| panic!("parse network profile {}: {error}", path.display()));
         profile.validate();
         let source = output.join("network-profile.rs");
-        let primary = profile.https.source("https", "CLV_TLS_CA_DER");
-        let secondary = profile.https_secondary.as_ref().map_or_else(
-            || String::from("None"),
-            |peer| {
-                format!(
-                    "Some({})",
-                    peer.source("https_secondary", "CLV_TLS_SECONDARY_CA_DER")
-                )
-            },
-        );
+        let peers = profile.peers();
+        let endpoints = PEER_SECTIONS
+            .iter()
+            .zip(peers)
+            .map(|(section, peer)| match peer {
+                Some(peer) => format!("Some({})", peer.source(section.name, section.ca_env)),
+                None => String::from("None"),
+            })
+            .collect::<Vec<_>>()
+            .join(",\n        ");
         fs::write(
             &source,
             format!(
                 "network_profile! {{\n    guest_ipv4: {:?},\n    prefix: {},\n    gateway: {:?},\n    \
-                 resolver: {:?},\n    primary: {primary},\n    \
-                 secondary: {secondary},\n}}\n",
+                 resolver: {:?},\n    peers: [\n        {endpoints},\n    ],\n}}\n",
                 profile.guest_ipv4.octets(),
                 profile.prefix,
                 profile.gateway.map(|address| address.octets()),
@@ -225,46 +238,45 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         )
         .expect("write compiled network profile");
         let directory = path.parent().unwrap();
-        let peers = [
-            Some(profile.https.kernel_settings()),
-            profile.https_secondary.as_ref().map(Peer::kernel_settings),
-        ];
         (
             source,
-            peers,
-            Some(directory.join(&profile.https.ca_der)),
-            profile
-                .https_secondary
-                .map(|peer| directory.join(peer.ca_der)),
+            peers.map(|peer| peer.map(Peer::kernel_settings)),
+            peers.map(|peer| peer.map(|peer| directory.join(&peer.ca_der))),
         )
     } else {
         println!("cargo:rerun-if-env-changed=CLV_TLS_CA_DER");
-        (
-            default_source,
-            [Some((HTTPS_PROBE_IPV4, false)), None],
-            env::var_os("CLV_TLS_CA_DER").map(PathBuf::from),
-            None,
-        )
+        let mut settings = [None; HttpsPeer::COUNT];
+        let mut roots = [const { None }; HttpsPeer::COUNT];
+        settings[HttpsPeer::Primary as usize] = Some((HTTPS_PROBE_IPV4, false));
+        roots[HttpsPeer::Primary as usize] = env::var_os("CLV_TLS_CA_DER").map(PathBuf::from);
+        (default_source, settings, roots)
     };
 
     fs::write(
         output.join("https-peer-settings.rs"),
-        format!("{peers:?}\n"),
+        format!("{settings:?}\n"),
     )
     .expect("write approved HTTPS peer settings");
-    let (ca_der, secondary_ca_der) = if cfg!(feature = "tls-probe") {
-        let ca_der = ca_der.expect("set CLV_NET_PROFILE or CLV_TLS_CA_DER for tls-probe");
-        (
-            Some(stage_ca(&ca_der, output.join("tls-ca.der"))),
-            secondary_ca_der.map(|path| stage_ca(&path, output.join("tls-secondary-ca.der"))),
-        )
+    let trust_anchors = if cfg!(feature = "tls-probe") {
+        assert!(
+            ca_paths[HttpsPeer::Primary as usize].is_some(),
+            "set CLV_NET_PROFILE or CLV_TLS_CA_DER for tls-probe"
+        );
+        PEER_SECTIONS
+            .iter()
+            .zip(ca_paths)
+            .filter_map(|(section, path)| {
+                let path = path?;
+                let staged = output.join(format!("{}-ca.der", section.name));
+                Some((section.ca_env, stage_ca(&path, staged)))
+            })
+            .collect()
     } else {
-        (None, None)
+        Vec::new()
     };
     BuildProfile {
         source,
-        ca_der,
-        secondary_ca_der,
+        trust_anchors,
     }
 }
 
