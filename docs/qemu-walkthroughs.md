@@ -133,6 +133,27 @@ goals write their SQLite ledger to the private machine directory by default.
 Run `--cancel-machine "$machine"` from another terminal to revoke an active
 lease. An unresolved provider request retains its reservation in the ledger.
 
+### Pass the approved file to another machine
+
+In the same terminal, start a fresh guest with the producer's approved file.
+Its agent renames the file to `/work/final.txt`. A separate guest reviewer
+confirms the batch before commit. The resulting candidate has its own owner
+decision and a 60-second review window.
+
+```sh
+consumer=$(mktemp -d)/job
+python3 "$bridge" --bundle "$bundle" --bundle-sha256 "$manifest" --accel kvm \
+  --lease-ms 15000 --machine-dir "$consumer" --run-goal rename-input \
+  --input-from-machine "$machine" --input-sha256 "$digest" --review-ms 60000
+python3 "$bridge" --machine-status "$consumer"
+python3 "$bridge" --cancel-machine "$consumer"
+```
+
+The consumer receipt identifies its producer and the original guest batch.
+Cancellation removes a pending candidate. After the review window elapses,
+an owner operation records expiry and removes the candidate. The producer's
+approval continues to authorize its original file.
+
 ## Limit the host resources of a Goal Machine
 
 From the Core directory on a Linux host with cgroup v2, a systemd user

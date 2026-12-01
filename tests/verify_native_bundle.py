@@ -59,6 +59,9 @@ def verify_managed_goal(bundle, directory):
     assert child["artifact"]["guest_path"] == "/work/final.txt" and child["artifact"]["sha256"] == digest
     assert (consumer / "candidate.bin").read_bytes() == output.read_bytes()
     assert not (consumer / "approved.bin").exists() and (record / "approved.bin").is_file()
+    cancelled = run([sys.executable, host, "--cancel-machine", consumer], check=True, capture_output=True)
+    assert json.loads(cancelled.stdout)["artifact"]["state"] == "revoked"
+    assert not (consumer / "candidate.bin").exists() and (record / "approved.bin").read_bytes() == b"approved"
     verify_revoked_machine(pins, directory, host)
     print("Verified a pinned disposable machine, owner review, artifact export and teardown.")
 
