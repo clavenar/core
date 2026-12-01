@@ -1,10 +1,15 @@
 //! Wire formats for the goal owner's audit histories.
 
 mod egress;
+mod grant;
 mod publication;
 mod rename;
 pub use egress::{
     EgressDenial, EgressOperation, EgressRecord, EncodedEgressRecord, GOAL_AUDIT_EGRESS,
+};
+pub use grant::{
+    EncodedFileGrantDecision, FileGrantAction, FileGrantDecision, FileGrantDenial,
+    GOAL_AUDIT_FILE_GRANTS,
 };
 pub use publication::{
     EncodedPublicationObservation, EncodedPublicationRecord, EncodedPublicationRecordWithDigest,

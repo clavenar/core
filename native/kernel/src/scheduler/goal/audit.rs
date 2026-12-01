@@ -2,12 +2,13 @@ use clv_abi::LaunchParent;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DeletionRecord, DenialDetail, DenialEvent, EgressDenial, EgressOperation,
     EgressRecord, EncodedDeletionRecord, EncodedDenialEvent, EncodedEgressRecord,
-    EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, EncodedRecordWithTool,
-    EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
-    GOAL_AUDIT_DELETIONS, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS,
-    HTTPS_AUDIT_WITH_COLLECTION, HTTPS_AUDIT_WITH_RESULT, HTTPS_AUDIT_WITH_TIMING,
-    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome, PublicationReviewer,
-    RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord, StagedDeletion,
+    EncodedFileGrantDecision, EncodedPublicationRecordWithDigest,
+    EncodedPublicationRecordWithStager, EncodedRecordWithTool, EncodedReflexRecord,
+    EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_DELETIONS,
+    GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_COLLECTION,
+    HTTPS_AUDIT_WITH_RESULT, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
+    PublicationAuditView, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
+    ReplacementRecord, ReplyRecord, StagedDeletion,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
 use clv_abi::net::{
@@ -21,6 +22,7 @@ use crate::scheduler::Scheduler;
 #[derive(Default)]
 pub(super) struct GoalAudit {
     pub(super) delegations: AuditHistory<EncodedRecordWithTool>,
+    pub(super) file_grants: AuditHistory<EncodedFileGrantDecision>,
     egress: EgressHistory,
     pub(super) https: AuditHistory<EncodedHttpsAuditWithCollection>,
     pub(super) https_denials: HttpsDenialHistory,
@@ -387,6 +389,14 @@ impl Scheduler {
         self.shell_audit(handle)?
             .https_denials
             .read(operation, copy)
+    }
+
+    pub(crate) fn goal_file_grant_audit(
+        &self,
+        handle: usize,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize)> {
+        self.shell_audit(handle)?.file_grants.read(copy)
     }
 
     pub(crate) fn goal_reply_audit(

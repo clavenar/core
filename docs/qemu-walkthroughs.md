@@ -151,9 +151,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The standard build reserves 195 frames of
-4 KiB each, `http-probe` alone reserves 197, and any build with `tls-probe`
-reserves 251.
+pages for both external tasks. The standard build reserves 196 frames of
+4 KiB each, `http-probe` alone reserves 198, and any build with `tls-probe`
+reserves 252.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -4461,6 +4461,9 @@ shell listing. An ordinary child listing a granted directory sees its
 ordinary files and directories. The QEMU check uses an external ELF to confirm that
 protected filenames are omitted before any name is copied. It checks that
 opening either protected name returns the same error as an absent file.
+Use `goal audit --file-grants` to see why the kernel refused a protected
+grant. The record identifies the shell and grant mode. Paths and contents
+stay out of the audit.
 
 ### Create a guest-only RamFS file
 

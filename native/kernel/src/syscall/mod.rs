@@ -12,8 +12,9 @@ use clv_abi::agent::{
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
     EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, GOAL_AUDIT_EGRESS,
-    GOAL_AUDIT_HTTPS, GOAL_AUDIT_HTTPS_DENIALS, GOAL_AUDIT_REFLEXES, PUBLICATION_AUDIT_WITH_DIGEST,
-    PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView, ReadAuditView, ReadLimitScope,
+    GOAL_AUDIT_FILE_GRANTS, GOAL_AUDIT_HTTPS, GOAL_AUDIT_HTTPS_DENIALS, GOAL_AUDIT_REFLEXES,
+    PUBLICATION_AUDIT_WITH_DIGEST, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView,
+    ReadAuditView, ReadLimitScope,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
 use clv_abi::budget::{
@@ -563,6 +564,9 @@ pub(crate) fn dispatch(
                             frame.registers[REG_A2] = total;
                             (count, overwritten)
                         })
+                }
+                GOAL_AUDIT_FILE_GRANTS if frame.registers[REG_A4] == 0 => {
+                    scheduler.goal_file_grant_audit(a0, copy)
                 }
                 _ => None,
             };

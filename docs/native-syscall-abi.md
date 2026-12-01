@@ -700,7 +700,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges, 4 for HTTPS admission denials). Views 1 and 4 use `a4` for the operation filter (0 for all). View 3 uses `a4` for the [HTTPS row layout](#https-exchange-audit). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. Views 1 and 4 also return the selected total in `a2`. |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges, 4 for HTTPS admission denials, 5 for file grants). Views 1 and 4 use `a4` for the operation filter (0 for all). View 3 uses `a4` for the [HTTPS row layout](#https-exchange-audit). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. Views 1 and 4 also return the selected total in `a2`. |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), overwritten count in `a1` and total denied charges in `a2`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -2006,6 +2006,20 @@ that denial as `unknown-tool`.
 | 13 | The goal requires an exact tool revision and this delegation requests a program or a different registered tool |
 | 14 | The shell requested raw or MCP stdio for a guest-only helper (`guest-only-stream`) |
 | 15 | The delegated helpers exhausted their shared CPU allowance (`helper-cpu-budget`) |
+
+### File grant audit
+
+Call 50 view 5, with `a4=0`, returns up to four file grant decisions from
+the open or most recently closed goal. Each decision contains two
+little-endian RV64 words for the grant mode and decision. Modes 0–6 select
+read, delegation, rename, rename and delegation, exact replacement,
+bounded replacement proposal, and deletion. Decision 0 means granted.
+Codes 1–7 report goal not ready, outside policy, no grant slot, invalid
+source, protected source, invalid destination, and duplicate source.
+
+The kernel attributes these decisions to the boot shell. The audit
+preserves the mode and outcome without storing names, contents or
+arguments. Use `goal audit --file-grants [--last-closed]`.
 
 ### Egress denial audit
 

@@ -23,8 +23,8 @@ use clv_abi::agent::{
     decode_granted_file_pair,
 };
 use clv_abi::audit::{
-    DenialDetail, DenialEvent, DenialReason, EgressOperation, PublicationObservation,
-    PublicationOutcome, ReplyRecord,
+    DenialDetail, DenialEvent, DenialReason, EgressOperation, FileGrantDecision, FileGrantDenial,
+    PublicationObservation, PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
@@ -421,6 +421,47 @@ impl Goal {
         }
     }
 
+    fn grant_file(
+        &mut self,
+        files: &TaskFs,
+        fs: &mut RamFs,
+        fd: usize,
+        mode: FileGrantMode,
+    ) -> Result<(), FileGrantDenial> {
+        if self.status() != GoalStatus::Ready {
+            return Err(FileGrantDenial::GoalNotReady);
+        }
+        let rename = mode.is_for_rename();
+        let deletion = mode.is_for_deletion();
+        if (self.guest_only && (rename || mode.is_for_replacement() || deletion))
+            || (deletion && self.required_reviewer.is_none())
+        {
+            return Err(FileGrantDenial::OutsidePolicy);
+        }
+        let slot = match &self.file_grants {
+            [None, None] => 0,
+            [Some(first), None]
+                if self.rename_limit == MAX_GOAL_RENAMES
+                    && ((first.is_for_rename() && rename)
+                        || (first.exact_file_change().is_some()
+                            && mode.exact_file_change().is_some())) =>
+            {
+                1
+            }
+            _ => return Err(FileGrantDenial::NoSlot),
+        };
+        let grant = files.retain_file(fs, self.handle, fd, mode, self.guest_only)?;
+        if self.file_grants[0]
+            .as_ref()
+            .is_some_and(|first| first.same_file(&grant))
+        {
+            grant.release(fs);
+            return Err(FileGrantDenial::DuplicateSource);
+        }
+        self.file_grants[slot] = Some(grant);
+        Ok(())
+    }
+
     fn live_member_mut(&mut self, child: usize) -> Option<&mut Member> {
         self.members
             .iter_mut()
@@ -658,42 +699,14 @@ impl Scheduler {
         mode: FileGrantMode,
         fs: &mut RamFs,
     ) -> Option<()> {
-        if self.shell_goal(handle)?.status() != GoalStatus::Ready {
-            return None;
-        }
+        self.shell_goal(handle)?;
         let goal = self.goal.as_mut()?;
-        let rename = mode.is_for_rename();
-        let deletion = mode.is_for_deletion();
-        if (goal.guest_only && (rename || mode.is_for_replacement() || deletion))
-            || (deletion && goal.required_reviewer.is_none())
-        {
-            return None;
-        }
-        let slot = match &goal.file_grants {
-            [None, None] => 0,
-            [Some(first), None]
-                if goal.rename_limit == MAX_GOAL_RENAMES
-                    && ((first.is_for_rename() && rename)
-                        || (first.exact_file_change().is_some()
-                            && mode.exact_file_change().is_some())) =>
-            {
-                1
-            }
-            _ => return None,
-        };
-        let grant =
-            self.tasks[self.current]
-                .fs
-                .retain_file(fs, handle, fd, mode, goal.guest_only)?;
-        if goal.file_grants[0]
-            .as_ref()
-            .is_some_and(|first| first.same_file(&grant))
-        {
-            grant.release(fs);
-            return None;
-        }
-        goal.file_grants[slot] = Some(grant);
-        Some(())
+        let action = mode.audit_action();
+        let outcome = goal.grant_file(&self.tasks[self.current].fs, fs, fd, mode);
+        goal.audit
+            .file_grants
+            .record(FileGrantDecision { action, outcome }.encode());
+        outcome.ok()
     }
 
     pub(crate) fn revoke_goal_file(

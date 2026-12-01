@@ -624,14 +624,28 @@ class GuestOnlyShellTest(unittest.TestCase):
             for path, contents in protected_files:
                 self.expect_line(f"cat --show-protected {path}", contents)
 
-            created = self.shell.command("goal create --read-bytes 64")
-            self.assertIn(b"goal created 0x", created)
+            goal = self.create_goal("--read-bytes 64")
             for path, contents in protected_files:
                 output = self.expect_line(f"goal grant-file {path}", b"cannot grant file")
                 self.assertNotIn(contents, output)
             self.expect_line("goal audit --reads", b"read_bytes=0")
             self.expect_line("goal grant-file /hello.txt", b"file granted")
+            self.expect_line("goal grant-file /about.txt", b"cannot grant file")
+            audit_rows = [
+                b"mode=read denied=protected-source caller=shell",
+                b"mode=read denied=protected-source caller=shell",
+                b"mode=read granted caller=shell",
+                b"mode=read denied=no-grant-slot caller=shell",
+            ]
+            header = b"goal=" + goal + b" entries=4 overwritten=0"
+            audit = self.expect_line("goal audit --file-grants", header)
+            self.assertEqual([line for line in audit.splitlines() if line.startswith(b"mode=")], audit_rows)
+            for path, contents in protected_files:
+                self.assertNotIn(path.encode(), audit)
+                self.assertNotIn(contents, audit)
             self.expect_line("goal close", b"goal closed")
+            saved = self.expect_line("goal audit --file-grants --last-closed", header)
+            self.assertEqual([line for line in saved.splitlines() if line.startswith(b"mode=")], audit_rows)
 
             for path, contents in protected_files:
                 with self.subTest(path=path):

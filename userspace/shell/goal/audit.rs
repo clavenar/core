@@ -7,7 +7,8 @@ use clv::goal;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DeletionRecord, DenialDetail, DenialReason,
-    EgressDenial, EgressOperation, EgressRecord, PublicationAuditView, PublicationOutcome, PublicationRecord,
+    EgressDenial, EgressOperation, EgressRecord, FileGrantAction, FileGrantDecision, FileGrantDenial,
+    PublicationAuditView, PublicationOutcome, PublicationRecord,
     PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
     ReplacementRecord, ReplyRecord,
 };
@@ -20,6 +21,7 @@ use super::{DIGITS, amount, decimal, hex, hex_digest, print, print_line, split_w
 
 enum View {
     Delegations,
+    FileGrants,
     Egress,
     Https,
     HttpsResults,
@@ -41,6 +43,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
     };
     let view = match option {
         b"" => View::Delegations,
+        b"--file-grants" => View::FileGrants,
         b"--egress" => View::Egress,
         b"--https" => View::Https,
         b"--https-results" => View::HttpsResults,
@@ -145,6 +148,11 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 print_delegation,
             )
         }
+        View::FileGrants => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::file_grant_audit_rows(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(FileGrantDecision::decode), print_file_grant)
+        }
         View::Egress => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::egress_audit_rows(handle, &mut records)?;
@@ -226,6 +234,29 @@ fn caller_fields(caller: LaunchParent, child: &mut [u8; 18]) -> (&'static [u8], 
             (b" caller=agent caller_child=", child)
         }
     }
+}
+
+fn print_file_grant(decision: FileGrantDecision) {
+    let mode: &[u8] = match decision.action {
+        FileGrantAction::Read => b"read",
+        FileGrantAction::Delegate => b"delegate",
+        FileGrantAction::Rename => b"stage-rename",
+        FileGrantAction::RenameAndDelegate => b"stage-rename-and-delegate",
+        FileGrantAction::Replace => b"stage-write",
+        FileGrantAction::ProposeReplacement => b"propose-write",
+        FileGrantAction::Delete => b"stage-delete",
+    };
+    let outcome: &[u8] = match decision.outcome {
+        Ok(()) => b" granted",
+        Err(FileGrantDenial::GoalNotReady) => b" denied=goal-not-ready",
+        Err(FileGrantDenial::OutsidePolicy) => b" denied=outside-policy",
+        Err(FileGrantDenial::NoSlot) => b" denied=no-grant-slot",
+        Err(FileGrantDenial::InvalidSource) => b" denied=invalid-source",
+        Err(FileGrantDenial::ProtectedSource) => b" denied=protected-source",
+        Err(FileGrantDenial::InvalidDestination) => b" denied=invalid-destination",
+        Err(FileGrantDenial::DuplicateSource) => b" denied=duplicate-source",
+    };
+    print_line(&[b"mode=", mode, outcome, b" caller=shell"]);
 }
 
 fn print_egress(record: EgressRecord) {

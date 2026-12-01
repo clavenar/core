@@ -1,5 +1,5 @@
 use clv_abi::agent::GrantedFileChange;
-use clv_abi::audit::{DelegationDenial, RenameDenial};
+use clv_abi::audit::{DelegationDenial, FileGrantAction, FileGrantDenial, RenameDenial};
 use clv_abi::goal::{FILE_REPLACEMENT_MAX_BYTES, FileChange, FileRecipient};
 use clv_abi::{FileReadError, GrantKind, LaunchParent, MESSAGE_MAX_BYTES, Program};
 
@@ -45,6 +45,18 @@ pub(crate) enum FileGrantMode {
 }
 
 impl FileGrantMode {
+    pub(crate) fn audit_action(&self) -> FileGrantAction {
+        match self {
+            Self::Read => FileGrantAction::Read,
+            Self::Delegate { .. } => FileGrantAction::Delegate,
+            Self::StageRename { .. } => FileGrantAction::Rename,
+            Self::StageRenameAndDelegate { .. } => FileGrantAction::RenameAndDelegate,
+            Self::StageReplacement(_) => FileGrantAction::Replace,
+            Self::StageReplacementLimit { .. } => FileGrantAction::ProposeReplacement,
+            Self::StageDeletion { .. } => FileGrantAction::Delete,
+        }
+    }
+
     pub(crate) fn is_for_rename(&self) -> bool {
         self.rename_destination().is_ok()
     }
@@ -405,21 +417,24 @@ impl TaskFs {
         fd: usize,
         mode: FileGrantMode,
         guest_only: bool,
-    ) -> Option<FileGrant> {
-        let node = self.grant_node(fd, GrantKind::File)?;
+    ) -> Result<FileGrant, FileGrantDenial> {
+        let node = self
+            .grant_node(fd, GrantKind::File)
+            .ok_or(FileGrantDenial::InvalidSource)?;
         if fs.requires_guest_only(node) && !guest_only {
-            return None;
+            return Err(FileGrantDenial::ProtectedSource);
         }
         if let Ok(destination) = mode.rename_destination() {
             if destination.is_some_and(|target| !Name::valid(target.as_bytes())) {
-                return None;
+                return Err(FileGrantDenial::InvalidDestination);
             }
         }
         if mode.is_for_rename() || mode.is_for_replacement() || mode.is_for_deletion() {
-            fs.rename_source(node)?;
+            fs.rename_source(node)
+                .ok_or(FileGrantDenial::InvalidSource)?;
         }
         fs.retain(node);
-        Some(FileGrant { node, goal, mode })
+        Ok(FileGrant { node, goal, mode })
     }
 
     fn grant_node(&self, fd: usize, kind: GrantKind) -> Option<Node> {
