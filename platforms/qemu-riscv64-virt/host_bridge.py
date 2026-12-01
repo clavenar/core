@@ -455,6 +455,7 @@ def run_qemu(
     arch: str = "rv64",
     accel: str = "tcg",
     restricted: bool = False,
+    standalone: bool = False,
     on_ready=None,
     session=None,
     initrd: Path | None = None,
@@ -471,22 +472,26 @@ def run_qemu(
             "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback",
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
-    # The connected endpoint goes only to this QEMU process. Both ends are
-    # established before spawn, with no pathname or first-connection race.
+    command = [*machine(arch, accel), "-m", "128M", "-smp", "1", *worker_console(restricted),
+               "-nic", "none", *boot_files, *drives]
+    # The VMM needs only its private temporary root.
+    env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
+    if standalone:
+        with subprocess.Popen(owned_command(command), env=env) as guest:
+            try:
+                if on_ready is not None:
+                    on_ready(None, readiness="vmm-started")
+                return guest.wait()
+            finally:
+                if guest.poll() is None:
+                    guest.terminate()
+    # Only the mediated machine receives a connected host-service descriptor.
     peer, link = socket.socketpair()
     with peer, link:
         fd = link.fileno()
-        command = [
-            *machine(arch, accel), "-m", "128M", "-smp", "1", *worker_console(restricted),
-            "-nic", "none", *boot_files,
-            "-chardev", f"socket,id=bridge,fd={fd}",
-            "-device", virtio(arch, "serial", "max_ports=1"),
-            "-device", "virtconsole,chardev=bridge,nr=0",
-            *drives,
-        ]
-        # Provider credentials, language startup hooks and broker control state
-        # stay in the host service process. QEMU needs only its private temp root.
-        env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
+        command.extend(["-chardev", f"socket,id=bridge,fd={fd}",
+                        "-device", virtio(arch, "serial", "max_ports=1"),
+                        "-device", "virtconsole,chardev=bridge,nr=0"])
         guest = subprocess.Popen(owned_command(command), pass_fds=(fd,), env=env)
         link.close()  # A failed exec or guest exit must immediately produce EOF.
         try:
@@ -542,6 +547,7 @@ def main() -> int:
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
     actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
+    parser.add_argument("--standalone", action="store_true", help="omit both the host service device and the NIC")
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
@@ -643,7 +649,9 @@ def main() -> int:
             parser.error("artifact path differs from the declared goal output")
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
-    args.mode = args.mode or "search"
+    args.mode = args.mode or ("probe-only" if args.standalone else "search")
+    if args.standalone and args.mode != "probe-only":
+        parser.error("--standalone requires a local workload without a broker service")
     if args.review_ms is not None and (not args.artifact_path or not 1 <= args.review_ms < 2**43):
         parser.error("--review-ms requires a retained artifact and a positive duration below 2^43 ms")
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
@@ -763,7 +771,7 @@ def main() -> int:
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
-                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", on_ready=partial(notify_ready, identity, journal=path))
+                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone, on_ready=partial(notify_ready, identity, journal=path))
         return run_session(args, parser, path, checkpoint_disk, boot, identity)
 
 

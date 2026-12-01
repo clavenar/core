@@ -48,13 +48,13 @@ def exec_child(parent, cgroup_fd, command):
     os.execvp(command[0], command)
 
 
-def notify_ready(identity, session, journal=None):
+def notify_ready(identity, session, journal=None, *, readiness="service-handshake"):
     value = os.environ.pop("CLV_MACHINE_EVENT_FD", None)
     if value is None:
         return
     with socket.socket(fileno=int(value)) as events:
         receipt = {"kernel_sha256": identity.kernel_sha256, "initrd_sha256": identity.initrd_sha256,
-                   "broker_session": session}
+                   "broker_session": session, "readiness": readiness}
         if session is not None and journal is not None:
             info = journal.stat()
             receipt["journal_id"] = [info.st_dev, info.st_ino]
