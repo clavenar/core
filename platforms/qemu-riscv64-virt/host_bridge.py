@@ -25,7 +25,7 @@ from bridge_protocol import (
 )
 from machine_artifact import artifact_path, decide_artifact, export_artifact
 from machine_record import MachineRecord, cancel_machine, read_status
-from machine_goal import MachineGoal, read_goal
+from machine_goal import DEFINITIONS, default_goal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -506,7 +506,7 @@ def main() -> int:
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
-    definitions.add_argument("--run-goal", choices=("publish-note",), help="execute a native goal unattended")
+    definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
     lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
@@ -574,14 +574,14 @@ def main() -> int:
         if args.machine_dir is None:
             parser.error("--run-goal requires --machine-dir for the result")
         try:
-            goal = read_goal(args.goal_spec) if args.goal_spec else MachineGoal()
+            goal = read_goal(args.goal_spec) if args.goal_spec else default_goal(args.run_goal)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         if args.goal_sha256 and goal.receipt["spec_sha256"] != args.goal_sha256:
             parser.error("goal specification SHA-256 mismatch")
         if args.artifact_path and args.artifact_path != goal.output_path:
             parser.error("artifact path differs from the declared goal output")
-        args.scratch_tree = True
+        args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
         parser.error("--artifact-path requires --scratch-tree and --machine-dir")

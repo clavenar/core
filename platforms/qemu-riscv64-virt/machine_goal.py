@@ -25,34 +25,63 @@ def read_goal(path):
     return MachineGoal(decode_json(data), source=data)
 
 
+def publication(spec):
+    if set(spec) != {"schema", "definition", "name", "text"}:
+        raise ValueError("publication requires a filename and text")
+    name, text = spec["name"], spec["text"]
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name):
+        raise ValueError("expected a single ASCII filename under /work")
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", text):
+        raise ValueError("expected 1 to 32 ASCII word characters in the publication")
+    # The boot shell owns the scope, hello stages the granted bytes, and
+    # echo independently reviews the change before the durable commit.
+    steps = (
+        (None, b"durable rename journal ready"),
+        ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
+        (f"goal create --durable --publish-under /work --replacement-bytes {len(text)} --require-rename-review echo", CREATED),
+        (f"goal grant-create {name} {text}", b"creation granted"),
+        ("agent run hello --stage-create", LAUNCHED),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("goal diff --via echo", b"ready to commit"),
+        ("goal commit", b"creation committed"),
+        ("goal close", b"goal closed"),
+    )
+    return steps, f"/work/{name}", sha256(text.encode("ascii")).hexdigest()
+
+
+PRIVATE_SEARCH = (
+    (None, b"host bridge ready"),
+    ("goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36", CREATED),
+    ("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted"),
+    ("agent run hello --mock find-greeting@2", LAUNCHED),
+    ("wait hello", rb"hello exited \(detail protected\)"),
+    ("goal audit --reads", b"read_bytes=18"),
+    ("goal close", b"goal closed"),
+    ("recv hello", b"protected reply pending"),
+)
+
+DEFINITIONS = ("publish-note", "private-search")
+
+
+def default_goal(name):
+    spec = {"schema": 1, "definition": name}
+    if name == "publish-note":
+        spec.update(name="note.txt", text="approved")
+    return MachineGoal(spec)
+
+
 class MachineGoal:
-    def __init__(self, spec=None, *, source=None):
-        spec = spec if spec is not None else {"schema": 1, "definition": "publish-note",
-                                               "name": "note.txt", "text": "approved"}
-        if (not isinstance(spec, dict) or set(spec) != {"schema", "definition", "name", "text"}
-                or type(spec["schema"]) is not int or spec["schema"] != 1
-                or spec["definition"] != "publish-note"):
-            raise ValueError("unrecognized publication goal specification")
-        name, text = spec["name"], spec["text"]
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name):
-            raise ValueError("expected a single ASCII filename under /work")
-        if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", text):
-            raise ValueError("expected 1 to 32 ASCII word characters in the publication")
-        self.output_path = f"/work/{name}"
-        self.output_sha256 = sha256(text.encode("ascii")).hexdigest()
-        # The boot shell owns the scope, hello stages the granted bytes, and
-        # echo independently reviews the change before the durable commit.
-        self.steps = (
-            (None, b"durable rename journal ready"),
-            ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
-            (f"goal create --durable --publish-under /work --replacement-bytes {len(text)} --require-rename-review echo", CREATED),
-            (f"goal grant-create {name} {text}", b"creation granted"),
-            ("agent run hello --stage-create", LAUNCHED),
-            ("wait hello", b"hello exited 0x0000000000000000"),
-            ("goal diff --via echo", b"ready to commit"),
-            ("goal commit", b"creation committed"),
-            ("goal close", b"goal closed"),
-        )
+    def __init__(self, spec, *, source=None):
+        if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
+                or spec.get("definition") not in DEFINITIONS):
+            raise ValueError("unrecognized goal specification")
+        self.output_path = self.output_sha256 = None
+        if spec["definition"] == "publish-note":
+            self.steps, self.output_path, self.output_sha256 = publication(spec)
+        elif set(spec) == {"schema", "definition"}:
+            self.steps = PRIVATE_SEARCH
+        else:
+            raise ValueError("unexpected fields for a search goal")
         self.index = 0
         self.buffer = bytearray()
         if source is None:
