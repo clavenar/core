@@ -72,3 +72,11 @@ directory:
 .balign 16
     .skip 16384
 stack_top:
+
+.balign 16
+    .skip 16384
+.global privilege_stack_top
+privilege_stack_top:
+    .skip 8192
+.global double_fault_stack_top
+double_fault_stack_top:

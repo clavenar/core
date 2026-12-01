@@ -1,5 +1,6 @@
 mod paging;
 mod pvh;
+mod segments;
 mod serial;
 mod trap;
 
@@ -14,7 +15,9 @@ global_asm!(include_str!("entry.S"));
 extern "C" fn amd64_main(start_info: usize) -> ! {
     serial::initialize();
     serial::write(crate::BOOT_BANNER.as_bytes());
-    // SAFETY: The boot CPU holds exclusive access to the IDT.
+    // SAFETY: The boot CPU is the sole owner of its GDT, TSS and IDT.
+    let selector = unsafe { segments::install() };
+    let _ = write!(serial::Writer, "AMD64 task register={selector:#x}\r\n");
     unsafe { trap::install() };
     // SAFETY: The assembly entry preserves EBX until Rust takes ownership.
     let map = unsafe { pvh::MemoryMap::from_loader(start_info) }.expect("invalid PVH memory map");

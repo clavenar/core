@@ -1,4 +1,4 @@
-use super::{idle, serial};
+use super::{idle, segments::Descriptor, serial};
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 
@@ -39,12 +39,6 @@ impl Gate {
     }
 }
 
-#[repr(C, packed)]
-struct Descriptor {
-    limit: u16,
-    base: usize,
-}
-
 static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
 
 /// Installs CPU exception gates before interrupts or user workloads can run.
@@ -56,10 +50,9 @@ pub(super) unsafe fn install() {
     for (vector, address) in unsafe { exception_entries }.into_iter().enumerate() {
         unsafe { (*table)[vector] = Gate::interrupt(address) };
     }
-    let descriptor = Descriptor {
-        limit: (size_of::<[Gate; 256]>() - 1) as u16,
-        base: table.addr(),
-    };
+    // A double fault must be able to run even with a damaged kernel stack.
+    unsafe { (*table)[8].ist = 1 };
+    let descriptor = Descriptor::table(table);
     unsafe { asm!("lidt [{}]", in(reg) &descriptor, options(readonly, nostack, preserves_flags)) };
 }
 
