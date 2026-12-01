@@ -16,6 +16,7 @@ const MAX_NESTING: usize = 4;
 const MAX_TYPES: usize = 4;
 const MAX_FUNCTIONS: usize = 4;
 const MAX_CALL_FRAMES: usize = 4;
+const MAX_GLOBALS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -68,6 +69,8 @@ pub struct Module {
     functions: [Function; MAX_FUNCTIONS],
     function_count: usize,
     entry: usize,
+    globals: [Global; MAX_GLOBALS],
+    global_count: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -108,6 +111,32 @@ struct Function {
     end: u8,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Global {
+    initial: i32,
+    mutable: bool,
+}
+
+impl Global {
+    fn read(section: &mut Reader<'_>) -> Result<Self, Error> {
+        if section.byte()? != 0x7f {
+            return Err(Error::UnsupportedModule);
+        }
+        let mutable = match section.byte()? {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::InvalidModule),
+        };
+        let initial = section.i32_expression()?;
+        Ok(Self { initial, mutable })
+    }
+}
+
+struct Execution<'a> {
+    fuel: &'a mut Fuel,
+    globals: [i32; MAX_GLOBALS],
+}
+
 #[derive(Clone, Copy)]
 enum Instruction {
     Nop,
@@ -126,6 +155,8 @@ enum Instruction {
     LocalGet(u8),
     LocalSet(u8),
     LocalTee(u8),
+    GlobalGet(u8),
+    GlobalSet(u8),
     Call(u8),
     Const(i32),
     Unary(u8),
@@ -159,6 +190,8 @@ impl Module {
             functions: [Function::default(); MAX_FUNCTIONS],
             function_count,
             entry: 0,
+            globals: [Global::default(); MAX_GLOBALS],
+            global_count: 0,
         };
         for function in &mut decoded.functions[..function_count] {
             let index = functions.leb32(false)? as usize;
@@ -167,6 +200,14 @@ impl Module {
                 .ok_or(Error::InvalidModule)?;
         }
         functions.finish()?;
+
+        if let Some(mut globals) = module.optional_section(6)? {
+            decoded.global_count = globals.count(MAX_GLOBALS)?;
+            for global in &mut decoded.globals[..decoded.global_count] {
+                *global = Global::read(&mut globals)?;
+            }
+            globals.finish()?;
+        }
 
         let mut exports = module.section(7)?;
         if exports.leb32(false)? != 1 || exports.vector()? != b"run" || exports.byte()? != 0 {
@@ -240,14 +281,18 @@ impl Module {
         if arguments.len() != usize::from(function.signature.parameters) {
             return Err(Error::ArgumentCount);
         }
-        self.run_function(function, arguments, fuel, MAX_CALL_FRAMES)
+        let mut execution = Execution {
+            fuel,
+            globals: self.globals.map(|global| global.initial),
+        };
+        self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)
     }
 
     fn run_function(
         &self,
         function: Function,
         arguments: &[i32],
-        fuel: &mut Fuel,
+        execution: &mut Execution<'_>,
         frames: usize,
     ) -> Result<i32, Error> {
         let frames = frames.checked_sub(1).ok_or(Error::Trap)?;
@@ -258,7 +303,7 @@ impl Module {
         // Parsing checked the stack height at every instruction.
         let mut pc = usize::from(function.start);
         while pc < usize::from(function.end) {
-            fuel.charge()?;
+            execution.fuel.charge()?;
             let instruction = self.instructions[pc];
             pc += 1;
             match instruction {
@@ -315,10 +360,19 @@ impl Module {
                 Instruction::LocalTee(index) => {
                     locals[usize::from(index)] = operands[depth - 1];
                 }
+                Instruction::GlobalGet(index) => {
+                    operands[depth] = execution.globals[usize::from(index)];
+                    depth += 1;
+                }
+                Instruction::GlobalSet(index) => {
+                    depth -= 1;
+                    execution.globals[usize::from(index)] = operands[depth];
+                }
                 Instruction::Call(index) => {
                     let callee = self.functions[usize::from(index)];
                     let input = depth - usize::from(callee.signature.parameters);
-                    let value = self.run_function(callee, &operands[input..depth], fuel, frames)?;
+                    let value =
+                        self.run_function(callee, &operands[input..depth], execution, frames)?;
                     depth = input;
                     if callee.signature.result {
                         operands[depth] = value;
@@ -613,6 +667,20 @@ fn parse_sequence(
                     _ => (Instruction::LocalTee(index), 1, 1),
                 }
             }
+            0x23 | 0x24 => {
+                let index = body.leb32(false)? as usize;
+                let global = module.globals[..module.global_count]
+                    .get(index)
+                    .ok_or(Error::InvalidModule)?;
+                if opcode == 0x23 {
+                    (Instruction::GlobalGet(index as u8), 0, 1)
+                } else {
+                    if !global.mutable {
+                        return Err(Error::InvalidModule);
+                    }
+                    (Instruction::GlobalSet(index as u8), 1, 0)
+                }
+            }
             0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
             0x45 | 0x67..=0x69 => (Instruction::Unary(opcode), 1, 1),
             0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), 2, 1),
@@ -723,6 +791,17 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
 
+    fn i32_expression(&mut self) -> Result<i32, Error> {
+        if self.byte()? != 0x41 {
+            return Err(Error::UnsupportedModule);
+        }
+        let value = self.leb32(true)? as i32;
+        if self.byte()? != 0x0b {
+            return Err(Error::UnsupportedModule);
+        }
+        Ok(value)
+    }
+
     fn finish(&self) -> Result<(), Error> {
         self.0.is_empty().then_some(()).ok_or(Error::InvalidModule)
     }
@@ -745,6 +824,17 @@ impl<'a> Reader<'a> {
             return Err(Error::UnsupportedModule);
         }
         Ok(section)
+    }
+
+    fn optional_section(&mut self, expected: u8) -> Result<Option<Self>, Error> {
+        let mut remaining = Self(self.0);
+        match remaining.next_section()? {
+            Some((id, section)) if id == expected => {
+                *self = remaining;
+                Ok(Some(section))
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -1275,6 +1365,22 @@ mod tests {
             Fuel::new(MAX_EXECUTION_STEPS + 1),
             Err(Error::LimitExceeded)
         ));
+    }
+
+    #[test]
+    fn mutable_globals_are_fresh_on_each_run() {
+        let instructions = [0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x23, 0, 0x0b];
+        let mut bytes = module(&instructions);
+        bytes.splice(19..19, [6, 6, 1, 0x7f, 1, 0x41, 41, 0x0b]);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32(), Ok(42));
+        assert_eq!(compiled.run_i32(), Ok(42));
+        bytes[23] = 0;
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+        assert_eq!(
+            eval_i32(&module(&[0x23, 0, 0x0b])),
+            Err(Error::InvalidModule)
+        );
     }
 
     #[test]

@@ -305,6 +305,9 @@ Every body is validated before `run` executes.
 Functions can call each other with `call`. Each call gets fresh locals.
 The evaluation shares one instruction allowance across the call stack
 and traps if it needs more than four active frames.
+A module can declare up to four `i32` globals with constant initial
+values. Calls share the globals within an evaluation. Each new evaluation
+restores the initial values, and validation disallows writes to immutable globals.
 It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and
 bitwise and bit-counting operations. Shift and rotation counts use the low

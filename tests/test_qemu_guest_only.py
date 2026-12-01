@@ -457,6 +457,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             "0707010372756e00010a12020700200020016a0b08004113411710000b"
         )
         recursive = module[:-16] + "0a0601040010000b"
+        global_counter = module[:38] + "0606017f0141290b" + module[38:-16] + "0a0d010b00230041016a240023000b"
         with self.boot_shell():
             cases = (
                 (module, 4, 0, b"Wasm result 42", 4),
@@ -479,6 +480,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (two_functions, 4, 0, b"Wasm result 42", 4),
                 (call, 4, 0, b"Wasm result 42", 4),
                 (recursive, 4, 1, b"Wasm execution trapped", 0),
+                (global_counter, 4, 0, b"Wasm result 42", 4),
                 (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
                 ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
                 (module, 3, 1, b"no message", 0),
