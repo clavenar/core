@@ -3539,6 +3539,10 @@ recorded counts and leaves pending monitor alerts available.
 Both commands accept `--operation https-probe`, `mcp-init`, `mcp-list`, or
 `mcp-call`. Replay uses the exact operation count after older rows are
 overwritten and shows the first matching row still retained.
+Add `--revoke-file` to an armed watch to revoke the goal's file grants
+at the threshold. For example, an ungranted HTTPS probe can revoke an
+organizer's source grant after the MCP call has been admitted. The action
+appears in `goal audit --reflexes`.
 
 The [independent agent and reviewer example](#require-an-independent-reviewer)
 also runs this definition. Load both example ELFs in the boot archive.

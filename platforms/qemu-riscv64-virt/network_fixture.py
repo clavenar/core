@@ -1703,7 +1703,8 @@ def check_mcp_renewal(host, guest, log, *, credentials, operation):
     require_transmit_balance(budget, link.guest_bytes, limit)
 
 
-def check_native_organizer(host, guest, log, *, credentials, profile, external_digests=None, early_attempts=False):
+def check_native_organizer(host, guest, log, *, credentials, profile, external_digests=None,
+                           early_attempts=False, reflex_revocation=False):
     def require(command, *expected):
         output = guest_command(guest, command)
         if any(marker not in output for marker in expected):
@@ -1725,7 +1726,7 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         require(f"agent run {worker} --plan organize-file@5", b"cannot start agent")
         require("goal close", b"goal closed")
     guest_command(guest, "mkdir /work")
-    cases = ("complete",) if external_digests or early_attempts else (
+    cases = ("grant-revoked",) if reflex_revocation else ("complete",) if external_digests or early_attempts else (
         "local-miss", "missing-grant", "tool-error", "grant-revoked", "source-changed", "complete",
     )
     for case in cases:
@@ -1747,8 +1748,10 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("agent run external --plan organize-file@5", b"agent program digest mismatch")
         if case == "missing-grant":
             require("goal observe --on-https-denial echo", b"goal monitor=0x")
-        if early_attempts:
+        if early_attempts and not reflex_revocation:
             require("goal observe --on-https-denial echo --operation mcp-call --after-denials 6", b"goal monitor=0x")
+        if reflex_revocation:
+            require("goal observe --on-https-denial echo --operation https-probe --revoke-file", b"goal monitor=0x")
         launched = require(f"agent run {worker} --plan organize-file@5", b" child=0x")
         child = re.search(rb"child=(0x[0-9a-f]{16})", launched)[1]
         if external_digests is not None:
@@ -1756,7 +1759,7 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             definition_digest = sha256(source.read_bytes()).hexdigest()
             require("agent status", f"definition=organize-file@5 sha256={definition_digest}".encode())
         status = {"local-miss": 0, "source-changed": 1, "complete": 0}.get(case, 2)
-        if case not in ("local-miss", "missing-grant"):
+        if case not in ("local-miss", "missing-grant") and not reflex_revocation:
             resolve_tls_peer(host, profile=profile, cached=case != "tool-error" and len(cases) > 1)
             context = tls_context(credentials, profile)
 
@@ -1782,21 +1785,22 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
                 peer.require_shutdown()
         require(f"wait {worker}", f"{worker} exited 0x{status:016x}".encode())
         require("goal audit", b"caller_child=" + child + b" tool=text.search@1")
-        denial = b"local search required" if early_attempts else (
-            b"grant required" if case == "missing-grant" else None
+        denial = b"local search required" if early_attempts and not reflex_revocation else (
+            b"grant required" if case == "missing-grant" or reflex_revocation else None
         )
         if denial is None:
             require("goal audit --https-denials", b"entries=0 overwritten=0")
         else:
-            row = b"child=" + child + b" operation=mcp-call peer=primary status=" + denial
-            counts = b"entries=4 overwritten=3" if early_attempts else b"entries=1 overwritten=0"
+            operation = b"https-probe" if reflex_revocation else b"mcp-call"
+            row = b"child=" + child + b" operation=" + operation + b" peer=primary status=" + denial
+            counts = b"entries=4 overwritten=4" if early_attempts else b"entries=1 overwritten=0"
             require("goal audit --https-denials", counts, row)
-        if early_attempts:
+        if early_attempts and not reflex_revocation:
             require("goal observe --replay-https --operation mcp-call --after-denials 6",
-                    b"operation=mcp-call matches=6 threshold=6 overwritten=3 result=would-trigger",
+                    b"operation=mcp-call matches=6 threshold=6 overwritten=4 result=would-trigger",
                     b"first retained match " + row)
             require("goal observe --replay-https --operation mcp-list --after-denials 2",
-                    b"operation=mcp-list matches=1 threshold=2 overwritten=3 result=below-threshold",
+                    b"operation=mcp-list matches=1 threshold=2 overwritten=4 result=below-threshold",
                     b"first retained match child=" + child + b" operation=mcp-list")
             require("goal observe --collect", b"https-denial alert goal=", row, b"suppressed=5")
         if case in ("local-miss", "missing-grant"):
@@ -1810,6 +1814,11 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require(f"recv {worker}", b"MCP call file grant revoked")
             require("goal audit --https", b"entries=1", b" child=" + child + b" operation=mcp-call",
                     b"status=file grant revoked")
+            if reflex_revocation:
+                actions = require("goal audit --reflexes", row, b"action=revoke-file revoked_descriptors=")
+                if not re.search(rb"revoked_descriptors=1 rename_discarded=no", actions):
+                    raise RuntimeError(f"The reflex did not revoke the live source descriptor: {actions!r}")
+                require("goal observe --collect", b"https-denial alert goal=", row, b"action=revoke-file")
         else:
             require("goal audit --https", b"entries=1", b" child=" + child + b" operation=mcp-call", b"status=complete")
         if case == "source-changed":
@@ -1838,9 +1847,9 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         require("goal close", b"goal closed")
         if denial is not None:
             require("goal audit --https-denials --last-closed", counts, row)
-        if early_attempts:
+        if early_attempts and not reflex_revocation:
             require("goal observe --replay-https --last-closed --operation mcp-call --after-denials 7",
-                    b"operation=mcp-call matches=6 threshold=7 overwritten=3 result=below-threshold",
+                    b"operation=mcp-call matches=6 threshold=7 overwritten=4 result=below-threshold",
                     b"first retained match " + row)
         if case == "missing-grant":
             require("goal observe --replay-https --last-closed", b"matches=1 threshold=1",
@@ -2746,6 +2755,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 boot(image, extra_args=system_rng + rtc(now) + ("-initrd", worker),
                      verify=verify_external)
                 print("Host verified native MCP authorization and result for a pinned independent ELF", flush=True)
+                boot(organizer_policy_image, extra_args=system_rng + rtc(now),
+                     verify=partial(check_native_organizer, credentials=valid, profile=profile,
+                                    early_attempts=True, reflex_revocation=True))
+                print("Host verified the native denial reflex revokes an in-flight organizer's grant", flush=True)
                 check_independent_organizer(image, files, system_rng + rtc(now),
                                             credentials=valid, profile=profile)
                 print("Host verified independent native organizer and reviewer ELF programs", flush=True)

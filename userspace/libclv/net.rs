@@ -58,29 +58,48 @@ pub fn unix_time() -> Option<u64> {
 
 /// Submit the goal's fixed HTTPS operation and collect its result.
 pub fn request_https(kind: HttpsRequest, output: &mut [u8]) -> Result<&[u8], HttpsStatus> {
+    submit_https(kind)?.wait(output)
+}
+
+/// A fixed HTTPS operation admitted for the current agent launch.
+pub struct PendingHttps {
+    request: usize,
+    kind: HttpsRequest,
+}
+
+/// Submit a granted operation without waiting for the peer.
+pub fn submit_https(kind: HttpsRequest) -> Result<PendingHttps, HttpsStatus> {
     let (request, status, ..) = ecall(SYS_NET_FRAME, SUBMIT_HTTPS_PROBE, kind as usize, 0, 0, 0);
-    let Some(request) = syscall_result(request) else {
-        return Err(HttpsStatus::from_raw(status).unwrap_or(HttpsStatus::Unavailable));
-    };
-    let mode = if kind == HttpsRequest::Probe {
-        HTTPS_RESULT_WAIT | HTTPS_RESULT_BODY
-    } else {
-        HTTPS_RESULT_WAIT
-    };
-    let (status, length, ..) = ecall(
-        SYS_NET_FRAME,
-        POLL_HTTPS_PROBE,
-        request,
-        output.as_mut_ptr().expose_provenance(),
-        output.len(),
-        mode,
-    );
-    match HttpsStatus::from_raw(status).unwrap_or(HttpsStatus::Unavailable) {
-        HttpsStatus::Complete if matches!(kind, HttpsRequest::Probe | HttpsRequest::McpCall) => {
-            output.get(..length).ok_or(HttpsStatus::InvalidResponse)
+    syscall_result(request)
+        .map(|request| PendingHttps { request, kind })
+        .ok_or_else(|| HttpsStatus::from_raw(status).unwrap_or(HttpsStatus::Unavailable))
+}
+
+impl PendingHttps {
+    /// Wait for the exchange to finish and collect any verified text.
+    pub fn wait(self, output: &mut [u8]) -> Result<&[u8], HttpsStatus> {
+        let mode = if self.kind == HttpsRequest::Probe {
+            HTTPS_RESULT_WAIT | HTTPS_RESULT_BODY
+        } else {
+            HTTPS_RESULT_WAIT
+        };
+        let (status, length, ..) = ecall(
+            SYS_NET_FRAME,
+            POLL_HTTPS_PROBE,
+            self.request,
+            output.as_mut_ptr().expose_provenance(),
+            output.len(),
+            mode,
+        );
+        match HttpsStatus::from_raw(status).unwrap_or(HttpsStatus::Unavailable) {
+            HttpsStatus::Complete
+                if matches!(self.kind, HttpsRequest::Probe | HttpsRequest::McpCall) =>
+            {
+                output.get(..length).ok_or(HttpsStatus::InvalidResponse)
+            }
+            HttpsStatus::Complete => Ok(&[]),
+            status => Err(status),
         }
-        HttpsStatus::Complete => Ok(&[]),
-        status => Err(status),
     }
 }
 

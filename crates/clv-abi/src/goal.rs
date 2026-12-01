@@ -1459,7 +1459,7 @@ impl GoalMonitorKind {
     }
 
     pub const fn permits_file_revocation(self) -> bool {
-        self.is_read_budget_watch() || matches!(self, Self::FileStageDenial)
+        self.is_read_budget_watch() || matches!(self, Self::FileStageDenial | Self::HttpsDenial(_))
     }
 
     pub const fn matches_denial(self, reason: DenialReason) -> bool {

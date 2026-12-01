@@ -3,7 +3,7 @@
 
 use clv::{LaunchRequest, agent, bridge, mcp, net};
 use clv_abi::tool::TEXT_SEARCH_V1;
-use clv_abi::{GrantKind, MESSAGE_MAX_BYTES};
+use clv_abi::{GrantKind, MESSAGE_MAX_BYTES, ReplyKind};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
@@ -80,13 +80,20 @@ fn run_native(file: usize) -> usize {
     if agent::stage_rename(file, b"final.txt") {
         return 7;
     }
-    if !matches!(
-        net::request_https(net::HttpsRequest::McpCall, &mut buffer),
-        Ok(bytes) if !bytes.is_empty()
-    ) {
+    let Ok(search) = net::submit_https(net::HttpsRequest::McpCall) else {
         return 8;
+    };
+    if net::request_https(net::HttpsRequest::Probe, &mut buffer) != Err(net::HttpsStatus::Denied) {
+        return 9;
     }
-    usize::from(!agent::stage_granted_rename(file))
+    match search.wait(&mut buffer) {
+        Ok(bytes) if !bytes.is_empty() => usize::from(!agent::stage_granted_rename(file)),
+        Err(net::HttpsStatus::FileGrantRevoked) => {
+            clv::send_reply(ReplyKind::McpCallFailed, &[net::HttpsStatus::FileGrantRevoked as u8]);
+            2
+        }
+        _ => 8,
+    }
 }
 
 #[panic_handler]

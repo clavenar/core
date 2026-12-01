@@ -131,7 +131,7 @@ entries! {
             "Alert after N reply-budget denials (default 1, max 16)",
         "goal observe --on-egress-denial echo [--operation NAME] [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert after N guest-only egress denials (default 1, max 16)",
-        "goal observe --on-https-denial echo [--operation NAME] [--after-denials N] [--restart-once] [--timeout-ms N]" =>
+        "goal observe --on-https-denial echo [--operation NAME] [--after-denials N] [--revoke-file [--dry-run]]" =>
             "Alert on local HTTPS admission refusals",
         "goal observe --on-file-stage-denial echo [--after-denials N] [--revoke-file [--dry-run]] [--restart-once] [--timeout-ms N]" =>
             "Alert on rejected rename or replacement staging",

@@ -2053,6 +2053,9 @@ subscribe to the same four operations individually. The denial-event
 layout carries the child launch in word 1 and packs the
 operation, peer and status into the first three bytes of word 2. The
 remaining bytes are zero and word 3 contains event code 9.
+The owner may arm this watch with the existing file-revocation action or
+its dry-run form. A committed revocation also terminates a native organizer
+exchange that depends on the revoked grant.
 
 
 View 3 of call 50 records an admitted exchange when it receives a terminal
