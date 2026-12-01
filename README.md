@@ -120,6 +120,17 @@ and your MCP fixture.
 [Brokered release verification](docs/qemu-walkthroughs.md#verify-brokered-publication-from-a-release-bundle)
 [RV64 acceptance runs](https://github.com/clavenar/core/actions/workflows/riscv64.yml)
 
+To package native networking, supply a [network profile](#configure-a-native-network-profile)
+with its DER trust anchors.
+
+```sh
+python3 -B xtask/rv64_release.py --network-profile network.toml --bundle-dir target/release-bundles
+```
+
+The `-tls` bundle identifies the profile and each trust anchor by SHA-256 in
+`build.json`. Its ELF boots to the same shell and can connect to the approved
+peers on a configured link. [Route native MCP traffic](docs/qemu-walkthroughs.md#call-mcp-across-a-linux-route)
+
 ### Test the guest-only shell in QEMU
 
 From `core`, test frame allocation and ELF validation on the host.

@@ -31,7 +31,8 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
 
     version = metadata["kernel_version"]
     banner = f"Clavenar kernel booted (v{version})".encode()
-    kernel = bundle / f"clavenar-riscv64-{version}.elf"
+    suffix = "-tls" if "network_profile" in metadata else ""
+    kernel = bundle / f"clavenar-riscv64-{version}{suffix}.elf"
     with closing(QemuShell(kernel=kernel)) as guest:
         boot = guest.read_prompt("boot").splitlines()
         assert banner in boot and b"Sv39 paging enabled" in boot, boot
