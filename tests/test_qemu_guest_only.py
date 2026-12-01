@@ -642,6 +642,24 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(f"cat --show-protected {PROTECTED_PATH}", PROTECTED_TEXT)
             self.expect_protected_cat_notice()
 
+    def test_hex_writes_preserve_bytes_and_guest_only_policy(self):
+        with self.boot_shell():
+            self.shell.command("write --hex /ordinary.bin 00410d0a")
+            output = self.shell.command("cat /ordinary.bin")
+            self.assertTrue(output.endswith(b"\0A\r\n"), output)
+            for invalid in ("0041F", "0041x0"):
+                self.expect_line(f"write --hex /ordinary.bin {invalid}", b"invalid hexadecimal file contents")
+                self.assertEqual(self.shell.command("cat /ordinary.bin"), output)
+
+            secret = "0042Aa0a"
+            written = self.expect_line(
+                f"write --hex --guest-only /private.bin {secret}", b"write --hex --guest-only /private.bin ",
+            )
+            self.assertNotIn(secret.encode(), written)
+            self.expect_line("cat /private.bin", b"protected file. Use cat --show-protected.")
+            shown = self.shell.command("cat --show-protected /private.bin")
+            self.assertTrue(shown.endswith(b"\0B\xaa\n"), shown)
+
     def test_guest_only_directory_reads(self):
         protected_files = (
             (BOOT_PROTECTED_PATH, BOOT_PROTECTED_TEXT),

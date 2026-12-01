@@ -151,9 +151,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The standard build reserves 196 frames of
-4 KiB each, `http-probe` alone reserves 198, and any build with `tls-probe`
-reserves 252.
+pages for both external tasks. The standard build reserves 197 frames of
+4 KiB each, `http-probe` alone reserves 199, and any build with `tls-probe`
+reserves 253.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -4593,10 +4593,15 @@ relative read command accepts a compatible external agent.
 Start a fresh default QEMU boot and enter these commands at `clsh>`. During
 a `write --guest-only`, the shell echoes the command and path. It accepts
 the file text silently, including pasted text and backspace edits. The
-256-byte line limit includes the command and path. The shell rejects an
+512-byte line limit includes the command and path. The shell rejects an
 overlong line before opening the file and restores normal echo at the next
 prompt.
 [Build and boot](../README.md#build-and-run-the-rv64-kernel) · [Run the QEMU shell checks](../README.md#test-the-guest-only-shell-in-qemu)
+
+`write --hex <path> HEX` writes exact bytes, including zero bytes, without
+a line ending. `write --guest-only --hex <path> HEX` accepts the hexadecimal
+input silently. Invalid or incomplete byte pairs are rejected before the
+shell opens the destination, preserving any existing contents.
 
 ```text
 write --guest-only /notes.txt Hello from my guest

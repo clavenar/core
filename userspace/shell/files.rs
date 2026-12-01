@@ -1,7 +1,7 @@
 use clv::{fs, print};
 use clv_abi::{FileReadError, OPEN_READ, OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE};
 
-use super::{LINE_LIMIT, command::Command, help::Entry, split_show_protected, split_word};
+use super::{LINE_LIMIT, command::Command, decode_hex, help::Entry, split_show_protected, split_word};
 
 /// Owns one RamFS descriptor in the shell's handle table until it leaves scope.
 pub(super) struct OpenHandle(usize);
@@ -125,33 +125,49 @@ pub(super) fn has_protected_write_text(line: &[u8]) -> bool {
     if !matches!(Command::parse(command), Command::Write) {
         return false;
     }
-    let (mode, _, text) = write_arguments(arguments);
+    let (mode, _, _, text) = write_arguments(arguments);
     mode == OPEN_WRITE_GUEST_ONLY && !text.is_empty()
 }
 
-fn write_arguments(arguments: &[u8]) -> (usize, &[u8], &[u8]) {
-    let (path, text) = split_word(arguments);
-    if path == b"--guest-only" {
-        let (path, text) = split_word(text);
-        (OPEN_WRITE_GUEST_ONLY, path, text)
-    } else {
-        (OPEN_WRITE_TRUNCATE, path, text)
+fn write_arguments(mut arguments: &[u8]) -> (usize, bool, &[u8], &[u8]) {
+    let mut mode = OPEN_WRITE_TRUNCATE;
+    let mut hexadecimal = false;
+    loop {
+        let (word, rest) = split_word(arguments);
+        match word {
+            b"--guest-only" if mode == OPEN_WRITE_TRUNCATE => mode = OPEN_WRITE_GUEST_ONLY,
+            b"--hex" if !hexadecimal => hexadecimal = true,
+            _ => return (mode, hexadecimal, word, rest),
+        }
+        arguments = rest;
     }
 }
 
 pub(super) fn write_file(arguments: &[u8]) {
-    let (mode, path, text) = write_arguments(arguments);
+    let (mode, hexadecimal, path, text) = write_arguments(arguments);
     if text.is_empty() {
         return Entry::Write.usage();
     }
     let mut buffer = [0; LINE_LIMIT + 2];
-    buffer[..text.len()].copy_from_slice(text);
-    let length = text.len() + 2;
-    buffer[text.len()..length].copy_from_slice(b"\r\n");
-    let Some(handle) = OpenHandle::open(path, mode) else {
-        return print(b"cannot open path\r\n");
-    };
-    if fs::write(handle.id(), &buffer[..length]) != Some(length) {
-        print(b"cannot write path\r\n");
+    let result = (|| -> Result<(), &'static [u8]> {
+        let bytes = if hexadecimal {
+            decode_hex(text, &mut buffer).ok_or(&b"invalid hexadecimal file contents\r\n"[..])?
+        } else {
+            buffer[..text.len()].copy_from_slice(text);
+            let length = text.len() + 2;
+            buffer[text.len()..length].copy_from_slice(b"\r\n");
+            &buffer[..length]
+        };
+        let handle = OpenHandle::open(path, mode).ok_or(&b"cannot open path\r\n"[..])?;
+        if fs::write(handle.id(), bytes) != Some(bytes.len()) {
+            return Err(b"cannot write path\r\n");
+        }
+        Ok(())
+    })();
+    if mode == OPEN_WRITE_GUEST_ONLY {
+        clv::net::erase_secret(&mut buffer);
+    }
+    if let Err(message) = result {
+        print(message);
     }
 }

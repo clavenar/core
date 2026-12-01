@@ -35,6 +35,7 @@ entries! {
     Write {
         "write <path> <text>" => "Create or overwrite an ordinary file with one line",
         "write --guest-only <path> <text>" => "Write one line to a guest-only file with silent text entry",
+        "write [--guest-only] --hex <path> HEX" => "Write exact bytes supplied as hex",
     },
     Rm { "rm <path>" => "Remove a file" },
     Grep { "grep -F <pattern> <path>" => "Print matching lines (literal search)" },
