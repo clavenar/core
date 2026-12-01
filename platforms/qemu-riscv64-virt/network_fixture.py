@@ -439,9 +439,11 @@ def check_parked_netd(host, guest, _log, *, trace):
     with trace.open("rb") as interrupts:
         interrupts.seek(start)
         sample = interrupts.read(trace.stat().st_size - start)
-    if b"desc=supervisor_ecall" in sample:
-        raise RuntimeError("The kernel kept rearming the timer on a silent link")
-    if b"desc=user_ecall" in sample:
+    timer_irq = b"T" if arch == "amd64" else b"desc=s_timer"
+    user_call = b"S" if arch == "amd64" else b"desc=user_ecall"
+    if timer_irq in sample or (arch == "rv64" and b"desc=supervisor_ecall" in sample):
+        raise RuntimeError("The idle kernel woke for a timer on a silent link")
+    if user_call in sample:
         raise RuntimeError("netd kept making syscalls on a silent link")
     check_ethernet_echo(host)
     if select([guest.stdout], [], [], 0)[0]:
@@ -453,6 +455,15 @@ def check_parked_netd(host, guest, _log, *, trace):
         raise RuntimeError("The child did not report deadline cancellation")
     if b"goal closed" not in guest_command(guest, "goal close").splitlines():
         raise RuntimeError("Could not close the expired goal")
+    with trace.open("rb") as interrupts:
+        interrupts.seek(start + len(sample))
+        resumed = interrupts.read()
+    # RV64 may wake from WFI with interrupts masked, inspect SIP, then rearm
+    # through SBI without taking an S-timer trap. The PC always enters its IDT.
+    timer_activity = timer_irq if arch == "amd64" else b"desc=supervisor_ecall"
+    if timer_activity not in resumed or user_call not in resumed:
+        raise RuntimeError("Missing timer and user activity after the idle observation")
+
 
 
 def build_kernel(target, *, feature=None, ca=None, profile=None, netd_test_case=None):
@@ -3381,8 +3392,14 @@ def main():
         print("Silent peer reached clsh>", flush=True)
         with TemporaryDirectory(prefix="clavenar-netd-idle-") as directory:
             trace = Path(directory) / "interrupts.log"
-            boot(image, extra_args=("-d", "int", "-D", str(trace)),
-                 verify=partial(check_parked_netd, trace=trace))
+            if arch == "amd64":
+                # KVM handles guest SYSCALL and the local APIC in the host kernel.
+                # A fixture-only debug port observes the same events under both accelerators.
+                image = build_kernel("target/pc-scheduler-trace", feature="qemu-scheduler-trace")
+                trace_args = ("-debugcon", f"file:{trace}")
+            else:
+                trace_args = ("-d", "int", "-D", str(trace))
+            boot(image, extra_args=trace_args, verify=partial(check_parked_netd, trace=trace))
         print("Host verified netd echoes and parks while the shell waits for deadline cancellation", flush=True)
     elif mode == "tls-smoke":
         check_tls(smoke=True)

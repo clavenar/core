@@ -1,5 +1,6 @@
 use super::io::write_u8;
-use core::sync::atomic::{AtomicU64, Ordering};
+use crate::scheduler::deadline::{QUANTUM_NS, cpu_slice};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const PIT_DIVISOR: u16 = 11932;
 
@@ -7,7 +8,7 @@ pub(super) fn initialize() {
     super::pic::initialize();
 }
 
-use crate::scheduler::deadline::{QUANTUM_NS, cpu_slice};
+static ELAPSED: AtomicBool = AtomicBool::new(false);
 static ARMED_NS: AtomicU64 = AtomicU64::new(u64::MAX);
 static LOCAL_HZ: AtomicU64 = AtomicU64::new(0);
 
@@ -31,6 +32,14 @@ fn arm_after(interval_ns: u64) {
         }
         super::pic::set_pit_enabled(true);
     }
+}
+
+pub(super) fn interrupt() {
+    ELAPSED.store(true, Ordering::Relaxed);
+}
+
+pub(super) fn take_interrupt() -> bool {
+    ELAPSED.swap(false, Ordering::Relaxed)
 }
 
 pub(super) fn arm_idle(deadline: Option<u64>, poll_devices: bool) {

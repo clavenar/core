@@ -107,9 +107,11 @@ fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Netwo
             scheduler.wake_host_reply(true);
         }
     }
-    network.poll_timer(scheduler, fs);
-    scheduler.wake_journal_saves(None, fs);
-    scheduler.wake_host_reply(false);
+    if timer::take_interrupt() {
+        network.poll_timer(scheduler, fs);
+        scheduler.wake_journal_saves(None, fs);
+        scheduler.wake_host_reply(false);
+    }
     if serial::take_receive_event() {
         scheduler.wake_console();
     }

@@ -150,6 +150,15 @@ extern "C" fn amd64_trap(frame: &mut TrapFrame, user_ticks: u64) {
     } else if (32..48).contains(&frame.vector) {
         super::pic::acknowledge((frame.vector - 32) as u8);
     }
+    if local_timer || frame.vector == 32 {
+        super::timer::interrupt();
+        #[cfg(feature = "qemu-scheduler-trace")]
+        super::io::write_u8(0xe9, b'T');
+    }
+    #[cfg(feature = "qemu-scheduler-trace")]
+    if frame.vector == 256 {
+        super::io::write_u8(0xe9, b'S');
+    }
     if frame.cs & 3 == 3 {
         return super::task::handle(frame, user_ticks);
     }
