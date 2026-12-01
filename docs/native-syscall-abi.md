@@ -638,7 +638,7 @@ agent's reply-byte allowance.
 | --- | --- | --- |
 | 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
-| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS grants). Set `a0=0` for view 3 (rename journal). | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer selector in `a0` and the unused grant mask in `a1`. The rename journal view returns the format, writable flag and generation in `a0`–`a2`. |
+| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for view 3 (rename journal). | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. The rename journal view returns the format, writable flag and generation in `a0`–`a2`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
@@ -821,8 +821,9 @@ the primary peer, 1 selects secondary, 2 selects tertiary and 3 selects
 quaternary. Goal creation fails if the selected slot is unconfigured.
 The owner can read it through view 2 of call 35. The mask in `a1` uses
 bits 0–3 for the probe, initialization, discovery and invocation grants
-respectively. Admission clears the operation's bit. The shell reads it
-through `goal status --https`.
+respectively. Admission clears the operation's bit. The configured
+peer timeout in milliseconds is returned in `a2`. The shell reads
+these settings through `goal status --https`.
 Bit 13 enables a finite HTTPS transmit allowance in versions 4–7. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 

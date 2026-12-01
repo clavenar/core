@@ -610,16 +610,13 @@ fn show_status(handle: usize) {
 }
 
 fn show_https_status(handle: usize) {
-    let Some((peer, grants)) = goal::https_status(handle) else {
+    let Some((peer, grants, timeout_ms)) = goal::https_status_with_timeout(handle) else {
         return print(b"no current goal\r\n");
     };
     let mut line = ConsoleLine::new();
     line.write(b"https_peer=");
     line.write(peer.name());
     line.write(b" grants=");
-    if grants == 0 {
-        return line.finish(&[b"none"]);
-    }
     let labels: [&[u8]; 4] = [b"https-probe", b"mcp-init", b"mcp-list", b"mcp-call"];
     let mut separator: &[u8] = b"";
     for (operation, label) in HttpsRequest::ALL.into_iter().zip(labels) {
@@ -629,7 +626,9 @@ fn show_https_status(handle: usize) {
             separator = b",";
         }
     }
-    line.finish(&[]);
+    let empty: &[u8] = if grants == 0 { b"none" } else { b"" };
+    line.finish(&[empty]);
+    print_line(&[b"https_timeout_ms=", decimal(timeout_ms, &mut [0; DIGITS])]);
 }
 
 fn show_durable_status() {

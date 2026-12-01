@@ -12,7 +12,7 @@ pub const MAX_CHILDREN: usize = 3;
 /// Select the guest-only policy in SYS_GOAL_STATUS.
 pub const GOAL_STATUS_GUEST_ONLY: usize = 1;
 
-/// Select the HTTPS peer and unused grants in SYS_GOAL_STATUS.
+/// Select the HTTPS peer, unused grants and peer timeout in milliseconds in SYS_GOAL_STATUS.
 pub const GOAL_STATUS_HTTPS: usize = 2;
 
 /// Select the attached rename journal in SYS_GOAL_STATUS with a0 set to zero.

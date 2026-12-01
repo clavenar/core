@@ -673,7 +673,7 @@ def https_audit_lines(guest, *, last_closed=False):
 
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
-                      expected_denial=None, https_status=None, https_outcome=None, log=None):
+                      expected_denial=None, https_status=(), https_outcome=None, log=None):
     guest_only = expected_denial is not None
     status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
@@ -682,9 +682,9 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
             raise RuntimeError("Unexpected result from the protected HTTPS reply check")
     reply = guest_command(guest, "recv --show-protected hello" if guest_only else "recv hello")
     budget = guest_command(guest, "goal budget")
-    if https_status is not None:
-        show = guest_command(guest, "goal status --https")
-        if https_status not in show.splitlines():
+    if https_status:
+        lines = guest_command(guest, "goal status --https").splitlines()
+        if any(expected not in lines for expected in https_status):
             raise RuntimeError(f"Expected HTTPS grant status {https_status!r}")
     audit = guest_command(guest, "goal audit --egress")
     audit_counts = f"entries={int(guest_only)} overwritten=0".encode()
@@ -1079,8 +1079,12 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     complete = case == "complete"
     result = {"complete": "complete", "redirect-denied": "redirect denied", "stalled": "timed out"}.get(case)
     https_outcome = None if result is None else (*audit, result)
+    https_status = (
+        f"https_peer={audit[1]} grants=none".encode(),
+        f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
+    ) if complete else ()
     budget = finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
-                               https_outcome=https_outcome, log=log)
+                               https_outcome=https_outcome, https_status=https_status, log=log)
     if case == "redirect-denied" and select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected traffic after the HTTPS redirect was denied")
     return budget
@@ -1568,9 +1572,12 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             spent, exit_status = allowance, 0
         else:
             reply, spent = label + b" invalid response", 1
-    https_status = None
+    https_status = ()
     if case in ("complete", "configured-pattern", "catalog-budget", "page-limit"):
-        https_status = f"https_peer={profile.selection or 'primary'} grants=none".encode()
+        https_status = (
+            f"https_peer={profile.selection or 'primary'} grants=none".encode(),
+            f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
+        )
     result = {"complete": "complete", "tool-error": "tool failed",
               "cancelled": "cancelled reason=requested", "late-response": "cancelled reason=requested",
               "catalog-budget": "catalog page limit reached"}.get(case)
@@ -2048,7 +2055,10 @@ def check_required_mcp_token(host, guest, log, *, credentials, profile):
             guest, log, operation="mcp-call", peer=profile.selection, grant=grant, tx_limit=limit,
         )
         remaining = "mcp-call" if grant else "mcp-list"
-        https_status = f"https_peer={profile.selection or 'primary'} grants={remaining}".encode()
+        https_status = (
+            f"https_peer={profile.selection or 'primary'} grants={remaining}".encode(),
+            f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
+        )
         budget = finish_https_goal(guest, reason, spent=1, allowance=allowance, https_status=https_status)
         require_transmit_balance(budget, 0, limit)
         if select([host], [], [], 0.1)[0]:

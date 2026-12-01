@@ -925,10 +925,16 @@ pub fn guest_only(goal: usize) -> Option<bool> {
 
 /// Reads the selected peer and the unused HTTPS grants for an open goal.
 pub fn https_status(goal: usize) -> Option<(HttpsPeer, u8)> {
-    let (peer, grants, _, _) = ecall(SYS_GOAL_STATUS, goal, GOAL_STATUS_HTTPS, 0, 0, 0);
+    let (peer, grants, _) = https_status_with_timeout(goal)?;
+    Some((peer, grants))
+}
+
+/// Includes the peer's configured exchange timeout in milliseconds.
+pub fn https_status_with_timeout(goal: usize) -> Option<(HttpsPeer, u8, usize)> {
+    let (peer, grants, timeout_ms, _) = ecall(SYS_GOAL_STATUS, goal, GOAL_STATUS_HTTPS, 0, 0, 0);
     let peer = HttpsPeer::from_selector(peer as u64)?;
     let grants = (grants < 1 << HttpsRequest::ALL.len()).then_some(grants as u8)?;
-    Some((peer, grants))
+    Some((peer, grants, timeout_ms))
 }
 
 pub fn durable_rename_status() -> Option<RenameJournalStatus> {

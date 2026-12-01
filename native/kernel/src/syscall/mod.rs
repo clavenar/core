@@ -462,8 +462,9 @@ pub(crate) fn dispatch(
         SYS_GOAL_STATUS if a1 == GOAL_STATUS_HTTPS => {
             scheduler
                 .goal_https_status(a0)
-                .map_or(SYSCALL_ERROR, |(peer, grants)| {
+                .map_or(SYSCALL_ERROR, |(peer, grants, timeout_ms)| {
                     frame.registers[REG_A1] = usize::from(grants);
+                    frame.registers[REG_A2] = timeout_ms;
                     peer as usize
                 })
         }

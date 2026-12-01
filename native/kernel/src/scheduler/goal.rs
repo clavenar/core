@@ -495,9 +495,14 @@ impl Scheduler {
         Some(self.shell_goal(handle)?.guest_only)
     }
 
-    pub(crate) fn goal_https_status(&self, handle: usize) -> Option<(HttpsPeer, u8)> {
+    pub(crate) fn goal_https_status(&self, handle: usize) -> Option<(HttpsPeer, u8, usize)> {
         let goal = self.shell_goal(handle)?;
-        Some((goal.https_peer, goal.https_grants))
+        let (_, _, timeout_ns) = https::peer_settings(goal.https_peer)?;
+        Some((
+            goal.https_peer,
+            goal.https_grants,
+            (timeout_ns / 1_000_000) as usize,
+        ))
     }
 
     pub(crate) fn current_guest_only_launch(&self) -> Option<usize> {

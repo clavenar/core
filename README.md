@@ -266,7 +266,8 @@ and a usable guest RTC when booting the TLS image.
 At `clsh>`, use `--https-peer PEER` on goal creation. The choices are
 `primary` (the default), `secondary`, `tertiary`, and `quaternary`.
 Each HTTPS operation requires its own goal grant.
-Use `goal status --https` to see the selected peer and unused grants.
+Use `goal status --https` to see the selected peer, unused grants and
+configured exchange timeout.
 Use `goal audit --https` to see admitted exchanges that finished or were
 cancelled, including their outcomes and Ethernet byte counts.
 Add `--last-closed` to read the most recently closed goal's exchanges.
