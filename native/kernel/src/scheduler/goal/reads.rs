@@ -66,7 +66,7 @@ pub(super) struct GoalReads {
 
 enum ReadDeliveryError {
     Budget(ReadLimitScope),
-    CopyFailed,
+    Delivery(FileReadError),
 }
 
 impl GoalReads {
@@ -136,7 +136,7 @@ impl GoalReads {
         is_helper: bool,
         requested: usize,
         bytes: &[u8],
-        copy: impl FnOnce(&[u8]) -> bool,
+        copy: impl FnOnce(&[u8]) -> Result<(), FileReadError>,
     ) -> Result<(), ReadDeliveryError> {
         let goal_remaining = self.balance.remaining();
         let (limit, remaining_before) = match self.helper_balance.remaining() {
@@ -146,9 +146,7 @@ impl GoalReads {
             _ => (ReadLimitScope::Goal, goal_remaining),
         };
         let delivery = if remaining_before.is_none_or(|remaining| bytes.len() <= remaining) {
-            if !copy(bytes) {
-                return Err(ReadDeliveryError::CopyFailed);
-            }
+            copy(bytes).map_err(ReadDeliveryError::Delivery)?;
             // Charge bytes only after the copy succeeds. Unlimited totals saturate.
             self.balance.spent = self.balance.spent.saturating_add(bytes.len());
             if is_helper {
@@ -185,7 +183,7 @@ impl Scheduler {
         fd: usize,
         requested: usize,
         show_protected: bool,
-        copy: impl FnOnce(&[u8]) -> bool,
+        copy: impl FnOnce(&[u8]) -> Result<(), FileReadError>,
     ) -> Result<usize, FileReadError> {
         let trusted_shell = self.is_shell();
         let show_directory_names = source == ReadSource::Directory
@@ -205,7 +203,7 @@ impl Scheduler {
                 let reason = if !goal.reads.permits(fs, parent, launch.handle, requested) {
                     DenialReason::OutsideScope
                 } else if source == ReadSource::Directory && bytes.is_empty() {
-                    return copy(bytes).then_some(()).ok_or(FileReadError::Unavailable);
+                    return copy(bytes);
                 } else {
                     match goal
                         .reads
@@ -213,9 +211,7 @@ impl Scheduler {
                     {
                         Ok(()) => return Ok(()),
                         Err(ReadDeliveryError::Budget(limit)) => DenialReason::Budget(limit),
-                        Err(ReadDeliveryError::CopyFailed) => {
-                            return Err(FileReadError::Unavailable);
-                        }
+                        Err(ReadDeliveryError::Delivery(error)) => return Err(error),
                     }
                 };
                 goal.reads.history.record_denial(reason);
@@ -236,10 +232,16 @@ impl Scheduler {
                     FileReadError::Unavailable
                 });
             }
-            copy(bytes).then_some(()).ok_or(FileReadError::Unavailable)
+            copy(bytes)
         };
         let result = match source {
-            ReadSource::File => task.fs.read(fs, fd, requested, deliver),
+            ReadSource::File | ReadSource::VerifiedFile => task.fs.read(
+                fs,
+                fd,
+                requested,
+                source == ReadSource::VerifiedFile,
+                deliver,
+            ),
             ReadSource::Directory => task.fs.readdir(fs, fd, show_directory_names, deliver),
         };
         if let Some(event) = denial {

@@ -115,7 +115,7 @@ fn show(path: &[u8], mode: DisplayMode) {
             Err(FileReadError::Protected) => {
                 return print(b"protected file. Use cat --show-protected.\r\n");
             }
-            Err(FileReadError::Unavailable) => return print(b"cannot read path\r\n"),
+            Err(_) => return print(b"cannot read path\r\n"),
         }
     }
 }

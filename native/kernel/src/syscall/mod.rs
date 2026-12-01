@@ -41,12 +41,12 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
-    ABI_VERSION, ChildEvent, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ, OPEN_WRITE_GUEST_ONLY,
-    OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, PROBE_ABI_VERSION, PROBE_VALUE, PROGRAM_HELLO, PipeStream,
-    Program, READ_CONSOLE_WAIT, READ_SHOW_PROTECTED, ReplyKind, RequestKind, SPAWN_STDIO,
-    SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE, SYS_AGENT_DELEGATE_WITH_FILE_ARG,
-    SYS_AGENT_INVOKE_FILE_TOOL, SYS_AGENT_LAUNCH_SUPERVISOR, SYS_AGENT_RESUME,
-    SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN, SYS_AGENT_RUN_SUSPENDED,
+    ABI_VERSION, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ,
+    OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, PROBE_ABI_VERSION, PROBE_VALUE,
+    PROGRAM_HELLO, PipeStream, Program, READ_CONSOLE_WAIT, READ_SHOW_PROTECTED, READ_VERIFY_SHA256,
+    ReplyKind, RequestKind, SPAWN_STDIO, SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE,
+    SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL, SYS_AGENT_LAUNCH_SUPERVISOR,
+    SYS_AGENT_RESUME, SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN, SYS_AGENT_RUN_SUSPENDED,
     SYS_AGENT_RUN_WITH_REPLY_BUDGET, SYS_AGENT_RUN_WITH_REQUEST, SYS_AGENT_STAGE_RENAME,
     SYS_AGENT_STATUS, SYS_AGENT_STATUS_WITH_DEFINITION, SYS_AGENT_SUSPEND, SYS_CHDIR, SYS_CLOSE,
     SYS_EVENT_WAIT, SYS_EXIT, SYS_GETCWD, SYS_GOAL_AUDIT, SYS_GOAL_BUDGET, SYS_GOAL_CANCEL,
@@ -65,6 +65,7 @@ use clv_abi::{
     SYS_UNLINK, SYS_WAIT, SYS_WRITE, SYS_WRITE_CONSOLE, SYSCALL_ERROR, WAIT_SHOW_PROTECTED,
 };
 use core::task::Poll;
+use sha2::{Digest, Sha256};
 
 use crate::arch::riscv64::trap::TrapFrame;
 use crate::console::write_task;
@@ -162,19 +163,36 @@ pub(crate) fn dispatch(
         })
         .unwrap_or(SYSCALL_ERROR),
         SYS_READ | SYS_READDIR
-            if (a3 == 0 || (a3 == READ_SHOW_PROTECTED && scheduler.is_shell()))
+            if a3 & !(READ_SHOW_PROTECTED | READ_VERIFY_SHA256) == 0
+                && (a3 & READ_SHOW_PROTECTED == 0 || scheduler.is_shell())
+                && (a3 & READ_VERIFY_SHA256 == 0 || number == SYS_READ)
                 && memory.can_write(a1, a2) =>
         {
-            let source = if number == SYS_READ {
-                ReadSource::File
+            let verify = a3 & READ_VERIFY_SHA256 != 0;
+            let mut expected = [0; SHA256_BYTES];
+            if verify && !memory.copy_from_user(frame.registers[REG_A4], &mut expected) {
+                SYSCALL_ERROR
             } else {
-                ReadSource::Directory
-            };
-            scheduler
-                .read_ramfs(fs, source, a0, a2, a3 == READ_SHOW_PROTECTED, |bytes| {
-                    memory.copy_to_user(bytes, a1, a2)
-                })
-                .unwrap_or_else(|error| error as usize)
+                let source = match (number, verify) {
+                    (SYS_READDIR, _) => ReadSource::Directory,
+                    (_, true) => ReadSource::VerifiedFile,
+                    _ => ReadSource::File,
+                };
+                scheduler
+                    .read_ramfs(fs, source, a0, a2, a3 & READ_SHOW_PROTECTED != 0, |bytes| {
+                        if verify {
+                            let actual: [u8; SHA256_BYTES] = Sha256::digest(bytes).into();
+                            if actual != expected {
+                                return Err(FileReadError::DigestMismatch);
+                            }
+                        }
+                        memory
+                            .copy_to_user(bytes, a1, a2)
+                            .then_some(())
+                            .ok_or(FileReadError::Unavailable)
+                    })
+                    .unwrap_or_else(|error| error as usize)
+            }
         }
         SYS_CLOSE => scheduler.task_fs().close(fs, a0).unwrap_or(SYSCALL_ERROR),
         SYS_WRITE => {

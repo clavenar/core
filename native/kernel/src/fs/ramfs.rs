@@ -51,6 +51,7 @@ pub(crate) enum DirectoryId {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadSource {
     File,
+    VerifiedFile,
     Directory,
 }
 

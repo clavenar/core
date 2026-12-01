@@ -461,6 +461,8 @@ pub const OPEN_WRITE_TRUNCATE: usize = 1;
 pub const OPEN_WRITE_GUEST_ONLY: usize = 2;
 /// The boot shell opts in to a protected file read or directory listing in a3.
 pub const READ_SHOW_PROTECTED: usize = 1;
+/// Read the entire remaining file after comparing its SHA-256 with the digest at a4.
+pub const READ_VERIFY_SHA256: usize = 2;
 pub const SYSCALL_ERROR: usize = usize::MAX;
 pub const PROBE_VALUE: usize = 42;
 /// Request and result marker for the native ABI version query.
@@ -472,4 +474,5 @@ pub const PROBE_ABI_VERSION: usize = 0x434c_5641;
 pub enum FileReadError {
     Unavailable = SYSCALL_ERROR,
     Protected = usize::MAX - 1,
+    DigestMismatch = usize::MAX - 2,
 }

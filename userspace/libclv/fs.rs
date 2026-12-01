@@ -1,6 +1,8 @@
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::{
-    FileReadError, PATH_MAX_BYTES, READ_SHOW_PROTECTED, SYS_CHDIR, SYS_CLOSE, SYS_GETCWD,
-    SYS_MKDIR, SYS_OPEN, SYS_OPEN_AT, SYS_READ, SYS_READDIR, SYS_RMDIR, SYS_UNLINK, SYS_WRITE,
+    FileReadError, PATH_MAX_BYTES, READ_SHOW_PROTECTED, READ_VERIFY_SHA256, SYS_CHDIR, SYS_CLOSE,
+    SYS_GETCWD, SYS_MKDIR, SYS_OPEN, SYS_OPEN_AT, SYS_READ, SYS_READDIR, SYS_RMDIR, SYS_UNLINK,
+    SYS_WRITE,
 };
 
 use super::{ecall, syscall, with_stack_bytes, write_from};
@@ -70,6 +72,20 @@ pub fn read_and_close(handle: usize, buffer: &mut [u8]) -> Option<&[u8]> {
     bytes
 }
 
+/// Reads the remaining file when it fits and matches the expected SHA-256.
+pub fn read_verified<'a>(
+    handle: usize,
+    buffer: &'a mut [u8],
+    expected: &[u8; SHA256_BYTES],
+) -> Result<&'a [u8], FileReadError> {
+    read_request(
+        handle,
+        buffer,
+        READ_VERIFY_SHA256,
+        expected.as_ptr().expose_provenance(),
+    )
+}
+
 /// Reads file bytes or reports that the shell needs to opt in to the read.
 pub fn read_with_options(
     handle: usize,
@@ -81,17 +97,29 @@ pub fn read_with_options(
     } else {
         0
     };
+    read_request(handle, buffer, flags, 0)
+}
+
+fn read_request(
+    handle: usize,
+    buffer: &mut [u8],
+    flags: usize,
+    expected: usize,
+) -> Result<&[u8], FileReadError> {
     let count = ecall(
         SYS_READ,
         handle,
         buffer.as_mut_ptr().expose_provenance(),
         buffer.len(),
         flags,
-        0,
+        expected,
     )
     .0;
     if count == FileReadError::Protected as usize {
         return Err(FileReadError::Protected);
+    }
+    if count == FileReadError::DigestMismatch as usize {
+        return Err(FileReadError::DigestMismatch);
     }
     buffer.get(..count).ok_or(FileReadError::Unavailable)
 }

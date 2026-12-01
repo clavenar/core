@@ -812,6 +812,7 @@ impl TaskFs {
         fs: &RamFs,
         fd: usize,
         length: usize,
+        whole: bool,
         deliver: impl FnOnce(Option<DirectoryId>, bool, &[u8]) -> Result<(), FileReadError>,
     ) -> Result<usize, FileReadError> {
         let handle = self.handle_mut(fd).ok_or(FileReadError::Unavailable)?;
@@ -829,6 +830,9 @@ impl TaskFs {
             .readable_file(handle.node)
             .ok_or(FileReadError::Unavailable)?;
         let remaining = contents.get(handle.cursor..).unwrap_or(&[]);
+        if whole && remaining.len() > length {
+            return Err(FileReadError::Unavailable);
+        }
         let bytes = &remaining[..remaining.len().min(length)];
         deliver(parent, fs.requires_guest_only(handle.node), bytes)?;
         handle.cursor += bytes.len();

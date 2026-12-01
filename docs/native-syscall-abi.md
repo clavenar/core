@@ -106,7 +106,7 @@ handle closes or the task stops.
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
 | 5 `open` | `a0` path address, `a1` path length up to 64 bytes, `a2` mode | Handle |
-| 6 `read` | `a0` file handle, `a1` destination address, `a2` capacity, `a3` flags (0 for default, 1 for shell opt-in) | Bytes copied, 0 at EOF, or -2 when the shell must opt in |
+| 6 `read` | `a0` file handle, `a1` destination address, `a2` capacity, `a3` flags (bit 0 for shell opt-in, bit 1 for verified file read), `a4` address of a 32-byte expected SHA-256 when bit 1 is set | Bytes copied, 0 at EOF, -2 when the shell must opt in, or -3 for a digest mismatch |
 | 7 `readdir` | `a0` directory handle, `a1` destination address, `a2` capacity, `a3` flags | One entry name's byte count, or 0 at end |
 | 8 `close` | `a0` handle | 0 |
 | 9 `write` | `a0` writable handle, `a1` source address, `a2` byte count | Bytes written |
@@ -124,6 +124,12 @@ to the boot shell. A write mode that differs from an existing file's policy
 returns -1 before truncating it. `write --guest-only <path> <text>` uses
 mode 2. The shell echoes the command and path and accepts the text silently.
 [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
+
+Call 6 with bit 1 set compares the expected digest with all remaining
+bytes at the file cursor before copying. The whole range must fit the
+destination. The usual file policy, read scope and budgets apply before
+the digest comparison. A mismatch leaves the destination, cursor and
+byte balances unchanged. Rust callers can use `clv::fs::read_verified`.
 
 Call 7 includes protected filenames for live guest-only goal members.
 Use `a3=0` for the standard listing. The boot shell can use `a3=1` to
