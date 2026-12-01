@@ -28,7 +28,7 @@ use clv_abi::audit::{
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
-    CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplacementBudget,
+    CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplacementBudget,
     ReplyBudget,
 };
 use clv_abi::goal::{
@@ -174,8 +174,8 @@ pub(crate) struct GoalBudgets {
     pub(crate) reply: ReplyBudget,
     pub(crate) https_tx: HttpsTxBudget,
     pub(crate) https_rx: HttpsRxBudget,
-    pub(crate) cpu: CpuTimeBudget,
-    pub(crate) helper_cpu: CpuTimeBudget,
+    pub(crate) cpu: CpuTimeNanos,
+    pub(crate) helper_cpu: CpuTimeNanos,
     pub(crate) read: ReadBudget,
     pub(crate) helper_read: ReadBudget,
     pub(crate) replacement: ReplacementBudget,

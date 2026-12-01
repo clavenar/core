@@ -15,11 +15,12 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::budget::{
-    CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
+    CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET,
+    REPLACEMENT_BYTES_BUDGET,
 };
 pub use clv_abi::budget::{
-    CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplacementBudget,
-    ReplyBudget,
+    CpuTimeBudget, CpuTimeNanos, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget,
+    ReplacementBudget, ReplyBudget,
 };
 use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
@@ -666,6 +667,28 @@ pub fn cpu_budget(goal: usize, scope: GoalBudgetScope) -> Option<(CpuTimeBudget,
         CpuTimeBudget {
             used_ms: helper_used_ms,
             limit_ms: (helper_limit_ms != 0).then_some(helper_limit_ms),
+        },
+    ))
+}
+
+/// Reads exact CPU balances for the whole goal and its delegated helpers, respectively.
+pub fn cpu_budget_ns(goal: usize, scope: GoalBudgetScope) -> Option<(CpuTimeNanos, CpuTimeNanos)> {
+    let (used_ns, limit_ns, helper_used_ns, helper_limit_ns) = ecall(
+        SYS_GOAL_BUDGET,
+        goal,
+        CPU_TIME_USAGE,
+        scope as usize,
+        CPU_TIME_NANOSECONDS,
+        0,
+    );
+    Some((
+        CpuTimeNanos {
+            used_ns: syscall_result(used_ns)?,
+            limit_ns: (limit_ns != 0).then_some(limit_ns),
+        },
+        CpuTimeNanos {
+            used_ns: helper_used_ns,
+            limit_ns: (helper_limit_ns != 0).then_some(helper_limit_ns),
         },
     ))
 }

@@ -170,6 +170,7 @@ entries! {
         "goal discard" => "Drop the staged file changes",
         "goal status [--https|--durable]" => "Show goal state, HTTPS settings or rename journal status",
         "goal budget [--last-closed]" => "Show reply, HTTPS, CPU, read and staged content budgets",
+        "goal budget --cpu-ns [--last-closed]" => "Show CPU charges and limits in nanoseconds",
     },
     Audit {
         "goal audit [--replies | --reads | --renames | --replacements | --deletions | --publication | --egress | --https | --reflexes]" =>

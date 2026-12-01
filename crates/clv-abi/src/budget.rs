@@ -63,6 +63,9 @@ pub const HTTPS_TX_BUDGET: usize = 1;
 /// Selects the total and helper CPU balances in SYS_GOAL_BUDGET.
 pub const CPU_TIME_USAGE: usize = 2;
 
+/// Requests nanoseconds in the CPU_TIME_USAGE view of SYS_GOAL_BUDGET.
+pub const CPU_TIME_NANOSECONDS: usize = 1;
+
 /// Selects the whole-goal or helper RamFS read balance in SYS_GOAL_BUDGET.
 pub const READ_BYTES_BUDGET: usize = 3;
 
@@ -137,6 +140,13 @@ impl ReadBudget {
 pub struct CpuTimeBudget {
     pub used_ms: usize,
     pub limit_ms: Option<usize>,
+}
+
+/// Exact user-mode charge and configured limit for a goal or its helpers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CpuTimeNanos {
+    pub used_ns: usize,
+    pub limit_ns: Option<usize>,
 }
 
 impl CpuTimeBudget {

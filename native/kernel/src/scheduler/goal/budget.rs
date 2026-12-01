@@ -1,4 +1,4 @@
-use clv_abi::budget::{CpuTimeBudget, ReplyBudget};
+use clv_abi::budget::{CpuTimeNanos, ReplyBudget};
 
 const NANOS_PER_MILLISECOND: u64 = 1_000_000;
 
@@ -28,12 +28,10 @@ impl CpuUsage {
         self.remaining_ns() == Some(0)
     }
 
-    pub(super) fn balance(&self) -> CpuTimeBudget {
-        CpuTimeBudget {
-            used_ms: (self.used_ns / NANOS_PER_MILLISECOND) as usize,
-            limit_ms: self
-                .limit_ns
-                .map(|limit| (limit / NANOS_PER_MILLISECOND) as usize),
+    pub(super) fn balance(&self) -> CpuTimeNanos {
+        CpuTimeNanos {
+            used_ns: self.used_ns as usize,
+            limit_ns: self.limit_ns.map(|limit| limit as usize),
         }
     }
 

@@ -117,6 +117,11 @@ pub(super) fn command(
             arguments,
         ),
         (Subcommand::Budget, b"") => show_budget(handle, GoalBudgetScope::Open),
+        (Subcommand::Budget, b"--cpu-ns") => show_cpu_ns(handle, GoalBudgetScope::Open),
+        (Subcommand::Budget, b"--last-closed --cpu-ns" | b"--cpu-ns --last-closed") => show_cpu_ns(
+            children.last_closed_goal().map(|goal| goal.handle),
+            GoalBudgetScope::LastClosed,
+        ),
         (Subcommand::Budget, b"--last-closed") => show_budget(
             children.last_closed_goal().map(|goal| goal.handle),
             GoalBudgetScope::LastClosed,
@@ -725,6 +730,25 @@ fn print_budget(budget: ReplyBudget) {
     let mut line = ConsoleLine::new();
     write_budget(&mut line, budget);
     line.finish(&[]);
+}
+
+fn show_cpu_ns(handle: Option<usize>, scope: GoalBudgetScope) {
+    let Some((cpu, helpers)) = handle.and_then(|handle| goal::cpu_budget_ns(handle, scope)) else {
+        return match scope {
+            GoalBudgetScope::Open => print(b"no current goal\r\n"),
+            GoalBudgetScope::LastClosed => print(b"no closed goal to inspect\r\n"),
+        };
+    };
+    print_line(&[
+        b"cpu_ns=",
+        decimal(cpu.used_ns, &mut [0; DIGITS]),
+        b" cpu_limit_ns=",
+        amount(cpu.limit_ns, &mut [0; DIGITS]),
+        b" helper_cpu_ns=",
+        decimal(helpers.used_ns, &mut [0; DIGITS]),
+        b" helper_cpu_limit_ns=",
+        amount(helpers.limit_ns, &mut [0; DIGITS]),
+    ]);
 }
 
 fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {

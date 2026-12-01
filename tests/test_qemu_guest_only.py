@@ -1612,6 +1612,29 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.shell.read_until(ready, "goal child waiting on stdin")
         sleep(0.02)
 
+    def test_goal_cpu_nanoseconds_preserve_the_closed_balance(self):
+        with self.boot_shell(qemu_args=shell_instruction_clock(0)):
+            self.expect_line("goal budget --cpu-ns --last-closed", b"no closed goal to inspect")
+            self.create_goal("--cpu-ms 5 --reply-bytes 4")
+            self.expect_line("goal budget --cpu-ns",
+                             b"cpu_ns=0 cpu_limit_ns=5000000 helper_cpu_ns=0 helper_cpu_limit_ns=unlimited")
+            self.launch_agent(f"--wasm {WASM_CONSTANT_MODULE}")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", b"Wasm result 42")
+            row = self.shell.command("goal budget --cpu-ns")
+            elapsed = re.search(rb"(?m)^(cpu_ns=([0-9]+) .+)\r?$", row)
+            self.assertIsNotNone(elapsed, row)
+            nanos = int(elapsed[2])
+            self.assertGreater(nanos, 0)
+            self.assertLess(nanos, 5_000_000)
+            self.assertEqual(self.read_goal_cpu_time(), nanos // 1_000_000)
+            self.expect_line("goal close", b"goal closed")
+            self.create_goal("")
+            self.expect_line("goal budget --last-closed --cpu-ns", elapsed[1].rstrip(b"\r"))
+            self.expect_line("goal budget --cpu-ns",
+                             b"cpu_ns=0 cpu_limit_ns=unlimited helper_cpu_ns=0 helper_cpu_limit_ns=unlimited")
+            self.expect_line("goal close", b"goal closed")
+
     def test_goal_cpu_time_counts_members_while_running(self):
         feature = "qemu-goal-cpu-time-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)

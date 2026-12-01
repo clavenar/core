@@ -20,8 +20,8 @@ use clv_abi::audit::{
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
 use clv_abi::budget::{
-    CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET,
-    REPLACEMENT_BYTES_BUDGET,
+    CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET,
+    READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
 };
 use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS,
@@ -530,10 +530,15 @@ pub(crate) fn dispatch(
                     flags
                 }
                 CPU_TIME_USAGE => {
-                    frame.registers[REG_A1] = budgets.cpu.limit_ms.unwrap_or(0);
-                    frame.registers[REG_A2] = budgets.helper_cpu.used_ms;
-                    frame.registers[REG_A3] = budgets.helper_cpu.limit_ms.unwrap_or(0);
-                    budgets.cpu.used_ms
+                    let divisor = match a3 {
+                        0 => core::time::Duration::from_millis(1).as_nanos() as usize,
+                        CPU_TIME_NANOSECONDS => 1,
+                        _ => return SYSCALL_ERROR,
+                    };
+                    frame.registers[REG_A1] = budgets.cpu.limit_ns.unwrap_or(0) / divisor;
+                    frame.registers[REG_A2] = budgets.helper_cpu.used_ns / divisor;
+                    frame.registers[REG_A3] = budgets.helper_cpu.limit_ns.unwrap_or(0) / divisor;
+                    budgets.cpu.used_ns / divisor
                 }
                 READ_BYTES_BUDGET => {
                     let budget = match a3 {

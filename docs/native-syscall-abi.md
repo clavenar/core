@@ -2358,6 +2358,10 @@ The boot shell uses scope 0 on call 43 with the open goal handle and scope
 1 with the original saved handle. Both scopes support all budget views.
 An invalid scope, handle or caller returns -1. The shell command
 `goal budget --last-closed` prints the saved handle and final balances.
+For CPU view 2, set `a3=0` for whole milliseconds or `a3=1` for
+nanoseconds. Both views report the same user-mode charge. The zero
+limit still means unlimited. Use `goal budget --cpu-ns` for precise
+CPU totals and add `--last-closed` to read the saved balance.
 [Closed-goal budget](qemu-walkthroughs.md#inspect-the-budget-of-a-closed-goal)
 
 ### Staged replacement balance
