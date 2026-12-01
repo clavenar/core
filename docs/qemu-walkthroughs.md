@@ -3638,6 +3638,9 @@ The same packaged ELF runs the native MCP checkpoint checks. They recover
 the built-in and pinned external agent results and an authenticated failure
 from read-only storage. The interrupted run retains its peer identity after
 the operator cancels it. These recovery boots also send zero network frames.
+Another boot uses a build with a different DER trust anchor for the same
+peer. It can inspect the saved fingerprint and traffic counts, and
+`recv --checkpoint hello` reports no completed reply under that policy.
 
 #### Replay an organizer decision
 

@@ -2519,7 +2519,8 @@ def checkpoint_journal_args(journal, *, read_only=False):
     )
 
 
-def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None, case="complete"):
+def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None, case="complete",
+                            different_peer_image=None):
     program = "hello" if worker is None else "external"
     worker_digest = None if worker is None else sha256(worker.read_bytes()).hexdigest()
     journal = directory / f"native-mcp-{program}-{case}.img"
@@ -2610,6 +2611,16 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
                 or select([host], [], [], 0.1)[0]):
             raise RuntimeError("A boot without the pinned external ELF retrieved the checkpoint result")
 
+    def different_peer(host, guest, log):
+        if b"agent native MCP checkpoint peer policy mismatch" not in log.splitlines():
+            raise RuntimeError("The kernel accepted the saved checkpoint under a different peer policy")
+        status = guest_command(guest, "agent status").splitlines()
+        identity = expected_metadata[0].replace(b"peer_policy_matches=yes", b"peer_policy_matches=no")
+        reply = guest_command(guest, f"recv --checkpoint {program}").splitlines()
+        if (identity not in status or expected_metadata[1] not in status or
+                b"no completed checkpoint reply" not in reply or select([host], [], [], 0.1)[0]):
+            raise RuntimeError("A peer policy mismatch altered metadata, disclosed the result or sent traffic")
+
     boot(image, extra_args=journal_args(True), verify=no_dispatch)
     if journal.read_bytes() != blank:
         raise RuntimeError("The denied MCP launch changed the journal")
@@ -2626,6 +2637,9 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     boot(image, extra_args=journal_args(True), verify=recover)
     if worker is not None:
         boot(image, extra_args=journal_args(True, include_worker=False), verify=missing_worker)
+    if different_peer_image is not None:
+        boot(different_peer_image, extra_args=journal_args(True), verify=different_peer)
+        print("Host verified native checkpoint recovery requires the original peer trust anchor", flush=True)
     if journal.read_bytes() != completed:
         raise RuntimeError("Read-only recovery changed the native checkpoint")
     print(f"Host verified {program} native MCP {case} recovery without a peer request", flush=True)
@@ -2746,9 +2760,11 @@ def check_native_checkpoint_deadline(image, directory, args, *, profile):
     print("Host verified checkpointed MCP stops at the goal deadline", flush=True)
 
 
-def check_native_checkpoints(image, directory, args, *, credentials, profile):
+def check_native_checkpoints(image, directory, args, *, credentials, profile, different_peer_image=None):
+    check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile,
+                            different_peer_image=different_peer_image)
     worker = build_cargo_example(directory / "external", "read_grant")
-    for options in ({}, {"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"}):
+    for options in ({"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"}):
         check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile, **options)
     check_native_checkpoint_interruption(image, directory, args, credentials=credentials, profile=profile)
     check_native_checkpoint_deadline(image, directory, args, profile=profile)
@@ -2855,7 +2871,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             image = bundle / f"{bundle.name}.elf"
             check_independent_organizer(image, files, args, credentials=valid, profile=profile,
                                         version=metadata["kernel_version"], durable=True)
-            check_native_checkpoints(image, files, args, credentials=valid, profile=profile)
+            alternate_ca = files / "alternate.der"
+            openssl("x509", "-in", files / "other.pem", "-outform", "DER", "-out", alternate_ca)
+            alternate_profile = files / "alternate-network.toml"
+            alternate_profile.write_text(profile_path.read_text().replace(
+                f'ca_der = "{ca.name}"', f'ca_der = "{alternate_ca.name}"', 1,
+            ))
+            different_peer_image = build_kernel(files / "alternate-target", feature="tls-probe",
+                                                profile=alternate_profile)
+            check_native_checkpoints(image, files, args, credentials=valid, profile=profile,
+                                     different_peer_image=different_peer_image)
             print("Host verified reviewed publication and native MCP recovery from the packaged TLS ELF", flush=True)
             return
         # Each run must keep the image that trusts its own temporary CA.
