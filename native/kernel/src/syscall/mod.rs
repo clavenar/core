@@ -67,7 +67,7 @@ use clv_abi::{
 use core::task::Poll;
 use sha2::{Digest, Sha256};
 
-use crate::arch::riscv64::trap::TrapFrame;
+use crate::arch::TrapFrame;
 use crate::console::write_task;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, NetError, Nic};
@@ -1151,7 +1151,7 @@ pub(crate) fn dispatch(
         _ => SYSCALL_ERROR,
     };
     // ECALL is a 32-bit instruction, including on cores with compressed code.
-    frame.sepc += 4;
+    frame.advance_syscall();
     Outcome::Resume { deadline_ns }
 }
 

@@ -28,12 +28,30 @@ exception_common:
 .irp register,rbx,rcx,rdi,rbp,r8,r9,r11,r12,r13,r14,r15,r10,rdx,rsi,rax
     push \register
 .endr
+    xor esi, esi
+    test byte ptr [rsp + {cs_offset}], 3
+    jz 2f
+    lfence
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    sub rax, [rip + user_started]
+    mov rsi, rax
+2:
     mov r12, rsp
     mov rdi, rsp
     and rsp, -16
     call amd64_trap
     mov rsp, r12
 restore_frame:
+    test byte ptr [rsp + {cs_offset}], 3
+    jz 2f
+    lfence
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    mov [rip + user_started], rax
+2:
 .irp register,rax,rsi,rdx,r10,r15,r14,r13,r12,r11,r9,r8,rbp,rdi,rcx,rbx
     pop \register
 .endr
@@ -62,6 +80,8 @@ exception_entries:
 
 .section .bss,"aw",@nobits
 .balign 8
+user_started:
+    .skip 8
 syscall_user_sp:
     .skip 8
 
@@ -77,6 +97,7 @@ amd64_syscall_entry:
     push r11
     push 0x23
     push rcx
+    sub qword ptr [rsp], 2 // retry blocked calls at their SYSCALL instruction
     push 0
     push 256
     jmp exception_common

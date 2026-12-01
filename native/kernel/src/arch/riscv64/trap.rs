@@ -40,6 +40,17 @@ pub(crate) struct TrapFrame {
 }
 
 impl TrapFrame {
+    pub(crate) fn advance_syscall(&mut self) {
+        self.sepc += 4;
+    }
+    pub(crate) fn set_startup_entropy(&mut self, seed: [u8; 32], _space: AddressSpace) {
+        for (register, word) in self.registers[14..18]
+            .iter_mut()
+            .zip(seed.as_chunks::<8>().0)
+        {
+            *register = u64::from_le_bytes(*word) as usize;
+        }
+    }
     pub(crate) fn syscall_number(&self) -> usize {
         self.registers[17]
     }

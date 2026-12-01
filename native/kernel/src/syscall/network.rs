@@ -7,8 +7,8 @@ use clv_abi::net::{
     TAKE_HTTPS_PROBE,
 };
 
+use crate::arch::TrapFrame;
 use crate::arch::monotonic_nanos;
-use crate::arch::riscv64::trap::TrapFrame;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{BUFFER_BYTES, NetError, Nic};
 use crate::fs::ramfs::RamFs;

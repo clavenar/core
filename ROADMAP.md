@@ -4,7 +4,9 @@ RV64 on single-hart QEMU `virt` is the reference platform. The table links worki
 parts of the prototype to commands that exercise them. Section 23 of the
 architecture document defines the full exit criteria for each phase and the
 cumulative release gates. Kernel package versions identify individual builds.
-The planned AMD64 port targets KVM Goal Machines. [Development roadmap](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#23-development-roadmap)
+The AMD64 PC boots under QEMU TCG and KVM, with preemptible ring-three ELF
+tasks, the native shell, RamFS and the shared goal scheduler. Native PC device
+drivers and the KVM Goal Machine deployment gates are in progress. [Development roadmap](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#23-development-roadmap)
 
 Kernel 0.3.99 verifies the standalone organizer from a reproducible TLS
 bundle. The pinned worker collects an approved native MCP result. An

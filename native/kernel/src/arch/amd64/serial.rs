@@ -19,26 +19,42 @@ pub(super) fn initialize() {
     output(4, 0x0b); // OUT2 gates the PC UART interrupt line.
 }
 
-pub(super) fn receive_interrupt(enabled: bool) {
+pub(crate) fn set_receive_interrupt(enabled: bool) {
     output(1, u8::from(enabled));
 }
 
 pub(super) fn interrupt() {
     // Deassert the level before acknowledging IRQ4. The waiter drains RX.
-    receive_interrupt(false);
+    set_receive_interrupt(false);
+    RECEIVED.store(true, core::sync::atomic::Ordering::Relaxed);
     write_u8(0x20, 0x20);
 }
 
-pub(super) fn read_byte() -> Option<u8> {
+pub(crate) fn read_byte() -> Option<u8> {
     (input(5) & 1 != 0).then(|| input(0))
 }
 
-pub(super) fn write(bytes: &[u8]) {
+static RECEIVED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+pub(super) fn take_receive_event() -> bool {
+    RECEIVED.swap(false, core::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn write_byte(byte: u8) {
+    while input(5) & 0x20 == 0 {
+        core::hint::spin_loop();
+    }
+    output(0, byte);
+}
+pub(crate) fn write(bytes: &[u8]) {
     for &byte in bytes {
-        while input(5) & 0x20 == 0 {
-            core::hint::spin_loop();
-        }
-        output(0, byte);
+        write_byte(byte);
+    }
+}
+
+#[cfg(feature = "qemu-uart-input-test")]
+pub(crate) fn wait_for_test_input() {
+    while input(5) & 1 == 0 {
+        core::hint::spin_loop();
     }
 }
 

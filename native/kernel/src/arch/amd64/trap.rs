@@ -2,7 +2,7 @@ use super::{idle, segments::Descriptor, serial};
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
 
-global_asm!(include_str!("trap.S"));
+global_asm!(include_str!("trap.S"), cs_offset = const core::mem::offset_of!(TrapFrame, cs));
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -76,9 +76,9 @@ pub(crate) struct TrapFrame {
     rdi: usize,
     rcx: usize,
     rbx: usize,
-    vector: usize,
-    error: usize,
-    ip: usize,
+    pub(super) vector: usize,
+    pub(super) error: usize,
+    pub(super) ip: usize,
     cs: usize,
     flags: usize,
     sp: usize,
@@ -89,7 +89,7 @@ impl TrapFrame {
     pub(crate) fn new_user(entry: usize, stack_top: usize, task: usize, _status: usize) -> Self {
         Self {
             ip: entry,
-            sp: stack_top - size_of::<usize>(),
+            sp: stack_top - 3 * size_of::<usize>(),
             rdi: task,
             cs: 0x23,
             ss: 0x1b,
@@ -106,6 +106,25 @@ impl TrapFrame {
         unsafe { amd64_enter_frame(self) }
     }
 
+    pub(crate) fn advance_syscall(&mut self) {
+        self.ip += 2;
+    }
+    pub(crate) fn set_startup_args(&mut self, a1: usize, a2: usize, a3: usize) {
+        self.result[1] = a1;
+        self.result[2] = a2;
+        self.rcx = a3;
+    }
+    pub(crate) fn set_startup_entropy(
+        &mut self,
+        seed: [u8; 32],
+        space: crate::memory::address_space::AddressSpace,
+    ) {
+        let words: &[[u8; 8]; 4] = seed.as_chunks::<8>().0.try_into().unwrap();
+        let [a, b, c, d] = words.map(|w| u64::from_le_bytes(w) as usize);
+        self.r8 = a;
+        self.r9 = b;
+        space.install_stack_arguments([c, d]);
+    }
     pub(crate) fn syscall_number(&self) -> usize {
         self.result[0]
     }
@@ -126,25 +145,17 @@ impl TrapFrame {
 
 // SAFETY: The assembly stubs normalize the CPU error word and save all GPRs.
 #[unsafe(no_mangle)]
-extern "C" fn amd64_trap(frame: &mut TrapFrame) {
-    if frame.vector == 36 {
-        return serial::interrupt();
-    }
-    if frame.vector == 32 {
-        return super::timer::interrupt();
-    }
-    if frame.vector == 256 && frame.cs & 3 == 3 {
-        return super::syscall::dispatch(frame);
+extern "C" fn amd64_trap(frame: &mut TrapFrame, user_ticks: u64) {
+    match frame.vector {
+        32 => super::timer::interrupt(),
+        36 => serial::interrupt(),
+        _ => {}
     }
     if frame.cs & 3 == 3 {
-        let _ = write!(
-            serial::Writer,
-            "AMD64 user fault vector={} ip={:#x} error={:#x}\r\n",
-            frame.vector,
-            frame.ip,
-            frame.error
-        );
-        super::task::finish()
+        return super::task::handle(frame, user_ticks);
+    }
+    if matches!(frame.vector, 32 | 36) {
+        return;
     }
     if frame.vector == 3 {
         serial::write(b"AMD64 breakpoint resumed\r\n");

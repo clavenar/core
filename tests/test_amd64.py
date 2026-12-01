@@ -21,7 +21,7 @@ BUILD = ROOT / "target"
 KERNEL = BUILD / TARGET / "release" / "clavenar-kernel"
 
 
-def boot_until(payload, marker, *, interactions=(), kernel=KERNEL):
+def boot_until(payload, marker, *, interactions=(), required=(), kernel=KERNEL):
     command = [
         "qemu-system-x86_64", "-machine", "pc", "-accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
         "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
@@ -34,7 +34,10 @@ def boot_until(payload, marker, *, interactions=(), kernel=KERNEL):
         deadline = monotonic() + 15
         position = 0
         try:
-            for expected, reply in [*interactions, (marker, None)]:
+            steps = [*interactions, (marker, None)]
+            for step, (expected, reply) in enumerate(steps + [(item, None) for item in required]):
+                if step >= len(steps):
+                    position = 0  # Preemptible tasks can complete in either order.
                 while (index := data.find(expected, position)) < 0:
                     remaining = deadline - monotonic()
                     if remaining <= 0 or not select([guest.stdout], [], [], remaining)[0]:
@@ -95,14 +98,14 @@ class Amd64Boot(unittest.TestCase):
     def test_shell_after_external_exit(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         boot_until(image, b"Hello from RamFS", interactions=[
-            (b"AMD64 user exited status=0", None), (b"clsh> ", b"cat /hello.txt\n"),
-        ])
+            (b"clsh> ", b"cat /hello.txt\n"),
+        ], required=[b"AMD64 user exited status=0"])
 
     def test_user_fault_releases_cpu_to_shell(self):
         image = build_cargo_example(BUILD, "fault_probe", target=TARGET)
         boot_until(image, b"Hello from RamFS", interactions=[
-            (b"AMD64 user fault vector=6 ", None), (b"clsh> ", b"cat /hello.txt\n"),
-        ])
+            (b"clsh> ", b"cat /hello.txt\n"),
+        ], required=[b"AMD64 user fault vector=6 "])
 
     def test_invalid_module_preserves_shell(self):
         with TemporaryDirectory() as directory:
@@ -129,9 +132,17 @@ class Amd64Boot(unittest.TestCase):
             archive.write_bytes(newc_archive([(b"external.elf", first.read_bytes()),
                                              (b"external2.elf", second.read_bytes())]))
             boot_until(archive, b"Hello from RamFS", interactions=[
-                (b"AMD64 user fault vector=6 ", None), (b"AMD64 user exited status=0", None),
                 (b"clsh> ", b"cat /hello.txt\n"),
-            ])
+            ], required=[b"AMD64 user fault vector=6 ", b"AMD64 user exited status=0"])
+
+    def test_goal_child_and_typed_reply(self):
+        boot_until(None, b"goal closed", interactions=[
+            (b"clsh> ", b"goal create --children 1 --reply-bytes 10\n"),
+            (b"goal created 0x", None), (b"clsh> ", b"goal run --reply-bytes 10 echo\n"),
+            (b"goal child=0x", None), (b"clsh> ", b"wait echo\n"),
+            (b"echo exited 0x0000000000000000", None), (b"clsh> ", b"recv echo\n"),
+            (b"echo ready", None), (b"clsh> ", b"goal close\n"),
+        ])
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

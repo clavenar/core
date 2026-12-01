@@ -1,40 +1,128 @@
-use super::{idle, paging::UserEntry, syscall};
+use super::{paging::UserEntry, serial, timer, trap::TrapFrame};
+use crate::drivers::virtio::net::Nic;
+use crate::fs::ramfs::{InitrdAssets, RamFs};
+use crate::programs::{EXTERNAL_IMAGE_COUNT, TASK_COUNT};
+use crate::scheduler::Scheduler;
+use crate::syscall::{self, Outcome};
+use clv_abi::TaskCompletion;
+use clv_abi::agent::SHA256_BYTES;
+use core::{arch::asm, fmt::Write};
 
-pub(super) struct Task {
-    image: UserEntry,
-    shell: bool,
+struct State {
+    scheduler: Option<Scheduler>,
+    ramfs: RamFs,
+    nic: Option<Nic>,
 }
 
-impl Task {
-    pub(super) fn new(image: UserEntry, shell: bool) -> Self {
-        Self { image, shell }
-    }
+static mut STATE: State = State {
+    scheduler: None,
+    ramfs: RamFs::new(),
+    nic: None,
+};
 
-    pub(super) fn enter(self) -> ! {
-        // The task has not run yet and owns its stack and writable pages.
-        unsafe { self.image.space.reset_user_memory() };
-        assert!(self.image.space.activate());
-        syscall::activate(self.image.space.memory, self.shell);
-        super::trap::TrapFrame::new_user(
-            self.image.ip,
-            self.image.space.memory.stack_top(),
-            if self.shell { 2 } else { 1 },
+pub(super) fn start(
+    tasks: [UserEntry; TASK_COUNT],
+    digests: [Option<[u8; SHA256_BYTES]>; EXTERNAL_IMAGE_COUNT],
+    direct: bool,
+    assets: InitrdAssets,
+) -> ! {
+    // Boot owns all task frames and the kernel state until the first IRET.
+    let state = unsafe { &mut *(&raw mut STATE) };
+    assert!(state.ramfs.mount_initrd(assets));
+    state.scheduler = Some(unsafe {
+        Scheduler::new(
+            tasks.map(|task| (task.space, task.ip)),
             0,
+            clv_abi::net::NO_UNIX_TIME_OFFSET,
         )
-        .enter()
+    });
+    let scheduler = state.scheduler.as_mut().unwrap();
+    if direct {
+        scheduler.start_external_boot(digests.map(|digest| digest.is_some()));
+    }
+    scheduler.set_external_elf_digests(digests);
+    let frame = *scheduler.current_frame();
+    assert!(scheduler.address_space().activate());
+    frame.enter()
+}
+
+fn expire(scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
+    let goal = scheduler.expire_goal_if_due(fs);
+    let watch = scheduler.expire_denial_watch_if_due(fs);
+    let review = scheduler.expire_external_review_if_due(fs);
+    goal || watch || review
+}
+
+fn wake_console(scheduler: &mut Scheduler) {
+    if serial::take_receive_event() {
+        scheduler.wake_console();
     }
 }
 
-static mut READY: [Option<Task>; 2] = [None, None];
-
-pub(super) fn queue(ready: [Option<Task>; 2]) {
-    unsafe { (&raw mut READY).write(ready) };
+fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, frame: &mut TrapFrame) {
+    while !scheduler.resume_runnable(frame) {
+        // Kernel-mode IRQ stubs only acknowledge hardware and set wake flags.
+        unsafe {
+            asm!("sti", "hlt", "cli", options(nomem, nostack));
+        }
+        wake_console(scheduler);
+        expire(scheduler, fs);
+    }
 }
 
-pub(super) fn finish() -> ! {
-    // Trap entry masks interrupts. Each task can be selected only once.
-    if let Some(task) = unsafe { (*(&raw mut READY)).iter_mut().find_map(Option::take) } {
-        task.enter()
+pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
+    // Single CPU, masked interrupts; kernel-mode IRQs do not borrow STATE.
+    let state = unsafe { &mut *(&raw mut STATE) };
+    let scheduler = state.scheduler.as_mut().expect("user trap before startup");
+    let fs = &mut state.ramfs;
+    let previous = scheduler.current_id();
+    wake_console(scheduler);
+    let spent = scheduler.charge_goal_cpu_time(timer::ticks_to_nanos(user_ticks), fs);
+    if expire(scheduler, fs) || spent {
+        resume(scheduler, fs, frame);
+    } else {
+        match frame.vector {
+            32 => {
+                scheduler.preempt(frame);
+            }
+            36 => {}
+            256 => match syscall::dispatch(scheduler, fs, &mut state.nic, frame) {
+                Outcome::Resume { .. } => {}
+                Outcome::Exit(status) => {
+                    if !scheduler.has_active_pipe_reader()
+                        && scheduler.current_guest_only_launch().is_none()
+                    {
+                        let _ = write!(serial::Writer, "AMD64 user exited status={status}\r\n");
+                    }
+                    scheduler.stop_current(fs, TaskCompletion::Exited(status));
+                    resume(scheduler, fs, frame);
+                }
+                Outcome::Wait => {
+                    if !scheduler.current_is_runnable() {
+                        resume(scheduler, fs, frame);
+                    }
+                }
+                Outcome::RestartNetd(error) => {
+                    error.report();
+                    scheduler.stop_netd(fs);
+                    resume(scheduler, fs, frame);
+                }
+            },
+            vector => {
+                if scheduler.current_guest_only_launch().is_none() {
+                    let _ = write!(
+                        serial::Writer,
+                        "AMD64 user fault vector={vector} ip={:#x} error={:#x}\r\n",
+                        frame.ip,
+                        frame.error
+                    );
+                }
+                scheduler.stop_current(fs, TaskCompletion::Faulted(vector));
+                resume(scheduler, fs, frame);
+            }
+        }
     }
-    idle()
+    if scheduler.current_id() != previous {
+        assert!(scheduler.address_space().activate());
+    }
 }

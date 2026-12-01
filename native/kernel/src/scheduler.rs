@@ -19,7 +19,7 @@ use clv_abi::{
 };
 use core::{mem::MaybeUninit, task::Poll};
 
-use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
+use crate::arch::{TrapFrame, monotonic_nanos};
 use crate::drivers::virtio::block::JournalDisk;
 use crate::drivers::virtio::console::Port;
 use crate::drivers::virtio::rng::NetSeeds;
@@ -315,6 +315,22 @@ impl Scheduler {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn start_external_boot(&mut self, slots: [bool; EXTERNAL_IMAGE_COUNT]) {
+        self.tasks[INITIAL_TASK_INDEX].state = TaskState::Stopped;
+        self.current = SHELL_TASK_INDEX;
+        for (program, present) in [Program::External, Program::External2]
+            .into_iter()
+            .zip(slots)
+            .rev()
+        {
+            if present {
+                self.current = task_index(program);
+                self.tasks[self.current].state = TaskState::Runnable;
+            }
+        }
+    }
+
     pub(crate) fn attach_host_bridge(&mut self, port: Option<Port>) {
         self.host_bridge = port.map(HostBridge::new);
     }
@@ -346,13 +362,7 @@ impl Scheduler {
         }
         if let Some(seed) = seeds.crypto {
             mac |= CRYPTO_SEED_PRESENT;
-            // The four words fill startup registers a4 through a7.
-            for (register, word) in frame.registers[14..18]
-                .iter_mut()
-                .zip(seed.as_chunks::<8>().0)
-            {
-                *register = u64::from_le_bytes(*word) as usize;
-            }
+            frame.set_startup_entropy(seed, task.address_space);
         }
         frame.set_startup_args(
             mac as usize,
@@ -824,7 +834,7 @@ impl Scheduler {
         } else if pipes.stdin.is_some() {
             frame.set_startup_args(0, 0, handle);
         }
-        #[cfg(feature = "qemu-supervisor-memory-test")]
+        #[cfg(all(target_arch = "riscv64", feature = "qemu-supervisor-memory-test"))]
         crate::arch::riscv64::trap::supervisor_memory_test::configure_probe(slot, &mut frame);
         // SAFETY: This slot is stopped and its stack, data and template frames
         // are mapped in the supervisor identity map.

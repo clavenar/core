@@ -1,7 +1,6 @@
 use super::io::write_u8;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-static TICKS: AtomicU64 = AtomicU64::new(0);
 const PIT_DIVISOR: u16 = 11932;
 
 pub(super) fn initialize() {
@@ -28,12 +27,7 @@ pub(super) fn initialize() {
 }
 
 pub(super) fn interrupt() {
-    TICKS.fetch_add(1, Ordering::Relaxed);
     write_u8(0x20, 0x20);
-}
-
-pub(super) fn fired() -> bool {
-    TICKS.load(Ordering::Relaxed) != 0
 }
 
 const PIT_HZ: u64 = 1_193_182;

@@ -3,23 +3,17 @@
 
 mod arch;
 mod boot_files;
-#[cfg(target_arch = "riscv64")]
 mod console;
-#[cfg(target_arch = "riscv64")]
 mod drivers;
 mod fs;
-#[cfg(target_arch = "riscv64")]
 mod host_bridge;
 mod image_limits;
-#[cfg(target_arch = "riscv64")]
 mod ipc;
 mod memory;
 mod programs;
 #[cfg(target_arch = "riscv64")]
 mod rv64_boot;
-#[cfg(target_arch = "riscv64")]
 mod scheduler;
-#[cfg(target_arch = "riscv64")]
 mod syscall;
 
 pub(crate) const BOOT_BANNER: &str = concat!(

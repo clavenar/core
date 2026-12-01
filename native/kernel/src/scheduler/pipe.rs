@@ -1,7 +1,7 @@
 use clv_abi::PipeStream;
 
 use super::{ChildLaunch, Scheduler, TaskState};
-use crate::arch::riscv64::trap::TrapFrame;
+use crate::arch::TrapFrame;
 use crate::ipc::pipe::{Pipe, PipeResult};
 
 #[derive(Default)]

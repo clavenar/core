@@ -19,7 +19,7 @@ use core::num::{NonZeroU64, NonZeroUsize};
 use core::task::Poll;
 
 use super::{Goal, HostStep, MemberRole, Scheduler};
-use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
+use crate::arch::{TrapFrame, monotonic_nanos};
 use crate::drivers::uart;
 use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
 use crate::fs::ramfs::{

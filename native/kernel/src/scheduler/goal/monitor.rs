@@ -7,7 +7,7 @@ use clv_abi::goal::{
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
-use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
+use crate::arch::{TrapFrame, monotonic_nanos};
 use crate::fs::ramfs::{RamFs, TaskFs};
 use crate::ipc::{Message, MessageKind};
 use crate::programs::{GOAL_MONITOR_TASK_INDEX, SHELL_TASK_INDEX};

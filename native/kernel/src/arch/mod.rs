@@ -1,5 +1,5 @@
 #[cfg(target_arch = "x86_64")]
-mod amd64;
+pub(crate) mod amd64;
 #[cfg(target_arch = "riscv64")]
 pub(crate) mod riscv64;
 #[cfg(target_arch = "riscv64")]
@@ -11,3 +11,13 @@ pub(crate) use riscv64::timer::monotonic_nanos;
 pub(crate) use crate::memory::sv39::activate_root;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use amd64::paging::activate_root;
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) use amd64::{timer::monotonic_nanos, trap::TrapFrame};
+#[cfg(target_arch = "riscv64")]
+pub(crate) use riscv64::trap::TrapFrame;
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn order_device_accesses() {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}

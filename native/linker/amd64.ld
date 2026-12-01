@@ -22,7 +22,8 @@ SECTIONS {
     .bss (NOLOAD) : { *(.bss .bss.* COMMON) } :data
     .stacks ALIGN(0x1000) (NOLOAD) : {
         __boot_guard = .;
-        . += 4K + 160K;
+        /* Debug scheduler construction keeps boot payloads and task state live. */
+        . += 4K + 256K;
         stack_top = .;
         __privilege_guard = .;
         . += 4K + 160K;

@@ -39,6 +39,21 @@ impl AddressSpace {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn install_stack_arguments(self, words: [usize; 2]) {
+        // Boot reserves two stack words above the synthetic return address.
+        let end = self.stack_frames.len() * clavenar_kernel_portable::frame::FRAME_SIZE;
+        assert!(end >= size_of_val(&words));
+        unsafe {
+            self.stack_frames
+                .cast::<u8>()
+                .as_ptr()
+                .add(end - size_of_val(&words))
+                .cast::<[usize; 2]>()
+                .write(words)
+        };
+    }
+
     /// # Safety
     /// The task must be stopped. Its data and stack frames and the data
     /// template must be mapped in the supervisor identity map.

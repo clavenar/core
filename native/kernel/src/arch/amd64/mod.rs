@@ -1,14 +1,13 @@
-mod files;
 mod images;
 mod io;
 pub(super) mod paging;
 mod pvh;
 mod segments;
-mod serial;
+pub(crate) mod serial;
 mod syscall;
 mod task;
-mod timer;
-mod trap;
+pub(super) mod timer;
+pub(super) mod trap;
 
 use core::arch::{asm, global_asm};
 use core::fmt::Write;
@@ -39,25 +38,8 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         serial::write(b"AMD64 boot module rejected\r\n");
         crate::boot_files::empty()
     });
-    files::mount(assets);
-    let tasks = images::prepare(&mut frames, external);
-    let shell = task::Task::new(tasks[crate::programs::SHELL_TASK_INDEX], true);
-    let launch = if external.iter().any(Option::is_some) {
-        let mut ready = [clv_abi::Program::External, clv_abi::Program::External2]
-            .into_iter()
-            .map(|program| tasks[crate::programs::task_index(program)])
-            .filter(|image| image.ip != 0)
-            .map(|image| task::Task::new(image, false));
-        if let Some(first) = ready.next() {
-            task::queue([ready.next(), Some(shell)]);
-            first
-        } else {
-            shell
-        }
-    } else {
-        task::queue([None, Some(shell)]);
-        task::Task::new(tasks[crate::programs::INITIAL_TASK_INDEX], false)
-    };
+    let direct = external.iter().any(Option::is_some);
+    let (tasks, digests) = images::prepare(&mut frames, external);
     paging::enable_protection();
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
@@ -91,7 +73,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     }
     #[cfg(not(feature = "qemu-stack-guard-test"))]
     {
-        launch.enter()
+        task::start(tasks, digests, direct, assets)
     }
 }
 
