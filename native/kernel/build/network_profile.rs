@@ -1,5 +1,8 @@
 use clv_abi::MESSAGE_MAX_BYTES;
-use clv_abi::net::{HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES};
+use clv_abi::agent::SHA256_BYTES;
+use clv_abi::net::{
+    HTTPS_PROBE_BODY, HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES,
+};
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -331,18 +334,34 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         format!("{settings:?}\n"),
     )
     .expect("write approved HTTPS peer settings");
+    let mut fingerprints: [Option<[u8; SHA256_BYTES]>; HttpsPeer::COUNT] = [None; HttpsPeer::COUNT];
     let trust_anchors = if cfg!(feature = "tls-probe") {
         assert!(
             ca_paths[HttpsPeer::Primary as usize].is_some(),
             "set CLV_NET_PROFILE or CLV_TLS_CA_DER for tls-probe"
         );
+        let compiled_profile = fs::read(&source).expect("read compiled network profile");
+        let profile_digest = Sha256::digest(&compiled_profile);
         PEER_SECTIONS
             .iter()
             .zip(ca_paths)
-            .filter_map(|(section, path)| {
+            .enumerate()
+            .filter_map(|(index, (section, path))| {
                 let path = path?;
                 let staged = output.join(format!("{}-ca.der", section.name));
-                Some((section.ca_env, stage_ca(&path, staged, expected.as_mut())))
+                let anchor_digest = stage_ca(&path, &staged, expected.as_mut());
+                let (ipv4, bearer_required, timeout_ns) = settings[index].expect("peer settings");
+                let mut digest = Sha256::new();
+                digest.update(b"clavenar-https-peer-policy-v1\0");
+                digest.update(profile_digest);
+                digest.update([index as u8]);
+                digest.update(ipv4);
+                digest.update([u8::from(bearer_required)]);
+                digest.update(timeout_ns.to_le_bytes());
+                digest.update(Sha256::digest(HTTPS_PROBE_BODY));
+                digest.update(anchor_digest);
+                fingerprints[index] = Some(digest.finalize().into());
+                Some((section.ca_env, staged))
             })
             .collect()
     } else {
@@ -352,6 +371,11 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         expected.is_none_or(|mut remaining| remaining.next().is_none()),
         "unused release network input fingerprints"
     );
+    fs::write(
+        output.join("https-peer-fingerprints.rs"),
+        format!("{fingerprints:?}\n"),
+    )
+    .expect("write HTTPS peer policy fingerprints");
     BuildProfile {
         source,
         trust_anchors,
@@ -370,7 +394,11 @@ fn verify_release_input(expected: Option<&mut Split<'_, char>>, bytes: &[u8], pa
     }
 }
 
-fn stage_ca(path: &Path, staged: PathBuf, expected: Option<&mut Split<'_, char>>) -> PathBuf {
+fn stage_ca(
+    path: &Path,
+    staged: &Path,
+    expected: Option<&mut Split<'_, char>>,
+) -> [u8; SHA256_BYTES] {
     println!("cargo:rerun-if-changed={}", path.display());
     let bytes = fs::read(path)
         .unwrap_or_else(|error| panic!("read DER trust anchor {}: {error}", path.display()));
@@ -382,6 +410,6 @@ fn stage_ca(path: &Path, staged: PathBuf, expected: Option<&mut Split<'_, char>>
     );
     webpki::anchor_from_trusted_cert(&CertificateDer::from(bytes.as_slice()))
         .unwrap_or_else(|error| panic!("invalid DER trust anchor {}: {error}", path.display()));
-    fs::write(&staged, bytes).expect("stage the DER trust anchor");
-    staged
+    fs::write(staged, &bytes).expect("stage the DER trust anchor");
+    Sha256::digest(bytes).into()
 }

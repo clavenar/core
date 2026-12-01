@@ -514,6 +514,12 @@ the selection. The default profile configures the primary peer at
 `probe.clavenar.test:8443` with address `192.0.2.3`.
 [Network profile](../README.md#configure-a-native-network-profile)
 
+`goal status --https` prints a SHA-256 peer policy fingerprint when the
+selected peer is available in a TLS build. It covers the generated network
+configuration, peer selector, IPv4 address, bearer requirement, timeout,
+default probe body and the selected peer's DER trust anchor. The build hashes
+the staged certificate bytes and excludes the configured path to that file.
+
 For a guest-only goal, submit returns status 10 before grant consumption
 or queueing an exchange.
 Admission consumes the operation's grant and binds the operation and peer
@@ -689,7 +695,7 @@ agent's reply-byte allowance.
 | --- | --- | --- |
 | 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10, 280 for version 11). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
-| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). View 4 takes the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. Failure returns -1 in `a0`. |
+| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy, 5 for the selected HTTPS peer policy fingerprint). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). Views 4 and 5 take the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1`, CRC-32 in `a2` and committed RamFS revision or zero in `a3`. View 5 copies 32 bytes and returns their count in `a0`. Failure returns -1 in `a0`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged batch, and `a3` holds its discarded content flags. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |

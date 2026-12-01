@@ -714,6 +714,9 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         lines = guest_command(guest, "goal status --https").splitlines()
         if any(expected not in lines for expected in https_status):
             raise RuntimeError(f"Expected HTTPS grant status {https_status!r}")
+        if sum(re.fullmatch(rb"https_peer_policy_sha256=[0-9a-f]{64}", line) is not None
+               for line in lines) != 1:
+            raise RuntimeError("The TLS build did not report a peer policy fingerprint")
     audit = guest_command(guest, "goal audit --egress")
     audit_counts = f"entries={int(guest_only)} overwritten=0".encode()
     if audit_counts not in audit or (guest_only and expected_denial not in audit.splitlines()):

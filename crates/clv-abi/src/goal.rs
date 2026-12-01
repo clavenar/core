@@ -25,6 +25,8 @@ pub const GOAL_STATUS_HTTPS: usize = 2;
 pub const GOAL_STATUS_DURABLE: usize = 3;
 /// Copy the latest confirmed durable batch digest and return its optional revision.
 pub const GOAL_STATUS_DURABLE_DIGEST: usize = 4;
+/// Copy the selected TLS peer's configured policy fingerprint in SYS_GOAL_STATUS.
+pub const GOAL_STATUS_HTTPS_FINGERPRINT: usize = 5;
 
 /// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
 pub const GOAL_CANCEL_CHECKPOINT: usize = 1;

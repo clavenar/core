@@ -1,4 +1,4 @@
-use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V5};
+use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V5, SHA256_BYTES};
 use clv_abi::audit::{DenialDetail, DenialEvent};
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
@@ -20,6 +20,8 @@ type PeerSettings = ([u8; 4], bool, u64);
 
 const PEER_SETTINGS: [Option<PeerSettings>; HttpsPeer::COUNT] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-settings.rs"));
+const PEER_FINGERPRINTS: [Option<[u8; SHA256_BYTES]>; HttpsPeer::COUNT] =
+    include!(concat!(env!("OUT_DIR"), "/https-peer-fingerprints.rs"));
 const HTTPS_CLEANUP_GRACE_NS: u64 = 250_000_000;
 
 pub(crate) enum HttpsServiceTimeout {
@@ -134,6 +136,15 @@ impl HttpsExchange {
 }
 
 impl Scheduler {
+    pub(crate) fn goal_https_fingerprint(
+        &self,
+        handle: usize,
+        deliver: impl FnOnce(&[u8; SHA256_BYTES]) -> bool,
+    ) -> Option<()> {
+        let peer = self.shell_goal(handle)?.https_peer;
+        deliver(PEER_FINGERPRINTS[peer as usize].as_ref()?).then_some(())
+    }
+
     pub(crate) fn submit_https(
         &mut self,
         fs: &RamFs,

@@ -848,6 +848,9 @@ fn show_https_status(handle: usize) {
     let empty: &[u8] = if grants == 0 { b"none" } else { b"" };
     line.finish(&[empty]);
     print_line(&[b"https_timeout_ms=", decimal(timeout_ms, &mut [0; DIGITS])]);
+    if let Some(digest) = goal::https_fingerprint(handle) {
+        print_line(&[b"https_peer_policy_sha256=", &hex_digest(&digest)]);
+    }
 }
 
 fn show_durable_status() {

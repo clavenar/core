@@ -25,12 +25,12 @@ use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
     DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, EncodedGoalCreate,
     FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION, GRANT_FILE_DELETION,
-    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, PREVIEW_GRANTED_BATCH,
-    READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
-    decode_rename_batch,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GOAL_STATUS_HTTPS_FINGERPRINT, GRANT_FILE_CREATION,
+    GRANT_FILE_DELETION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
+    PREVIEW_GRANTED_BATCH, READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH,
+    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_CREATION,
+    STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE, decode_file_changes, decode_rename_batch,
 };
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitReceipt,
@@ -1415,6 +1415,20 @@ pub fn https_status_with_timeout(goal: usize) -> Option<(HttpsPeer, u8, usize)> 
     let peer = HttpsPeer::from_selector(peer as u64)?;
     let grants = (grants < 1 << HttpsRequest::ALL.len()).then_some(grants as u8)?;
     Some((peer, grants, timeout_ms))
+}
+
+/// Reads the selected peer's build-configured TLS policy fingerprint.
+pub fn https_fingerprint(goal: usize) -> Option<[u8; SHA256_BYTES]> {
+    let mut digest = [0; SHA256_BYTES];
+    let (length, _, _, _) = ecall(
+        SYS_GOAL_STATUS,
+        goal,
+        GOAL_STATUS_HTTPS_FINGERPRINT,
+        digest.as_mut_ptr().expose_provenance(),
+        digest.len(),
+        0,
+    );
+    (length == digest.len()).then_some(digest)
 }
 
 pub fn durable_rename_status() -> Option<RenameJournalStatus> {
