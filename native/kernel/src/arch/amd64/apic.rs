@@ -39,8 +39,40 @@ pub(super) fn page() -> Option<usize> {
     (base != 0).then_some(base)
 }
 
-pub(super) fn version() -> Option<u8> {
-    // All active roots map the register page as supervisor-only uncached MMIO.
-    let version = unsafe { ((page()? + 0x30) as *const u32).read_volatile() } as u8;
-    (0x10..=0xfe).contains(&version).then_some(version)
+#[derive(Clone, Copy)]
+pub(super) struct LocalApic(usize);
+
+impl LocalApic {
+    pub(super) fn get() -> Option<Self> {
+        let apic = Self(page()?);
+        (0x10..=0xfe).contains(&apic.version()).then_some(apic)
+    }
+
+    fn read(self, register: usize) -> u32 {
+        // The aligned register page is uncached and supervisor-only in every root.
+        unsafe { ((self.0 + register) as *const u32).read_volatile() }
+    }
+
+    fn write(self, register: usize, value: u32) {
+        unsafe { ((self.0 + register) as *mut u32).write_volatile(value) };
+    }
+
+    pub(super) fn version(self) -> u8 {
+        self.read(0x30) as u8
+    }
+
+    pub(super) fn start_measurement(self) {
+        // Keep the 8259 in virtual-wire mode while the local timer is masked.
+        self.write(0xf0, (self.read(0xf0) & !0xff) | 0x1ff);
+        self.write(0x350, 7 << 8); // LINT0 forwards external PIC interrupts.
+        self.write(0x320, 1 << 16);
+        self.write(0x3e0, 3); // Divide the APIC bus clock by 16.
+        self.write(0x380, u32::MAX);
+    }
+
+    pub(super) fn finish_measurement(self) -> u32 {
+        let elapsed = u32::MAX - self.read(0x390);
+        self.write(0x380, 0);
+        elapsed
+    }
 }

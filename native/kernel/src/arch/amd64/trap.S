@@ -11,6 +11,11 @@ exception_\number:
     exception \vector
 .endr
 
+.global amd64_spurious
+amd64_spurious:
+    // The local APIC does not expect an EOI for its spurious vector.
+    iretq
+
 exception_common:
     cld
 .irp register,rbx,rcx,rdi,rbp,r8,r9,r11,r12,r13,r14,r15,r10,rdx,rsi,rax

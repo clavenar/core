@@ -53,19 +53,27 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     paging::enable_protection();
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
-    if let Some(version) = apic::version() {
+    if let Some(apic) = apic::LocalApic::get() {
+        let version = apic.version();
         let _ = write!(serial::Writer, "AMD64 local APIC version={version:#x}\r\n");
     }
     devices.enable_memory();
     fpu::initialize();
     syscall::initialize();
     timer::initialize();
-    let hz = timer::calibrate().expect("could not calibrate TSC against PIT channel two");
+    let (hz, local_hz) =
+        timer::calibrate().expect("could not calibrate TSC against PIT channel two");
     let _ = write!(
         serial::Writer,
         "AMD64 TSC frequency={hz} Hz, uptime={} ns\r\n",
         timer::monotonic_nanos()
     );
+    if local_hz != 0 {
+        let _ = write!(
+            serial::Writer,
+            "AMD64 APIC timer frequency={local_hz} Hz\r\n"
+        );
+    }
     let root = space.root_address();
     let _ = write!(
         serial::Writer,
