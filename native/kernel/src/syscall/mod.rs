@@ -17,10 +17,10 @@ use clv_abi::budget::{
 };
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
-    FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
-    GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions, RENAME_DIFF_HEADER_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, ReviewToken, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE,
+    FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
+    GOAL_STATUS_HTTPS, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
+    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, ReviewToken,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -460,6 +460,17 @@ pub(crate) fn dispatch(
                     frame.registers[REG_A1] = usize::from(grants);
                     peer as usize
                 })
+        }
+        SYS_GOAL_STATUS if a1 == GOAL_STATUS_DURABLE => {
+            if a0 == 0 {
+                scheduler
+                    .durable_rename_status()
+                    .map_or(SYSCALL_ERROR, |status| {
+                        write_status(frame, status.registers())
+                    })
+            } else {
+                SYSCALL_ERROR
+            }
         }
         SYS_GOAL_STATUS => scheduler
             .goal_status(a0)

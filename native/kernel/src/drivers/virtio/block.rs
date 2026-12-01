@@ -302,9 +302,12 @@ impl JournalDisk {
     }
 
     pub(crate) fn writable_rename_format(&self, count: usize) -> Option<RenameJournalFormat> {
-        self.kind
-            .rename_format()
+        self.rename_format()
             .filter(|format| format.accepts_batch(count) && self.is_writable())
+    }
+
+    pub(crate) fn rename_format(&self) -> Option<RenameJournalFormat> {
+        self.kind.rename_format()
     }
 
     pub(crate) fn latest_record(&self) -> Option<JournalRecord> {

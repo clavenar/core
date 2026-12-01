@@ -16,13 +16,14 @@ pub use clv_abi::goal::{
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
     DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalCancelReason,
     GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
-    PublicationError, ReadLimits, RenameBatchDiff, RenameOptions, RenameReviewReceipt, ReviewToken,
-    TimedRenameReview, TimedReviewToken,
+    PublicationError, ReadLimits, RenameBatchDiff, RenameJournalFormat, RenameJournalStatus,
+    RenameOptions, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
-    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY,
-    GOAL_STATUS_HTTPS, GoalCreateRequest, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
+    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GoalCreateRequest, RESTART_DENIAL_WATCH,
+    RESTART_FINISH_MONITOR, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    decode_rename_batch,
 };
 use clv_abi::net::{HttpsPeer, HttpsRequest};
 use clv_abi::tool::ToolId;
@@ -902,6 +903,11 @@ pub fn https_status(goal: usize) -> Option<(HttpsPeer, u8)> {
     let peer = HttpsPeer::from_selector(peer as u64)?;
     let grants = (grants < 1 << HttpsRequest::ALL.len()).then_some(grants as u8)?;
     Some((peer, grants))
+}
+
+pub fn durable_rename_status() -> Option<RenameJournalStatus> {
+    let (format, writable, generation, _) = ecall(SYS_GOAL_STATUS, 0, GOAL_STATUS_DURABLE, 0, 0, 0);
+    RenameJournalStatus::from_registers(format, writable, generation)
 }
 
 pub fn close(goal: usize) -> Option<CloseResult> {

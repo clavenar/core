@@ -7,7 +7,8 @@ use clv::goal::{
     self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DenialAction,
     DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalBudgetScope,
     GoalCancelReason, GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
-    ReadBudget, RenameReviewReceipt, ReplyBudget, ReviewToken, TimedRenameReview,
+    ReadBudget, RenameJournalFormat, RenameReviewReceipt, ReplyBudget, ReviewToken,
+    TimedRenameReview,
 };
 use clv::{ReceiveError, agent, print};
 use clv_abi::agent::{NO_DEFINITION, SHA256_BYTES};
@@ -108,6 +109,7 @@ pub(super) fn command(
         (Subcommand::Status, b"--https") => {
             with_current(current, |goal| show_https_status(goal.handle))
         }
+        (Subcommand::Status, b"--durable") => show_durable_status(),
         (Subcommand::Close, b"") => match handle.and_then(goal::close) {
             Some(CloseResult::Closed) => {
                 if let Some(goal) = current.take() {
@@ -634,6 +636,36 @@ fn show_https_status(handle: usize) {
         }
     }
     line.finish(&[]);
+}
+
+fn show_durable_status() {
+    let Some(status) = goal::durable_rename_status() else {
+        return print(b"durable journal unavailable\r\n");
+    };
+    let format: &[u8] = match status.format {
+        RenameJournalFormat::Single => b"single",
+        RenameJournalFormat::Pair => b"pair",
+        RenameJournalFormat::Snapshot => b"snapshot",
+    };
+    let writes: &[u8] = if status.writable {
+        b"available"
+    } else {
+        b"unavailable"
+    };
+    let generation = status
+        .generation
+        .map(|generation| hex(generation.get() as usize));
+    let generation = generation
+        .as_ref()
+        .map_or(&b"none"[..], |digits| digits.as_slice());
+    print_line(&[
+        b"durable_format=",
+        format,
+        b" journal_writes=",
+        writes,
+        b" generation=",
+        generation,
+    ]);
 }
 
 fn print_deadline(deadline: GoalDeadline) {

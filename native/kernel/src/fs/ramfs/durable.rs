@@ -1,4 +1,5 @@
 use clv_abi::goal::MAX_GOAL_RENAMES;
+pub(crate) use clv_abi::goal::RenameJournalFormat;
 
 use super::{
     BOOT_FILES, DirectoryId, GUEST_ONLY_FILE_NAME, NAME_LIMIT, Name, Node, RamFs,
@@ -9,23 +10,6 @@ const LENGTH_BYTES: usize = size_of::<u16>();
 const ENTRY_HEADER_BYTES: usize = 2 * LENGTH_BYTES;
 const PAYLOAD_CAPACITY: usize =
     LENGTH_BYTES + WRITABLE_FILE_COUNT * (ENTRY_HEADER_BYTES + NAME_LIMIT + WRITABLE_FILE_CAPACITY);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RenameJournalFormat {
-    Single,
-    Pair,
-    Snapshot,
-}
-
-impl RenameJournalFormat {
-    pub(crate) fn accepts_batch(self, count: usize) -> bool {
-        match self {
-            Self::Single => count == 1,
-            Self::Pair => count == 2,
-            Self::Snapshot => (1..=MAX_GOAL_RENAMES).contains(&count),
-        }
-    }
-}
 
 pub(super) struct SavedFile {
     name: Name,

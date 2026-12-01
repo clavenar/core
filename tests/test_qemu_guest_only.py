@@ -889,6 +889,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
         with self.boot_shell(kernel=kernel, qemu_args=qemu_args):
             self.expect_line(saved_command, b"no closed goal to inspect")
+            self.expect_line("goal status --durable", b"durable journal unavailable")
             first = self.create_goal(
                 "--children 2 --allow-helper echo --reply-bytes 32 "
                 "--https-tx-bytes 128 --https-rx-bytes 0 --cpu-ms 100 --helper-cpu-ms 20 "
@@ -2416,8 +2417,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(durable, qemu_args=checkpoint_disk) as boot:
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                self.expect_line("goal status --durable", b"durable_format=pair journal_writes=available generation=none")
                 self.stage_durable_pair()
                 self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                self.expect_line("goal status --durable",
+                                 b"durable_format=pair journal_writes=available generation=0x0000000000000001")
                 self.expect_line("goal close", b"goal closed")
                 self.save_guest_only_checkpoint()
             renamed = durable.read_bytes()
@@ -2641,6 +2645,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.assertIn(b"durable rename journal degraded after read error", boot.splitlines())
                         self.assertNotIn(b"durable rename journal ignored invalid slot", boot)
                         self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
+                        status = f"durable_format=snapshot journal_writes=unavailable generation={generation:#018x}"
+                        self.expect_line("goal status --durable", status.encode())
                         self.expect_line(f"cat /{visible}-a.txt", b"alpha")
                         self.expect_line(f"cat /{visible}-b.txt", b"beta")
                         self.expect_line(f"cat /{missing}-a.txt", b"cannot open path")

@@ -15,12 +15,68 @@ pub const GOAL_STATUS_GUEST_ONLY: usize = 1;
 /// Select the HTTPS peer and unused grants in SYS_GOAL_STATUS.
 pub const GOAL_STATUS_HTTPS: usize = 2;
 
+/// Select the attached rename journal in SYS_GOAL_STATUS with a0 set to zero.
+pub const GOAL_STATUS_DURABLE: usize = 3;
+
 /// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
 pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
 
 /// Maximum combined byte length of a canonical source path and a destination basename.
 pub const RENAME_DIFF_MAX_BYTES: usize = 512;
 pub const MAX_GOAL_RENAMES: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RenameJournalFormat {
+    Single = 1,
+    Pair = 2,
+    Snapshot = 3,
+}
+
+impl RenameJournalFormat {
+    pub fn accepts_batch(self, count: usize) -> bool {
+        match self {
+            Self::Single => count == 1,
+            Self::Pair => count == 2,
+            Self::Snapshot => (1..=MAX_GOAL_RENAMES).contains(&count),
+        }
+    }
+}
+
+pub struct RenameJournalStatus {
+    pub format: RenameJournalFormat,
+    pub writable: bool,
+    pub generation: Option<NonZeroU64>,
+}
+
+impl RenameJournalStatus {
+    pub fn registers(self) -> (usize, usize, usize) {
+        (
+            self.format as usize,
+            usize::from(self.writable),
+            self.generation.map_or(0, NonZeroU64::get) as usize,
+        )
+    }
+
+    pub fn from_registers(format: usize, writable: usize, generation: usize) -> Option<Self> {
+        let format = match format {
+            1 => RenameJournalFormat::Single,
+            2 => RenameJournalFormat::Pair,
+            3 => RenameJournalFormat::Snapshot,
+            _ => return None,
+        };
+        let writable = match writable {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        Some(Self {
+            format,
+            writable,
+            generation: NonZeroU64::new(generation as u64),
+        })
+    }
+}
 /// Two little-endian u16 lengths precede the names of each staged rename.
 pub const RENAME_DIFF_HEADER_BYTES: usize = 4;
 pub const RENAME_BATCH_DIFF_MAX_BYTES: usize =

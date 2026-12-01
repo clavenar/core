@@ -5451,6 +5451,11 @@ writes. Attach a healthy image to use durable commits again. The
 checkpoint journal requires both slots to be readable before recovering
 agent state.
 
+Run `goal status --durable` to see the attached rename format, write
+availability and validated generation. An empty journal shows
+`generation=none`. The two journal types can be inspected independently
+with `goal status --durable` and `agent status`.
+
 ```sh
 python3 -B -m unittest discover -s tests -v -k durable_snapshot -k checkpoint_slot_read_error
 ```

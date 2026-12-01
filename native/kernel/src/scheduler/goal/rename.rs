@@ -3,7 +3,8 @@ use clv_abi::audit::{
 };
 use clv_abi::goal::{
     CommitOutcome, CommitReceipt, CommitResult, DiscardResult, GoalDeadline, GoalStatus,
-    PublicationError, RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
+    PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview,
+    TimedReviewToken,
 };
 use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -204,6 +205,20 @@ impl Goal {
 }
 
 impl Scheduler {
+    pub(crate) fn durable_rename_status(&self) -> Option<RenameJournalStatus> {
+        if !self.is_shell() {
+            return None;
+        }
+        let disk = self.durable_disk.as_ref()?;
+        Some(RenameJournalStatus {
+            format: disk.rename_format()?,
+            writable: disk.is_writable(),
+            generation: disk
+                .latest_record()
+                .and_then(|record| NonZeroU64::new(record.generation)),
+        })
+    }
+
     pub(crate) fn stage_goal_rename(
         &mut self,
         handle: usize,
