@@ -559,7 +559,7 @@ def main() -> int:
     parser.add_argument("--initrd-sha256", type=digest_argument, help="required digest of the initial RAM disk")
     parser.add_argument("--journal", type=Path, help="SQLite journal for live requests or replay receipts")
     parser.add_argument("--checkpoint-read-only", action="store_true", help="attach a standalone checkpoint without granting writes")
-    parser.add_argument("--checkpoint-disk", type=Path, help="host checkpoint image for MCP or recovery")
+    parser.add_argument("--checkpoint-disk", type=Path, help="local standalone journal or session-bound MCP checkpoint image")
     parser.add_argument("--durable-disk", type=Path, help="existing raw rename journal image")
     parser.add_argument("--replay-journal", type=Path, help="source SQLite journal for offline replay")
     parser.add_argument("--replay-session", help="recorded session ID")

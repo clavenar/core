@@ -126,6 +126,21 @@ A `--goal-spec` file can choose its own counts or withhold the score.
 {"schema":1,"definition":"local-rank","greetings":0,"farewells":3,"fuel":32,"private":true}
 ```
 
+### Inspect a native checkpoint without a broker
+
+With a native release bundle and a saved local checkpoint in the current
+directory, attach it read-only and open the ordinary guest shell.
+
+```sh
+python3 platforms/qemu-riscv64-virt/host_bridge.py --bundle "$bundle" \
+  --standalone --checkpoint-disk checkpoint.img --checkpoint-read-only
+```
+
+At `clsh>`, run `agent status`. The checkpoint reports
+`journal_writes=unavailable`. Local checkpoint disks have the `CLVCHK01`
+header and use three or more aligned sectors. A broker session journal
+continues to use its original recovery path.
+
 ## Exchange journals between native releases
 
 From a clean Core checkout with both QEMU system emulators installed, build
