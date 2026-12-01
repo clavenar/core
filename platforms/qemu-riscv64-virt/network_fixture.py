@@ -932,7 +932,7 @@ class TlsPeer:
 
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
-                   tx_limit=None, on_stop=None, before_dns_answer=None, alpn=False):
+                   tx_limit=None, on_stop=None, before_dns_answer=None, alpn=False, reply_limit=None):
     fault = b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
@@ -1032,7 +1032,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         return True
 
     goal_timeout = 1500 if case == "netd-hung-expiry" else None
-    start_https_goal(guest, log, peer=profile.selection, tx_limit=tx_limit, timeout_ms=goal_timeout)
+    allowance = start_https_goal(
+        guest, log, peer=profile.selection, tx_limit=tx_limit, timeout_ms=goal_timeout,
+        allowance=reply_limit,
+    )
     resolve_tls_peer(host, profile=profile, cached=cached, before_dns_answer=before_dns_answer)
     context = tls_context(credentials, profile)
     if alpn:
@@ -1094,7 +1097,13 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         f"https_peer={audit[1]} grants=none".encode(),
         f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
     ) if complete else ()
-    budget = finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
+    spent, exit_status = 1, 1
+    if complete:
+        if allowance < len(body):
+            reply, spent = b"no message", 0
+        else:
+            spent, exit_status = len(body), 0
+    budget = finish_https_goal(guest, reply, spent=spent, exit_status=exit_status, allowance=allowance,
                                https_outcome=https_outcome, https_status=https_status, log=log)
     if case in ("redirect-denied", "forbidden") and select([host], [], [], 0.1)[0]:
         raise RuntimeError(f"Unexpected traffic after terminal HTTPS result {case}")
@@ -2520,6 +2529,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         boot(image, extra_args=system_rng + rtc(now),
              verify=partial(check_tls_peer, credentials=valid, case="complete", alpn=True))
         print("Host verified HTTP/1.1 application protocol negotiation", flush=True)
+        boot(image, extra_args=system_rng + rtc(now),
+             verify=partial(check_tls_peer, credentials=valid, case="complete", reply_limit=23))
+        print("Host verified the authenticated GET body respects the agent reply budget", flush=True)
 
         def check_stalled_then_get(host, guest, log):
             check_tls_peer(host, guest, log, credentials=valid, case="stalled")

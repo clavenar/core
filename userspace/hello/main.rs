@@ -5,7 +5,7 @@ mod mcp_client;
 
 use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, pipe};
 use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_rename_pair};
-use clv_abi::net::{HTTPS_PROBE_BODY, HttpsRequest, MCP_INIT_REPLY, MCP_LIST_REPLY};
+use clv_abi::net::{HttpsRequest, MCP_INIT_REPLY, MCP_LIST_REPLY};
 use clv_abi::{
     GrantKind, MESSAGE_MAX_BYTES, PROBE_VALUE, ReplyKind, RequestKind, SYS_EXIT, SYS_PROBE,
     SYS_TIMER_FIRED, SYS_WRITE_CONSOLE, SYSCALL_ERROR,
@@ -114,7 +114,7 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
 
 fn run_https(request: HttpsRequest) -> usize {
     let (fixed_reply, failure): (Option<&[u8]>, ReplyKind) = match request {
-        HttpsRequest::Probe => (Some(HTTPS_PROBE_BODY), ReplyKind::HttpsFailed),
+        HttpsRequest::Probe => (None, ReplyKind::HttpsFailed),
         HttpsRequest::McpInit => (Some(MCP_INIT_REPLY), ReplyKind::McpInitFailed),
         HttpsRequest::McpList => (Some(MCP_LIST_REPLY), ReplyKind::McpListFailed),
         HttpsRequest::McpCall => (None, ReplyKind::McpCallFailed),

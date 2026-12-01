@@ -235,14 +235,18 @@ fn exchange(
             let mut buffer = [0; FRAME_BYTES];
             let mut header = https.header(&mut buffer, "GET", endpoint.https_path)?;
             header.write_str("\r\n")?;
-            https
-                .request(
-                    header.into_bytes(),
-                    b"",
-                    ExpectedResponse::Ok,
-                    &mut response,
-                )
-                .map(|_| 0)
+            let head = https.request(
+                header.into_bytes(),
+                b"",
+                ExpectedResponse::Ok,
+                &mut response,
+            )?;
+            let body = &response[head.body];
+            let destination = output
+                .get_mut(..body.len())
+                .ok_or(Failure::InvalidResponse)?;
+            destination.copy_from_slice(body);
+            Ok(body.len())
         }
         HttpsRequest::McpInit => mcp::initialize(&mut https, &mut response).map(|_| 0),
         HttpsRequest::McpList => mcp::discover(&mut https, &mut response).map(|_| 0),

@@ -7,8 +7,9 @@ pub use clv_abi::net::{
 
 use clv_abi::SYS_NET_FRAME;
 use clv_abi::net::{
-    ACK_NETD_READY, COMPLETE_HTTPS_PROBE, FrameOperation, HTTPS_RESULT_WAIT, NO_RECEIVE_DEADLINE,
-    POLL_HTTPS_PROBE, READ_UNIX_TIME, SET_MCP_TOKEN, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
+    ACK_NETD_READY, COMPLETE_HTTPS_PROBE, FrameOperation, HTTPS_RESULT_BODY, HTTPS_RESULT_WAIT,
+    NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME, SET_MCP_TOKEN, SUBMIT_HTTPS_PROBE,
+    TAKE_HTTPS_PROBE,
 };
 
 use super::{ecall, syscall, syscall_result};
@@ -61,16 +62,21 @@ pub fn request_https(kind: HttpsRequest, output: &mut [u8]) -> Result<&[u8], Htt
     let Some(request) = syscall_result(request) else {
         return Err(HttpsStatus::from_raw(status).unwrap_or(HttpsStatus::Unavailable));
     };
+    let mode = if kind == HttpsRequest::Probe {
+        HTTPS_RESULT_WAIT | HTTPS_RESULT_BODY
+    } else {
+        HTTPS_RESULT_WAIT
+    };
     let (status, length, ..) = ecall(
         SYS_NET_FRAME,
         POLL_HTTPS_PROBE,
         request,
         output.as_mut_ptr().expose_provenance(),
         output.len(),
-        HTTPS_RESULT_WAIT,
+        mode,
     );
     match HttpsStatus::from_raw(status).unwrap_or(HttpsStatus::Unavailable) {
-        HttpsStatus::Complete if kind == HttpsRequest::McpCall => {
+        HttpsStatus::Complete if matches!(kind, HttpsRequest::Probe | HttpsRequest::McpCall) => {
             output.get(..length).ok_or(HttpsStatus::InvalidResponse)
         }
         HttpsStatus::Complete => Ok(&[]),
