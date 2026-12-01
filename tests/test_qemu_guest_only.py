@@ -462,6 +462,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         memory_word = module[:38] + "0503010001" + module[38:-16] + "0a10010e00411f412a360000411e2800010b"
         memory_byte = module[:38] + "0503010001" + module[38:-16] + "0a10010e004100417f3a000041002c00000b"
         active_data = module[:38] + "0503010001" + module[38:-16] + "0a09010700411f2d00000b0b070100411f0b012a"
+        exports = module[:38] + "05030100010710020372756e0000066d656d6f72790200" + module[-16:]
         with self.boot_shell():
             cases = (
                 (module, 4, 0, b"Wasm result 42", 4),
@@ -489,6 +490,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (memory_word, 4, 0, b"Wasm result 42", 4),
                 (memory_byte, 4, 0, b"Wasm result -1", 4),
                 (active_data, 4, 0, b"Wasm result 42", 4),
+                (exports, 4, 0, b"Wasm result 42", 4),
                 (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
                 ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
                 (module, 3, 1, b"no message", 0),

@@ -23,6 +23,7 @@ const MAX_CALL_FRAMES: usize = 4;
 const MAX_GLOBALS: usize = 4;
 const MAX_MEMORY_PAGES: u32 = 1;
 const MAX_DATA_SEGMENTS: usize = 4;
+const MAX_EXPORTS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -264,16 +265,7 @@ impl Module {
         }
 
         let mut exports = module.section(7)?;
-        if exports.leb32(false)? != 1 || exports.vector()? != b"run" || exports.byte()? != 0 {
-            return Err(Error::UnsupportedModule);
-        }
-        decoded.entry = exports.leb32(false)? as usize;
-        let entry = decoded.functions[..function_count]
-            .get(decoded.entry)
-            .ok_or(Error::InvalidModule)?;
-        if !entry.signature.result {
-            return Err(Error::UnsupportedModule);
-        }
+        decoded.entry = decoded.read_exports(&mut exports)?;
         exports.finish()?;
 
         let mut code = module.section(10)?;
@@ -324,6 +316,37 @@ impl Module {
             return Err(Error::UnsupportedModule);
         }
         Ok(decoded)
+    }
+
+    fn read_exports(&self, exports: &mut Reader<'_>) -> Result<usize, Error> {
+        let count = exports.count(MAX_EXPORTS)?;
+        let mut names = [""; MAX_EXPORTS];
+        let mut entry = None;
+        for i in 0..count {
+            let name = core::str::from_utf8(exports.vector()?).map_err(|_| Error::InvalidModule)?;
+            if names[..i].contains(&name) {
+                return Err(Error::InvalidModule);
+            }
+            names[i] = name;
+            let kind = exports.byte()?;
+            let index = exports.leb32(false)? as usize;
+            let length = match kind {
+                0 => self.function_count,
+                2 => usize::from(self.memory.is_some()),
+                3 => self.global_count,
+                _ => return Err(Error::UnsupportedModule),
+            };
+            if index >= length {
+                return Err(Error::InvalidModule);
+            }
+            if name == "run" {
+                if kind != 0 || !self.functions[index].signature.result {
+                    return Err(Error::UnsupportedModule);
+                }
+                entry = Some(index);
+            }
+        }
+        entry.ok_or(Error::UnsupportedModule)
     }
 
     fn push_instruction(&mut self, instruction: Instruction) -> Result<usize, Error> {
@@ -1605,6 +1628,31 @@ mod tests {
         assert_eq!(eval_i32(&bytes), Err(Error::Trap));
         bytes[end - 4] = 31;
         bytes.drain(19..24);
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn validates_extra_exports_and_duplicate_names() {
+        let mut bytes = with_memory(&[0x41, 42, 0x0b]);
+        bytes.splice(
+            24..33,
+            [
+                7, 16, 2, 3, b'r', b'u', b'n', 0, 0, 6, b'm', b'e', b'm', b'o', b'r', b'y', 2, 0,
+            ],
+        );
+        assert_eq!(eval_i32(&bytes), Ok(42));
+        bytes[41] = 1;
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+        bytes[41] = 0;
+        bytes[34] = 0xff;
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+
+        bytes.splice(
+            24..42,
+            [
+                7, 13, 2, 3, b'r', b'u', b'n', 0, 0, 3, b'r', b'u', b'n', 2, 0,
+            ],
+        );
         assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
     }
 

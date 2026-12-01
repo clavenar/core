@@ -301,6 +301,8 @@ The example links the allocation-free `clv-wasm` library into the worker.
 The profile accepts an import-free module of up to 256 bytes with one
 `run` export with up to four `i32` arguments and one `i32` result.
 Up to four functions and four signatures can appear in the module.
+The loader checks up to eight named function, memory and global exports.
+The evaluator enters through the function named `run`.
 Every body is validated before `run` executes.
 Functions can call each other with `call`. Each call gets fresh locals.
 The evaluation shares one instruction allowance across the call stack
