@@ -19,14 +19,14 @@ BATCH = rb"(?m)^file batch base=[0-9]+ entries=1 sha256=(?P<batch_sha256>[0-9a-f
 REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
           + HANDLE + rb").*ready to commit")
 
-def read_goal(path, provenance=None):
+def read_goal(path, provenance=None, release=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
         data = source.read(4097)
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
-    return MachineGoal(decode_json(data), source=data, provenance=provenance)
+    return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release)
 
 
 def publication(spec):
@@ -113,21 +113,45 @@ MODEL_SEARCH = (
 )
 
 SEARCHES = {"private-search": PRIVATE_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-DEFINITIONS = ("publish-note", "rename-input", *SEARCHES)
+DEFINITIONS = ("publish-note", "rename-input", "local-rank", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
-def default_goal(name, provenance=None):
+def rank_steps(spec, release):
+    if set(spec) != {"schema", "definition", "greetings", "farewells"}:
+        raise ValueError("local-rank requires greeting and farewell token counts")
+    counts = [spec["greetings"], spec["farewells"]]
+    if any(type(n) is not int or not 0 <= n <= 127 for n in counts):
+        raise ValueError("local-rank counts must be integers between 0 and 127")
+    model = (release or {}).get("local_rank")
+    if model is None:
+        raise ValueError("local-rank requires a native bundle containing the measured model")
+    return (
+        (None, b"host bridge ready"),
+        (f"goal create --agent-sha256 {model['worker_sha256']} --read-under /initrd "
+         f"--read-bytes {model['bytes']} --reply-bytes 4", CREATED),
+        ("goal grant-file --directory /initrd", b"file granted"),
+        (f"agent run external --wasm-file {model['name']} --module-sha256 {model['sha256']} "
+         f"--fuel 32 {counts[0]} {counts[1]}", LAUNCHED),
+        ("wait external", b"external exited 0x0000000000000000"),
+        ("recv external", rb"(?m)^Wasm result (?P<score>-?[0-9]+)\r?$"),
+        ("goal close", b"goal closed"),
+    )
+
+
+def default_goal(name, provenance=None, release=None):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":
         spec.update(name="note.txt", text="approved")
     elif name == "rename-input" and provenance:
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], destination="final.txt")
-    return MachineGoal(spec, provenance=provenance)
+    elif name == "local-rank":
+        spec.update(greetings=4, farewells=1)
+    return MachineGoal(spec, provenance=provenance, release=release)
 
 
 class MachineGoal:
-    def __init__(self, spec, *, source=None, provenance=None):
+    def __init__(self, spec, *, source=None, provenance=None, release=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
@@ -136,6 +160,8 @@ class MachineGoal:
             self.steps, self.output_path, self.output_sha256 = publication(spec)
         elif spec["definition"] == "rename-input":
             self.steps, self.output_path, self.output_sha256 = rename_input(spec, provenance)
+        elif spec["definition"] == "local-rank":
+            self.steps = rank_steps(spec, release)
         elif set(spec) == {"schema", "definition"}:
             self.steps = SEARCHES[spec["definition"]]
         else:

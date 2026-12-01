@@ -630,7 +630,7 @@ def main() -> int:
         if args.machine_dir is None:
             parser.error("--run-goal requires --machine-dir for the result")
         try:
-            goal = read_goal(args.goal_spec, provenance) if args.goal_spec else default_goal(args.run_goal, provenance)
+            goal = read_goal(args.goal_spec, provenance, release) if args.goal_spec else default_goal(args.run_goal, provenance, release)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         required_mode = SERVICE_MODES.get(goal.receipt["definition"], "probe-only")
