@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from hashlib import sha256
 import json
 from pathlib import Path
 from subprocess import run
@@ -10,6 +11,8 @@ from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
 from boot_bundle import boot_bundle
+from qemu_artifacts import build_cargo_example, newc_archive
+from qemu_native import TARGETS
 
 
 class Release(NamedTuple):
@@ -127,6 +130,28 @@ def verify_checkpoint_cancel(source, target, directory):
     assert frozen == disk.read_bytes()
 
 
+def verify_executable_pin(source, target, directory):
+    disk = directory / "pinned.img"
+    disk.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+    images = []
+    for release in (source, target):
+        worker = build_cargo_example(directory / "cargo", "read_grant", target=TARGETS[release.arch]).read_bytes()
+        archive = directory / f"{release.arch}-worker.cpio"
+        archive.write_bytes(newc_archive(((b"external.elf", worker),)))
+        images.append((archive, sha256(worker).hexdigest()))
+    (original, pin), (other, other_pin) = images
+    assert pin != other_pin
+    with source.boot(disk, initrd=original) as guest:
+        guest.read_prompt("pinned checkpoint producer")
+        pause_search(guest, program="external", pin=pin)
+    frozen = disk.read_bytes()
+    with target.boot(disk, initrd=other) as guest:
+        guest.read_prompt("foreign executable pin")
+        require(guest, "agent status", f"elf_sha256={pin} boot_image_matches=no".encode())
+        require(guest, "agent resume", b"checkpoint program digest mismatch")
+    assert frozen == disk.read_bytes()
+
+
 def verify_pair(first, second, revision=None):
     if {first.arch, second.arch} != {"rv64", "amd64"}:
         raise ValueError("the pair requires one RV64 bundle and one AMD64 bundle")
@@ -141,6 +166,7 @@ def verify_pair(first, second, revision=None):
             assert banner in guest.read_prompt("paired release boot").splitlines()
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
+            verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
