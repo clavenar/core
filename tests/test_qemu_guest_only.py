@@ -37,7 +37,7 @@ import bridge_protocol as bridge
 import host_bridge
 from network_fixture import check_ethernet_echo
 from ollama_backend import read_decision
-from qemu_artifacts import build_cargo_example, build_wasm_fixture, newc_archive
+from qemu_artifacts import build_cargo_example as compile_example, build_wasm_fixture, newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
@@ -57,6 +57,10 @@ LOCAL_CHECKPOINT_COMMAND = "agent run --checkpoint hello --mock find-greeting@2"
 HOST_CHECKPOINT_COMMAND = "agent run --checkpoint hello --plan find-greeting@7"
 LOCAL_CHECKPOINT_LEGACY_BYTES = 93
 LOCAL_CHECKPOINT_CPU_BYTES = 32
+
+
+def build_cargo_example(target_dir, example):
+    return compile_example(target_dir, example, target=TARGET)
 
 
 def shell_instruction_clock(shift):
@@ -7607,6 +7611,8 @@ if __name__ == "__main__":
             "delegation_audit_after_goal_close", "rename_grant_is_bound_to_destination",
             "reviewed_file_replacement_stays_private_until_commit",
             "file_batch_digest_binds_order_base_and_payload", "recovered_local_checkpoint_status",
+            "external_elf_evaluates_a_wasm_constant", "wasi_stdin_pin_preserves_guest_only_policy_and_read_accounting",
+            "wasi_command_replies_preserve_exit_status_and_stdout",
         )
         sys.argv[1:] = [f"GuestOnlyShellTest.test_{name}" for name in cases]
     unittest.main()

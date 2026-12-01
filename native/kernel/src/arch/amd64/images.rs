@@ -35,19 +35,15 @@ pub(super) fn prepare(
         }
         if let (Some(slot), Some(bytes)) = (slot, bytes) {
             if let Some(image) = &parsed {
+                let digest = Sha256::digest(bytes).into();
+                boot_files::report_image(definition.name.as_bytes(), image.entry, Some(&digest));
+                digests[slot] = Some(digest);
+            } else {
                 let _ = write!(
                     serial::Writer,
-                    "AMD64 user ELF entry={:#x}\r\nAMD64 user ELF sha256=",
-                    image.entry
+                    "User ELF load failed for {}\r\n",
+                    definition.name
                 );
-                let digest: [u8; 32] = Sha256::digest(bytes).into();
-                digests[slot] = Some(digest);
-                for byte in digest {
-                    let _ = write!(serial::Writer, "{byte:02x}");
-                }
-                serial::write(b"\r\n");
-            } else {
-                serial::write(b"AMD64 user ELF rejected\r\n");
             }
         }
         let root = PageTable::kernel(frames, devices).expect("could not map task kernel");

@@ -48,3 +48,22 @@ fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
     })?;
     Some((external, assets))
 }
+
+pub(crate) fn report_image(name: &[u8], entry: usize, digest: Option<&[u8; 32]>) {
+    use crate::{
+        console::{write_hex, write_hex_bytes},
+        drivers::uart,
+    };
+    uart::write(b"User ELF loaded entry=");
+    write_hex(entry);
+    uart::write(b" program=");
+    uart::write(name);
+    uart::write(b"\r\n");
+    if let Some(digest) = digest {
+        uart::write(b"User ELF measured program=");
+        uart::write(name);
+        uart::write(b" sha256=");
+        write_hex_bytes(digest);
+        uart::write(b"\r\n");
+    }
+}

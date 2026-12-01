@@ -118,7 +118,7 @@ class Amd64Boot(unittest.TestCase):
     def test_invalid_module_preserves_shell(self):
         with TemporaryDirectory() as directory:
             image = Path(directory) / "bad.bin"
-            for contents, reason in [(b"invalid ELF", b"user ELF rejected"),
+            for contents, reason in [(b"invalid ELF", b"User ELF load failed for external"),
                                      (b"070701short", b"boot module rejected")]:
                 with self.subTest(reason=reason):
                     image.write_bytes(contents)
@@ -219,7 +219,7 @@ class Amd64Boot(unittest.TestCase):
         frequency, uptime = map(int, clock.groups())
         self.assertGreater(frequency, 1_000_000)
         self.assertGreaterEqual(uptime, 9_000_000)
-        self.assertIn(b"AMD64 user ELF sha256=" + sha256(image.read_bytes()).hexdigest().encode(), output)
+        self.assertIn(b"User ELF measured program=external sha256=" + sha256(image.read_bytes()).hexdigest().encode(), output)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 use crate::arch::riscv64::{boot_payload, idle, initialize_timer, trap};
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
-use crate::console::{write_hex, write_hex_bytes};
+use crate::console::write_hex;
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
 use crate::drivers::{plic, rtc, uart};
@@ -139,19 +139,8 @@ fn load_user_program<'a>(
         }
         return None;
     };
-    uart::write(b"User ELF loaded entry=");
-    write_hex(loaded.entry);
-    uart::write(b" program=");
-    uart::write(name);
-    uart::write(b"\r\n");
     let digest = is_external.then(|| <[u8; SHA256_BYTES]>::from(Sha256::digest(bytes)));
-    if let Some(digest) = &digest {
-        uart::write(b"User ELF measured program=");
-        uart::write(name);
-        uart::write(b" sha256=");
-        write_hex_bytes(digest);
-        uart::write(b"\r\n");
-    }
+    boot_files::report_image(name, loaded.entry, digest.as_ref());
     Some((loaded, digest))
 }
 
