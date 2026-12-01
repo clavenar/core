@@ -456,6 +456,10 @@ In a separate boot, exit status 0 also leaves networking offline. The
 next HTTPS goal has zero transmitted bytes, and `clsh` can still read
 `/hello.txt`.
 
+The kernel clears the network service's private stack as soon as the
+service stops. The fixture checks the zeroed stack on clean exit and
+after a fault while the replacement still waits for entropy.
+
 The kernel admits new HTTPS work after `netd` acknowledges startup.
 One boot restarts the service and withholds its acknowledgement after
 interface and socket setup. The shell reads `/hello.txt`, and a new HTTPS

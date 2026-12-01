@@ -310,8 +310,6 @@ impl Scheduler {
             self.initial_status,
         );
         if restarted {
-            // SAFETY: The fault stopped netd and its stack is mapped for the kernel.
-            unsafe { task.address_space.clear_user_stack() };
             mac |= NETD_RESTARTED;
         }
         if let Some(seed) = seeds.crypto {
@@ -1005,6 +1003,16 @@ impl Scheduler {
         let shell_live = self.tasks[SHELL_TASK_INDEX].state != TaskState::Stopped;
         let task = &mut self.tasks[index];
         task.state = TaskState::Stopped;
+        if index == NETD_TASK_INDEX {
+            // SAFETY: The service is stopped and the supervisor maps its reserved stack frames.
+            unsafe { task.address_space.clear_user_stack() };
+            #[cfg(feature = "qemu-netd-restart-test")]
+            {
+                // SAFETY: The same stopped service still owns its stack frames.
+                assert!(unsafe { task.address_space.user_stack_is_clear() });
+                crate::drivers::uart::write(b"netd stopped stack cleared\r\n");
+            }
+        }
         task.fs.close_all(fs);
         if let Some(launch) = &mut task.launch {
             if let Some(bridge) = &mut self.host_bridge {

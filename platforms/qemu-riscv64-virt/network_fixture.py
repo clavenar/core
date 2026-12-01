@@ -1513,6 +1513,8 @@ def check_netd_restart(host, guest, log, *, credentials, first_stop):
 
 def check_netd_clean_exit(host, guest, log, *, credentials):
     check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-clean-exit")
+    if b"netd stopped stack cleared\r\n" not in log:
+        log.extend(wait_for_serial(guest, b"netd stopped stack cleared\r\n"))
     check_netd_offline(host, guest, log, restarts=0)
 
 
@@ -1685,6 +1687,9 @@ def check_netd_entropy_wait(host, guest, log, *, credentials, requested, release
     unavailable = b"netd restart unavailable\r\n"
 
     def check_shell_while_pending(guest, trace):
+        cleared = b"netd stopped stack cleared\r\n"
+        if cleared not in trace:
+            trace.extend(wait_for_serial(guest, cleared))
         if not requested.wait(timeout=2):
             raise RuntimeError("The restart did not request transport entropy")
         trace.extend(check_shell(guest))

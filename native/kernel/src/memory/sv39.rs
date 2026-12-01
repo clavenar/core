@@ -190,6 +190,17 @@ impl AddressSpace {
         }
     }
 
+    /// # Safety
+    /// The task must be stopped and its stack frames readable in the supervisor identity map.
+    #[cfg(feature = "qemu-netd-restart-test")]
+    pub(crate) unsafe fn user_stack_is_clear(self) -> bool {
+        let bytes = self.stack_frames.cast::<u8>().as_ptr();
+        (0..self.stack.size).all(|offset| {
+            // SAFETY: The offset is inside the reserved, contiguous stack frames.
+            unsafe { bytes.add(offset).read_volatile() == 0 }
+        })
+    }
+
     pub(crate) fn activate(self) -> bool {
         let satp = SATP_SV39 | (self.root >> PAGE_SHIFT);
         let active: usize;
