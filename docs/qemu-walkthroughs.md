@@ -401,6 +401,10 @@ stdin file, and any bytes delivered by that read count toward the budget.
 Pair `--stdin-sha256 HEX` with `--wasi-stdin` to verify the whole input
 before delivery. A mismatch returns `cannot read Wasm stdin` and leaves
 the stdin portion of the read budget available.
+The [compiled stream fixture](../tests/fixtures/wasm_stream.rs) passes
+bytes read from descriptor 0 to descriptor 1 when the launch grants both
+bindings. Its QEMU check tries each binding by itself, then both together
+with separate pins for the module and input.
 
 In the shell, pass `--wasi-stdout` after the module or path and before any
 integer arguments. For example, an fd-writing module that takes its
