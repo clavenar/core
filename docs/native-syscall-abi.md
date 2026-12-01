@@ -1970,8 +1970,8 @@ including its reservation when the outcome is unknown.
 ### Native MCP checkpoint
 
 Call 56 accepts `RUN_CHECKPOINT` with `RUN_MCP_CALL` for the built-in
-`hello` agent or a digest-pinned external agent. The ready, untimed goal
-needs one child slot, only the HTTPS
+`hello` agent or a digest-pinned external agent. The ready goal needs one
+child slot, only the HTTPS
 MCP call grant, no file grant and a finite reply reservation of at least
 64 bytes. It also needs a configured TLS peer and a writable `CLVCHK01`
 journal. Guest-only policy blocks launch and records a shell-attributed
@@ -1980,6 +1980,9 @@ journal. Guest-only policy blocks launch and records a shell-attributed
 Before the agent can run, the kernel flushes tag 9, the one-byte peer
 selector and the 32-byte peer policy fingerprint. A write failure stops the
 agent before dispatch. The one-use MCP token stays in guest memory.
+The goal deadline also applies during storage admission and bounds the
+network exchange. A deadline reached before a terminal result preserves
+the pending record.
 
 After reboot, `agent status` reports `checkpoint=native-pending`. Call 41
 returns -1 with reason 4 in `a3`, and the shell prints

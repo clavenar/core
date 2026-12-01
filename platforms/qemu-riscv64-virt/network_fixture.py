@@ -1542,7 +1542,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None,
-                   checkpoint=False, hold_tool_reply=None):
+                   checkpoint=False, hold_tool_reply=None, timeout_ms=None):
     if case == "guest-only":
         return check_guest_only_https(host, guest, log, operation=operation, profile=profile,
                                       tx_limit=tx_limit, program=program, agent_digest=agent_digest)
@@ -1554,7 +1554,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         peer=profile.selection,
         tx_limit=tx_limit,
         bearer=MCP_FIXTURE_BEARERS.get(case),
-        program=program, agent_digest=agent_digest, checkpoint=checkpoint,
+        program=program, agent_digest=agent_digest, checkpoint=checkpoint, timeout_ms=timeout_ms,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -2544,7 +2544,7 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         link = CountingLink(host)
         budget = check_mcp_peer(link, guest, log, credentials=credentials, profile=profile,
                                 case=case, operation="mcp-call", checkpoint=True,
-                                program=program, agent_digest=worker_digest)
+                                program=program, agent_digest=worker_digest, timeout_ms=4000)
         require_transmit_balance(budget, link.guest_bytes, None)
         digest = re.search(rb"(?m)^https_peer_policy_sha256=([0-9a-f]{64})\r?$", log)
         received = re.search(rb"(?m)^https_rx_received=(\d+) ", budget)
@@ -2664,11 +2664,38 @@ def check_native_checkpoint_interruption(image, directory, args, *, credentials,
     print("Host verified interrupted native MCP recovery and cancellation without replay", flush=True)
 
 
+def check_native_checkpoint_deadline(image, directory, args, *, profile):
+    journal = directory / "native-mcp-expired.img"
+    journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+
+    def expire(host, guest, log):
+        start_https_goal(guest, log, operation="mcp-call", allowance=64,
+                         timeout_ms=1000, peer=profile.selection, checkpoint=True)
+        if not select([host], [], [], 2)[0] or not host.recv(2048):
+            raise RuntimeError("The timed native checkpoint never started its exchange")
+        # Leave the initial request unanswered so the goal deadline wins.
+        waited = guest_command(guest, "wait hello").splitlines()
+        if b"hello cancelled reason=deadline" not in waited:
+            raise RuntimeError(f"The checkpointed call exceeded its goal deadline: {waited!r}")
+        guest_command(guest, "goal close")
+        status = guest_command(guest, "agent status").splitlines()
+        if (b"checkpoint=native-pending journal_writes=available" not in status or
+                b"checkpoint_generation=0x0000000000000001" not in status):
+            raise RuntimeError(f"The timed goal lost its pending checkpoint: {status!r}")
+        reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+        if b"no completed checkpoint reply" not in reply:
+            raise RuntimeError("A timed-out exchange created a completed native checkpoint")
+
+    boot(image, extra_args=args + checkpoint_journal_args(journal), verify=expire)
+    print("Host verified checkpointed MCP stops at the goal deadline", flush=True)
+
+
 def check_native_checkpoints(image, directory, args, *, credentials, profile):
     worker = build_cargo_example(directory / "external", "read_grant")
     for options in ({}, {"worker": worker}, {"case": "tool-error"}):
         check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile, **options)
     check_native_checkpoint_interruption(image, directory, args, credentials=credentials, profile=profile)
+    check_native_checkpoint_deadline(image, directory, args, profile=profile)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),

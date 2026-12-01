@@ -916,6 +916,11 @@ reboots and verifies that `recv --checkpoint hello` prints
 `MCP call tool failed` with a one-byte reply count. It also checks the
 journal for the absence of the tool's error text.
 
+A checkpointed launch can use `goal create --timeout-ms 1000 --reply-bytes 64
+--allow-mcp-call`. The fixture leaves the request unanswered and verifies
+that `wait hello` reports deadline cancellation and the journal retains the
+pending record.
+
 The fixture also runs the independently compiled `read_grant` ELF through
 the native transport. For an interactive run, supply that ELF with
 `-initrd`, add `--agent-sha256 SHA256` to the goal, then use

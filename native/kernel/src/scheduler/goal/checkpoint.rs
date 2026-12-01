@@ -708,10 +708,7 @@ impl Scheduler {
         let journal = self.checkpoint_disk.as_ref().ok_or(Unavailable)?;
         self.shell_goal(handle).ok_or(Unavailable)?;
         let goal = self.goal.as_mut().ok_or(Unavailable)?;
-        if !journal.can_start()
-            || goal.status() != GoalStatus::Ready
-            || goal.deadline != GoalDeadline::Unlimited
-        {
+        if !journal.can_start() || goal.status() != GoalStatus::Ready {
             return Err(Unavailable);
         }
         let executable = goal
@@ -735,6 +732,9 @@ impl Scheduler {
             return NativeCheckpoint::prepare(goal, options.reply_bytes, executable)
                 .map(CheckpointLaunch::Native)
                 .ok_or(Unavailable);
+        }
+        if goal.deadline != GoalDeadline::Unlimited {
+            return Err(Unavailable);
         }
         if let Some(operation) = journal.operation {
             if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
