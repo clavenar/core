@@ -294,6 +294,9 @@ class Amd64Boot(unittest.TestCase):
             command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
             for option in (b"-monitor", b"-display", b"-nic"):
                 self.assertEqual(command[command.index(option) + 1], b"none")
+            sockets = [value for value in command if value.startswith(b"socket,id=bridge,")]
+            self.assertEqual(len(sockets), 1)
+            self.assertRegex(sockets[0], rb"^socket,id=bridge,fd=[0-9]+$")
             self.assertIn(b"-nodefaults", command)
             self.assertIn(b"-no-user-config", command)
             status = Path(f"/proc/{pid}/status").read_text()

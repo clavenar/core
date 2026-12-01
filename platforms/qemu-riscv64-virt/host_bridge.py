@@ -456,36 +456,36 @@ def run_qemu(
             "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback",
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
-    with TemporaryDirectory(prefix="clavenar-bridge-") as directory:
-        path = str(Path(directory) / "bridge.sock")
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            listener.settimeout(SOCKET_TIMEOUT)
-            listener.bind(path)
-            listener.listen(1)
-            guest = subprocess.Popen(owned_command([
-                *machine(arch, accel), "-m", "128M", "-smp", "1", *worker_console(restricted),
-                "-nic", "none", *boot_files,
-                "-chardev", f"socket,id=bridge,path={path},server=off",
-                "-device", virtio(arch, "serial", "max_ports=1"),
-                "-device", "virtconsole,chardev=bridge,nr=0",
-                *drives,
-            ]))
-            try:
-                peer, _ = listener.accept()
-                with peer, peer.makefile("rb") as wire:
-                    peer.settimeout(SOCKET_TIMEOUT)
-                    if wire.read(4) != b"PING":
-                        raise ValueError("expected PING from the guest")
-                    if boot_reply:
-                        peer.sendall(boot_reply)
-                    if serve is not None:
-                        peer.settimeout(None)
-                        serve(peer, wire)
-                    return guest.wait()
-            finally:
-                if guest.poll() is None:
-                    guest.terminate()
-                    guest.wait()
+    # The connected endpoint goes only to this QEMU process. Both ends are
+    # established before spawn, with no pathname or first-connection race.
+    peer, link = socket.socketpair()
+    with peer, link:
+        fd = link.fileno()
+        command = [
+            *machine(arch, accel), "-m", "128M", "-smp", "1", *worker_console(restricted),
+            "-nic", "none", *boot_files,
+            "-chardev", f"socket,id=bridge,fd={fd}",
+            "-device", virtio(arch, "serial", "max_ports=1"),
+            "-device", "virtconsole,chardev=bridge,nr=0",
+            *drives,
+        ]
+        guest = subprocess.Popen(owned_command(command), pass_fds=(fd,))
+        link.close()  # A failed exec or guest exit must immediately produce EOF.
+        try:
+            with peer.makefile("rb") as wire:
+                peer.settimeout(SOCKET_TIMEOUT)
+                if wire.read(4) != b"PING":
+                    raise ValueError("expected PING from the guest")
+                if boot_reply:
+                    peer.sendall(boot_reply)
+                if serve is not None:
+                    peer.settimeout(None)
+                    serve(peer, wire)
+                return guest.wait()
+        finally:
+            if guest.poll() is None:
+                guest.terminate()
+                guest.wait()
 
 
 def main() -> int:
