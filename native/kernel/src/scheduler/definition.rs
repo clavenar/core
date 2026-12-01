@@ -38,7 +38,13 @@ impl AgentBinding {
                 program == id.intent.program() as usize
                     || (pinned_external
                         && kind == RequestKind::PlanDefinition
-                        && matches!(*id, FIND_GREETING_V2 | FIND_GREETING_V7 | ORGANIZE_FILE_V4))
+                        && matches!(
+                            *id,
+                            FIND_GREETING_V2
+                                | FIND_GREETING_V7
+                                | ORGANIZE_FILE_V4
+                                | ORGANIZE_FILE_V5
+                        ))
             });
             definition = match id {
                 Some(FIND_GREETING_V1) => Some(include_bytes!(concat!(

@@ -3526,6 +3526,14 @@ the run with an empty diff and sends zero Ethernet frames. A missing call
 grant or a tool error leaves the diff empty and gives an explanation in
 `recv hello`.
 
+The [independent agent and reviewer example](#require-an-independent-reviewer)
+also runs this definition. Load both example ELFs in the boot archive.
+Write `approved Hello from work` for the reviewer, select
+`--require-rename-review external`, and pass both digest flags at goal
+creation. Launch `agent run external2 --plan organize-file@5`, run
+`wait external2`, then review with `goal diff --via external`. Commit with
+the hash from `goal diff --digest`.
+
 Run the isolated QEMU check from the repository root.
 
 ```sh

@@ -954,10 +954,11 @@ reserving reply bytes or issuing startup grants. A mismatch returns -1
 with reason 2 in `a1`. Other goal children use the existing capability
 rules.
 
-A matching external agent can run `find-greeting@2`, `find-greeting@7` or
-`organize-file@4` through call 56 with the `PlanDefinition` request. The
-kernel uses the same definition pin, grants and resource checks as for the embedded worker.
-The organizer also needs authenticated MCP evidence before staging.
+A matching external agent can run `find-greeting@2`, `find-greeting@7`,
+`organize-file@4` or `organize-file@5` through call 56 with the
+`PlanDefinition` request. The kernel uses the same definition pin, grants
+and resource checks as for the embedded worker. Both organizer revisions
+require authenticated MCP evidence before staging.
 The local `find-greeting@2` checkpoint accepts a digest-pinned external worker.
 
 A missing or zero CPU word gives an unlimited allowance for its scope.

@@ -13,8 +13,9 @@ import tomllib
 
 from test_qemu_guest_only import (
     HELLO_TEXT, HOST_SEARCH_TEXT, ROOT, TARGET, QemuShell, bridge, build_external_probe, host_bridge,
-    mcp_search_fixture, newc_archive, ollama_plan_fixture,
+    mcp_search_fixture, ollama_plan_fixture,
 )
+from qemu_artifacts import build_cargo_example, newc_archive
 
 
 def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None):
@@ -78,17 +79,6 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
                 mcp_port=tool_port, calls=calls,
             )
     print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
-
-
-def build_cargo_example(target_dir, example):
-    run([
-        "cargo", "rustc", "--locked", "-p", "clv", "--example", example,
-        "--target", TARGET, "--target-dir", target_dir, "--release", "--",
-        "-C", f"link-arg=-T{ROOT / 'userspace' / 'user.ld'}",
-        "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
-        "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
-    ], cwd=ROOT, check=True)
-    return target_dir / TARGET / "release" / "examples" / example
 
 
 def verify_external_grants(kernel, program, program_digest):

@@ -788,7 +788,11 @@ fn agent_run_args(
             option @ (GoalFlag::Mock | GoalFlag::Plan) => {
                 let definition = named_definition(args)?;
                 if program != Program::Hello
-                    && !matches!(definition, agent::FIND_GREETING_V2 | agent::FIND_GREETING_V7 | agent::ORGANIZE_FILE_V4)
+                    && !matches!(
+                        definition,
+                        agent::FIND_GREETING_V2 | agent::FIND_GREETING_V7
+                            | agent::ORGANIZE_FILE_V4 | agent::ORGANIZE_FILE_V5
+                    )
                 {
                     return None;
                 }

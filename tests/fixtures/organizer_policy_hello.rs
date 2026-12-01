@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use clv::{LaunchRequest, agent, bridge, mcp};
+use clv::{LaunchRequest, agent, bridge, mcp, net};
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{GrantKind, MESSAGE_MAX_BYTES};
 use core::panic::PanicInfo;
@@ -17,10 +17,14 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize) -> ! {
     if grant != GrantKind::File as usize || agent::stage_rename(file, b"final.txt") {
         clv::exit(2);
     }
+    let definition = agent::DefinitionId::from_request(kind, bytes);
+    if definition == Some(agent::ORGANIZE_FILE_V5) {
+        clv::exit(run_native(file));
+    }
     if bridge::plan_action().is_err() {
         clv::exit(3);
     }
-    if agent::DefinitionId::from_request(kind, bytes) == Some(agent::ORGANIZE_FILE_V4) {
+    if definition == Some(agent::ORGANIZE_FILE_V4) {
         let mut frame = [0; bridge::MAX_FRAME_BYTES];
         if !matches!(
             bridge::tool_text(&mut frame),
@@ -48,6 +52,36 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize) -> ! {
         }
     }
     clv::exit(usize::from(!agent::stage_granted_rename(file)));
+}
+
+fn run_native(file: usize) -> usize {
+    let mut buffer = [0; MESSAGE_MAX_BYTES];
+    if net::request_https(net::HttpsRequest::McpCall, &mut buffer)
+        != Err(net::HttpsStatus::LocalSearchRequired)
+    {
+        return 5;
+    }
+    let invocation = agent::FileToolInvocation {
+        tool: TEXT_SEARCH_V1.id,
+        argument: b"Hello",
+        reply_bytes: 1024,
+    };
+    if !matches!(
+        mcp::search_granted_file("hello", &invocation, &mut buffer),
+        Ok(length) if length != 0
+    ) {
+        return 6;
+    }
+    if agent::stage_rename(file, b"final.txt") {
+        return 7;
+    }
+    if !matches!(
+        net::request_https(net::HttpsRequest::McpCall, &mut buffer),
+        Ok(bytes) if !bytes.is_empty()
+    ) {
+        return 8;
+    }
+    usize::from(!agent::stage_granted_rename(file))
 }
 
 #[panic_handler]

@@ -31,6 +31,7 @@ sys.path.insert(0, str(HOST_BRIDGE.parent))
 import bridge_protocol as bridge
 import host_bridge
 from network_fixture import check_ethernet_echo
+from qemu_artifacts import newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
@@ -84,25 +85,6 @@ def build_external_probe(path, *, writable=False, read_file=False, source="tests
     if read_file:
         args.extend(("--cfg", "external_file"))
     run([*args, source, "-o", str(path)], cwd=ROOT, check=True)
-
-
-def newc_archive(files):
-    archive = bytearray()
-
-    def append(name, contents, mode, inode):
-        fields = (inode, mode, 0, 0, 1, 0, len(contents), 0, 0, 0, 0, len(name) + 1, 0)
-        archive.extend(b"070701")
-        archive.extend("".join(f"{word:08x}" for word in fields).encode("ascii"))
-        archive.extend(name + b"\0")
-        archive.extend(b"\0" * (-len(archive) % 4))
-        archive.extend(contents)
-        archive.extend(b"\0" * (-len(archive) % 4))
-
-    for inode, (name, contents) in enumerate(files, 1):
-        append(name, contents, 0o100755, inode)
-    append(b"TRAILER!!!", b"", 0, 0)
-    archive.extend(b"\0" * (-len(archive) % 512))
-    return bytes(archive)
 
 
 @contextmanager

@@ -1,10 +1,10 @@
 #![no_std]
 #![no_main]
 
-use clv::{LaunchRequest, agent, bridge, mcp};
+use clv::{LaunchRequest, agent, bridge, mcp, net};
 use clv_abi::agent::{
     DefinitionId, FileToolInvocation, GrantedFileChange, LAUNCH_REQUEST_MAX_BYTES,
-    ORGANIZE_FILE_V4, decode_granted_file_pair, decode_rename_pair,
+    ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::goal::FILE_REPLACEMENT_MAX_BYTES;
 use clv_abi::tool::TEXT_SEARCH_V1;
@@ -24,9 +24,11 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
             kind: kind @ RequestKind::PlanDefinition,
             bytes,
             ..
-        }) if DefinitionId::from_request(kind, bytes) == Some(ORGANIZE_FILE_V4) => {
-            organize_with_mcp(file, grant)
-        }
+        }) => match DefinitionId::from_request(kind, bytes) {
+            Some(ORGANIZE_FILE_V4) => organize_with_mcp(file, grant, true),
+            Some(ORGANIZE_FILE_V5) => organize_with_mcp(file, grant, false),
+            _ => Err(1),
+        },
         Some(LaunchRequest::Received {
             kind: RequestKind::StageReplacement,
             bytes: b"",
@@ -75,11 +77,11 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
     clv::exit(result.err().unwrap_or(0));
 }
 
-fn organize_with_mcp(file: usize, grant: usize) -> Result<(), usize> {
+fn organize_with_mcp(file: usize, grant: usize, brokered: bool) -> Result<(), usize> {
     if grant != GrantKind::File as usize {
         return Err(1);
     }
-    if let Err(reason) = bridge::plan_search() {
+    if brokered && let Err(reason) = bridge::plan_search() {
         clv::send_reply(ReplyKind::HostPlanFailed, &[reason as u8]);
         return Err(2);
     }
@@ -97,15 +99,27 @@ fn organize_with_mcp(file: usize, grant: usize) -> Result<(), usize> {
             return Err(2);
         }
     }
-    let mut frame = [0; bridge::MAX_FRAME_BYTES];
-    match bridge::tool_text(&mut frame) {
-        Ok([]) => Ok(()),
-        Ok(_) => agent::stage_granted_rename(file).then_some(()).ok_or(1),
-        Err(reason) => {
-            clv::send_reply(ReplyKind::HostToolFailed, &[reason as u8]);
-            Err(2)
+    if brokered {
+        let mut frame = [0; bridge::MAX_FRAME_BYTES];
+        match bridge::tool_text(&mut frame) {
+            Ok([]) => return Ok(()),
+            Ok(_) => {}
+            Err(reason) => {
+                clv::send_reply(ReplyKind::HostToolFailed, &[reason as u8]);
+                return Err(2);
+            }
+        }
+    } else {
+        match net::request_https(net::HttpsRequest::McpCall, &mut buffer) {
+            Ok([]) => return Ok(()),
+            Ok(_) => {}
+            Err(status) => {
+                clv::send_reply(ReplyKind::McpCallFailed, &[status as u8]);
+                return Err(2);
+            }
         }
     }
+    agent::stage_granted_rename(file).then_some(()).ok_or(1)
 }
 
 fn stage_file_pair(grant: usize, files: [usize; 2], request: &[u8]) -> Result<(), usize> {

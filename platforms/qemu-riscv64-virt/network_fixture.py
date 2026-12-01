@@ -25,6 +25,8 @@ from threading import Event
 from time import monotonic, sleep
 from typing import NamedTuple
 
+from qemu_artifacts import build_cargo_example, newc_archive
+
 core_root = Path(__file__).resolve().parents[2]
 target_triple = "riscv64gc-unknown-none-elf"
 
@@ -1696,7 +1698,7 @@ def check_mcp_renewal(host, guest, log, *, credentials, operation):
     require_transmit_balance(budget, link.guest_bytes, limit)
 
 
-def check_native_organizer(host, guest, log, *, credentials, profile):
+def check_native_organizer(host, guest, log, *, credentials, profile, external_digests=None, early_attempts=False):
     def require(command, *expected):
         output = guest_command(guest, command)
         if any(marker not in output for marker in expected):
@@ -1705,15 +1707,28 @@ def check_native_organizer(host, guest, log, *, credentials, profile):
 
     if b"host bridge ready" in log:
         raise RuntimeError("The native organizer fixture should boot without a host bridge")
+    worker, reviewer, pins = "hello", "echo", ""
+    if external_digests is not None:
+        worker, reviewer = "external2", "external"
+        worker_digest, reviewer_digest = external_digests
+        for program, digest in ((worker, worker_digest), (reviewer, reviewer_digest)):
+            measurement = f"User ELF measured program={program} sha256={digest}".encode()
+            if measurement not in log.splitlines():
+                raise RuntimeError(f"Missing ELF measurement for {program}")
+        pins = f" --agent-sha256 {worker_digest} --reviewer-sha256 {reviewer_digest}"
+        require("goal create", b"goal created 0x")
+        require(f"agent run {worker} --plan organize-file@5", b"cannot start agent")
+        require("goal close", b"goal closed")
     guest_command(guest, "mkdir /work")
-    for case in ("local-miss", "missing-grant", "tool-error", "complete"):
-        local = "ordinary note" if case == "local-miss" else "Hello from work"
+    cases = ("complete",) if external_digests or early_attempts else ("local-miss", "missing-grant", "tool-error", "complete")
+    for case in cases:
+        local = "ordinary note" if case == "local-miss" else "approved Hello from work"
         guest_command(guest, f"write /work/source.txt {local}")
         grant = "" if case == "missing-grant" else " --allow-mcp-call"
         require(
             f"goal create --children 2 --allow-tool text.search@1{grant} --reply-bytes 1042 "
             "--read-under /work --read-bytes 64 --rename-under /work "
-            "--preserve-file /work/source.txt --require-rename-review echo",
+            f"--preserve-file /work/source.txt --require-rename-review {reviewer}{pins}",
             b"goal created 0x",
         )
         require(
@@ -1721,35 +1736,47 @@ def check_native_organizer(host, guest, log, *, credentials, profile):
             "--delegate-to grep --argument Hello /work/source.txt",
             b"file granted",
         )
-        require("agent run hello --plan organize-file@5", b" child=0x")
+        if external_digests is not None:
+            require("agent run external --plan organize-file@5", b"agent program digest mismatch")
+        launched = require(f"agent run {worker} --plan organize-file@5", b" child=0x")
+        child = re.search(rb"child=(0x[0-9a-f]{16})", launched)[1]
+        if external_digests is not None:
+            source = core_root / "userspace/hello/definitions/organize-file-v5.toml"
+            definition_digest = sha256(source.read_bytes()).hexdigest()
+            require("agent status", f"definition=organize-file@5 sha256={definition_digest}".encode())
         status = 0 if case in ("local-miss", "complete") else 2
         if case in ("tool-error", "complete"):
-            resolve_tls_peer(host, profile=profile, cached=case == "complete")
+            resolve_tls_peer(host, profile=profile, cached=case == "complete" and len(cases) > 1)
             context = tls_context(credentials, profile)
             for method in ("initialize", "notifications/initialized", "tools/list", "tools/call"):
                 peer = TlsPeer(host, context, profile)
                 peer.exchange(guest, log, partial(relay_mcp, method=method, case=case, profile=profile))
                 peer.require_shutdown()
-        require("wait hello", f"hello exited 0x{status:016x}".encode())
-        require("goal audit", b"tool=text.search@1")
+        require(f"wait {worker}", f"{worker} exited 0x{status:016x}".encode())
+        require("goal audit", b"caller_child=" + child + b" tool=text.search@1")
         if case in ("local-miss", "missing-grant"):
             if select([host], [], [], 0.1)[0]:
                 raise RuntimeError(f"The native organizer used the network in the {case} case")
             require("goal audit --https", b"entries=0")
         elif case == "tool-error":
-            require("recv hello", b"MCP call tool failed")
+            require(f"recv {worker}", b"MCP call tool failed")
             require("goal audit --https", b"operation=mcp-call", b"status=tool failed")
         else:
-            require("goal audit --https", b"operation=mcp-call", b"status=complete")
+            require("goal audit --https", b"entries=1", b" child=" + child + b" operation=mcp-call", b"status=complete")
         if case == "missing-grant":
-            require("recv hello", b"MCP call grant required")
+            require(f"recv {worker}", b"MCP call grant required")
         require("cat /work/source.txt", local.encode())
         require("cat /work/final.txt", b"cannot open path")
         if case == "complete":
+            staging = require("goal audit --renames", b'name="final.txt" staged caller=agent caller_child=' + child)
+            if early_attempts and staging.count(b"denied=native-tool-required caller=agent caller_child=" + child) != 2:
+                raise RuntimeError(f"Expected two early staging denials, got {staging!r}")
             require("goal commit", b"supervisor review required")
-            require("goal diff --via echo", b"rename /work/source.txt -> final.txt")
+            staged = require("goal diff --digest", b"entries=1 sha256=")
+            digest = re.search(rb"entries=1 sha256=([0-9a-f]{64})", staged)[1].decode()
+            require(f"goal diff --via {reviewer}", b"rename /work/source.txt -> final.txt", b"ready to commit")
             require("cat /work/source.txt", local.encode())
-            require("goal commit", b"rename committed")
+            require(f"goal commit --digest {digest}", b"rename committed")
             require("cat /work/final.txt", local.encode())
             require("cat /work/source.txt", b"cannot open path")
         else:
@@ -2373,6 +2400,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
         image = files / "clavenar-kernel"
+        organizer_policy_image = files / "clavenar-kernel-organizer-policy"
         idle_restart_image = files / "clavenar-kernel-idle-restart"
         netd_test_images = {}
         with (target / ".fixture.lock").open("a") as lock:
@@ -2380,6 +2408,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             feature = "qemu-netd-restart-test" if restart else "tls-probe"
             copyfile(build_kernel(target, feature=feature, profile=profile_path,
                                   ca=ca if profile_path is None else None), image)
+            if mcp_operation == "mcp-call" and not routed:
+                copyfile(build_kernel(target, feature="tls-probe,qemu-organizer-policy-test", ca=ca),
+                         organizer_policy_image)
             if restart:
                 cases = ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
                          "device-reset", "device-reset-syscall", "startup-delay", "startup-timeout",
@@ -2601,14 +2632,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                      verify=partial(check_native_organizer, credentials=valid, profile=profile))
                 print("Host verified the native organizer requires both searches before review", flush=True)
                 cargo_target = files / "external"
-                run([
-                    "cargo", "rustc", "--locked", "-p", "clv", "--example", "read_grant",
-                    "--target", target_triple, "--target-dir", cargo_target, "--release", "--",
-                    "-C", f"link-arg=-T{core_root / 'userspace' / 'user.ld'}",
-                    "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
-                    "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
-                ], cwd=core_root, check=True)
-                worker = cargo_target / target_triple / "release" / "examples" / "read_grant"
+                worker = build_cargo_example(cargo_target, "read_grant")
                 digest = sha256(worker.read_bytes()).hexdigest()
 
                 def verify_external(host, guest, log):
@@ -2619,6 +2643,17 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 boot(image, extra_args=system_rng + rtc(now) + ("-initrd", worker),
                      verify=verify_external)
                 print("Host verified native MCP authorization and result for a pinned independent ELF", flush=True)
+                stager = build_cargo_example(cargo_target, "stage_rename").read_bytes()
+                reviewer = build_cargo_example(cargo_target, "review_publication").read_bytes()
+                archive = files / "organizer.cpio"
+                archive.write_bytes(newc_archive(((b"external.elf", reviewer), (b"external2.elf", stager))))
+                boot(image, extra_args=system_rng + rtc(now) + ("-initrd", archive),
+                     verify=partial(check_native_organizer, credentials=valid, profile=profile,
+                                    external_digests=(sha256(stager).hexdigest(), sha256(reviewer).hexdigest())))
+                print("Host verified independent native organizer and reviewer ELF programs", flush=True)
+                boot(organizer_policy_image, extra_args=system_rng + rtc(now),
+                     verify=partial(check_native_organizer, credentials=valid, profile=profile, early_attempts=True))
+                print("Host verified early native tool and staging requests are denied", flush=True)
             cases = {
                 "mcp-init": ("complete", "session-restored-notification", "missing-grant", "wrong-id", "wrong-version",
                              "cancelled", "nonempty-accepted", "duplicate-session", "session-changed",
