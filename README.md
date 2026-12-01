@@ -111,8 +111,8 @@ checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm` and
 `command.wasm` with instructions in `BOOT.txt`. The stream example reads
-the bundled `stdin.bin`. The command example exercises WASI exit and
-captured stdout. The SHA-256 values appear in `build.json` and the guest
+the bundled `stdin.bin`. The command example exercises an explicit argument,
+the empty environment, captured stdout and WASI exit. The SHA-256 values appear in `build.json` and the guest
 launch commands.
 The `portable.cpio` boot archive supplies those files under `/initrd` and
 loads the native worker as `external`.

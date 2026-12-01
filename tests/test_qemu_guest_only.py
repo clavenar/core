@@ -808,7 +808,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-wasm-command-") as directory:
             path = Path(directory)
             module = build_wasm_fixture(path, "command").read_bytes()
-            self.assertLessEqual(len(module), 256)
+            self.assertLessEqual(len(module), 512)
             archive = path / "command.cpio"
             archive.write_bytes(newc_archive(((b"wasm/status.wasm", module),)))
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
@@ -823,7 +823,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal grant-file --directory /initrd", b"file granted")
                 self.launch_agent(
                     f"--wasm-file status.wasm --module-sha256 {sha256(module).hexdigest()} "
-                    "--wasi-command --wasi-stdout --fuel 96")
+                    "--wasi-command --wasi-stdout --fuel 192")
                 self.expect_line("wait hello", b"hello exited 0x0000000000000001")
                 reply = self.shell.command("recv hello").splitlines()
                 self.assertIn(b"WASI exit status 7", reply)

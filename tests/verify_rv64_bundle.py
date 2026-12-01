@@ -152,8 +152,8 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
              (b"Wasm result 4", b'Wasm stdout "Hi\\x1b\\n"')),
             ("wasi_stream_fixture", f"--fuel 96 --wasi-stdin {stdin_name} --stdin-sha256 {stdin_pin} --wasi-stdout",
              0, pack("<i", 0) + stdin, (b"Wasm result 0", b'Wasm stdout "AB\\n"')),
-            ("wasi_command_fixture", "--wasi-command --wasi-stdout --fuel 96",
-             1, pack("<I", 7) + b"exit!\n", (b"WASI exit status 7", b'Wasm stdout "exit!\\n"')),
+            ("wasi_command_fixture", '--wasi-command --wasi-arg "portable demo" --wasi-stdout --fuel 192',
+             1, pack("<I", 134) + b"exit!\n", (b"WASI exit status 134", b'Wasm stdout "exit!\\n"')),
         )
         for fixture, options, worker_status, payload, expected in cases:
             name = metadata[fixture]

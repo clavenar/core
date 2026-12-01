@@ -161,16 +161,16 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "recv external\n"
             "goal close\n"
             '\nExpect Wasm result 0 and Wasm stdout "AB\\n".\n'
-            "\nRun the WASI command with the same worker.\n"
+            "\nRun the WASI command with an explicit argument and captured stdout.\n"
             f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
             f"--read-bytes {modules['command'].stat().st_size} --reply-bytes 10\n"
             "goal grant-file --directory /initrd\n"
             f"agent run external --wasm-file command.wasm --module-sha256 {module_pins['command']} "
-            "--fuel 96 --wasi-command --wasi-stdout\n"
+            '--fuel 192 --wasi-command --wasi-arg "portable demo" --wasi-stdout\n'
             "wait external\n"
             "recv external\n"
             "goal close\n"
-            '\nExpect worker exit 1, WASI exit status 7 and Wasm stdout "exit!\\n".\n'
+            '\nExpect worker exit 1, WASI exit status 134 and Wasm stdout "exit!\\n".\n'
             "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
             "cp ramfs-tree.img ramfs-work.img\n"
             "qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \\\n"
