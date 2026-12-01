@@ -14,7 +14,7 @@ from time import monotonic
 from machine_account import accounting
 from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
-from machine_resources import Limits, cpu_exhausted, drain, worker_group
+from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
 
 
 def owned_command(command, *, cgroup_fd=None):
@@ -155,6 +155,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             # consuming either the broker ledger or the guest publication.
             if domain:
                 drain(domain.path)
+                if result in ("finished", "failed") and counters(domain.path / "memory.events")["oom_kill"]:
+                    code, result = 137, "memory-exhausted"
                 if result == "finished" and cpu_exhausted(domain.path, limits.cpu_ms):
                     code, result = 124, "cpu-exhausted"
             if record and journal and record.data.get("broker_session"):
