@@ -8,7 +8,9 @@ use clv_abi::audit::{
     ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
-pub use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReadBudget, ReplyBudget};
+pub use clv_abi::budget::{
+    CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplyBudget,
+};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
@@ -151,6 +153,7 @@ pub fn create_with_timeout(
             allow_mcp_call: false,
             https_peer: Default::default(),
             https_tx_limit: None,
+            https_rx_limit: None,
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
             guest_only: false,
@@ -322,10 +325,10 @@ pub fn https_tx_budget(goal: usize, scope: GoalBudgetScope) -> Option<HttpsTxBud
     HttpsTxBudget::from_registers(flags, remaining, sent)
 }
 
-pub fn https_rx_received(goal: usize, scope: GoalBudgetScope) -> Option<usize> {
-    let (flags, _, received, _) =
+pub fn https_rx_budget(goal: usize, scope: GoalBudgetScope) -> Option<HttpsRxBudget> {
+    let (flags, remaining, received, _) =
         ecall(SYS_GOAL_BUDGET, goal, HTTPS_RX_BUDGET, scope as usize, 0, 0);
-    (flags == 0).then_some(received)
+    HttpsRxBudget::from_registers(flags, remaining, received)
 }
 
 /// Reads CPU balances for the whole goal and its delegated helpers, respectively.

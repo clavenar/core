@@ -25,6 +25,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allowed_tools: [Option<ToolId>; 2],
     pub https_peer: Option<HttpsPeer>,
     pub https_tx_bytes: Option<usize>,
+    pub https_rx_bytes: Option<usize>,
     pub guest_only: bool,
     pub allow_https_probe: bool,
     pub allow_mcp_init: bool,
@@ -53,6 +54,9 @@ impl<'a> GoalOptions<'a> {
                 GoalFlag::ReplyBytes => parse_count(rest, &mut options.reply_bytes)?,
                 GoalFlag::HttpsTxBytes if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.https_tx_bytes)?
+                }
+                GoalFlag::HttpsRxBytes if matches!(command, GoalCommand::Create) => {
+                    parse_count(rest, &mut options.https_rx_bytes)?
                 }
                 GoalFlag::Egress
                     if matches!(command, GoalCommand::Create) && !options.guest_only =>

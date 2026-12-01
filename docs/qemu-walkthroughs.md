@@ -398,14 +398,18 @@ In one boot, the fixture tries HTTPS GET, MCP initialization, tool discovery,
 and a tool call in separate guest-only goals. Each goal has a matching grant,
 an egress watch and a 32,768-byte transmit allowance. The fixture matches the
 alert to the operation and caller in the audit. It checks the protected
-failure reply, zero frames on the host link and `https_tx_sent=0
-https_tx_remaining=32768` with `https_rx_received=0`. It then starts an
-ordinary HTTPS GET on the same link and holds the DNS answer. During a
+failure reply, zero frames on the host link and zero bytes spent on the
+transmit and receive budgets. It then starts an ordinary HTTPS GET on
+the same link and holds the DNS answer. During a
 quiet 100 ms interval, the QEMU trace records zero user-mode syscalls and
 `goal budget` shows the same `cpu_ms` before and after. Releasing the
 answer lets the GET finish.
 The fixture compares both byte counts with the Ethernet frames on the
 link, including after `goal budget --last-closed`.
+With ARP already cached, a separate goal sets `--https-rx-bytes 128`.
+The DNS reply fits and the TCP SYN-ACK exceeds the remaining balance.
+The fixture checks the receive-budget failure, the saved DNS byte count
+and a successful fresh HTTPS goal on the same link.
 
 The fixture checks the DNS question at `192.0.2.1`, the TCP connection at
 `192.0.2.3` and the decrypted GET. It splits the response across TLS records.

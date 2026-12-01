@@ -423,6 +423,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         allow_mcp_call: options.allow_mcp_call,
         https_peer: options.https_peer.unwrap_or_default(),
         https_tx_limit: options.https_tx_bytes,
+        https_rx_limit: options.https_rx_bytes,
         cpu_limit_ms: options.cpu_limit_ms,
         helper_cpu_limit_ms: options.helper_cpu_limit_ms,
         guest_only: options.guest_only,
@@ -532,8 +533,13 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             amount(https.remaining, &mut [0; DIGITS]),
         ]);
     }
-    if let Some(received) = goal::https_rx_received(handle, scope) {
-        print_line(&[b"https_rx_received=", decimal(received, &mut [0; DIGITS])]);
+    if let Some(https) = goal::https_rx_budget(handle, scope) {
+        print_line(&[
+            b"https_rx_received=",
+            decimal(https.received, &mut [0; DIGITS]),
+            b" https_rx_remaining=",
+            amount(https.remaining, &mut [0; DIGITS]),
+        ]);
     }
     if let Some((cpu, helpers)) = goal::cpu_budget(handle, scope) {
         print_line(&[b"cpu_ms=", decimal(cpu.used_ms, &mut [0; DIGITS])]);

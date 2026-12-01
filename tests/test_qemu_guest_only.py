@@ -891,7 +891,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(saved_command, b"no closed goal to inspect")
             first = self.create_goal(
                 "--children 2 --allow-helper echo --reply-bytes 32 "
-                "--https-tx-bytes 128 --cpu-ms 100 --helper-cpu-ms 20"
+                "--https-tx-bytes 128 --https-rx-bytes 0 --cpu-ms 100 --helper-cpu-ms 20"
             )
             self.agent_child_handle(self.shell.command("agent run --suspended hello"))
             launched = self.shell.command("agent delegate --reply-bytes 4 echo")
@@ -904,7 +904,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(len(balances(final)), len(prefixes), final)
             self.assertIn(b"available=21 reserved=0 spent=11", balances(final))
             self.assertIn(b"https_tx_sent=0 https_tx_remaining=128", balances(final))
-            self.assertIn(b"https_rx_received=0", balances(final))
+            self.assertIn(b"https_rx_received=0 https_rx_remaining=0", balances(final))
             self.assertRegex(final, rb"(?m)^cpu_ms=[1-9][0-9]*\r?$")
             self.assertIn(b"helper_cpu_ms=2 helper_cpu_limit_ms=20 helper_cpu_remaining_ms=18", balances(final))
             self.expect_line("goal close", b"goal closed")

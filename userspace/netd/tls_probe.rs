@@ -97,6 +97,7 @@ pub(super) fn run(
             Some(HttpsStatus::TransmitBudgetExhausted) => {
                 b"netd HTTPS transmit budget exhausted\r\n"
             }
+            Some(HttpsStatus::ReceiveBudgetExhausted) => b"netd HTTPS receive budget exhausted\r\n",
             Some(HttpsStatus::TimedOut) if status != HttpsStatus::TimedOut => {
                 b"netd HTTPS probe timed out\r\n"
             }

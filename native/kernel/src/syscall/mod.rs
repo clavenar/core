@@ -317,9 +317,10 @@ pub(crate) fn dispatch(
                     flags
                 }
                 HTTPS_RX_BUDGET => {
-                    frame.registers[REG_A1] = 0;
-                    frame.registers[REG_A2] = budgets.https_rx_received;
-                    0
+                    let (flags, remaining, received) = budgets.https_rx.registers();
+                    frame.registers[REG_A1] = remaining;
+                    frame.registers[REG_A2] = received;
+                    flags
                 }
                 CPU_TIME_USAGE => {
                     frame.registers[REG_A1] = budgets.cpu.limit_ms.unwrap_or(0);

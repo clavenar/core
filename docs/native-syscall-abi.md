@@ -437,8 +437,8 @@ the rest of the boot. The kernel disarms the timer when no wake source remains.
 Since 0.1.47, a VirtIO-net transmit completion timeout shares the same
 restart attempt. Since 0.1.48, the `DEVICE_NEEDS_RESET` status bit also
 triggers bounded recovery. An interrupted HTTPS exchange reports
-unavailable or its recorded transmit-budget failure. The kernel retains
-charges for frames accepted by the queue.
+unavailable or its recorded frame-budget failure. The kernel retains
+charges for frames transmitted or delivered to the service.
 Since 0.1.50, operation 7 acknowledges startup after `netd` initializes
 its interface and sockets. Only the starting `netd` task with an attached
 NIC can acknowledge, and it has 500 ms after launch. HTTPS submissions
@@ -511,7 +511,8 @@ goal cancellation or close.
 HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted, 10 guest-only egress denied,
-11 MCP session expired and 12 authentication required. Status 11 means
+11 MCP session expired, 12 authentication required and 13 receive budget
+exhausted. Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
 Status 12 means authentication is required. A build profile can
@@ -574,6 +575,13 @@ return -1 for that request. `netd` clears the exchange's DNS or TCP state
 and completes it. The kernel records status 9 and retains the bytes already
 sent. The owner can read both counters with `goal_budget`.
 
+All HTTPS grants also share an optional receive limit. The kernel checks
+the Ethernet length of the dequeued frame before copying it to `netd` and
+charges it after a successful copy. An over-budget frame is dropped.
+The kernel revokes scoped sends and receives for that request and records
+status 13. The remaining bytes and previous receive charges stay available
+to the owner through `goal_budget`.
+
 `netd` checks the selected peer's address before connecting. It verifies TLS
 against that peer's hostname and CA and uses its hostname and port in the
 HTTP `Host` header. MCP initialization covers the `initialize`
@@ -595,7 +603,7 @@ agent's reply-byte allowance.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
+| 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy) | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
@@ -605,7 +613,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The HTTPS receive view returns zero in `a0` and `a1` and received bytes in `a2`. |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
@@ -732,12 +740,12 @@ of up to 64 bytes.
 ### Goal creation
 
 Call 33 copies a single request from the owner's stack. Version 1 uses the
-first eleven little-endian 64-bit words. Versions 2 through 6 each append one
+first eleven little-endian 64-bit words. Versions 2 through 7 each append one
 word to the preceding version.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1–6) |
+| 0 | Request version (1–7) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -748,11 +756,12 @@ word to the preceding version.
 | 8 | Optional rename-directory descriptor |
 | 9 | Optional first preserved-file descriptor |
 | 10 | Timeout in milliseconds, zero for an untimed goal |
-| 11 | Optional second preserved-file descriptor (versions 2–6) |
-| 12 | Optional second exact tool ID, or zero (versions 3–6) |
-| 13 | Total HTTPS transmit bytes when flag bit 13 is set, otherwise zero (versions 4–6) |
-| 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (versions 5 and 6) |
-| 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (version 6) |
+| 11 | Optional second preserved-file descriptor (versions 2–7) |
+| 12 | Optional second exact tool ID, or zero (versions 3–7) |
+| 13 | Total HTTPS transmit bytes when flag bit 13 is set, otherwise zero (versions 4–7) |
+| 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (versions 5–7) |
+| 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (versions 6–7) |
+| 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7) |
 
 Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
@@ -769,7 +778,7 @@ agent in this goal. Bits 9–11 independently grant one native MCP
 initialization, discovery, or invocation, respectively. Bit 12 selects
 the secondary HTTPS peer for those grants. Goal creation fails when bit 12
 selects an unconfigured peer.
-Bit 13 enables a finite HTTPS transmit allowance in versions 4–6. A clear bit
+Bit 13 enables a finite HTTPS transmit allowance in versions 4–7. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 
 Bit 14 sets the guest-only policy for the lifetime of the goal. This blocks
@@ -780,6 +789,10 @@ creation rejects a request with both bit 14 and the durable bit (7) set.
 The shell displays `egress=guest-only` from the policy view of call 35.
 A clear bit uses grant-controlled egress.
 [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
+
+Bit 15 enables a finite HTTPS receive allowance in version 7, including a
+zero-byte allowance. Earlier versions and requests with bit 15 clear have
+an unlimited receive balance.
 
 A missing or zero CPU word gives an unlimited allowance for its scope.
 A positive value must fit in a 64-bit unsigned nanosecond counter after
@@ -1945,8 +1958,8 @@ RV64 unsigned maximum for an unlimited goal. The shell prints
 The HTTPS receive view counts the full Ethernet length of each frame
 successfully copied to `netd` under the running request ID. The count
 includes link control and DNS frames delivered on those receives. The
-shell prints `https_rx_received`. The counter saturates at the RV64
-unsigned maximum.
+shell prints `https_rx_received` and `https_rx_remaining`. The counter
+saturates at the RV64 unsigned maximum for an unlimited goal.
 
 Each successful `message_send` or `reply_send` moves the byte count returned
 by the call from reserved to spent. A valid zero-byte reply costs zero. A

@@ -1,11 +1,12 @@
 use clv_abi::MESSAGE_MAX_BYTES;
-use clv_abi::budget::HttpsTxBudget;
+use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
     HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
 };
 
 use super::super::{Scheduler, Task, TaskState, TrapFrame};
+use super::Goal;
 use crate::arch::monotonic_nanos;
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
@@ -27,7 +28,7 @@ enum Phase {
     Queued,
     Running,
     // Frame I/O is revoked while netd discards the exchange's sockets.
-    TransmitBudgetExhausted,
+    FrameBudgetExhausted(HttpsStatus),
     Finished { status: HttpsStatus, length: usize },
 }
 
@@ -282,7 +283,7 @@ impl Scheduler {
         let phase = exchange.phase;
         let status = match phase {
             Phase::Queued | Phase::Running => HttpsStatus::TimedOut,
-            Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
+            Phase::FrameBudgetExhausted(status) => status,
             Phase::Finished { .. } => return None,
         };
         exchange.finish(&mut self.tasks, status, 0);
@@ -318,6 +319,30 @@ impl Scheduler {
         request: usize,
         length: usize,
     ) -> Option<&mut HttpsTxBudget> {
+        let (phase, goal) = self.https_frame_context(request)?;
+        let budget = &mut goal.https_tx;
+        if budget.remaining.is_some_and(|remaining| length > remaining) {
+            *phase = Phase::FrameBudgetExhausted(HttpsStatus::TransmitBudgetExhausted);
+            return None;
+        }
+        Some(budget)
+    }
+
+    pub(crate) fn https_receive_budget(
+        &mut self,
+        request: usize,
+        length: usize,
+    ) -> Option<&mut HttpsRxBudget> {
+        let (phase, goal) = self.https_frame_context(request)?;
+        let budget = &mut goal.https_rx;
+        if budget.remaining.is_some_and(|remaining| length > remaining) {
+            *phase = Phase::FrameBudgetExhausted(HttpsStatus::ReceiveBudgetExhausted);
+            return None;
+        }
+        Some(budget)
+    }
+
+    fn https_frame_context(&mut self, request: usize) -> Option<(&mut Phase, &mut Goal)> {
         let exchange = self
             .https
             .exchange
@@ -327,30 +352,7 @@ impl Scheduler {
             .goal
             .as_mut()
             .filter(|goal| goal.handle == exchange.goal)?;
-        let budget = &mut goal.https_tx;
-        if budget.remaining.is_some_and(|remaining| length > remaining) {
-            exchange.phase = Phase::TransmitBudgetExhausted;
-            return None;
-        }
-        Some(budget)
-    }
-
-    pub(crate) fn record_https_received(&mut self, request: usize, length: usize) {
-        let Some(exchange) = self
-            .https
-            .exchange
-            .as_ref()
-            .filter(|exchange| exchange.id == request && exchange.phase == Phase::Running)
-        else {
-            return;
-        };
-        if let Some(goal) = self
-            .goal
-            .as_mut()
-            .filter(|goal| goal.handle == exchange.goal)
-        {
-            goal.https_rx_received = goal.https_rx_received.saturating_add(length);
-        }
+        Some((&mut exchange.phase, goal))
     }
 
     pub(crate) fn complete_https(
@@ -378,7 +380,7 @@ impl Scheduler {
         let status = match exchange.phase {
             Phase::Running if now >= exchange.deadline => HttpsStatus::TimedOut,
             Phase::Running => status,
-            Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
+            Phase::FrameBudgetExhausted(status) => status,
             _ => return None,
         };
         let length = if exchange.kind == HttpsRequest::McpCall && status == HttpsStatus::Complete {
@@ -399,7 +401,7 @@ impl Scheduler {
             self.https.cleanup = None;
             if let Some(exchange) = &mut self.https.exchange {
                 let status = match exchange.phase {
-                    Phase::TransmitBudgetExhausted => HttpsStatus::TransmitBudgetExhausted,
+                    Phase::FrameBudgetExhausted(status) => status,
                     Phase::Finished { .. } => return,
                     _ => HttpsStatus::Unavailable,
                 };
@@ -415,7 +417,7 @@ impl Scheduler {
         }
         if matches!(
             exchange.phase,
-            Phase::Running | Phase::TransmitBudgetExhausted
+            Phase::Running | Phase::FrameBudgetExhausted(_)
         ) {
             self.https.cleanup = Some(HttpsCleanup {
                 request: exchange.id,

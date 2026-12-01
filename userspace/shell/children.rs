@@ -910,6 +910,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(AddressDenied) => b" destination denied",
                 Some(TlsFailed) => b" TLS failed",
                 Some(TransmitBudgetExhausted) => b" transmit budget exhausted",
+                Some(ReceiveBudgetExhausted) => b" receive budget exhausted",
                 Some(EgressDenied) => b" denied by guest-only egress policy",
                 Some(McpSessionExpired) => b" session expired",
                 Some(AuthenticationRequired) => b" authentication required",

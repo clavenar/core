@@ -139,3 +139,32 @@ impl HttpsTxBudget {
         Some(Self { remaining, sent })
     }
 }
+
+/// Request-tagged Ethernet bytes delivered by VirtIO to netd for this goal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HttpsRxBudget {
+    pub remaining: Option<usize>,
+    pub received: usize,
+}
+
+impl HttpsRxBudget {
+    pub fn registers(self) -> (usize, usize, usize) {
+        (
+            usize::from(self.remaining.is_some()),
+            self.remaining.unwrap_or(0),
+            self.received,
+        )
+    }
+
+    pub fn from_registers(flags: usize, remaining: usize, received: usize) -> Option<Self> {
+        let remaining = match flags {
+            0 => None,
+            1 => Some(remaining),
+            _ => return None,
+        };
+        Some(Self {
+            remaining,
+            received,
+        })
+    }
+}

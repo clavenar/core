@@ -600,7 +600,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
-                     allowance=None, peer=None, tx_limit=None, guest_only=False, bearer=None):
+                     allowance=None, peer=None, tx_limit=None, rx_limit=None, guest_only=False, bearer=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -612,6 +612,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         command += f" --https-peer {peer}"
     if tx_limit is not None:
         command += f" --https-tx-bytes {tx_limit}"
+    if rx_limit is not None:
+        command += f" --https-rx-bytes {rx_limit}"
     if guest_only:
         command += " --egress guest-only"
     if timeout_ms is not None:
@@ -1049,7 +1051,7 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
         allowance=allowance, expected_denial=expected_denial,
     )
     require_transmit_balance(budget, 0, tx_limit)
-    require_receive_count(budget, 0)
+    require_receive_balance(budget, 0)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError(f"The denied guest-only {operation} sent network traffic")
     return budget
@@ -1466,8 +1468,9 @@ def require_transmit_balance(output, sent, tx_limit):
         raise RuntimeError(f"Goal transmit balance differs from link traffic: expected {expected!r}")
 
 
-def require_receive_count(output, received):
-    expected = f"https_rx_received={received}".encode()
+def require_receive_balance(output, received, rx_limit=None):
+    remaining = "unlimited" if rx_limit is None else rx_limit - received
+    expected = f"https_rx_received={received} https_rx_remaining={remaining}".encode()
     if expected not in output.splitlines():
         raise RuntimeError(f"Goal receive count differs from link traffic: expected {expected!r}")
 
@@ -1810,6 +1813,23 @@ def check_https_transmit_limit(host, guest, log, *, credentials, profile):
     if not 0 <= tx_limit - link.guest_bytes < 60 or select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected guest traffic after reaching the HTTPS transmit limit")
     require_transmit_balance(budget, link.guest_bytes, tx_limit)
+
+
+def check_https_receive_limit(host, guest, log, *, credentials, profile):
+    link = CountingLink(host)
+    # Cached ARP lets the DNS response fit, leaving too little for the next frame.
+    rx_limit = 128
+    allowance = start_https_goal(guest, log, peer=profile.selection, rx_limit=rx_limit)
+    resolve_tls_peer(link, profile=profile, cached=True)
+    dns_bytes = link.host_bytes
+    TlsPeer(link, tls_context(credentials, profile), profile)
+    budget = finish_https_goal(guest, b"HTTPS probe receive budget exhausted", allowance=allowance)
+    if not 0 < dns_bytes <= rx_limit < link.host_bytes or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The HTTPS receive limit did not stop the exchange before TLS")
+    require_receive_balance(budget, dns_bytes, rx_limit)
+    saved = guest_command(guest, "goal budget --last-closed")
+    require_receive_balance(saved, dns_bytes, rx_limit)
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete", profile=profile, cached=True)
 
 
 def check_mcp_certificate_denial(host, guest, log, *, credentials, profile, bearer=None):
@@ -2199,13 +2219,20 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             require_transmit_balance(budget, link.guest_bytes, tx_limit)
             saved = guest_command(guest, "goal budget --last-closed")
             require_transmit_balance(saved, link.guest_bytes, tx_limit)
-            require_receive_count(budget, link.host_bytes)
-            require_receive_count(saved, link.host_bytes)
+            require_receive_balance(budget, link.host_bytes)
+            require_receive_balance(saved, link.host_bytes)
             log.extend(saved)
 
         interrupt_trace = ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
         boot(image, extra_args=system_rng + rtc(now) + interrupt_trace, verify=check_guest_only_then_get)
         print("Host verified both HTTPS byte counts against link traffic after goal close", flush=True)
+
+        def check_receive_limit(host, guest, log):
+            check_tls_peer(host, guest, log, credentials=valid, case="complete")
+            check_https_receive_limit(host, guest, log, credentials=valid, profile=profile)
+
+        boot(image, extra_args=system_rng + rtc(now), verify=check_receive_limit)
+        print("Host verified the receive budget dropped the next frame and a fresh goal could connect", flush=True)
 
         for command, expected in (("wait hello", b"hello exited 0x0000000000000001"),
                                   ("recv hello", b"HTTPS probe DNS lookup failed"),

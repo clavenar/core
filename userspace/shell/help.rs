@@ -90,6 +90,7 @@ entries! {
         "  --allow-mcp-call" => "Authorize one native MCP text.search call",
         "  --https-peer primary|secondary" => "Select the HTTPS peer for this goal (default primary)",
         "  --https-tx-bytes N" => "Limit Ethernet bytes sent for all HTTPS grants on this goal",
+        "  --https-rx-bytes N" => "Limit Ethernet bytes delivered for all HTTPS grants on this goal",
     },
     McpToken { "goal mcp-token <token>" => "Silently enter a bearer token for one native MCP exchange" },
     GrantFile {
@@ -141,7 +142,7 @@ entries! {
         "goal commit" => "Publish the rename before the review expires",
         "goal discard" => "Drop the staged rename",
         "goal status" => "Show goal state and cancellation reason",
-        "goal budget [--last-closed]" => "Show reply, HTTPS transmit, CPU and read budgets",
+        "goal budget [--last-closed]" => "Show reply, HTTPS traffic, CPU and read budgets",
     },
     Audit {
         "goal audit [--replies | --reads | --renames | --publication | --egress | --reflexes]" =>

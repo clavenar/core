@@ -248,12 +248,12 @@ At `clsh>`, select the peer when creating a goal with
 `--https-peer primary|secondary`. The default is primary. Each HTTPS
 operation still requires its own goal grant.
 
-Set `--https-tx-bytes N` on the goal to limit the Ethernet bytes sent for
-all its native HTTPS and MCP exchanges. The default allowance is unlimited.
-`goal budget` shows bytes sent and remaining alongside the reply budget.
-It also counts Ethernet bytes delivered to `netd` on request-tagged receives.
-`goal budget --last-closed` shows the most recently closed goal's final
-balances for the current boot.
+Use `--https-tx-bytes N` to limit Ethernet bytes sent and
+`--https-rx-bytes N` to limit Ethernet bytes delivered to `netd` across
+the goal's native HTTPS and MCP exchanges. Both allowances default to
+unlimited and still count traffic. `goal budget` shows the counts and
+remaining allowances. `goal budget --last-closed` shows the most recently
+closed goal's final balances for the current boot.
 
 With `CLV_NET_PROFILE` unset, the image uses the default QEMU addresses
 and the TLS build takes the primary CA from `CLV_TLS_CA_DER`. The routed

@@ -189,14 +189,23 @@ fn receive(
 ) -> Result<Option<usize>, NetError> {
     let mut packet = [0; BUFFER_BYTES];
     Ok(nic.receive_frame(&mut packet)?.map(|frame| {
-        if stack.copy_to_user(frame, address, MAX_FRAME_BYTES) {
-            if request != 0 {
-                scheduler.record_https_received(request, frame.len());
-            }
-            frame.len()
+        let length = frame.len();
+        let budget = if request == 0 {
+            None
         } else {
-            SYSCALL_ERROR
+            let Some(budget) = scheduler.https_receive_budget(request, length) else {
+                return SYSCALL_ERROR;
+            };
+            Some(budget)
+        };
+        if !stack.copy_to_user(frame, address, MAX_FRAME_BYTES) {
+            return SYSCALL_ERROR;
         }
+        if let Some(budget) = budget {
+            budget.remaining = budget.remaining.map(|remaining| remaining - length);
+            budget.received = budget.received.saturating_add(length);
+        }
+        length
     }))
 }
 

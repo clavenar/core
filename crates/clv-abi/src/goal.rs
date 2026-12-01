@@ -463,6 +463,8 @@ pub struct CreatePolicy {
     pub https_peer: HttpsPeer,
     /// Bound the cumulative request-tagged HTTPS Ethernet frames sent by netd.
     pub https_tx_limit: Option<usize>,
+    /// Bound the cumulative request-tagged HTTPS Ethernet frames delivered to netd.
+    pub https_rx_limit: Option<usize>,
     /// Bound the aggregate user-mode execution of the goal members.
     pub cpu_limit_ms: Option<usize>,
     /// Bound the aggregate user-mode execution of all delegated helpers.
@@ -482,6 +484,7 @@ impl CreatePolicy {
     const HTTPS_SECONDARY: usize = 1 << 12;
     const LIMIT_HTTPS_TX: usize = 1 << 13;
     const GUEST_ONLY: usize = 1 << 14;
+    const LIMIT_HTTPS_RX: usize = 1 << 15;
 
     pub fn registers(&self) -> Option<[usize; 6]> {
         if let [first, Some(second)] = self.allowed_tools
@@ -521,6 +524,9 @@ impl CreatePolicy {
         if self.https_tx_limit.is_some() {
             words[1] |= Self::LIMIT_HTTPS_TX;
         }
+        if self.https_rx_limit.is_some() {
+            words[1] |= Self::LIMIT_HTTPS_RX;
+        }
         if self.guest_only {
             words[1] |= Self::GUEST_ONLY;
         }
@@ -533,6 +539,7 @@ impl CreatePolicy {
         tx_limit_word: Option<usize>,
         cpu_limit_ms: Option<usize>,
         helper_cpu_limit_ms: Option<usize>,
+        rx_limit_word: Option<usize>,
     ) -> Option<Self> {
         let require_rename_review = words[1] & Self::REQUIRE_RENAME_REVIEW != 0;
         let durable = words[1] & Self::DURABLE != 0;
@@ -546,11 +553,13 @@ impl CreatePolicy {
         } else {
             HttpsPeer::Primary
         };
-        let https_tx_limit = match (words[1] & Self::LIMIT_HTTPS_TX != 0, tx_limit_word) {
-            (true, Some(limit)) => Some(limit),
-            (false, None | Some(0)) => None,
-            _ => return None,
+        let frame_limit = |flag, word| match (words[1] & flag != 0, word) {
+            (true, Some(limit)) => Some(Some(limit)),
+            (false, None | Some(0)) => Some(None),
+            _ => None,
         };
+        let https_tx_limit = frame_limit(Self::LIMIT_HTTPS_TX, tx_limit_word)?;
+        let https_rx_limit = frame_limit(Self::LIMIT_HTTPS_RX, rx_limit_word)?;
         let rename_limit = if words[1] & Self::ALLOW_TWO_RENAMES != 0 {
             MAX_GOAL_RENAMES
         } else {
@@ -565,7 +574,8 @@ impl CreatePolicy {
             | Self::ALLOW_MCP_CALL
             | Self::HTTPS_SECONDARY
             | Self::LIMIT_HTTPS_TX
-            | Self::GUEST_ONLY);
+            | Self::GUEST_ONLY
+            | Self::LIMIT_HTTPS_RX);
         let (options, read_limits, allowed_tool) =
             CreateOptions::from_registers_with_allowed_tool(words)?;
         if second_tool.is_some() && (allowed_tool.is_none() || allowed_tool == second_tool) {
@@ -584,6 +594,7 @@ impl CreatePolicy {
             allow_mcp_call,
             https_peer,
             https_tx_limit,
+            https_rx_limit,
             cpu_limit_ms,
             helper_cpu_limit_ms,
             guest_only,
@@ -593,8 +604,8 @@ impl CreatePolicy {
 
 const GOAL_CREATE_V1_WORDS: usize = 11;
 
-/// Version 6 adds a helper CPU-time limit to the version 5 request.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 5];
+/// Version 7 adds an HTTPS receive-byte limit to the version 6 request.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V1_WORDS + 6];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -603,7 +614,7 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
-    const VERSION: u64 = 6;
+    const VERSION: u64 = 7;
     const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
 
     pub fn encode(&self) -> Option<EncodedGoalCreate> {
@@ -645,6 +656,7 @@ impl GoalCreateRequest {
                 self.policy.https_tx_limit.unwrap_or(0) as u64,
                 self.policy.cpu_limit_ms.unwrap_or(0) as u64,
                 self.policy.helper_cpu_limit_ms.unwrap_or(0) as u64,
+                self.policy.https_rx_limit.unwrap_or(0) as u64,
             ]
             .map(u64::to_le_bytes),
         )
@@ -669,6 +681,7 @@ impl GoalCreateRequest {
             tx_limit,
             cpu_limit,
             helper_cpu_limit,
+            rx_limit,
         ] = core::array::from_fn(|index| extra.get(index).copied().map(u64::from_le_bytes));
         let cpu_limit_ms = cpu_limit.unwrap_or(0);
         let helper_cpu_limit_ms = helper_cpu_limit.unwrap_or(0);
@@ -683,6 +696,7 @@ impl GoalCreateRequest {
                 tx_limit.map(|limit| limit as usize),
                 (cpu_limit_ms != 0).then_some(usize::try_from(cpu_limit_ms).ok()?),
                 (helper_cpu_limit_ms != 0).then_some(usize::try_from(helper_cpu_limit_ms).ok()?),
+                rx_limit.map(|limit| limit as usize),
             )?,
             files: FileOptions {
                 read_directory: handle(read_directory),
