@@ -537,6 +537,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("goal audit --reads", f"read_bytes={length if succeeds else 0}".encode())
                     self.expect_line("goal close", b"goal closed")
 
+    def test_agent_wasm_file_pin_verifies_the_bytes_before_evaluation(self):
+        module = WASM_CONSTANT_MODULE
+        replacement = module[:-4] + "070b"
+        size = len(module) // 2
+        digest = sha256(bytes.fromhex(module)).hexdigest()
+        cases = (
+            (module, size, b"Wasm result 42", size, 4),
+            (replacement, size, b"Wasm module digest mismatch", 0, 0),
+            (replacement, size - 1, b"cannot read requested file", 0, 0),
+        )
+        with self.boot_shell():
+            self.shell.command("mkdir /code")
+            for encoded, limit, result, read, spent in cases:
+                self.shell.command(f"write --hex /code/module.wasm {encoded}")
+                self.create_goal(f"--read-under /code --read-bytes {limit} --reply-bytes 4")
+                self.expect_line("goal grant-file --directory /code", b"file granted")
+                self.launch_agent(f"--wasm-file module.wasm --module-sha256 {digest}")
+                self.expect_line("wait hello", f"hello exited 0x{int(spent == 0):016x}".encode())
+                self.expect_line("recv hello", result)
+                self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
+                self.expect_line("goal budget", f"available={4 - spent} reserved=0 spent={spent}".encode())
+                self.expect_line("goal close", b"goal closed")
+
     def test_agent_runs_a_rust_compiled_wasm_module(self):
         with TemporaryDirectory(prefix="clavenar-wasm-lookup-") as directory:
             module = build_wasm_fixture(Path(directory), "lookup").read_bytes()

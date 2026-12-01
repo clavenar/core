@@ -929,6 +929,7 @@ fn wasm_arguments(mut input: &[u8]) -> Option<agent::WasmArguments> {
 fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &[u8]) -> Option<agent::RunRequest<'a>> {
     let mut fuel = None;
     let mut capture_stdout = false;
+    let mut expected_sha256 = None;
     loop {
         let (option, rest) = split_word(options);
         match option {
@@ -945,17 +946,23 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &[u8]) -> Option<a
                 capture_stdout = true;
                 options = rest;
             }
-            b"--fuel" | b"--wasi-stdout" => return None,
+            b"--module-sha256" if file && expected_sha256.is_none() => {
+                let (digest, remaining) = split_word(rest);
+                expected_sha256 = Some(super::goal::parse_digest(digest)?);
+                options = remaining;
+            }
+            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" => return None,
             _ => break,
         }
     }
 
     let arguments = wasm_arguments(options)?;
-    if fuel.is_some() || capture_stdout {
+    if fuel.is_some() || capture_stdout || expected_sha256.is_some() {
         let request = agent::MeteredWasm {
             fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
             arguments,
             capture_stdout,
+            expected_sha256,
         };
         Some(if file {
             agent::RunRequest::WasmFileMetered(input, request)
@@ -1123,6 +1130,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::WasmRejected => print(b"Wasm module rejected\r\n"),
         ReplyKind::WasmTrapped => print(b"Wasm execution trapped\r\n"),
         ReplyKind::WasmFuelExhausted => print(b"Wasm execution limit reached\r\n"),
+        ReplyKind::WasmDigestMismatch => print(b"Wasm module digest mismatch\r\n"),
         ReplyKind::HttpsFailed
         | ReplyKind::McpInitFailed
         | ReplyKind::McpListFailed

@@ -1,14 +1,16 @@
 use crate::MESSAGE_MAX_BYTES;
+use crate::agent::SHA256_BYTES;
 
 pub const MAX_ARGUMENTS: usize = 4;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
 pub const MAX_FUEL: u16 = 1_024;
 pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
-pub const MAX_METERED_BYTES: usize = 2 + MAX_REQUEST_BYTES;
+pub const MAX_METERED_BYTES: usize = 2 + SHA256_BYTES + MAX_REQUEST_BYTES;
 pub const RESULT_BYTES: usize = size_of::<i32>();
 pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
 const CAPTURE_STDOUT: u16 = 1 << 15;
+const PIN_MODULE: u16 = 1 << 14;
 
 #[derive(Clone, Copy)]
 pub struct Arguments {
@@ -86,6 +88,7 @@ pub struct Metered {
     pub fuel: u16,
     pub arguments: Arguments,
     pub capture_stdout: bool,
+    pub expected_sha256: Option<[u8; SHA256_BYTES]>,
 }
 
 impl Metered {
@@ -94,23 +97,36 @@ impl Metered {
             return None;
         }
         let (prefix, body) = output.split_at_mut_checked(2)?;
+        let (body, extra, pin) = if let Some(expected) = &self.expected_sha256 {
+            let (digest, rest) = body.split_at_mut_checked(SHA256_BYTES)?;
+            digest.copy_from_slice(expected);
+            (rest, SHA256_BYTES, PIN_MODULE)
+        } else {
+            (body, 0, 0)
+        };
         let length = self.arguments.encode_body(input, body)?.len();
         let flags = if self.capture_stdout {
             CAPTURE_STDOUT
         } else {
             0
         };
-        prefix.copy_from_slice(&(self.fuel | flags).to_le_bytes());
-        Some(&output[..2 + length])
+        prefix.copy_from_slice(&(self.fuel | flags | pin).to_le_bytes());
+        Some(&output[..2 + extra + length])
     }
 
     pub fn decode(bytes: &[u8]) -> Option<(Self, &[u8])> {
         let (prefix, body) = bytes.split_first_chunk::<2>()?;
         let options = u16::from_le_bytes(*prefix);
-        let fuel = options & !CAPTURE_STDOUT;
+        let fuel = options & !(CAPTURE_STDOUT | PIN_MODULE);
         if fuel > MAX_FUEL {
             return None;
         }
+        let (digest, body) = if options & PIN_MODULE != 0 {
+            let (digest, rest) = body.split_first_chunk::<SHA256_BYTES>()?;
+            (Some(*digest), rest)
+        } else {
+            (None, body)
+        };
         let (arguments, input) = Arguments::decode_body(body)?;
         let capture_stdout = options & CAPTURE_STDOUT != 0;
         Some((
@@ -118,6 +134,7 @@ impl Metered {
                 fuel,
                 arguments,
                 capture_stdout,
+                expected_sha256: digest,
             },
             input,
         ))
@@ -152,11 +169,13 @@ mod tests {
                 fuel: 42,
                 arguments: Arguments::new(values).unwrap(),
                 capture_stdout: !values.is_empty(),
+                expected_sha256: (!values.is_empty()).then_some([7; SHA256_BYTES]),
             };
             let bytes = request.encode(b"module", &mut buffer).unwrap();
             let (decoded, input) = Metered::decode(bytes).unwrap();
             assert_eq!(decoded.fuel, 42);
             assert_eq!(decoded.capture_stdout, request.capture_stdout);
+            assert_eq!(decoded.expected_sha256, request.expected_sha256);
             assert_eq!(decoded.arguments.values(), values);
             assert_eq!(input, b"module");
         }

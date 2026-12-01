@@ -1,6 +1,7 @@
 use crate::{fs, net, send_reply};
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::wasm::{Arguments, MAX_ARGUMENTS, MAX_FUEL, MAX_STDOUT_BYTES, Metered, RESULT_BYTES};
-use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
+use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
 const DEFAULT_FUEL: usize = clv_wasm::MAX_EXECUTION_STEPS;
@@ -11,11 +12,13 @@ const _: () = assert!(MAX_STDOUT_BYTES == clv_wasm::MAX_STDOUT_BYTES);
 struct Evaluation {
     fuel: usize,
     capture_stdout: bool,
+    expected_sha256: Option<[u8; SHA256_BYTES]>,
 }
 
 const DEFAULT: Evaluation = Evaluation {
     fuel: DEFAULT_FUEL,
     capture_stdout: false,
+    expected_sha256: None,
 };
 
 /// Evaluates a WebAssembly launch request and queues its typed reply.
@@ -52,9 +55,13 @@ pub fn reply_to_request(
             let evaluation = Evaluation {
                 fuel: usize::from(metered.fuel),
                 capture_stdout: metered.capture_stdout,
+                expected_sha256: metered.expected_sha256,
             };
             if kind == RequestKind::WasmFileMetered {
                 Some(reply_from_file(directory, input, arguments, evaluation))
+            } else if evaluation.expected_sha256.is_some() {
+                send_reply(ReplyKind::WasmRejected, &[]);
+                Some(1)
             } else {
                 Some(reply_value(input, arguments, evaluation))
             }
@@ -112,11 +119,25 @@ fn reply_from_file(
     let mut buffer = [0; clv_wasm::MAX_MODULE_BYTES + 1];
     let module = directory
         .and_then(|directory| fs::open_at(directory, path))
-        .and_then(|handle| fs::read_and_close(handle, &mut buffer));
+        .ok_or(FileReadError::Unavailable)
+        .and_then(|handle| {
+            if let Some(expected) = &evaluation.expected_sha256 {
+                let result = fs::read_verified(handle, &mut buffer, expected);
+                fs::close(handle);
+                result
+            } else {
+                fs::read_and_close(handle, &mut buffer).ok_or(FileReadError::Unavailable)
+            }
+        });
     let status = match module {
-        Some(module) => reply_value(module, arguments, evaluation),
-        None => {
-            send_reply(ReplyKind::ReadFailed, &[]);
+        Ok(module) => reply_value(module, arguments, evaluation),
+        Err(error) => {
+            let reply = if error == FileReadError::DigestMismatch {
+                ReplyKind::WasmDigestMismatch
+            } else {
+                ReplyKind::ReadFailed
+            };
+            send_reply(reply, &[]);
             1
         }
     };

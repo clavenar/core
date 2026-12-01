@@ -1300,7 +1300,9 @@ fn run_requested_agent(
                 clv_abi::wasm::Arguments::decode(request.bytes(false)).is_some()
             }
             RequestKind::WasmMetered | RequestKind::WasmFileMetered => {
-                clv_abi::wasm::Metered::decode(request.bytes(false)).is_some()
+                clv_abi::wasm::Metered::decode(request.bytes(false)).is_some_and(|(metered, _)| {
+                    kind == RequestKind::WasmFileMetered || metered.expected_sha256.is_none()
+                })
             }
             _ => true,
         })

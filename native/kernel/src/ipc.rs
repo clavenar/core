@@ -106,7 +106,8 @@ impl MessageKind {
                 | ReplyKind::DelegationFailed
                 | ReplyKind::WasmRejected
                 | ReplyKind::WasmTrapped
-                | ReplyKind::WasmFuelExhausted,
+                | ReplyKind::WasmFuelExhausted
+                | ReplyKind::WasmDigestMismatch,
             ) => length == 0,
         }
     }

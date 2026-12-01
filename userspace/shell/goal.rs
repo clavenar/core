@@ -1445,7 +1445,7 @@ fn hex_digest(hash: &[u8; SHA256_BYTES]) -> [u8; 2 * SHA256_BYTES] {
     text
 }
 
-fn parse_digest(text: &[u8]) -> Option<[u8; SHA256_BYTES]> {
+pub(super) fn parse_digest(text: &[u8]) -> Option<[u8; SHA256_BYTES]> {
     let mut digest = [0; SHA256_BYTES];
     (super::decode_hex(text, &mut digest)?.len() == SHA256_BYTES).then_some(digest)
 }

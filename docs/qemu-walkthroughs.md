@@ -362,6 +362,10 @@ evaluations one `Fuel` allowance with `run_i32_metered`. The external example
 uses an allowance of three instructions.
 For an agent launch, supply `--fuel N` between the module or path and the
 optional `i32` arguments. The accepted range is 0–1024.
+Use `--module-sha256 HEX` after a file-backed module path to require the
+expected 32-byte digest. The kernel checks the actual bytes during the
+authorized read. A changed file produces `Wasm module digest mismatch`
+without delivering its bytes or spending the read allowance.
 
 SDK callers can opt into `parse_with_wasi_stdout` and provide an output
 slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1
