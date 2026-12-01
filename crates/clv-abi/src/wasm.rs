@@ -21,8 +21,11 @@ const PIN_STDIN: u16 = 1 << 12;
 const COMMAND_ENTRY: u16 = 1 << 11;
 const AUDIT_COMMAND: u8 = 0x80;
 pub const GOAL_AUDIT_WASM: usize = 6;
+pub const WASM_AUDIT_WITH_STDIN: usize = 1;
 
-pub type EncodedLaunchAudit = [[u8; 8]; 12];
+pub const LAUNCH_AUDIT_WORDS: usize = 12;
+pub type EncodedLaunchAudit = [[u8; 8]; LAUNCH_AUDIT_WORDS];
+pub type EncodedLaunchAuditWithStdin = [[u8; 8]; LAUNCH_AUDIT_WORDS + 5];
 const MODULE_DIGEST: core::ops::Range<usize> = 3..7;
 const VERIFIED_BYTES: usize = 7;
 const RESULT_DIGEST: core::ops::Range<usize> = 8..12;
@@ -104,7 +107,7 @@ pub struct LaunchAudit {
 
 impl LaunchAudit {
     pub fn encode(self) -> EncodedLaunchAudit {
-        let mut row = [[0; 8]; 12];
+        let mut row = EncodedLaunchAudit::default();
         let [agent, child, options, ..] = &mut row;
         *agent = (self.agent as u64).to_le_bytes();
         *child = (self.child as u64).to_le_bytes();
@@ -210,6 +213,44 @@ impl LaunchAudit {
             result_sha256,
             command,
         })
+    }
+}
+
+pub struct LaunchAuditWithStdin {
+    pub launch: LaunchAudit,
+    pub stdin: Option<StdinAudit>,
+}
+
+pub struct StdinAudit {
+    pub expected_sha256: Option<[u8; SHA256_BYTES]>,
+}
+
+impl LaunchAuditWithStdin {
+    pub fn encode(self) -> EncodedLaunchAuditWithStdin {
+        let mut row = EncodedLaunchAuditWithStdin::default();
+        let (launch, stdin) = row.split_at_mut(LAUNCH_AUDIT_WORDS);
+        launch.copy_from_slice(&self.launch.encode());
+        if let Some(stdin_info) = self.stdin {
+            stdin[0][0] = 1;
+            if let Some(digest) = stdin_info.expected_sha256 {
+                stdin[0][0] |= 2;
+                stdin[1..].as_flattened_mut().copy_from_slice(&digest);
+            }
+        }
+        row
+    }
+
+    pub fn decode(row: &EncodedLaunchAuditWithStdin) -> Option<Self> {
+        let (launch, stdin) = row.split_first_chunk::<LAUNCH_AUDIT_WORDS>()?;
+        let launch = LaunchAudit::decode(launch)?;
+        let stdin = match u64::from_le_bytes(stdin[0]) {
+            0 if stdin[1..].iter().all(|word| *word == [0; 8]) => None,
+            flags @ (1 | 3) if launch.source == ModuleSource::File => Some(StdinAudit {
+                expected_sha256: decode_audit_digest(&stdin[1..], flags & 2 != 0)?,
+            }),
+            _ => return None,
+        };
+        Some(Self { launch, stdin })
     }
 }
 

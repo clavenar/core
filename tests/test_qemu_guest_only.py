@@ -702,6 +702,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
                 self.expect_line(f"recv{display} hello", result)
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
+                wasm_audit = self.shell.command("goal audit --wasm")
+                self.assertIn(b"stdin=bound", wasm_audit)
+                if protected:
+                    self.assertNotIn(b"expected_stdin_sha256=", wasm_audit)
+                else:
+                    self.assertIn(f"expected_stdin_sha256={pin}".encode(), wasm_audit)
                 self.expect_line("goal close", b"goal closed")
 
     def test_wasi_stdio_bindings_are_independent_and_compose(self):
@@ -730,7 +736,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertIn(b"Wasm result 0", reply)
                     self.assertIn(b'Wasm stdout "AB\\n"', reply)
                     digest = sha256(pack("<i", 0) + input_bytes).hexdigest()
-                    self.assertIn(f"result_sha256={digest}".encode(), self.shell.command("goal audit --wasm"))
+                    audit = self.shell.command("goal audit --wasm")
+                    self.assertIn(f"result_sha256={digest}".encode(), audit)
+                    self.assertIn(f"stdin=bound expected_stdin_sha256={input_pin}".encode(), audit)
                 else:
                     self.assertIn(b"Wasm module rejected", reply)
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())

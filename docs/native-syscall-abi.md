@@ -2256,6 +2256,12 @@ argument values.
 Only a successful reply receive marks collection. That update can also
 reach the most recently closed goal.
 
+Set selector `a4=1` to append five words to each launch row. Word 12 uses
+bit 0 for a bound stdin file and bit 1 for an expected stdin SHA-256.
+Words 13–16 carry that hash or all zeros when bit 1 is clear. Guest-only
+rows clear the digest flag and words. The shell's `goal audit --wasm`
+uses the extended rows for open and closed goals.
+
 ### Reflex action audit
 
 Call 50 with view 2 reads `goal audit --reflexes` for an open goal or

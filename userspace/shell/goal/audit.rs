@@ -203,14 +203,15 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         }
         View::Wasm => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
-            let (rows, overwritten) = goal::wasm_audit_rows(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(clv_abi::wasm::LaunchAudit::decode), print_wasm_launch)
+            let (rows, overwritten) = goal::wasm_audit_with_stdin(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(clv_abi::wasm::LaunchAuditWithStdin::decode), print_wasm_launch)
         }
     }
 }
 
-fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
+fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
     use clv_abi::wasm::ModuleSource;
+    let row = record.launch;
     let (source, hash_label): (&[u8], &[u8]) = match row.source {
         ModuleSource::Inline => (b"inline", b" module_sha256="),
         ModuleSource::File => (b"file", b" expected_sha256="),
@@ -271,6 +272,13 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
     }
     if row.command {
         line.write(b" entry=command");
+    }
+    if let Some(stdin) = record.stdin {
+        line.write(b" stdin=bound");
+        if let Some(digest) = stdin.expected_sha256 {
+            line.write(b" expected_stdin_sha256=");
+            line.write(&hex_digest(&digest));
+        }
     }
     line.finish(&[]);
 }

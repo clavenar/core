@@ -906,6 +906,21 @@ pub fn wasm_audit_rows(
     Some((rows, overwritten))
 }
 
+/// Reads admitted Wasm launches with their WASI stdin binding.
+pub fn wasm_audit_with_stdin(
+    goal: usize,
+    records: &mut [clv_abi::wasm::EncodedLaunchAuditWithStdin; AUDIT_CAPACITY],
+) -> Option<(&[clv_abi::wasm::EncodedLaunchAuditWithStdin], usize)> {
+    let (rows, overwritten, _, _) = audit_rows_with_selector(
+        SYS_GOAL_AUDIT,
+        goal,
+        clv_abi::wasm::GOAL_AUDIT_WASM,
+        clv_abi::wasm::WASM_AUDIT_WITH_STDIN,
+        records,
+    )?;
+    Some((rows, overwritten))
+}
+
 /// Reads the goal members' reply-budget decisions in send-attempt order.
 pub fn reply_audit(goal: usize) -> Option<AuditSnapshot<ReplyRecord>> {
     Some(snapshot(SYS_GOAL_REPLY_AUDIT, goal, 0, ReplyRecord::decode)?.0)

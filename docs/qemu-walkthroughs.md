@@ -151,9 +151,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The shell image limit is 104 KiB.
-The standard build reserves 202 frames of 4 KiB each, `http-probe` alone
-reserves 204, and any build with `tls-probe` reserves 258.
+pages for both external tasks. The shell image limit is 108 KiB.
+The standard build reserves 203 frames of 4 KiB each, `http-probe` alone
+reserves 205, and any build with `tls-probe` reserves 259.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
