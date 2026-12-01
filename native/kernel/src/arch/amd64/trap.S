@@ -33,11 +33,24 @@ exception_common:
     and rsp, -16
     call amd64_trap
     mov rsp, r12
+restore_frame:
 .irp register,rax,rsi,rdx,r10,r15,r14,r13,r12,r11,r9,r8,rbp,rdi,rcx,rbx
     pop \register
 .endr
     add rsp, 16
     iretq
+
+.global amd64_enter_frame
+amd64_enter_frame:
+    // The full initial context has the same layout as a saved user trap.
+    mov ax, 0x1b
+    mov ds, ax
+    mov es, ax
+    xor eax, eax
+    mov fs, ax
+    mov gs, ax
+    mov rsp, rdi
+    jmp restore_frame
 
 .section .rodata,"a"
 .balign 8

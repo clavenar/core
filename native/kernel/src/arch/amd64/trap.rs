@@ -60,8 +60,9 @@ pub(super) unsafe fn install() {
     unsafe { asm!("lidt [{}]", in(reg) &descriptor, options(readonly, nostack, preserves_flags)) };
 }
 
+#[derive(Clone, Copy, Default)]
 #[repr(C)]
-pub(super) struct TrapFrame {
+pub(crate) struct TrapFrame {
     // The syscall return words use RAX, RSI, RDX and R10 in this order.
     result: [usize; 4],
     r15: usize,
@@ -80,9 +81,31 @@ pub(super) struct TrapFrame {
     ip: usize,
     cs: usize,
     flags: usize,
+    sp: usize,
+    ss: usize,
 }
 
 impl TrapFrame {
+    pub(crate) fn new_user(entry: usize, stack_top: usize, task: usize, _status: usize) -> Self {
+        Self {
+            ip: entry,
+            sp: stack_top - size_of::<usize>(),
+            rdi: task,
+            cs: 0x23,
+            ss: 0x1b,
+            flags: 0x202,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn enter(&self) -> ! {
+        unsafe extern "C" {
+            fn amd64_enter_frame(frame: *const TrapFrame) -> !;
+        }
+        // SAFETY: Boot supplied a ring-three frame for the active address space.
+        unsafe { amd64_enter_frame(self) }
+    }
+
     pub(crate) fn syscall_number(&self) -> usize {
         self.result[0]
     }

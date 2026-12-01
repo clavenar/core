@@ -11,20 +11,17 @@ impl Task {
     }
 
     pub(super) fn enter(self) -> ! {
-        unsafe extern "C" {
-            fn amd64_enter_user(ip: usize, sp: usize) -> !;
-        }
         // The task has not run yet and owns its stack and writable pages.
         unsafe { self.image.space.reset_user_memory() };
         assert!(self.image.space.activate());
         syscall::activate(self.image.space.memory, self.shell);
-        // SAFETY: Both the entry and the private stack belong to the active root.
-        unsafe {
-            amd64_enter_user(
-                self.image.ip,
-                self.image.space.memory.stack_top() - size_of::<usize>(),
-            )
-        }
+        super::trap::TrapFrame::new_user(
+            self.image.ip,
+            self.image.space.memory.stack_top(),
+            if self.shell { 2 } else { 1 },
+            0,
+        )
+        .enter()
     }
 }
 
