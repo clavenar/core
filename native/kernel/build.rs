@@ -23,31 +23,6 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let userspace = root.join("userspace");
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../linker/amd64.ld");
-        println!("cargo:rerun-if-changed={}", script.display());
-        // PVH enters at a physical address recorded in the ELF note.
-        println!("cargo:rustc-link-arg=-no-pie");
-        println!("cargo:rustc-link-arg=-T{}", script.display());
-        build_user_libraries(&root, &userspace, &output);
-        let source = userspace.join("shell");
-        let linker = userspace.join("external.ld");
-        println!("cargo:rerun-if-changed={}", source.display());
-        println!("cargo:rerun-if-changed={}", linker.display());
-        build_program(
-            &source.join("main.rs"),
-            &linker,
-            &output,
-            "shell",
-            image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
-        );
-        return;
-    }
-    // The nested netd build uses the workspace profile and lockfile.
-    for file in ["Cargo.toml", "Cargo.lock"] {
-        println!("cargo:rerun-if-changed={}", root.join(file).display());
-    }
-    let profile = network_profile::build(userspace.join("netd/qemu-profile.rs"), &output);
     for id in [
         FIND_GREETING_V1,
         FIND_GREETING_V2,
@@ -65,6 +40,30 @@ fn main() {
     ] {
         definition::build(&userspace.join("hello/definitions"), &output, id);
     }
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../linker/amd64.ld");
+        println!("cargo:rerun-if-changed={}", script.display());
+        // PVH enters at a physical address recorded in the ELF note.
+        println!("cargo:rustc-link-arg=-no-pie");
+        println!("cargo:rustc-link-arg=-T{}", script.display());
+        build_user_libraries(&root, &userspace, &output);
+        let linker = userspace.join("external.ld");
+        println!("cargo:rerun-if-changed={}", linker.display());
+        for (name, limit) in [
+            ("shell", image_limits::AMD64_SHELL_IMAGE_MAX_BYTES),
+            ("hello", clv_abi::USER_IMAGE_MAX_BYTES),
+        ] {
+            let source = userspace.join(name);
+            println!("cargo:rerun-if-changed={}", source.display());
+            build_program(&source.join("main.rs"), &linker, &output, name, limit);
+        }
+        return;
+    }
+    // The nested netd build uses the workspace profile and lockfile.
+    for file in ["Cargo.toml", "Cargo.lock"] {
+        println!("cargo:rerun-if-changed={}", root.join(file).display());
+    }
+    let profile = network_profile::build(userspace.join("netd/qemu-profile.rs"), &output);
     build_user_libraries(&root, &userspace, &output);
     let linker_script = userspace.join("user.ld");
     println!("cargo:rerun-if-changed={}", linker_script.display());

@@ -62,6 +62,7 @@ class Amd64Boot(unittest.TestCase):
             (b"clsh> ", b"help\n"), (b"List commands and options", None),
             (b"clsh> ", b"exit\n"),
         ])
+        self.assertIn(b"Hello from user mode\r\n", output)
         self.assertIn(b"Exit the shell", output)
 
     def test_shell_reads_ramfs(self):

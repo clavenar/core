@@ -3,13 +3,14 @@
 
 use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, mcp, net, pipe, wasm};
 use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_granted_file_pair, decode_rename_pair};
-use clv_abi::{
-    GrantKind, MESSAGE_MAX_BYTES, PROBE_VALUE, ReplyKind, RequestKind, SYS_EXIT, SYS_PROBE,
-    SYS_TIMER_FIRED, SYS_WRITE_CONSOLE, SYSCALL_ERROR,
-};
+use clv_abi::{GrantKind, MESSAGE_MAX_BYTES, ReplyKind, RequestKind, SYSCALL_ERROR};
+#[cfg(target_arch = "riscv64")]
+use clv_abi::{PROBE_VALUE, SYS_EXIT, SYS_PROBE, SYS_TIMER_FIRED, SYS_WRITE_CONSOLE};
+#[cfg(target_arch = "riscv64")]
 use core::arch::global_asm;
 use core::panic::PanicInfo;
 
+#[cfg(target_arch = "riscv64")]
 global_asm!(
     include_str!("hello.S"),
     probe_call = const SYS_PROBE,
@@ -20,6 +21,29 @@ global_asm!(
     reply_or_report_ready = sym reply_or_report_ready,
     print_granted_hello = sym print_granted_hello,
 );
+
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.entry")]
+extern "C" fn _start(_task: usize, handle: usize, grant_kind: usize, extra: usize) -> ! {
+    if clv::running_abi_version() != Some(clv_abi::ABI_VERSION) {
+        clv::exit(1);
+    }
+    while !clv::timer_fired() {
+        core::hint::spin_loop();
+    }
+    let status = reply_or_report_ready(handle, grant_kind, extra);
+    if status != SYSCALL_ERROR {
+        clv::exit(status);
+    }
+    if grant_kind != 0 {
+        clv::exit(print_granted_hello(handle));
+    }
+    let greeting = b"Hello from user mode\r\n";
+    clv::exit(usize::from(
+        clv::write_console(greeting) != Some(greeting.len()),
+    ))
+}
 
 extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usize) -> usize {
     let mut buffer = [0; LAUNCH_REQUEST_MAX_BYTES];

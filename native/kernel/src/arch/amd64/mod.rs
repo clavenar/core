@@ -77,7 +77,17 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
             shell
         }
     } else {
-        shell
+        let hello_root =
+            paging::PageTable::kernel(&mut frames).expect("could not map hello kernel");
+        let hello = hello_root
+            .load_image(
+                &mut frames,
+                include_bytes!(concat!(env!("OUT_DIR"), "/hello.elf")),
+                clv_abi::USER_IMAGE_MAX_BYTES,
+            )
+            .expect("invalid hello image");
+        task::queue_shell(shell);
+        task::Task::new(hello, false)
     };
     paging::enable_protection();
     assert!(paging::activate_root(root.address()));
