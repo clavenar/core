@@ -173,6 +173,11 @@ The supervisor stays outside the worker's cgroup. The memory limit covers
 the broker and QEMU together, with swap disabled. `resource_usage` records
 CPU time, throttling, task-limit events and OOM kills. An operator with an
 existing delegated subtree can pass its path through `--cgroup-parent`.
+An optional `--cpu-ms 2000` caps total worker CPU across all threads. The
+owner samples the Linux usage counter and checks it again before accepting
+output. `--cpu-percent` sets bandwidth independently. The receipt distinguishes
+`cpu-exhausted`, `memory-exhausted`, and a failed launch at its `task-limit`.
+The Linux wall-clock lease includes system suspend.
 Reading status after supervisor loss also reconciles that machine's cgroup.
 
 ## Review one artifact from a disposable Goal Machine

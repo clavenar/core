@@ -9,12 +9,19 @@ import socket
 import sqlite3
 from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import PIPE, Popen, TimeoutExpired
-from time import monotonic
+import time
 
 from machine_account import accounting
 from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
+
+
+def lease_clock():
+    # A Linux machine lease includes time spent in system suspend.
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
 
 
 def owned_command(command, *, cgroup_fd=None):
@@ -67,7 +74,7 @@ def record_readiness(events, record):
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
               cgroup_parent=None, limits=Limits(), base=None, review_ms=None):
-    deadline = monotonic() + milliseconds / 1000
+    deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
     def cancel(signum, _frame):
@@ -115,7 +122,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                             code, result = 124, "cpu-exhausted"
                             break
                         record_readiness(owner_events, record)
-                        remaining = deadline - monotonic()
+                        remaining = deadline - lease_clock()
                         if remaining <= 0:
                             code, result = 124, "expired"
                             break
