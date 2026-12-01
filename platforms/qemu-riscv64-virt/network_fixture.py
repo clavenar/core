@@ -746,45 +746,47 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     return allowance
 
 
-def https_audit_lines(guest, *, last_closed=False):
-    command = "goal audit --https" + (" --last-closed" if last_closed else "")
-    return [line for line in guest_command(guest, command).splitlines()
-            if line.startswith((b"goal=", b"request="))]
-
-
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
                       expected_denial=None, https_status=(), https_outcome=None, https_elapsed=None,
                       log=None, program="hello"):
+    def command(text):
+        output = guest_command(guest, text)
+        if log is not None:
+            log.extend(output)
+        return output
+
+    def audit_lines(*, last_closed=False):
+        text = "goal audit --https" + (" --last-closed" if last_closed else "")
+        return [line for line in command(text).splitlines() if line.startswith((b"goal=", b"request="))]
+
     guest_only = expected_denial is not None
     collect = "--show-protected " if guest_only else ""
-    status = guest_command(guest, f"wait {collect}{program}")
+    status = command(f"wait {collect}{program}")
     if guest_only:
-        withheld = guest_command(guest, f"recv {program}")
+        withheld = command(f"recv {program}")
         if b"protected reply pending" not in withheld or expected in withheld.splitlines():
             raise RuntimeError("Unexpected result from the protected HTTPS reply check")
-    reply = guest_command(guest, f"recv {collect}{program}")
-    budget = guest_command(guest, "goal budget")
+    reply = command(f"recv {collect}{program}")
+    budget = command("goal budget")
     if https_status:
-        peer_status = guest_command(guest, "goal status --https")
-        if log is not None:
-            log.extend(peer_status)
+        peer_status = command("goal status --https")
         lines = peer_status.splitlines()
         if any(expected not in lines for expected in https_status):
             raise RuntimeError(f"Expected HTTPS grant status {https_status!r}")
         if sum(re.fullmatch(rb"https_peer_policy_sha256=[0-9a-f]{64}", line) is not None
                for line in lines) != 1:
             raise RuntimeError("The TLS build did not report a peer policy fingerprint")
-    audit = guest_command(guest, "goal audit --egress")
+    audit = command("goal audit --egress")
     audit_counts = f"entries={int(guest_only)} overwritten=0".encode()
     if audit_counts not in audit or (guest_only and expected_denial not in audit.splitlines()):
         raise RuntimeError("Unexpected HTTPS egress audit")
     if guest_only:
         goal = re.search(rb"(?m)^goal=(0x[0-9a-f]{16}) ", audit)
-        alert = guest_command(guest, "goal observe --collect")
+        alert = command("goal observe --collect")
         expected_alert = b"egress-denial alert goal=%s %s suppressed=0"
         if goal is None or expected_alert % (goal[1], expected_denial) not in alert.splitlines():
             raise RuntimeError("Unexpected HTTPS egress denial alert")
-        denied = https_audit_lines(guest)
+        denied = audit_lines()
         if len(denied) != 1 or not denied[0].endswith(b" entries=0 overwritten=0"):
             raise RuntimeError("A local egress denial appeared in the HTTPS exchange audit")
     completed = None
@@ -794,7 +796,7 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         if not launches:
             raise RuntimeError("Could not identify the caller of the terminal HTTPS exchange")
         child = launches[-1]
-        completed = https_audit_lines(guest)
+        completed = audit_lines()
         sent = re.search(rb"(?m)^https_tx_sent=(\d+) ", budget)
         received = re.search(rb"(?m)^https_rx_received=(\d+) ", budget)
         if sent is None or received is None:
@@ -812,14 +814,14 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
             low, high = https_elapsed
             if not low <= int(match[2]) <= high:
                 raise RuntimeError(f"Expected elapsed time in {https_elapsed!r} ms, got {completed[1]!r}")
-    closed = guest_command(guest, "goal close")
-    if completed is not None and completed != https_audit_lines(guest, last_closed=True):
+    closed = command("goal close")
+    if completed is not None and completed != audit_lines(last_closed=True):
         # Device diagnostics can interrupt a multi-write shell row. The closed
         # snapshot is immutable, so repeat its read once and require exact equality.
-        if completed != https_audit_lines(guest, last_closed=True):
+        if completed != audit_lines(last_closed=True):
             raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
     if https_outcome is not None and https_outcome[0] == "mcp-call":
-        results = guest_command(guest, "goal audit --https-results --last-closed")
+        results = command("goal audit --https-results --last-closed")
         collection = b"collected=yes" if cancel_reason is None else b"collected=no"
         if collection not in results:
             raise RuntimeError(f"Unexpected caller collection status: {results!r}")
@@ -837,8 +839,6 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
             f"available={allowance - spent} reserved=0 spent={spent}".encode() not in budget or
             b"goal closed" not in closed):
         raise RuntimeError("Unexpected goal result, reply budget or close")
-    if log is not None:
-        log.extend(status + reply + budget + audit + closed)
     return budget
 
 
