@@ -54,6 +54,11 @@ A raw ELF supplied with `-initrd` starts directly. A `newc` archive registers
 `external.elf` and `external2.elf` for explicit launch. For example, type
 `run external` or grant the program to a goal.
 
+On a CPU exposing SMEP or SMAP, the PC kernel enables each available
+protection. The early serial log reports each enabled facility. The AMD64
+suite exercises normal shell and SDK buffer copies with both features on,
+both off, and each extension masked individually.
+
 The PC measures its local APIC timer against PIT channel two at boot. It uses
 one-shot interrupts for task CPU allowances and absolute deadlines. A quiet
 shell with no pending deadline sleeps until a device interrupt. With the local

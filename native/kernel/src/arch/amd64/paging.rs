@@ -233,14 +233,24 @@ pub(super) fn enable_protection() -> bool {
             asm!("mov {tmp}, cr4", "bts {tmp}, 20", "mov cr4, {tmp}", tmp = out(reg) _, options(nostack))
         };
     }
-    if extended & (1 << 20) != 0 {
+    let smap = extended & (1 << 20) != 0;
+    if smap {
         // Trap and syscall entry clear AC. Only a validated byte copy sets it.
         unsafe {
             asm!("mov {tmp}, cr4", "bts {tmp}, 21", "mov cr4, {tmp}", tmp = out(reg) _, options(nostack))
         };
-        SMAP_ENABLED.store(true, core::sync::atomic::Ordering::Relaxed);
     }
-    smep
+    let active: usize;
+    unsafe { asm!("mov {}, cr4", out(reg) active, options(nomem, nostack, preserves_flags)) };
+    let active_smep = active & (1 << 20) != 0;
+    let active_smap = active & (1 << 21) != 0;
+    assert_eq!(
+        (active_smep, active_smap),
+        (smep, smap),
+        "inconsistent supervisor paging policy"
+    );
+    SMAP_ENABLED.store(active_smap, core::sync::atomic::Ordering::Relaxed);
+    active_smep
 }
 
 pub(crate) fn activate_root(root: usize) -> bool {
