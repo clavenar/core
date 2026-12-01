@@ -305,6 +305,8 @@ five bits of their operand. `drop` removes an operand and `select` chooses
 between two `i32` values using a third operand as the condition.
 An evaluation can execute up to 64 instructions and hold up to eight
 operands.
+`clv-wasm` validates the complete function and its operand depths before
+execution. SDK callers can reuse the validated `Module` for another run.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
 Run the same module with the built-in agent at `clsh>`.

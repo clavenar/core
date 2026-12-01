@@ -20,132 +20,182 @@ pub enum Error {
 
 /// Evaluates the validated module's `run` export.
 pub fn eval_i32(bytes: &[u8]) -> Result<i32, Error> {
-    if bytes.len() > MAX_MODULE_BYTES {
-        return Err(Error::ModuleTooLarge);
-    }
-    let mut module = Reader(
-        bytes
-            .strip_prefix(b"\0asm\x01\0\0\0")
-            .ok_or(Error::InvalidModule)?,
-    );
-
-    let mut types = module.section(1)?;
-    if types.leb32(false)? != 1
-        || types.byte()? != 0x60
-        || types.leb32(false)? != 0
-        || types.leb32(false)? != 1
-        || types.byte()? != 0x7f
-    {
-        return Err(Error::UnsupportedModule);
-    }
-    types.finish()?;
-
-    let mut functions = module.section(3)?;
-    if functions.leb32(false)? != 1 || functions.leb32(false)? != 0 {
-        return Err(Error::UnsupportedModule);
-    }
-    functions.finish()?;
-
-    let mut exports = module.section(7)?;
-    if exports.leb32(false)? != 1
-        || exports.vector()? != b"run"
-        || exports.byte()? != 0
-        || exports.leb32(false)? != 0
-    {
-        return Err(Error::UnsupportedModule);
-    }
-    exports.finish()?;
-
-    let mut code = module.section(10)?;
-    if code.leb32(false)? != 1 || module.next_section()?.is_some() {
-        return Err(Error::UnsupportedModule);
-    }
-    let mut body = Reader(code.vector()?);
-    code.finish()?;
-    if body.leb32(false)? != 0 {
-        return Err(Error::UnsupportedModule);
-    }
-    eval_body(body)
+    Module::parse(bytes)?.run_i32()
 }
 
-fn eval_body(mut body: Reader<'_>) -> Result<i32, Error> {
-    let mut operands = [0i32; MAX_OPERANDS];
+/// A validated, allocation-free module that can be run more than once.
+pub struct Module {
+    instructions: [Instruction; MAX_INSTRUCTIONS],
+    length: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Instruction {
+    Nop,
+    Drop,
+    Select,
+    Const(i32),
+    Unary(u8),
+    Binary(u8),
+}
+
+impl Module {
+    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_MODULE_BYTES {
+            return Err(Error::ModuleTooLarge);
+        }
+        let mut module = Reader(
+            bytes
+                .strip_prefix(b"\0asm\x01\0\0\0")
+                .ok_or(Error::InvalidModule)?,
+        );
+
+        let mut types = module.section(1)?;
+        if types.leb32(false)? != 1
+            || types.byte()? != 0x60
+            || types.leb32(false)? != 0
+            || types.leb32(false)? != 1
+            || types.byte()? != 0x7f
+        {
+            return Err(Error::UnsupportedModule);
+        }
+        types.finish()?;
+
+        let mut functions = module.section(3)?;
+        if functions.leb32(false)? != 1 || functions.leb32(false)? != 0 {
+            return Err(Error::UnsupportedModule);
+        }
+        functions.finish()?;
+
+        let mut exports = module.section(7)?;
+        if exports.leb32(false)? != 1
+            || exports.vector()? != b"run"
+            || exports.byte()? != 0
+            || exports.leb32(false)? != 0
+        {
+            return Err(Error::UnsupportedModule);
+        }
+        exports.finish()?;
+
+        let mut code = module.section(10)?;
+        if code.leb32(false)? != 1 || module.next_section()?.is_some() {
+            return Err(Error::UnsupportedModule);
+        }
+        let mut body = Reader(code.vector()?);
+        code.finish()?;
+        if body.leb32(false)? != 0 {
+            return Err(Error::UnsupportedModule);
+        }
+        parse_body(body)
+    }
+
+    pub fn run_i32(&self) -> Result<i32, Error> {
+        let mut operands = [0i32; MAX_OPERANDS];
+        let mut depth = 0usize;
+        // Parsing checked the stack height at every instruction.
+        for &instruction in &self.instructions[..self.length] {
+            match instruction {
+                Instruction::Nop => {}
+                Instruction::Drop => depth -= 1,
+                Instruction::Select => {
+                    let first = depth - 3;
+                    if operands[first + 2] == 0 {
+                        operands[first] = operands[first + 1];
+                    }
+                    depth -= 2;
+                }
+                Instruction::Const(value) => {
+                    operands[depth] = value;
+                    depth += 1;
+                }
+                Instruction::Unary(opcode) => {
+                    let top = depth - 1;
+                    operands[top] = unary(opcode, operands[top]);
+                }
+                Instruction::Binary(opcode) => {
+                    let left = depth - 2;
+                    operands[left] = binary(opcode, operands[left], operands[left + 1]);
+                    depth -= 1;
+                }
+            }
+        }
+        Ok(operands[0])
+    }
+}
+
+fn parse_body(mut body: Reader<'_>) -> Result<Module, Error> {
+    let mut instructions = [Instruction::Nop; MAX_INSTRUCTIONS];
     let mut depth = 0usize;
-    for executed in 0..=MAX_INSTRUCTIONS {
+    for length in 0..=MAX_INSTRUCTIONS {
         let opcode = body.byte()?;
         if opcode == 0x0b {
             body.finish()?;
             return (depth == 1)
-                .then_some(operands[0])
+                .then_some(Module {
+                    instructions,
+                    length,
+                })
                 .ok_or(Error::InvalidModule);
         }
-        if executed == MAX_INSTRUCTIONS {
-            return Err(Error::LimitExceeded);
-        }
-        match opcode {
-            0x01 => {} // nop
-            0x1a => {
-                depth = depth.checked_sub(1).ok_or(Error::InvalidModule)?;
-            }
+        let slot = instructions.get_mut(length).ok_or(Error::LimitExceeded)?;
+        let (instruction, inputs, outputs) = match opcode {
+            0x01 => (Instruction::Nop, 0, 0),
+            0x1a => (Instruction::Drop, 1, 0),
             0x1b | 0x1c => {
                 if opcode == 0x1c && (body.leb32(false)? != 1 || body.byte()? != 0x7f) {
                     return Err(Error::UnsupportedModule);
                 }
-                let first = depth.checked_sub(3).ok_or(Error::InvalidModule)?;
-                if operands[first + 2] == 0 {
-                    operands[first] = operands[first + 1];
-                }
-                depth -= 2;
+                (Instruction::Select, 3, 1)
             }
-            0x41 => {
-                let next = operands.get_mut(depth).ok_or(Error::LimitExceeded)?;
-                *next = body.leb32(true)? as i32;
-                depth += 1;
-            }
-            0x45 | 0x67..=0x69 => {
-                let top = depth.checked_sub(1).ok_or(Error::InvalidModule)?;
-                let value = operands[top];
-                operands[top] = match opcode {
-                    0x45 => i32::from(value == 0),
-                    0x67 => value.leading_zeros() as i32,
-                    0x68 => value.trailing_zeros() as i32,
-                    0x69 => value.count_ones() as i32,
-                    _ => unreachable!("matched above"),
-                };
-            }
-            0x46..=0x4f | 0x6a..=0x6c | 0x71..=0x78 => {
-                let left = depth.checked_sub(2).ok_or(Error::InvalidModule)?;
-                let (lhs, rhs) = (operands[left], operands[left + 1]);
-                operands[left] = match opcode {
-                    0x46 => i32::from(lhs == rhs),
-                    0x47 => i32::from(lhs != rhs),
-                    0x48 => i32::from(lhs < rhs),
-                    0x49 => i32::from((lhs as u32) < (rhs as u32)),
-                    0x4a => i32::from(lhs > rhs),
-                    0x4b => i32::from((lhs as u32) > (rhs as u32)),
-                    0x4c => i32::from(lhs <= rhs),
-                    0x4d => i32::from((lhs as u32) <= (rhs as u32)),
-                    0x4e => i32::from(lhs >= rhs),
-                    0x4f => i32::from((lhs as u32) >= (rhs as u32)),
-                    0x6a => lhs.wrapping_add(rhs),
-                    0x6b => lhs.wrapping_sub(rhs),
-                    0x6c => lhs.wrapping_mul(rhs),
-                    0x71 => lhs & rhs,
-                    0x72 => lhs | rhs,
-                    0x73 => lhs ^ rhs,
-                    0x74 => lhs.wrapping_shl(rhs as u32),
-                    0x75 => lhs.wrapping_shr(rhs as u32),
-                    0x76 => (lhs as u32).wrapping_shr(rhs as u32) as i32,
-                    0x77 => lhs.rotate_left(rhs as u32),
-                    0x78 => lhs.rotate_right(rhs as u32),
-                    _ => unreachable!("matched above"),
-                };
-                depth -= 1;
-            }
+            0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
+            0x45 | 0x67..=0x69 => (Instruction::Unary(opcode), 1, 1),
+            0x46..=0x4f | 0x6a..=0x6c | 0x71..=0x78 => (Instruction::Binary(opcode), 2, 1),
             _ => return Err(Error::UnsupportedModule),
+        };
+        depth = depth.checked_sub(inputs).ok_or(Error::InvalidModule)? + outputs;
+        if depth > MAX_OPERANDS {
+            return Err(Error::LimitExceeded);
         }
+        *slot = instruction;
     }
     Err(Error::LimitExceeded)
+}
+
+fn unary(opcode: u8, value: i32) -> i32 {
+    match opcode {
+        0x45 => i32::from(value == 0),
+        0x67 => value.leading_zeros() as i32,
+        0x68 => value.trailing_zeros() as i32,
+        0x69 => value.count_ones() as i32,
+        _ => unreachable!("decoded unary instruction"),
+    }
+}
+
+fn binary(opcode: u8, lhs: i32, rhs: i32) -> i32 {
+    match opcode {
+        0x46 => i32::from(lhs == rhs),
+        0x47 => i32::from(lhs != rhs),
+        0x48 => i32::from(lhs < rhs),
+        0x49 => i32::from((lhs as u32) < (rhs as u32)),
+        0x4a => i32::from(lhs > rhs),
+        0x4b => i32::from((lhs as u32) > (rhs as u32)),
+        0x4c => i32::from(lhs <= rhs),
+        0x4d => i32::from((lhs as u32) <= (rhs as u32)),
+        0x4e => i32::from(lhs >= rhs),
+        0x4f => i32::from((lhs as u32) >= (rhs as u32)),
+        0x6a => lhs.wrapping_add(rhs),
+        0x6b => lhs.wrapping_sub(rhs),
+        0x6c => lhs.wrapping_mul(rhs),
+        0x71 => lhs & rhs,
+        0x72 => lhs | rhs,
+        0x73 => lhs ^ rhs,
+        0x74 => lhs.wrapping_shl(rhs as u32),
+        0x75 => lhs.wrapping_shr(rhs as u32),
+        0x76 => (lhs as u32).wrapping_shr(rhs as u32) as i32,
+        0x77 => lhs.rotate_left(rhs as u32),
+        0x78 => lhs.rotate_right(rhs as u32),
+        _ => unreachable!("decoded binary instruction"),
+    }
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -342,6 +392,18 @@ mod tests {
             eval_i32(&module(&[0x1c, 1, 0x7e, 0x0b])),
             Err(Error::UnsupportedModule)
         );
+    }
+
+    #[test]
+    fn validates_a_complete_body_and_reuses_the_decoded_instructions() {
+        let compiled = Module::parse(&module(&[0x41, 40, 0x41, 2, 0x6a, 0x0b])).unwrap();
+        assert_eq!(compiled.run_i32(), Ok(42));
+        assert_eq!(compiled.run_i32(), Ok(42));
+        let trailing = module(&[0x41, 42, 0x0b, 0x01]);
+        assert!(matches!(
+            Module::parse(&trailing),
+            Err(Error::InvalidModule)
+        ));
     }
 
     #[test]
