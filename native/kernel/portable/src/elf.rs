@@ -5,7 +5,12 @@ pub const USER_TEXT_BASE: usize = 0x0040_0000;
 const ELF_HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
 const ET_EXEC: u16 = 2;
-const EM_RISCV: u16 = 243;
+#[derive(Clone, Copy, Eq, PartialEq)]
+#[repr(u16)]
+pub enum Machine {
+    Amd64 = 62,
+    Rv64 = 243,
+}
 const PT_NULL: u32 = 0;
 const PT_LOAD: u32 = 1;
 const PT_RISCV_ATTRIBUTES: u32 = 0x7000_0003;
@@ -24,13 +29,24 @@ pub struct Segment<'a> {
     pub memory_size: usize,
 }
 
-/// Validates the static RV64 image before the loader reserves any frames.
+/// Validates a static RV64 image before the loader reserves any frames.
 pub fn parse(image: &[u8], max_bytes: usize, allow_data: bool) -> Option<Image<'_>> {
+    parse_for(Machine::Rv64, image, max_bytes, allow_data)
+}
+
+/// Both native targets enforce the same segment bounds and W^X policy.
+pub fn parse_for(
+    machine: Machine,
+    image: &[u8],
+    max_bytes: usize,
+    allow_data: bool,
+) -> Option<Image<'_>> {
     let header = image.get(..ELF_HEADER_SIZE)?;
     // Magic, ELF64 class, little-endian data, and the identification version.
     if !header.starts_with(b"\x7fELF\x02\x01\x01")
         || u16_at(header, 16) != ET_EXEC
-        || u16_at(header, 18) != EM_RISCV
+        || u16_at(header, 18) != machine as u16
+        || (machine == Machine::Amd64 && u32_at(header, 48) != 0)
         || u32_at(header, 20) != 1
         || usize::from(u16_at(header, 52)) != ELF_HEADER_SIZE
         || usize::from(u16_at(header, 54)) != PROGRAM_HEADER_SIZE
@@ -53,7 +69,8 @@ pub fn parse(image: &[u8], max_bytes: usize, allow_data: bool) -> Option<Image<'
     let image_end = USER_TEXT_BASE.checked_add(max_bytes)?;
     for header in headers {
         match u32_at(header, 0) {
-            PT_NULL | PT_RISCV_ATTRIBUTES => {}
+            PT_NULL => {}
+            PT_RISCV_ATTRIBUTES if machine == Machine::Rv64 => {}
             PT_LOAD => {
                 let segment = parse_segment(image, header, image_end)?;
                 match u32_at(header, 4) {
@@ -79,14 +96,17 @@ pub fn parse(image: &[u8], max_bytes: usize, allow_data: bool) -> Option<Image<'
         return None;
     }
     let entry_bytes = text.bytes.get(entry.checked_sub(USER_TEXT_BASE)?..)?;
-    // RV64GC supports 16-bit compressed and 32-bit instruction encodings.
-    let width = match *entry_bytes.first()? {
-        bits if bits & 0b11 != 0b11 => 2,
-        bits if bits & 0b1_1111 != 0b1_1111 => 4,
-        _ => return None,
-    };
-    if !entry.is_multiple_of(2) || entry_bytes.len() < width {
-        return None;
+    let first = *entry_bytes.first()?;
+    if machine == Machine::Rv64 {
+        // RV64GC supports aligned 16-bit compressed and 32-bit instructions.
+        let width = match first {
+            bits if bits & 0b11 != 0b11 => 2,
+            bits if bits & 0b1_1111 != 0b1_1111 => 4,
+            _ => return None,
+        };
+        if !entry.is_multiple_of(2) || entry_bytes.len() < width {
+            return None;
+        }
     }
     Some(Image { entry, text, data })
 }
@@ -142,7 +162,7 @@ mod tests {
         let mut bytes = [0; FRAME_SIZE + 4];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         bytes[16..18].copy_from_slice(&ET_EXEC.to_le_bytes());
-        bytes[18..20].copy_from_slice(&EM_RISCV.to_le_bytes());
+        bytes[18..20].copy_from_slice(&(Machine::Rv64 as u16).to_le_bytes());
         bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
         bytes[24..32].copy_from_slice(&(USER_TEXT_BASE as u64).to_le_bytes());
         bytes[32..40].copy_from_slice(&(ELF_HEADER_SIZE as u64).to_le_bytes());
@@ -173,6 +193,22 @@ mod tests {
         bytes[24..32].copy_from_slice(&((USER_TEXT_BASE + 2) as u64).to_le_bytes());
         bytes[FRAME_SIZE + 2..].copy_from_slice(&[1, 0]); // compressed nop
         assert_eq!(parse(&bytes, 16, false).unwrap().entry, USER_TEXT_BASE + 2);
+    }
+
+    #[test]
+    fn amd64_accepts_byte_entries_only_in_its_own_executable_segment() {
+        let mut bytes = executable();
+        assert!(parse_for(Machine::Amd64, &bytes, 16, false).is_none());
+        bytes[18..20].copy_from_slice(&(Machine::Amd64 as u16).to_le_bytes());
+        bytes[24..32].copy_from_slice(&((USER_TEXT_BASE + 3) as u64).to_le_bytes());
+        bytes[FRAME_SIZE + 3] = 0xc3;
+        assert!(parse_for(Machine::Amd64, &bytes, 16, false).is_some());
+        assert!(parse(&bytes, 16, false).is_none());
+        bytes[48] = 1;
+        assert!(parse_for(Machine::Amd64, &bytes, 16, false).is_none());
+        bytes[48] = 0;
+        bytes[24..32].copy_from_slice(&((USER_TEXT_BASE + 4) as u64).to_le_bytes());
+        assert!(parse_for(Machine::Amd64, &bytes, 16, false).is_none());
     }
 
     #[test]
