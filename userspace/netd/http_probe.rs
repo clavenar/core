@@ -9,7 +9,13 @@ use super::http_response::{ExpectedResponse, RESPONSE_BYTES, ResponseDecoder};
 
 const PEER: IpEndpoint = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::new(192, 0, 2, 1)), 8080);
 const FALLBACK_PORT: u16 = 49154;
-const REQUEST: &[u8] = b"GET /probe HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nConnection: close\r\n\r\n";
+const REQUEST: &[u8] = concat!(
+    "GET /probe HTTP/1.1\r\n",
+    "Host: 192.0.2.1:8080\r\n",
+    "Connection: close\r\n",
+    "Accept-Encoding: identity\r\n\r\n",
+)
+.as_bytes();
 const BODY: &[u8] = b"Hello from native HTTP\n";
 const TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const SOCKET_BYTES: usize = 512;

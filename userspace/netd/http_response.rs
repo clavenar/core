@@ -188,11 +188,19 @@ fn final_response_head(
     headers: &[httparse::Header<'_>],
 ) -> Result<ResponseHead, ResponseError> {
     let mut framing = None;
+    let mut has_content_encoding = false;
     #[cfg(feature = "tls-probe")]
     let mut event_stream = None;
     #[cfg(feature = "tls-probe")]
     let mut session = None;
     for header in headers {
+        if header.name.eq_ignore_ascii_case("Content-Encoding") {
+            if has_content_encoding || !header.value.trim_ascii().eq_ignore_ascii_case(b"identity")
+            {
+                return Err(InvalidResponse);
+            }
+            has_content_encoding = true;
+        }
         if header.name.eq_ignore_ascii_case("Transfer-Encoding") {
             if framing.is_some() || !header.value.trim_ascii().eq_ignore_ascii_case(b"chunked") {
                 return Err(InvalidResponse);

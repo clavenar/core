@@ -303,7 +303,10 @@ def check_http(host, guest, case, response_delay):
              guest_port=probe_port)
     server_sequence += 1
 
-    expected = b"GET /probe HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nConnection: close\r\n\r\n"
+    expected = (
+        b"GET /probe HTTP/1.1\r\nHost: 192.0.2.1:8080\r\nConnection: close\r\n"
+        b"Accept-Encoding: identity\r\n\r\n"
+    )
     request = bytearray()
     while len(request) < len(expected):
         sequence, acknowledged, flags, data = receive_tcp(host, http_port, guest_port=probe_port)
@@ -334,6 +337,12 @@ def check_http(host, guest, case, response_delay):
         chunks = chunked_response(b"HTTP/1.1 200 OK\r\n", body)
     if case == "informational":
         chunks = INFORMATIONAL_RESPONSES + chunks
+    if case in ("identity", "unsupported-encoding"):
+        coding = "IdEnTiTy" if case == "identity" else "gzip"
+        chunks = (
+            f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
+            f"Content-Encoding: {coding}\r\nConnection: close\r\n\r\n".encode() + body,
+        )
     if case in ("truncated", "chunked-truncated"):
         chunks = chunks[:-1]
     for index, chunk in enumerate(chunks):
@@ -349,6 +358,9 @@ def check_http(host, guest, case, response_delay):
 
     if case in ("truncated", "chunked-truncated"):
         log += wait_for_serial(guest, b"netd HTTP probe truncated response")
+        return connection, log
+    if case == "unsupported-encoding":
+        log += wait_for_serial(guest, b"netd HTTP probe invalid response")
         return connection, log
     reply = receive_tcp(host, http_port, guest_port=probe_port)
     if reply == (guest_sequence, server_sequence, tcp_ack, b""):
@@ -977,6 +989,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             "large-record": b"netd HTTPS probe invalid response",
             "authentication-required": b"netd HTTPS authentication required",
             "forbidden": b"netd HTTPS forbidden by peer",
+            "unsupported-encoding": b"netd HTTPS probe invalid response",
             "rate-limited": b"netd HTTPS rate limited",
             "redirect-denied": b"netd HTTPS redirect denied",
             "missing-challenge": b"netd HTTPS probe invalid response",
@@ -991,7 +1004,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     expected_request = (
         f"GET {profile.https_path} HTTP/1.1\r\n"
         f"Host: {profile.hostname}:{profile.port}\r\n"
-        "Connection: close\r\n\r\n"
+        "Connection: close\r\n"
+        "Accept-Encoding: identity\r\n\r\n"
     ).encode("ascii")
     chunks = (
         b"HTTP/1.1 200 OK\r\nContent-Len",
@@ -1029,6 +1043,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         chunks = (b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",)
     elif case == "wrong-body":
         chunks = chunks[:-1] + (body[5:].upper(),)
+    elif case == "unsupported-encoding":
+        head = (f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
+                "Content-Encoding: gzip\r\nConnection: close\r\n\r\n").encode()
+        chunks = (head + body,)
 
     def respond(server, request):
         if not expected_request.startswith(request):
@@ -1106,6 +1124,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
     result = {"complete": "complete", "redirect-denied": "redirect denied",
+              "unsupported-encoding": "invalid response",
               "forbidden": "forbidden by peer", "stalled": "timed out"}.get(case)
     https_outcome = None if result is None else (*audit, result)
     https_status = (
@@ -1278,6 +1297,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
             headers.get("Accept") != "application/json, text/event-stream" or
+            headers.get_all("Accept-Encoding", []) != ["identity"] or
             headers.get_all("MCP-Protocol-Version", []) != ([protocol_header] if protocol_header else []) or
             headers.get_all("Mcp-Method", []) != ([method] if modern else []) or
             headers.get_all("Mcp-Name", []) != (["text.search"] if modern and method == "tools/call" else []) or
@@ -1461,6 +1481,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
     if content_type is not None:
         status_line += f"Content-Type: {content_type}\r\n"
+    if case == "unsupported-encoding" and method == "tools/call":
+        status_line += "Content-Encoding: gzip\r\n"
     if stateful:
         returned = "different-session" if case == "session-changed" and notification else session
         status_line += f"MCP-Session-Id: {returned}\r\n"
@@ -1566,6 +1588,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "rate-limited-call": b"netd HTTPS rate limited",
                 "redirected-call": b"netd HTTPS redirect denied",
                 "forbidden-call": b"netd HTTPS forbidden by peer",
+                "unsupported-encoding": b"netd HTTPS probe invalid response",
             }.get(case) if last else None
             respond = partial(relay_mcp, method=method, case=case, page=page, attempt=attempt, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
@@ -1628,6 +1651,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
         )
     result = {"complete": "complete", "tool-error": "tool failed",
+              "unsupported-encoding": "invalid response",
               "forbidden-call": "forbidden by peer",
               "cancelled": "cancelled reason=requested", "late-response": "cancelled reason=requested",
               "catalog-budget": "catalog page limit reached"}.get(case)
@@ -2450,6 +2474,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                              "stateless-not-found", "authentication-required-list", "authentication-required-call",
                              "rate-limited-list", "rate-limited-call",
                              "bearer", "token-in-result", "redirected-call", "forbidden-call",
+                             "unsupported-encoding",
                              "rpc-error-list", "rpc-error-call", "rpc-error-wrong-id", "rpc-error-malformed",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "tool-error-bad-content", "max-result", "oversized", "control-text",
@@ -2554,7 +2579,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
                      "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
                      "too-many-informational", "unexpected-upgrade", "large-record",
-                     "authentication-required", "missing-challenge", "rate-limited", "redirect-denied", "forbidden"):
+                     "authentication-required", "missing-challenge", "rate-limited", "redirect-denied",
+                     "forbidden", "unsupported-encoding"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)
@@ -2640,9 +2666,11 @@ def main():
         elif mode == "rng":
             check_rng(image)
         else:
-            for case in ("complete", "truncated", "chunked", "chunked-truncated", "informational", "silent"):
+            for case in ("complete", "truncated", "chunked", "chunked-truncated", "informational",
+                         "identity", "unsupported-encoding", "silent"):
                 boot(image, http_case=case)
-            print("Host verified HTTP requests, response framing, informational replies, truncation and timeout", flush=True)
+            print("Host verified HTTP requests, response framing, content encoding, truncation and timeout",
+                  flush=True)
 
 
 if __name__ == "__main__":

@@ -295,7 +295,8 @@ impl HttpsConnection<'_, '_> {
         let mut header = Frame::new(buffer);
         write!(
             header,
-            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\
+             Accept-Encoding: identity\r\n",
             self.endpoint.hostname, self.endpoint.port
         )?;
         Ok(header)

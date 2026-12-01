@@ -10,7 +10,8 @@ use crate::profile::McpVersion;
 
 const PER_REQUEST_VERSION: &str = "2026-07-28";
 const PATTERN_HEADER_BYTES: usize = 64;
-const REQUEST_HEADER_BYTES: usize = FRAME_BYTES + MCP_TOKEN_BYTES + 32;
+// Include room for authorization and content-coding headers at the profile limits.
+const REQUEST_HEADER_BYTES: usize = FRAME_BYTES + MCP_TOKEN_BYTES + 64;
 // Invocation keeps ID 3 on both the single-page and paginated paths.
 const PAGE_IDS: [(u8, &str); MAX_MCP_CATALOG_PAGES] = [(2, "2"), (4, "4"), (5, "5")];
 // Two setup attempts may each use two initialization requests and all discovery pages.

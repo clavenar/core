@@ -380,6 +380,8 @@ verifies that a server offering HTTP/2 and HTTP/1.1 selects HTTP/1.1.
 The HTTP parser accepts a `200` response under the same framing limits
 as the plain HTTP probe. The fixture rejects conflicting length and
 transfer headers, an oversized chunk and an invalid chunk delimiter.
+The native client requests `Accept-Encoding: identity`. Fixtures exercise
+unencoded bodies and reject a body with an unsupported content encoding.
 The boot agent offers the verified GET body as a reply. QEMU checks
 that a 23-byte reply allowance rejects the 24-byte body.
 It also rejects body framing on informational responses, a third

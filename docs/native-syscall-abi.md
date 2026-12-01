@@ -504,6 +504,8 @@ five seconds.
 
 The HTTPS probe supplies the verified GET body to requesting callers.
 The body must match the peer's configured `https_body` exactly.
+Native HTTP requests select identity content encoding. A successful
+response may omit `Content-Encoding` or send a single `identity` value.
 The existing GET modes 0 and 1 still collect status alone. The boot
 agent queues the text as an ordinary reply under the goal reply budget.
 
