@@ -35,27 +35,10 @@ jobs:
       - name: Build and verify the boot bundle
         if: github.event_name == 'push'
         id: bundle
-        env:
-          PYTHONPATH: tests
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bundle=$(python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles)
-          (cd "$bundle" && sha256sum --strict -c SHA256SUMS)
-          python3 -B - "$bundle" <<'PY'
-          from contextlib import closing
-          import json
-          from pathlib import Path
-          import sys
-          from test_qemu_guest_only import QemuShell
-
-          bundle = Path(sys.argv[1])
-          version = json.loads((bundle / "build.json").read_text())["kernel_version"]
-          with closing(QemuShell(kernel=bundle / (bundle.name + ".elf"))) as guest:
-              boot = guest.read_prompt("boot").splitlines()
-              assert f"Clavenar kernel booted (v{version})".encode() in boot, boot
-              read = guest.command("cat /hello.txt").splitlines()
-              assert b"Hello from RamFS" in read, read
-          PY
+          python3 -B tests/verify_rv64_bundle.py "$bundle" --revision "$GITHUB_SHA"
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
       - name: Upload the tested boot bundle
