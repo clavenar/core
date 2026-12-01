@@ -141,6 +141,39 @@ At `clsh>`, run `agent status`. The checkpoint reports
 header and use three or more aligned sectors. A broker session journal
 continues to use its original recovery path.
 
+### Hand a paused search to another native machine
+
+Run these commands from the Core root. Set `from_bundle` and `to_bundle`
+to the extracted RV64 and AMD64 release directories. The two targets can
+also be reversed. The host owner must have a private local directory for
+the saved state. A machine lease is measured in milliseconds.
+
+```sh
+out=$(mktemp -d)
+host=platforms/qemu-riscv64-virt/host_bridge.py
+python3 "$host" --bundle "$from_bundle" --standalone --lease-ms 15000 \
+  --machine-dir "$out/producer" --scratch-checkpoint --retain-checkpoint --run-goal pause-search
+digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["checkpoint"]["sha256"])' "$out/producer/machine.json")
+python3 "$host" --bundle "$to_bundle" --standalone --lease-ms 15000 \
+  --machine-dir "$out/inspection" --checkpoint-from-machine "$out/producer" \
+  --checkpoint-sha256 "$digest" --run-goal inspect-search
+python3 "$host" --bundle "$to_bundle" --standalone --lease-ms 15000 \
+  --machine-dir "$out/consumer" --checkpoint-from-machine "$out/producer" \
+  --checkpoint-sha256 "$digest" --run-goal resume-search
+python3 "$host" --machine-status "$out/consumer"
+```
+
+The consumer confirms generation two, phase `completed` and disposition
+`discarded`. The protected reply stays off the host console and out of the
+JSON receipt. The source disk holds guest state, including protected bytes,
+in the trusted host owner's private directory. The explicit retention grant
+lasts until the owner removes it with `--cancel-machine "$out/producer"`.
+
+Inspection leaves the single recovery claim available. To cancel the work,
+choose `cancel-search` when creating the consumer. Its generation-two
+receipt records `cancelled`. A resume or cancellation reserves the source
+before boot. If the consumer crashes after admission the claim remains spent.
+
 ## Exchange journals between native releases
 
 From a clean Core checkout with both QEMU system emulators installed, build
