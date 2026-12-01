@@ -656,20 +656,21 @@ fn show_durable_status() {
     } else {
         b"unavailable"
     };
-    let generation = status
-        .generation
-        .map(|generation| hex(generation.get() as usize));
-    let generation = generation
-        .as_ref()
-        .map_or(&b"none"[..], |digits| digits.as_slice());
-    print_line(&[
-        b"durable_format=",
-        format,
-        b" journal_writes=",
-        writes,
-        b" generation=",
-        generation,
-    ]);
+    let mut line = ConsoleLine::new();
+    line.write(b"durable_format=");
+    line.write(format);
+    line.write(b" journal_writes=");
+    line.write(writes);
+    line.write(b" generation=");
+    if let Some(receipt) = status.receipt {
+        line.finish(&[
+            &hex(receipt.generation.get() as usize),
+            b" checksum=",
+            &hex(receipt.checksum as usize),
+        ]);
+    } else {
+        line.finish(&[b"none"]);
+    }
 }
 
 fn print_deadline(deadline: GoalDeadline) {

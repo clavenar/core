@@ -964,8 +964,9 @@ pub fn https_status_with_timeout(goal: usize) -> Option<(HttpsPeer, u8, usize)> 
 }
 
 pub fn durable_rename_status() -> Option<RenameJournalStatus> {
-    let (format, writable, generation, _) = ecall(SYS_GOAL_STATUS, 0, GOAL_STATUS_DURABLE, 0, 0, 0);
-    RenameJournalStatus::from_registers(format, writable, generation)
+    let (format, writable, generation, checksum) =
+        ecall(SYS_GOAL_STATUS, 0, GOAL_STATUS_DURABLE, 0, 0, 0);
+    RenameJournalStatus::from_registers(format, writable, generation, checksum)
 }
 
 pub fn close(goal: usize) -> Option<CloseResult> {

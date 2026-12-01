@@ -51,19 +51,26 @@ impl RenameJournalFormat {
 pub struct RenameJournalStatus {
     pub format: RenameJournalFormat,
     pub writable: bool,
-    pub generation: Option<NonZeroU64>,
+    pub receipt: Option<CommitReceipt>,
 }
 
 impl RenameJournalStatus {
-    pub fn registers(self) -> (usize, usize, usize) {
+    pub fn registers(self) -> (usize, usize, usize, usize) {
+        let (generation, checksum) = self.receipt.map_or((0, 0), CommitReceipt::registers);
         (
             self.format as usize,
             usize::from(self.writable),
-            self.generation.map_or(0, NonZeroU64::get) as usize,
+            generation,
+            checksum,
         )
     }
 
-    pub fn from_registers(format: usize, writable: usize, generation: usize) -> Option<Self> {
+    pub fn from_registers(
+        format: usize,
+        writable: usize,
+        generation: usize,
+        checksum: usize,
+    ) -> Option<Self> {
         let format = match format {
             1 => RenameJournalFormat::Single,
             2 => RenameJournalFormat::Pair,
@@ -76,10 +83,18 @@ impl RenameJournalStatus {
             1 => true,
             _ => return None,
         };
+        let receipt = match NonZeroU64::new(generation as u64) {
+            Some(generation) => Some(CommitReceipt {
+                generation,
+                checksum: checksum.try_into().ok()?,
+            }),
+            None if checksum == 0 => None,
+            None => return None,
+        };
         Some(Self {
             format,
             writable,
-            generation: NonZeroU64::new(generation as u64),
+            receipt,
         })
     }
 }
@@ -269,6 +284,12 @@ pub struct CommitReceipt {
     pub checksum: u32,
 }
 
+impl CommitReceipt {
+    fn registers(self) -> (usize, usize) {
+        (self.generation.get() as usize, self.checksum as usize)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CommitOutcome {
     pub result: CommitResult,
@@ -278,9 +299,7 @@ pub struct CommitOutcome {
 impl CommitOutcome {
     /// Call 62 returns the result in a0 and the journal generation and CRC-32 in a2 and a3.
     pub fn registers(self) -> (usize, usize, usize) {
-        let (generation, checksum) = self.receipt.map_or((0, 0), |receipt| {
-            (receipt.generation.get() as usize, receipt.checksum as usize)
-        });
+        let (generation, checksum) = self.receipt.map_or((0, 0), CommitReceipt::registers);
         (self.result as usize, generation, checksum)
     }
 

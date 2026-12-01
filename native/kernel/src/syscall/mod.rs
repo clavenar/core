@@ -490,7 +490,9 @@ pub(crate) fn dispatch(
                 scheduler
                     .durable_rename_status()
                     .map_or(SYSCALL_ERROR, |status| {
-                        write_status(frame, status.registers())
+                        let (format, writable, generation, checksum) = status.registers();
+                        frame.registers[REG_A3] = checksum;
+                        write_status(frame, (format, writable, generation))
                     })
             } else {
                 SYSCALL_ERROR

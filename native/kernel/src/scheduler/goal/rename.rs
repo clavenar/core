@@ -25,6 +25,13 @@ fn review_is_live(review: TimedReviewToken, now_ns: u64) -> bool {
     (issued_at_ns..review.deadline_ns).contains(&now_ns)
 }
 
+fn journal_receipt(record: JournalRecord) -> CommitReceipt {
+    CommitReceipt {
+        generation: NonZeroU64::new(record.generation).expect("journal generation is nonzero"),
+        checksum: record.checksum,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct RenameApproval {
     review: TimedReviewToken,
@@ -213,9 +220,7 @@ impl Scheduler {
         Some(RenameJournalStatus {
             format: disk.rename_format()?,
             writable: disk.is_writable(),
-            generation: disk
-                .latest_record()
-                .and_then(|record| NonZeroU64::new(record.generation)),
+            receipt: disk.latest_record().map(journal_receipt),
         })
     }
 
@@ -481,11 +486,7 @@ impl Scheduler {
         }
         Some(CommitOutcome {
             result: result?,
-            receipt: record.map(|record| CommitReceipt {
-                generation: NonZeroU64::new(record.generation)
-                    .expect("journal generation is nonzero"),
-                checksum: record.checksum,
-            }),
+            receipt: record.map(journal_receipt),
         })
     }
 }

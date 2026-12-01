@@ -5647,7 +5647,9 @@ checkpoint journal requires both slots to be readable before recovering
 agent state.
 
 Run `goal status --durable` to see the attached rename format, write
-availability and validated generation. An empty journal shows
+availability and the latest validated generation and checksum. Compare
+both values with the receipt printed by `goal commit` after reboot.
+An empty journal shows
 `generation=none`. The two journal types can be inspected independently
 with `goal status --durable` and `agent status`.
 Boot recovery polls the blocks it reads. Each writable journal then

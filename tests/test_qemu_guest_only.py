@@ -2312,12 +2312,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         reviewed = self.expect_line("goal diff --via echo", b"rename /draft.txt -> final.txt")
         reviewer = re.search(rb"(?m)^reviewed by supervisor=(0x[0-9a-f]{16})", reviewed)
         self.assertIsNotNone(reviewer, reviewed)
-        committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
-        receipt = re.search(
-            rb"(?m)^durable commit (generation=0x[0-9a-f]{16} checksum=0x[0-9a-f]{16})\r?$",
-            committed,
-        )
-        self.assertIsNotNone(receipt, committed)
+        receipt = self.expect_durable_commit()
         self.expect_line("cat /final.txt", b"keep")
         renames = self.expect_transaction_audit(goal, "renames", 1)
         self.assertEqual(renames, [b'name="final.txt" staged caller=agent caller_child=' + child])
@@ -2339,7 +2334,21 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_line("goal close", b"goal closed")
         self.expect_transaction_audit(fresh, "renames", 0, last_closed=True)
         self.expect_transaction_audit(fresh, "publication", 0, last_closed=True)
+        return receipt
+
+    def expect_durable_commit(self):
+        committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+        receipt = re.search(
+            rb"(?m)^durable commit (generation=0x[0-9a-f]{16} checksum=0x[0-9a-f]{16})\r?$",
+            committed,
+        )
+        self.assertIsNotNone(receipt, committed)
         return receipt[1]
+
+    def expect_durable_receipt(self, journal_format, receipt, *, writable):
+        writes = b"available" if writable else b"unavailable"
+        line = b"durable_format=%s journal_writes=%s %s" % (journal_format, writes, receipt)
+        self.expect_line("goal status --durable", line)
 
     @contextmanager
     def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False,
@@ -2488,16 +2497,16 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
                 self.expect_line("goal status --durable", b"durable_format=pair journal_writes=available generation=none")
                 self.stage_durable_pair()
-                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
-                self.expect_line("goal status --durable",
-                                 b"durable_format=pair journal_writes=available generation=0x0000000000000001")
+                receipt = self.expect_durable_commit()
+                self.expect_durable_receipt(b"pair", receipt, writable=True)
                 self.expect_line("goal close", b"goal closed")
                 self.save_guest_only_checkpoint()
             renamed = durable.read_bytes()
             paused = checkpoint.read_bytes()
 
             with self.boot_shell(durable, read_only=True, qemu_args=checkpoint_disk) as boot:
-                self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
+                self.expect_durable_receipt(b"pair", receipt, writable=False)
                 self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
                 self.expect_line("cat /final-a.txt", b"alpha")
@@ -2606,7 +2615,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.launch_agent("--stage-rename final.txt")
                     self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                     self.expect_line("goal diff --via echo", f"rename {source} -> final.txt".encode())
-                    self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                    receipt = self.expect_durable_commit()
+                    self.expect_durable_receipt(b"tree", receipt, writable=True)
                     self.expect_line("goal close", b"goal closed")
                     if scope == "/work":
                         self.shell.command("rm /work/inbox/final.txt")
@@ -2615,9 +2625,9 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             contents = journal.read_bytes()
             with self.boot_shell(journal, read_only=True) as boot:
-                self.assertRegex(boot, rb"durable rename recovered generation=0x0+2 checksum=0x[0-9a-f]+")
-                self.expect_line("goal status --durable",
-                                 b"durable_format=tree journal_writes=unavailable generation=0x0000000000000002")
+                self.assertIn(b"generation=0x0000000000000002", receipt)
+                self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
+                self.expect_durable_receipt(b"tree", receipt, writable=False)
                 self.expect_line("cat /work/inbox/final.txt", b"alpha")
                 self.expect_line("cat /other/final.txt", b"beta")
                 for path in ("/work/inbox/draft.txt", "/work/inbox/volatile.txt", "/other/draft.txt", "/extra"):
@@ -2787,14 +2797,15 @@ class GuestOnlyShellTest(unittest.TestCase):
                 with self.subTest(unreadable_sector=unreadable):
                     config.write_text(f'[inject-error]\nevent = "read_aio"\nsector = "{unreadable}"\nerrno = "5"\n')
                     with self.boot_shell(f"blkdebug:{config}:{journal}") as boot:
-                        self.assertRegex(
-                            boot, rb"durable rename recovered generation=0x0+%d checksum=0x[0-9a-f]+" % generation,
+                        record = re.search(
+                            rb"(?m)^durable rename recovered (generation=0x0+%d checksum=0x[0-9a-f]{16})\r?$"
+                            % generation, boot,
                         )
+                        self.assertIsNotNone(record, boot)
                         self.assertIn(b"durable rename journal degraded after read error", boot.splitlines())
                         self.assertNotIn(b"durable rename journal ignored invalid slot", boot)
                         self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
-                        status = f"durable_format=snapshot journal_writes=unavailable generation={generation:#018x}"
-                        self.expect_line("goal status --durable", status.encode())
+                        self.expect_durable_receipt(b"snapshot", record[1], writable=False)
                         self.expect_line(f"cat /{visible}-a.txt", b"alpha")
                         self.expect_line(f"cat /{visible}-b.txt", b"beta")
                         self.expect_line(f"cat /{missing}-a.txt", b"cannot open path")
@@ -2864,6 +2875,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertGreaterEqual(monotonic() - start, 0.45)
                 self.assertIn(b"durable commit outcome unknown", output)
                 self.assertRegex(output, rb"durable commit generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.expect_line("goal status --durable",
+                                 b"durable_format=pair journal_writes=unavailable generation=none")
                 self.expect_line("cat /draft-a.txt", b"alpha")
                 self.expect_line("cat /draft-b.txt", b"beta")
                 self.expect_line("cat /final-a.txt", b"cannot open path")
