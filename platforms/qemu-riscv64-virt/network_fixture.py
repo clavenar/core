@@ -1789,18 +1789,20 @@ def check_https_transmit_limit(host, guest, log, *, credentials, profile):
     require_transmit_balance(budget, link.guest_bytes, tx_limit)
 
 
-def check_mcp_certificate_denial(host, guest, log, *, credentials, profile):
-    allowance = start_https_goal(guest, log, operation="mcp-call", peer=profile.selection)
+def check_mcp_certificate_denial(host, guest, log, *, credentials, profile, bearer=None):
+    allowance = start_https_goal(guest, log, operation="mcp-call", peer=profile.selection, bearer=bearer)
     resolve_tls_peer(host, profile=profile)
     peer = TlsPeer(host, tls_context(credentials, profile), profile)
 
-    def no_request(_server, request):
-        raise RuntimeError(f"Unexpected MCP request with an untrusted certificate: {request!r}")
+    def no_request(_server, _request):
+        raise RuntimeError("Unexpected MCP request with an untrusted certificate")
 
     peer.exchange(guest, log, no_request, terminal=b"netd TLS probe certificate rejected")
     if peer.authenticated or peer.request:
         raise RuntimeError("Expected rejection before any MCP POST")
-    finish_https_goal(guest, b"MCP call TLS failed", allowance=allowance)
+    finish_https_goal(guest, b"MCP call TLS failed", allowance=allowance, log=log)
+    if bearer is not None and bearer.encode() in log:
+        raise RuntimeError("The guest console displayed the MCP credential")
 
 
 def check_unconfigured_peer(host, guest, _log):
@@ -1980,13 +1982,17 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
 
         if secondary is not None:
             secondary_leaf = leaf("secondary", secondary.hostname, "other", 1)
+            wrong_ca = leaf("wrong-secondary-ca", secondary.hostname, "fixture", 2)
             args = system_rng + rtc(now)
             if secondary.mcp_bearer_required:
                 boot(image, extra_args=args,
                      verify=partial(check_required_mcp_token, credentials=secondary_leaf, profile=secondary))
                 print("Host verified required MCP tokens, zero-frame denials and a regular HTTPS GET", flush=True)
+                boot(image, extra_args=args,
+                     verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary,
+                                    bearer=MCP_FIXTURE_BEARERS["bearer"]))
+                print("Host verified the credentialed MCP exchange stops at certificate rejection", flush=True)
                 return
-            wrong_ca = leaf("wrong-secondary-ca", secondary.hostname, "fixture", 2)
 
             def check_both(host, guest, log):
                 link = CountingLink(host)

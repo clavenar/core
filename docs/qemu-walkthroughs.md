@@ -715,6 +715,9 @@ any required initialization and catalog requests. It sends those headers
 after verifying the configured peer's certificate. A rejected credential
 reports `MCP call authentication required` when the peer sends a 401
 challenge. Request a fresh grant in a new goal for subsequent calls.
+Token-bearing exchanges clear their TLS record buffers when they finish
+or return an error. The fixture checks that a credentialed goal reaches
+certificate rejection before sending any MCP POST.
 Set `mcp_bearer_required = true` in the peer's profile to require a
 token before DNS or TCP begins. The fixture checks that a missing token
 leaves the transmit balance untouched and that the next goal needs its

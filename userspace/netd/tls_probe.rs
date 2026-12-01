@@ -36,6 +36,21 @@ const CERTIFICATE_BYTES: usize = 2048;
 const READ_RECORD_BYTES: usize = (1 << 14) + 256; // Maximum TLS 1.3 ciphertext payload.
 const WRITE_RECORD_BYTES: usize = 2048;
 
+struct RecordBuffers<'a> {
+    receive: &'a mut [u8],
+    transmit: &'a mut [u8],
+    clear_on_drop: bool,
+}
+
+impl Drop for RecordBuffers<'_> {
+    fn drop(&mut self) {
+        if self.clear_on_drop {
+            net::erase_secret(self.receive);
+            net::erase_secret(self.transmit);
+        }
+    }
+}
+
 enum Failure {
     PeerUnavailable,
     EntropyUnavailable,
@@ -294,7 +309,12 @@ impl HttpsConnection<'_, '_> {
 
         let mut read_buffer = [0; READ_RECORD_BYTES];
         let mut write_buffer = [0; WRITE_RECORD_BYTES];
-        let mut tls = TlsConnection::new(stream, &mut read_buffer, &mut write_buffer);
+        let buffers = RecordBuffers {
+            receive: &mut read_buffer,
+            transmit: &mut write_buffer,
+            clear_on_drop: !self.token.is_empty(),
+        };
+        let mut tls = TlsConnection::new(stream, &mut *buffers.receive, &mut *buffers.transmit);
         let config = TlsConfig::new()
             .with_server_name(self.endpoint.hostname)
             .with_alpn(&[b"http/1.1"]);
