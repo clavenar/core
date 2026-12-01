@@ -194,8 +194,15 @@ enum Instruction {
     GlobalSet(u8),
     MemorySize,
     MemoryGrow,
-    Load32(u32),
-    Store32(u32),
+    Load {
+        offset: u32,
+        width: u8,
+        signed: bool,
+    },
+    Store {
+        offset: u32,
+        width: u8,
+    },
     Call(u8),
     Const(i32),
     Unary(u8),
@@ -423,18 +430,28 @@ impl Module {
                     let top = &mut operands[depth - 1];
                     *top = execution.memory.grow(*top as u32);
                 }
-                Instruction::Load32(offset) => {
+                Instruction::Load {
+                    offset,
+                    width,
+                    signed,
+                } => {
                     let top = &mut operands[depth - 1];
                     let mut bytes = [0; 4];
-                    execution.memory.read(*top as u32, offset, &mut bytes)?;
+                    execution
+                        .memory
+                        .read(*top as u32, offset, &mut bytes[..usize::from(width)])?;
                     *top = i32::from_le_bytes(bytes);
+                    if signed {
+                        let shift = 32 - 8 * u32::from(width);
+                        *top = (*top << shift) >> shift;
+                    }
                 }
-                Instruction::Store32(offset) => {
+                Instruction::Store { offset, width } => {
                     depth -= 2;
                     execution.memory.write(
                         operands[depth] as u32,
                         offset,
-                        &operands[depth + 1].to_le_bytes(),
+                        &operands[depth + 1].to_le_bytes()[..usize::from(width)],
                     )?;
                 }
                 Instruction::Call(index) => {
@@ -750,16 +767,32 @@ fn parse_sequence(
                     (Instruction::GlobalSet(index as u8), 1, 0)
                 }
             }
-            0x28 | 0x36 => {
-                if module.memory.is_none() || body.leb32(false)? > 2 {
-                    return Err(Error::InvalidModule);
-                }
-                let offset = body.leb32(false)?;
-                if opcode == 0x28 {
-                    (Instruction::Load32(offset), 1, 1)
-                } else {
-                    (Instruction::Store32(offset), 2, 0)
-                }
+            0x28 | 0x2c..=0x2f => {
+                let width = match opcode {
+                    0x2c | 0x2d => 1,
+                    0x2e | 0x2f => 2,
+                    _ => 4,
+                };
+                let offset = memory_offset(body, module, width)?;
+                let signed = matches!(opcode, 0x2c | 0x2e);
+                (
+                    Instruction::Load {
+                        offset,
+                        width,
+                        signed,
+                    },
+                    1,
+                    1,
+                )
+            }
+            0x36 | 0x3a | 0x3b => {
+                let width = match opcode {
+                    0x3a => 1,
+                    0x3b => 2,
+                    _ => 4,
+                };
+                let offset = memory_offset(body, module, width)?;
+                (Instruction::Store { offset, width }, 2, 0)
             }
             0x3f | 0x40 => {
                 if body.leb32(false)? != 0 || module.memory.is_none() {
@@ -780,6 +813,13 @@ fn parse_sequence(
         stack.push(outputs)?;
         module.push_instruction(instruction)?;
     }
+}
+
+fn memory_offset(body: &mut Reader<'_>, module: &Module, width: u8) -> Result<u32, Error> {
+    if module.memory.is_none() || body.leb32(false)? > width.trailing_zeros() {
+        return Err(Error::InvalidModule);
+    }
+    body.leb32(false)
 }
 
 fn unary(opcode: u8, value: i32) -> i32 {
@@ -1512,6 +1552,25 @@ mod tests {
         assert_eq!(eval_i32(&overflow), Err(Error::Trap));
         let alignment = with_memory(&[0x41, 0, 0x28, 3, 0, 0x0b]);
         assert_eq!(eval_i32(&alignment), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn narrow_memory_accesses_truncate_and_extend_at_their_width() {
+        for (store, load, expected) in [
+            (0x3a, 0x2c, -1),
+            (0x3a, 0x2d, 255),
+            (0x3b, 0x2e, -1),
+            (0x3b, 0x2f, 65_535),
+        ] {
+            let bytes = with_memory(&[
+                0x41, 31, 0x41, 0x7f, store, 0, 0, 0x41, 31, load, 0, 0, 0x0b,
+            ]);
+            assert_eq!(eval_i32(&bytes), Ok(expected));
+        }
+        let last_byte = with_memory(&[0x41, 0xff, 0xff, 3, 0x2d, 0, 0, 0x0b]);
+        assert_eq!(eval_i32(&last_byte), Ok(0));
+        let last_halfword = with_memory(&[0x41, 0xff, 0xff, 3, 0x2f, 0, 0, 0x0b]);
+        assert_eq!(eval_i32(&last_halfword), Err(Error::Trap));
     }
 
     #[test]
