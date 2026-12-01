@@ -1,7 +1,7 @@
 //! A bounded interpreter for WebAssembly integer functions.
 //!
-//! The profile accepts an exported `run` function with integer
-//! parameters and an `i32` result. Binary encodings follow the
+//! The interpreter accepts an exported `run` function with integer
+//! arguments or a WASI command with an exported `_start`. Binary encodings follow the
 //! [WebAssembly specification](https://webassembly.github.io/spec/core/binary/modules.html).
 
 #![no_std]
@@ -39,6 +39,7 @@ pub enum Error {
     ArgumentCount,
     MissingStdout,
     MissingStdin,
+    EntryKind,
 }
 
 /// Instruction allowance that can be shared across evaluations.
@@ -83,9 +84,32 @@ pub struct Module {
     function_count: usize,
     imports: WasiBindings,
     entry: usize,
+    entry_kind: EntryKind,
     globals: [Global; MAX_GLOBALS],
     global_count: usize,
     memory: Option<Memory>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryKind {
+    Function,
+    Command,
+}
+
+impl EntryKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Function => "run",
+            Self::Command => "_start",
+        }
+    }
+
+    fn accepts(self, signature: Signature) -> bool {
+        match self {
+            Self::Function => signature.result,
+            Self::Command => signature.parameters == 0 && !signature.result,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -249,6 +273,19 @@ impl Module {
 
     /// Validates a module against separately authorized WASI stdin and stdout.
     pub fn parse_with_wasi(bytes: &[u8], bindings: WasiBindings) -> Result<Self, Error> {
+        Self::parse_entry(bytes, bindings, EntryKind::Function)
+    }
+
+    /// Validates a WASI command with a parameterless and resultless `_start`.
+    pub fn parse_wasi_command(bytes: &[u8], bindings: WasiBindings) -> Result<Self, Error> {
+        Self::parse_entry(bytes, bindings, EntryKind::Command)
+    }
+
+    fn parse_entry(
+        bytes: &[u8],
+        bindings: WasiBindings,
+        entry_kind: EntryKind,
+    ) -> Result<Self, Error> {
         if bytes.len() > MAX_MODULE_BYTES {
             return Err(Error::ModuleTooLarge);
         }
@@ -315,6 +352,7 @@ impl Module {
             function_count,
             imports: used,
             entry: 0,
+            entry_kind,
             globals: [Global::default(); MAX_GLOBALS],
             global_count: 0,
             memory: None,
@@ -420,9 +458,9 @@ impl Module {
             if index >= length {
                 return Err(Error::InvalidModule);
             }
-            if name == "run" {
+            if name == self.entry_kind.name() {
                 if kind != 0
-                    || !self.functions[index].signature.result
+                    || !self.entry_kind.accepts(self.functions[index].signature)
                     || self.functions[index].kind != FunctionKind::Defined
                 {
                     return Err(Error::UnsupportedModule);
@@ -470,6 +508,33 @@ impl Module {
 
     /// Evaluates with caller-owned input and output buffers for the bound descriptors.
     pub fn run_i32_with_wasi(
+        &self,
+        arguments: &[i32],
+        fuel: &mut Fuel,
+        stdin: Option<&[u8]>,
+        stdout: Option<&mut [u8]>,
+    ) -> Result<(i32, usize), Error> {
+        if self.entry_kind != EntryKind::Function {
+            return Err(Error::EntryKind);
+        }
+        self.evaluate(arguments, fuel, stdin, stdout)
+    }
+
+    /// Runs `_start` with its bound descriptors and returns the exit status and output length.
+    pub fn run_wasi_command(
+        &self,
+        fuel: &mut Fuel,
+        stdin: Option<&[u8]>,
+        stdout: Option<&mut [u8]>,
+    ) -> Result<(u32, usize), Error> {
+        if self.entry_kind != EntryKind::Command {
+            return Err(Error::EntryKind);
+        }
+        self.evaluate(&[], fuel, stdin, stdout)
+            .map(|(_, length)| (0, length))
+    }
+
+    fn evaluate(
         &self,
         arguments: &[i32],
         fuel: &mut Fuel,
@@ -1954,6 +2019,32 @@ mod tests {
             Ok((4, 0))
         );
         assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
+    fn wasi_command_has_a_distinct_start_export_and_normal_exit() {
+        let bytes = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x0a\x01\x06_start\0\0\x0a\x04\x01\x02\0\x0b";
+        assert!(matches!(
+            Module::parse(bytes),
+            Err(Error::UnsupportedModule)
+        ));
+        let command = Module::parse_wasi_command(bytes, WasiBindings::default()).unwrap();
+        let mut fuel = Fuel::new(0).unwrap();
+        assert_eq!(command.run_wasi_command(&mut fuel, None, None), Ok((0, 0)));
+        assert_eq!(command.run_i32(), Err(Error::EntryKind));
+
+        let function = module(&[0x41, 42, 0x0b]);
+        let function = Module::parse(&function).unwrap();
+        assert_eq!(
+            function.run_wasi_command(&mut fuel, None, None),
+            Err(Error::EntryKind)
+        );
+        let mut invalid = module(&[0x41, 42, 0x0b]);
+        invalid.splice(19..28, b"\x07\x0a\x01\x06_start\0\0".iter().copied());
+        assert!(matches!(
+            Module::parse_wasi_command(&invalid, WasiBindings::default()),
+            Err(Error::UnsupportedModule)
+        ));
     }
 
     #[test]

@@ -400,6 +400,10 @@ and charges fuel per captured byte. Up to 60 bytes reach the caller
 after a successful evaluation.
 [WASI Preview 1 interface](https://raw.githubusercontent.com/WebAssembly/WASI/snapshot-01/phases/snapshot/witx/wasi_snapshot_preview1.witx)
 
+For a command module, use `parse_wasi_command` and `run_wasi_command`.
+The command entry is an exported `_start` with no parameters or results.
+A normal return reports status zero and preserves any captured stdout.
+
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
 `run_i32_with_wasi`. An explicit input slice supplies up to 64 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
