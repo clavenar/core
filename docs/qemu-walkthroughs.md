@@ -5455,6 +5455,8 @@ Run `goal status --durable` to see the attached rename format, write
 availability and validated generation. An empty journal shows
 `generation=none`. The two journal types can be inspected independently
 with `goal status --durable` and `agent status`.
+Boot recovery polls the blocks it reads. Each writable journal then
+enables its own interrupt source for runtime appends.
 
 ```sh
 python3 -B -m unittest discover -s tests -v -k durable_snapshot -k checkpoint_slot_read_error

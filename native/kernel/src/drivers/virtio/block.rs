@@ -293,8 +293,11 @@ impl JournalDisk {
     }
 
     pub(crate) fn enable_interrupt(&self) {
-        self.block.queue.enable_interrupts();
-        plic::enable(self.interrupt_source());
+        // Recovery polls at boot. Runtime interrupts advance journal appends.
+        if self.is_writable() {
+            self.block.queue.enable_interrupts();
+            plic::enable(self.interrupt_source());
+        }
     }
 
     pub(crate) fn acknowledge_interrupt(&self) {
