@@ -431,6 +431,29 @@ class Amd64Boot(unittest.TestCase):
                     self.assertFalse((record / "candidate.bin").exists())
                 self.assertFalse(list(record.rglob("*.img")))
 
+    def test_owner_decides_the_pinned_artifact(self):
+        bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+        with TemporaryDirectory() as directory:
+            for approve in (True, False):
+                record = Path(directory) / str(approve)
+                args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "12000",
+                        "--machine-dir", record, "--scratch-tree", "--artifact-path", "/work/note.txt"]
+                with closing(QemuShell(broker_args=args)) as guest:
+                    guest.read_prompt("boot")
+                    self.commit_workspace_file(guest)
+                option = "--approve-artifact" if approve else "--reject-artifact"
+                command = [sys.executable, bridge, option, record, "--artifact-sha256"]
+                self.assertNotEqual(run([*command, "0" * 64], capture_output=True).returncode, 0)
+                self.assertFalse((record / "approved.bin").exists())
+                digest = sha256(b"approved").hexdigest()
+                first = run([*command, digest], check=True, capture_output=True)
+                decision = json.loads(first.stdout)["artifact"]
+                self.assertEqual(decision["state"], "approved" if approve else "rejected")
+                self.assertFalse((record / "candidate.bin").exists())
+                self.assertEqual((record / "approved.bin").exists(), approve)
+                again = run([*command, digest], check=True, capture_output=True)
+                self.assertEqual(first.stdout, again.stdout)
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

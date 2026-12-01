@@ -23,7 +23,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_artifact import artifact_path
+from machine_artifact import artifact_path, decide_artifact
 from machine_record import MachineRecord, cancel_machine, read_status
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
@@ -506,6 +506,9 @@ def main() -> int:
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
+    actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
+    parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
     actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
     parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native guest architecture")
@@ -535,6 +538,15 @@ def main() -> int:
         help="host response to exercise",
     )
     args = parser.parse_args()
+    review = args.approve_artifact or args.reject_artifact
+    if review is not None:
+        if args.artifact_sha256 is None:
+            parser.error("artifact review requires --artifact-sha256")
+        decision = decide_artifact(review, args.artifact_sha256, args.approve_artifact is not None)
+        print(json.dumps(decision, sort_keys=True))
+        return 0
+    if args.artifact_sha256 is not None:
+        parser.error("--artifact-sha256 requires an artifact decision")
     if args.cancel_machine is not None:
         print(json.dumps(cancel_machine(args.cancel_machine), sort_keys=True))
         return 0

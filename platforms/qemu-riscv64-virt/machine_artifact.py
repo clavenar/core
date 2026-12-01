@@ -1,10 +1,17 @@
 """Host representation of the bounded native full-tree journal image."""
 
+from fcntl import LOCK_EX, flock
 from hashlib import sha256
 import os
+from pathlib import Path
+import stat
+from tempfile import NamedTemporaryFile
+from time import time_ns
 from struct import unpack_from
 from typing import NamedTuple
 from zlib import crc32
+
+from machine_record import load_state, read_status, sync_directory, write_state
 
 # Sector zero is the format header. Two four-sector slots hold successive commits.
 EMPTY_TREE = b"CLVRNM07".ljust(9 * 512, b"\0")
@@ -131,3 +138,60 @@ def inspect_scratch(path, directory, requested):
     os.link(temporary, directory / "candidate.bin")
     return receipt, {"state": "pending", "guest_path": requested, "bytes": len(data),
                      "sha256": sha256(data).hexdigest()}
+
+def verified_bytes(path, artifact):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("expected a regular artifact file")
+        data = source.read(257)
+    if len(data) > 256 or len(data) != artifact["bytes"] or sha256(data).hexdigest() != artifact["sha256"]:
+        raise ValueError("artifact contents differ from the recorded candidate")
+    return data
+
+
+def write_approved(directory, data, artifact):
+    final = directory / "approved.bin"
+    if final.exists():
+        verified_bytes(final, artifact)
+        return
+    with NamedTemporaryFile(dir=directory, prefix=".approval-", delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fchmod(out.fileno(), 0o400)
+            os.fsync(out.fileno())
+            os.link(temporary, final)
+        finally:
+            temporary.unlink(missing_ok=True)
+    sync_directory(directory)
+
+
+def decide_artifact(directory, digest, approve):
+    if read_status(directory)["state"] != "finished":
+        raise ValueError("machine must finish successfully before artifact review")
+    with (directory / "lease.lock").open("rb") as lock:
+        flock(lock, LOCK_EX)
+        machine = load_state(directory)
+        artifact = machine.get("artifact", {})
+        if machine["state"] != "finished" or artifact.get("sha256") != digest:
+            raise ValueError("artifact digest differs from the requested review")
+        goal, intent = ("approved", "approving") if approve else ("rejected", "rejecting")
+        if artifact["state"] == goal:
+            return machine
+        if artifact["state"] not in ("pending", intent):
+            raise ValueError("artifact already has a different decision")
+        candidate = directory / "candidate.bin"
+        if approve:
+            source = candidate if candidate.exists() else directory / "approved.bin"
+            data = verified_bytes(source, artifact)
+        if artifact["state"] != intent:
+            artifact.update(state=intent, decision_unix_ns=time_ns())
+            write_state(directory, machine)
+        if approve:
+            write_approved(directory, data, artifact)
+        candidate.unlink(missing_ok=True)
+        artifact["state"] = goal
+        write_state(directory, machine)
+        return machine
