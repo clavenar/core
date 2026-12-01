@@ -63,14 +63,18 @@ def notify_ready(identity, session, journal=None, *, readiness="service-handshak
 
 
 def record_readiness(events, record):
-    if record is None or record.data["state"] != "booting":
+    if record is None or record.data["state"] not in ("booting", "running") or "kernel_sha256" in record.data:
         return
     try:
         message = events.recv(1024, socket.MSG_DONTWAIT)
     except BlockingIOError:
         return
     if message:
-        record.update("running", **json.loads(message))
+        receipt = json.loads(message)
+        # A standalone guest can print its boot prompt before its parent is scheduled to report the VMM.
+        if record.data.get("readiness") == "guest-shell":
+            receipt["readiness"] = "guest-shell"
+        record.update("running", **receipt)
 
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
@@ -182,6 +186,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     code, result = 1, "task-limit"
                 if result == "finished" and cpu_exhausted(domain.path, limits.cpu_ms):
                     code, result = 124, "cpu-exhausted"
+            if record and goal and result == "finished":
+                expected = "guest-shell" if record.data.get("transport") == "standalone" else "service-handshake"
+                if not record.data.get("kernel_sha256") or record.data.get("readiness") != expected:
+                    code, result = 1, "failed"
             if record and journal and record.data.get("broker_session"):
                 try:
                     record.data["accounting"] = accounting(journal, record.data["machine_id"],
