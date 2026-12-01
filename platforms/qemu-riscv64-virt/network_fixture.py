@@ -2542,6 +2542,12 @@ def checkpoint_journal_args(journal, *, read_only=False):
     )
 
 
+def worker_archive(directory, worker):
+    archive = directory / "network-worker.cpio"
+    archive.write_bytes(newc_archive(((b"external.elf", worker.read_bytes()),)))
+    return archive
+
+
 def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None, case="complete",
                             different_peer_image=None):
     program = "hello" if worker is None else "external"
@@ -2552,8 +2558,10 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     expected_metadata = ()
     goal_options = "" if profile.selection is None else f" --https-peer {profile.selection}"
 
+    archive = worker_archive(directory, worker) if worker else None
+
     def journal_args(read_only, *, include_worker=True):
-        initrd = ("-initrd", str(worker)) if worker is not None and include_worker else ()
+        initrd = ("-initrd", archive) if archive is not None and include_worker else ()
         return args + checkpoint_journal_args(journal, read_only=read_only) + initrd
 
     def no_dispatch(host, guest, log):
@@ -3204,7 +3212,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                         check_mcp_peer(host, guest, log, credentials=valid, case=case, operation=mcp_operation,
                                        program="external", agent_digest=digest)
 
-                boot(image, extra_args=system_rng + rtc(now) + ("-initrd", worker),
+                boot(image, extra_args=system_rng + rtc(now) + ("-initrd", worker_archive(files, worker)),
                      verify=verify_external)
                 print("Host verified native MCP authorization and result for a pinned independent ELF", flush=True)
                 boot(organizer_policy_image, extra_args=system_rng + rtc(now),
