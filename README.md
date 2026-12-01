@@ -112,7 +112,7 @@ ELF and reading RamFS in QEMU.
 
 ### Test the guest-only shell in QEMU
 
-From `core`, test the boot frame allocator on the host.
+From `core`, test frame allocation and ELF validation on the host.
 
 ```sh
 cargo test --locked -p clavenar-kernel-portable
