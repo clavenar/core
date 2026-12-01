@@ -50,6 +50,10 @@ qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -nographic -nic none \
   -no-reboot -kernel target/x86_64-unknown-none/release/clavenar-kernel
 ```
 
+A raw ELF supplied with `-initrd` starts directly. A `newc` archive registers
+`external.elf` and `external2.elf` for explicit launch. For example, type
+`run external` or grant the program to a goal.
+
 Run the independently linked user ABI probe with `python3 tests/test_amd64.py`.
 On a Linux host with access to `/dev/kvm`, use
 `CLV_AMD64_ACCEL=kvm python3 tests/test_amd64.py` for hardware acceleration.

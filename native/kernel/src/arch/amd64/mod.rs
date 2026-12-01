@@ -35,7 +35,11 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let devices = pci::Devices::discover(&map);
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
-    let payload = map.payload().ok().and_then(|bytes| match bytes {
+    let module = map.payload();
+    // A standalone ELF is the direct-boot workload. An archive registers programs
+    // for explicit launch under the shell or a goal, just as on RV64.
+    let direct = matches!(module, Ok(Some(bytes)) if bytes.starts_with(b"\x7fELF"));
+    let payload = module.ok().and_then(|bytes| match bytes {
         Some(bytes) => crate::boot_files::parse(bytes),
         None => Some(crate::boot_files::empty()),
     });
@@ -43,7 +47,6 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         serial::write(b"AMD64 boot module rejected\r\n");
         crate::boot_files::empty()
     });
-    let direct = external.iter().any(Option::is_some);
     let (tasks, digests) = images::prepare(&mut frames, external, &devices);
     paging::enable_protection();
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;

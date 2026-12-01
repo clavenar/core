@@ -140,6 +140,9 @@ class Amd64Boot(unittest.TestCase):
             archive.write_bytes(newc_archive([(b"external.elf", first.read_bytes()),
                                              (b"external2.elf", second.read_bytes())]))
             boot_until(archive, b"Hello from RamFS", interactions=[
+                (b"clsh> ", b"wait external\n"), (b"no pending launch", None),
+                (b"clsh> ", b"run external\n"), (b"clsh> ", b"run external2\n"),
+                (b"clsh> ", b"wait external2\n"), (b"external2 exited 0x0000000000000000", None),
                 (b"clsh> ", b"cat /hello.txt\n"),
             ], required=[b"AMD64 user fault vector=6 ", b"AMD64 user exited status=0"])
 
@@ -200,7 +203,9 @@ class Amd64Boot(unittest.TestCase):
         with TemporaryDirectory() as directory:
             archive = Path(directory) / "workers.cpio"
             archive.write_bytes(newc_archive([(b"external.elf", image), (b"external2.elf", image)]))
-            boot_until(archive, b"simd odd preserved", required=[b"simd even preserved"])
+            boot_until(archive, b"simd odd preserved", interactions=[
+                (b"clsh> ", b"run external\n"), (b"clsh> ", b"run external2\n"),
+            ], required=[b"simd even preserved"])
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
