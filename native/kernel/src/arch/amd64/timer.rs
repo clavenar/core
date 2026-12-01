@@ -7,7 +7,8 @@ pub(super) fn initialize() {
     super::pic::initialize();
 }
 
-const QUANTUM_NS: u64 = 2_500_000;
+use crate::scheduler::deadline::{QUANTUM_NS, cpu_slice};
+static ARMED_NS: AtomicU64 = AtomicU64::new(u64::MAX);
 static LOCAL_HZ: AtomicU64 = AtomicU64::new(0);
 
 /// Round up so an interval never expires early because of the hardware divisor.
@@ -45,8 +46,22 @@ pub(super) fn arm_idle(deadline: Option<u64>, poll_devices: bool) {
     }
 }
 
-pub(super) fn arm_quantum() {
-    arm_after(QUANTUM_NS);
+pub(super) fn arm_running(deadline: Option<u64>, remaining: Option<u64>) {
+    let now = monotonic_nanos();
+    let slice = now.saturating_add(cpu_slice(remaining));
+    arm_at(now, deadline.map_or(slice, |deadline| deadline.min(slice)));
+}
+
+pub(super) fn arm_earlier(deadline: u64) {
+    // A syscall from an already running task must not extend its current slice.
+    if deadline < ARMED_NS.load(Ordering::Relaxed) {
+        arm_at(monotonic_nanos(), deadline);
+    }
+}
+
+fn arm_at(now: u64, deadline: u64) {
+    arm_after(deadline.saturating_sub(now));
+    ARMED_NS.store(deadline, Ordering::Relaxed);
 }
 
 const PIT_HZ: u64 = 1_193_182;

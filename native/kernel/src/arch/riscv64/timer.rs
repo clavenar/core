@@ -8,9 +8,6 @@ use crate::drivers::uart;
 const SBI_TIME: usize = 0x5449_4d45;
 const SBI_SET_TIMER: usize = 0;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
-const QUANTUM_NS: u64 = 2_500_000;
-// A positive CPU slice needs enough lead for the SBI call and return to user mode.
-const MIN_CPU_SLICE_NS: u64 = 6_400;
 const DEFAULT_TIMEBASE_HZ: u32 = 10_000_000;
 static TIMEBASE_HZ: AtomicU32 = AtomicU32::new(DEFAULT_TIMEBASE_HZ);
 static ARMED_DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -52,11 +49,7 @@ pub(crate) fn monotonic_nanos() -> u64 {
 
 /// Arms the timer for the next quantum, CPU allowance or earlier absolute deadline.
 pub(crate) fn arm(deadline_ns: Option<u64>, cpu_remaining_ns: Option<u64>) {
-    let slice = match cpu_remaining_ns {
-        None => QUANTUM_NS,
-        Some(0) => 0,
-        Some(remaining) => remaining.clamp(MIN_CPU_SLICE_NS, QUANTUM_NS),
-    };
+    let slice = crate::scheduler::deadline::cpu_slice(cpu_remaining_ns);
     let slice_end = time_ticks().saturating_add(nanos_to_ticks(slice));
     let next = deadline_ns.map_or(slice_end, |deadline| {
         slice_end.min(nanos_to_ticks(deadline))

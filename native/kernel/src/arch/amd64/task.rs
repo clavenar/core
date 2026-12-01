@@ -66,8 +66,15 @@ pub(super) fn start(
     scheduler.set_external_elf_digests(digests);
     let frame = *scheduler.current_frame();
     assert!(scheduler.address_space().activate());
-    timer::arm_quantum();
+    arm_timer(scheduler, &state.network);
     frame.enter()
+}
+
+fn arm_timer(scheduler: &Scheduler, network: &Network) {
+    timer::arm_running(
+        next_deadline(scheduler, network),
+        scheduler.current_cpu_remaining_ns(),
+    );
 }
 
 fn expire(scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
@@ -121,7 +128,7 @@ fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network, fram
         service_events(scheduler, fs, network);
         expire(scheduler, fs);
     }
-    timer::arm_quantum();
+    arm_timer(scheduler, network);
 }
 
 pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
@@ -139,11 +146,15 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
         match frame.vector {
             32 | super::apic::TIMER_VECTOR => {
                 scheduler.preempt(frame);
-                timer::arm_quantum();
+                arm_timer(scheduler, network);
             }
             33..=47 => {}
             256 => match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {
-                Outcome::Resume { .. } => {}
+                Outcome::Resume { deadline_ns } => {
+                    if let Some(deadline) = deadline_ns {
+                        timer::arm_earlier(deadline);
+                    }
+                }
                 Outcome::Exit(status) => {
                     if !scheduler.has_active_pipe_reader()
                         && scheduler.current_guest_only_launch().is_none()

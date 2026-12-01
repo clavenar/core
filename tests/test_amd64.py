@@ -202,6 +202,25 @@ class Amd64Boot(unittest.TestCase):
                 self.assertIn(expected, guest.read_prompt("boot"))
                 self.assertIn(b"Hello from RamFS", guest.command("cat /hello.txt"))
 
+    def test_busy_child_obeys_native_time_limits(self):
+        target = BUILD / "amd64-cpu-fixture"
+        run(["cargo", "build", "--locked", "-p", "clavenar-kernel", "--target", TARGET, "--release",
+             "--features", "qemu-goal-cancel-reason-test", "--target-dir", target], cwd=ROOT, check=True)
+        args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"), "--mode", "probe-only",
+                "--kernel", target / TARGET / "release" / "clavenar-kernel"]
+        with closing(QemuShell(broker_args=args)) as guest:
+            guest.read_prompt("boot")
+            for limit, reason in (("--timeout-ms 300", b"deadline"), ("--cpu-ms 1", b"cpu-budget")):
+                self.assertIn(b"goal created", guest.command(f"goal create {limit}"))
+                self.assertIn(b"file granted", guest.command("goal grant-file /hello.txt"))
+                launched = guest.command("goal run grep")
+                self.assertIn(b"goal child=", launched)
+                waited = guest.command("wait grep")
+                self.assertIn(b"grep cancelled reason=" + reason, waited)
+                if reason == b"deadline":
+                    self.assertIn(b"CPU fixture spinning", launched + waited)
+                self.assertIn(b"goal closed", guest.command("goal close"))
+
     def test_idle_deadlines_are_ordered(self):
         args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"), "--mode", "probe-only"]
         with closing(QemuShell(broker_args=args)) as guest:
