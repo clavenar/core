@@ -997,7 +997,7 @@ class TlsPeer:
 
 def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https, cached=False,
                    tx_limit=None, on_stop=None, before_dns_answer=None, alpn=False, reply_limit=None):
-    fault = b" fault scause=0x0000000000000003"
+    fault = b"AMD64 user fault vector=6 " if arch == "amd64" else b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
     clean_exit = b" user exit status=0x0000000000000000\r\n"

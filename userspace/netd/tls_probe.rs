@@ -396,8 +396,15 @@ impl HttpsConnection<'_, '_> {
             #[cfg(feature = "qemu-netd-restart-test")]
             match &response[head.body.clone()] {
                 b"Clavenar netd restart test\n" => {
-                    // SAFETY: The QEMU fixture asks this test image to take a user breakpoint.
-                    unsafe { core::arch::asm!("ebreak", options(nomem, nostack)) };
+                    // The service supervisor observes a synchronous user exception.
+                    #[cfg(target_arch = "riscv64")]
+                    unsafe {
+                        core::arch::asm!("ebreak", options(nomem, nostack))
+                    };
+                    #[cfg(target_arch = "x86_64")]
+                    unsafe {
+                        core::arch::asm!("ud2", options(nomem, nostack, noreturn))
+                    };
                 }
                 b"Clavenar netd exit 0 test\n" => clv::exit(0),
                 b"Clavenar netd exit 1 test\n" => clv::exit(1),
