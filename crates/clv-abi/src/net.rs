@@ -217,6 +217,7 @@ impl HttpsStatus {
 
 pub type EncodedHttpsAuditRecord = [[u8; 8]; 5];
 pub type EncodedHttpsAuditWithTraffic = [[u8; 8]; 7];
+pub type EncodedHttpsAuditWithTiming = [[u8; 8]; 8];
 
 const HTTPS_AUDIT_CANCELLED_BASE: u64 = 0x100;
 
@@ -300,6 +301,29 @@ impl HttpsAuditWithTraffic {
             exchange: HttpsAuditRecord::decode(exchange)?,
             tx_bytes: usize::try_from(u64::from_le_bytes(*sent)).ok()?,
             rx_bytes: usize::try_from(u64::from_le_bytes(*received)).ok()?,
+        })
+    }
+}
+
+pub struct HttpsAuditWithTiming {
+    pub traffic: HttpsAuditWithTraffic,
+    pub elapsed_ns: u64,
+}
+
+impl HttpsAuditWithTiming {
+    pub fn encode(self) -> EncodedHttpsAuditWithTiming {
+        let mut words: EncodedHttpsAuditWithTiming = Default::default();
+        let [traffic @ .., elapsed] = &mut words;
+        *traffic = self.traffic.encode();
+        *elapsed = self.elapsed_ns.to_le_bytes();
+        words
+    }
+
+    pub fn decode(words: &EncodedHttpsAuditWithTiming) -> Option<Self> {
+        let [traffic @ .., elapsed] = words;
+        Some(Self {
+            traffic: HttpsAuditWithTraffic::decode(traffic)?,
+            elapsed_ns: u64::from_le_bytes(*elapsed),
         })
     }
 }

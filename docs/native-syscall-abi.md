@@ -1738,8 +1738,12 @@ from call 16 (`wait`).
 Set `a4=1` to append two words per row for Ethernet bytes queued for
 transmission and bytes copied to `netd` under that request. These counts
 follow the same accounting as the goal's HTTPS frame budgets.
+Set `a4=2` to include those counts and an eighth word with the monotonic
+elapsed time in nanoseconds. It runs from admission until the kernel
+records the terminal status or cancellation.
 Use `goal audit --https` on the open goal or add `--last-closed` to read
-its final saved audit. Both commands show the byte counts.
+its final saved audit. Both commands show byte counts and `elapsed_ms`
+rounded down to a whole millisecond.
 
 ### Reflex action audit
 

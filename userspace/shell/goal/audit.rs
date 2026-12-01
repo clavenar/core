@@ -11,7 +11,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::goal::DenialAction;
-use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithTraffic};
+use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithTiming};
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -133,11 +133,11 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         }
         View::Https => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
-            let (rows, overwritten) = goal::https_audit_with_traffic(handle, &mut records)?;
+            let (rows, overwritten) = goal::https_audit_with_timing(handle, &mut records)?;
             print_snapshot(
                 handle,
                 overwritten,
-                rows.iter().map(HttpsAuditWithTraffic::decode),
+                rows.iter().map(HttpsAuditWithTiming::decode),
                 print_https,
             )
         }
@@ -194,7 +194,8 @@ fn print_egress(record: EgressRecord) {
     line.finish(&[]);
 }
 
-fn print_https(traffic: HttpsAuditWithTraffic) {
+fn print_https(timing: HttpsAuditWithTiming) {
+    let traffic = timing.traffic;
     let record = traffic.exchange;
     let (status, detail): (&[u8], &[u8]) = match record.outcome {
         HttpsAuditOutcome::Status(status) => (https_status_label(status), b""),
@@ -216,6 +217,8 @@ fn print_https(traffic: HttpsAuditWithTraffic) {
         decimal(traffic.tx_bytes, &mut [0; DIGITS]),
         b" rx_bytes=",
         decimal(traffic.rx_bytes, &mut [0; DIGITS]),
+        b" elapsed_ms=",
+        decimal((timing.elapsed_ns / 1_000_000) as usize, &mut [0; DIGITS]),
     ]);
 }
 

@@ -682,7 +682,8 @@ def https_audit_lines(guest, *, last_closed=False):
 
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
-                      expected_denial=None, https_status=(), https_outcome=None, log=None):
+                      expected_denial=None, https_status=(), https_outcome=None, https_elapsed=None,
+                      log=None):
     guest_only = expected_denial is not None
     status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
@@ -725,9 +726,14 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         )
         if len(completed) != 2 or not completed[0].endswith(b" entries=1 overwritten=0"):
             raise RuntimeError(f"Expected one HTTPS exchange row, got {completed!r}")
-        match = re.fullmatch(rb"request=(0x[0-9a-f]{16})" + re.escape(suffix), completed[1])
+        match = re.fullmatch(rb"request=(0x[0-9a-f]{16})" + re.escape(suffix) + rb" elapsed_ms=(\d+)",
+                             completed[1])
         if match is None or (match[1] == child) != (operation == "https-probe"):
             raise RuntimeError(f"Unexpected HTTPS exchange audit metadata: {completed!r}")
+        if https_elapsed is not None:
+            low, high = https_elapsed
+            if not low <= int(match[2]) <= high:
+                raise RuntimeError(f"Expected elapsed time in {https_elapsed!r} ms, got {completed[1]!r}")
     closed = guest_command(guest, "goal close")
     if completed is not None and completed != https_audit_lines(guest, last_closed=True):
         raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
@@ -1112,8 +1118,13 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             reply, spent = b"no message", 0
         else:
             spent, exit_status = len(body), 0
+    elapsed = None
+    if case == "stalled":
+        timeout = profile.https_timeout_ms or 5000
+        elapsed = (timeout - 1, timeout + 250)
     budget = finish_https_goal(guest, reply, spent=spent, exit_status=exit_status, allowance=allowance,
-                               https_outcome=https_outcome, https_status=https_status, log=log)
+                               https_outcome=https_outcome, https_status=https_status,
+                               https_elapsed=elapsed, log=log)
     if case in ("redirect-denied", "forbidden") and select([host], [], [], 0.1)[0]:
         raise RuntimeError(f"Unexpected traffic after terminal HTTPS result {case}")
     if case == "forbidden" and FORBIDDEN_DETAIL in log:
@@ -1141,6 +1152,7 @@ def check_https_authority(host, guest, log, *, grant, profile=default_https, cac
         finish_https_goal(
             guest, b"no message", spent=0, cancel_reason="deadline",
             https_outcome=("https-probe", profile.selection or "primary", "cancelled reason=deadline"),
+            https_elapsed=(100, 850),
             log=log,
         )
         if monotonic() - start > 2:

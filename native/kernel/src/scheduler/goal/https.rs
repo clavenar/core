@@ -1,8 +1,8 @@
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTraffic, HttpsPeer, HttpsRequest,
-    HttpsStatus, McpToken, valid_mcp_token,
+    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTiming, HttpsAuditWithTraffic, HttpsPeer,
+    HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 
@@ -61,6 +61,7 @@ struct HttpsExchange {
     id: usize,
     kind: HttpsRequest,
     address: usize,
+    admitted_at: u64,
     deadline: u64,
     tx_start: usize,
     rx_start: usize,
@@ -96,10 +97,13 @@ impl HttpsExchange {
             };
             // Only the active exchange can spend the goal's HTTPS frame budgets.
             goal.https_audit.record(
-                HttpsAuditWithTraffic {
-                    exchange: record,
-                    tx_bytes: goal.https_tx.sent.saturating_sub(self.tx_start),
-                    rx_bytes: goal.https_rx.received.saturating_sub(self.rx_start),
+                HttpsAuditWithTiming {
+                    traffic: HttpsAuditWithTraffic {
+                        exchange: record,
+                        tx_bytes: goal.https_tx.sent.saturating_sub(self.tx_start),
+                        rx_bytes: goal.https_rx.received.saturating_sub(self.rx_start),
+                    },
+                    elapsed_ns: monotonic_nanos().saturating_sub(self.admitted_at),
                 }
                 .encode(),
             );
@@ -160,6 +164,7 @@ impl Scheduler {
             id,
             kind,
             address,
+            admitted_at: now,
             deadline,
             tx_start: goal.https_tx.sent,
             rx_start: goal.https_rx.received,

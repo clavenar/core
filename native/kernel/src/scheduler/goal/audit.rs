@@ -1,10 +1,10 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedEgressRecord, EncodedPublicationRecord, EncodedReplyRecord, PublicationAuditView,
-    PublicationOutcome, PublicationReviewer, ReplyRecord,
+    EncodedEgressRecord, EncodedPublicationRecord, EncodedReplyRecord, HTTPS_AUDIT_WITH_TIMING,
+    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome, PublicationReviewer,
+    ReplyRecord,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
-use clv_abi::net::EncodedHttpsAuditRecord;
 
 use crate::fs::ramfs::{RamFs, StagedRename};
 use crate::scheduler::Scheduler;
@@ -40,6 +40,19 @@ impl<const WORDS: usize, const CAPACITY: usize> AuditHistory<[[u8; 8]; WORDS], C
 
     pub(super) fn read(&self, copy: impl FnOnce(&[u8]) -> bool) -> Option<(usize, usize)> {
         let bytes = self.entries[..self.len].as_flattened().as_flattened();
+        copy(bytes).then_some((self.len, self.overwritten))
+    }
+
+    fn read_prefix<const PREFIX: usize>(
+        &self,
+        prefix: impl Fn(&[[u8; 8]; WORDS]) -> [[u8; 8]; PREFIX],
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize)> {
+        let mut rows = [[[0; 8]; PREFIX]; CAPACITY];
+        for (row, entry) in rows.iter_mut().zip(&self.entries[..self.len]) {
+            *row = prefix(entry);
+        }
+        let bytes = rows[..self.len].as_flattened().as_flattened();
         copy(bytes).then_some((self.len, self.overwritten))
     }
 }
@@ -244,7 +257,7 @@ impl Scheduler {
     pub(crate) fn goal_https_audit(
         &self,
         handle: usize,
-        with_traffic: bool,
+        view: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
         let history = self
@@ -254,16 +267,12 @@ impl Scheduler {
                 self.shell_closed_goal_audit(handle)
                     .map(|closed| &closed.https_audit)
             })?;
-        if with_traffic {
-            return history.read(copy);
+        match view {
+            0 => history.read_prefix(|[exchange @ .., _, _, _]| *exchange, copy),
+            HTTPS_AUDIT_WITH_TRAFFIC => history.read_prefix(|[traffic @ .., _]| *traffic, copy),
+            HTTPS_AUDIT_WITH_TIMING => history.read(copy),
+            _ => None,
         }
-        let mut compact: [EncodedHttpsAuditRecord; AUDIT_CAPACITY] = Default::default();
-        for (row, [exchange @ .., _, _]) in compact.iter_mut().zip(&history.entries[..history.len])
-        {
-            *row = *exchange;
-        }
-        let bytes = compact[..history.len].as_flattened().as_flattened();
-        copy(bytes).then_some((history.len, history.overwritten))
     }
 
     pub(crate) fn goal_reply_audit(

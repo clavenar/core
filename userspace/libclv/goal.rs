@@ -4,8 +4,9 @@ use clv_abi::audit::{
     EncodedPublicationObservation, EncodedPublicationRecord, EncodedReadDecision,
     EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
     EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES,
-    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationObservation, PublicationReviewer,
-    ReadAuditView, ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
+    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView,
+    PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
+    ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 pub use clv_abi::budget::{
@@ -26,7 +27,8 @@ use clv_abi::goal::{
     decode_rename_batch,
 };
 use clv_abi::net::{
-    EncodedHttpsAuditRecord, EncodedHttpsAuditWithTraffic, HttpsPeer, HttpsRequest,
+    EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
+    HttpsRequest,
 };
 use clv_abi::tool::ToolId;
 use clv_abi::{
@@ -451,6 +453,21 @@ pub fn https_audit_with_traffic(
         goal,
         GOAL_AUDIT_HTTPS,
         HTTPS_AUDIT_WITH_TRAFFIC,
+        records,
+    )?;
+    Some((rows, overwritten))
+}
+
+/// Reads terminal HTTPS exchange outcomes, Ethernet byte counts and elapsed time.
+pub fn https_audit_with_timing(
+    goal: usize,
+    records: &mut [EncodedHttpsAuditWithTiming; AUDIT_CAPACITY],
+) -> Option<(&[EncodedHttpsAuditWithTiming], usize)> {
+    let (rows, overwritten, _, _) = audit_rows_with_selector(
+        SYS_GOAL_AUDIT,
+        goal,
+        GOAL_AUDIT_HTTPS,
+        HTTPS_AUDIT_WITH_TIMING,
         records,
     )?;
     Some((rows, overwritten))
