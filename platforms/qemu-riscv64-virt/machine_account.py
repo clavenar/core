@@ -4,7 +4,11 @@ from contextlib import closing
 import sqlite3
 
 
-def accounting(path, machine_id, session):
+def accounting(path, machine_id, session, journal_id=None):
+    if journal_id is not None:
+        info = path.stat()
+        if [info.st_dev, info.st_ino] != journal_id:
+            raise ValueError("the service journal identity changed")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         with db:
             db.execute("BEGIN")

@@ -108,9 +108,9 @@ def read_status(directory):
             journal = Path(data.get("journal_path", directory / "broker.sqlite3"))
             if journal.is_file():
                 try:
-                    usage = accounting(journal, data["machine_id"], data.get("broker_session"))
+                    usage = accounting(journal, data["machine_id"], data.get("broker_session"), data.get("journal_id"))
                     data.update(broker_session=usage["broker_session"], accounting=usage)
-                except (sqlite3.Error, ValueError):
+                except (OSError, sqlite3.Error, ValueError):
                     data["accounting"] = {"state": "unconfirmed"}
             if data.get("goal", {}).get("state") == "running":
                 data["goal"]["state"] = "interrupted"

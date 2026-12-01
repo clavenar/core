@@ -41,13 +41,16 @@ def exec_child(parent, cgroup_fd, command):
     os.execvp(command[0], command)
 
 
-def notify_ready(identity, session):
+def notify_ready(identity, session, journal=None):
     value = os.environ.pop("CLV_MACHINE_EVENT_FD", None)
     if value is None:
         return
     with socket.socket(fileno=int(value)) as events:
         receipt = {"kernel_sha256": identity.kernel_sha256, "initrd_sha256": identity.initrd_sha256,
                    "broker_session": session}
+        if session is not None and journal is not None:
+            info = journal.stat()
+            receipt["journal_id"] = [info.st_dev, info.st_ino]
         events.send(json.dumps(receipt).encode("ascii"))
 
 
@@ -164,8 +167,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             if record and journal and record.data.get("broker_session"):
                 try:
                     record.data["accounting"] = accounting(journal, record.data["machine_id"],
-                                                           record.data["broker_session"])
-                except (sqlite3.Error, ValueError):
+                                                           record.data["broker_session"], record.data.get("journal_id"))
+                except (OSError, sqlite3.Error, ValueError):
                     record.data["accounting"] = {"state": "unconfirmed"}
                     if result == "finished":
                         code, result = 1, "failed"

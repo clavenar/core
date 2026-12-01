@@ -763,7 +763,7 @@ def main() -> int:
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
-                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", on_ready=partial(notify_ready, identity))
+                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", on_ready=partial(notify_ready, identity, journal=path))
         return run_session(args, parser, path, checkpoint_disk, boot, identity)
 
 
