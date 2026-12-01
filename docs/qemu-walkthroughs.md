@@ -834,7 +834,8 @@ goal audit --https --last-closed
 prints an unlimited balance and still counts sent bytes.
 The status view prints `https_peer=secondary grants=mcp-call` before
 admission and `https_peer=secondary grants=none` after the call.
-The audit shows the request ID, child handle, operation, peer and result.
+The audit shows the request ID, child handle, operation, peer, result and
+the exchange's `tx_bytes` and `rx_bytes` Ethernet counts.
 For an admitted request cancelled before it finishes, the row shows the
 child's cancellation reason.
 QEMU compares the row before and after closing the goal.

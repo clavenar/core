@@ -35,7 +35,7 @@ use clv_abi::goal::{
     DiscardResult, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus,
     MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
-use clv_abi::net::{EncodedHttpsAuditRecord, HttpsPeer, HttpsRequest, McpToken};
+use clv_abi::net::{EncodedHttpsAuditWithTraffic, HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
@@ -145,7 +145,7 @@ pub(super) struct Goal {
     publication_report: Option<PublicationObservation>,
     delegation_audit: AuditHistory<EncodedRecordWithTool>,
     egress_audit: EgressHistory,
-    https_audit: AuditHistory<EncodedHttpsAuditRecord>,
+    https_audit: AuditHistory<EncodedHttpsAuditWithTraffic>,
     reflex_audit: AuditHistory<EncodedReflexRecord>,
     reply_audit: ReplyHistory,
     rename_audit: AuditHistory<EncodedRenameRecord>,
@@ -170,7 +170,7 @@ pub(super) struct ClosedGoalAudit {
     reads: ReadHistory,
     reply_audit: ReplyHistory,
     egress_audit: EgressHistory,
-    https_audit: AuditHistory<EncodedHttpsAuditRecord>,
+    https_audit: AuditHistory<EncodedHttpsAuditWithTraffic>,
     reflex_audit: AuditHistory<EncodedReflexRecord>,
     rename_audit: AuditHistory<EncodedRenameRecord>,
     publication_audit: PublicationHistory,

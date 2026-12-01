@@ -1717,13 +1717,17 @@ and caller when available.
 View 3 of call 50 records an admitted exchange when it receives a terminal
 [HTTPS status](#goal-authorized-https) or its caller is cancelled. The
 boot shell can read up to four rows in termination order for the open
-or most recently closed goal. Each row has five little-endian RV64 words for the request
-ID, original child launch handle, operation selector, peer selector and
-outcome. The selectors and HTTPS status use the same codes as call 77.
-For cancellation, the last word is `0x100 + reason` using the child reason
+or most recently closed goal. With `a4=0`, each row has five little-endian
+RV64 words for the request ID, original child launch handle, operation
+selector, peer selector and outcome. The selectors and HTTPS status use
+the same codes as call 77.
+For cancellation, the outcome word is `0x100 + reason` using the child reason
 from call 16 (`wait`).
+Set `a4=1` to append two words per row for Ethernet bytes queued for
+transmission and bytes copied to `netd` under that request. These counts
+follow the same accounting as the goal's HTTPS frame budgets.
 Use `goal audit --https` on the open goal or add `--last-closed` to read
-its final saved audit.
+its final saved audit. Both commands show the byte counts.
 
 ### Reflex action audit
 

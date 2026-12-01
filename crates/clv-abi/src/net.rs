@@ -212,6 +212,7 @@ impl HttpsStatus {
 }
 
 pub type EncodedHttpsAuditRecord = [[u8; 8]; 5];
+pub type EncodedHttpsAuditWithTraffic = [[u8; 8]; 7];
 
 const HTTPS_AUDIT_CANCELLED_BASE: u64 = 0x100;
 
@@ -269,6 +270,32 @@ impl HttpsAuditRecord {
             operation: HttpsRequest::from_raw(usize::try_from(operation).ok()?)?,
             peer: HttpsPeer::from_selector(peer)?,
             outcome: HttpsAuditOutcome::decode(outcome)?,
+        })
+    }
+}
+
+pub struct HttpsAuditWithTraffic {
+    pub exchange: HttpsAuditRecord,
+    pub tx_bytes: usize,
+    pub rx_bytes: usize,
+}
+
+impl HttpsAuditWithTraffic {
+    pub fn encode(self) -> EncodedHttpsAuditWithTraffic {
+        let mut words: EncodedHttpsAuditWithTraffic = Default::default();
+        let [exchange @ .., sent, received] = &mut words;
+        *exchange = self.exchange.encode();
+        *sent = (self.tx_bytes as u64).to_le_bytes();
+        *received = (self.rx_bytes as u64).to_le_bytes();
+        words
+    }
+
+    pub fn decode(words: &EncodedHttpsAuditWithTraffic) -> Option<Self> {
+        let [exchange @ .., sent, received] = words;
+        Some(Self {
+            exchange: HttpsAuditRecord::decode(exchange)?,
+            tx_bytes: usize::try_from(u64::from_le_bytes(*sent)).ok()?,
+            rx_bytes: usize::try_from(u64::from_le_bytes(*received)).ok()?,
         })
     }
 }

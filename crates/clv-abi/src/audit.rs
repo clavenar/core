@@ -495,6 +495,8 @@ pub const GOAL_AUDIT_REFLEXES: usize = 2;
 
 /// Selects terminal HTTPS exchange outcomes in a3 of SYS_GOAL_AUDIT.
 pub const GOAL_AUDIT_HTTPS: usize = 3;
+/// Selects HTTPS rows with Ethernet byte counts in a4 for view 3.
+pub const HTTPS_AUDIT_WITH_TRAFFIC: usize = 1;
 pub type EncodedReflexRecord = [[u8; 8]; 8];
 
 /// An applied reflex action and its outcome, independent of the alert mailbox.

@@ -9,7 +9,8 @@ use clv_abi::agent::{
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
-    GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView, ReadLimitScope,
+    GOAL_AUDIT_REFLEXES, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, ReadAuditView,
+    ReadLimitScope,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
 use clv_abi::budget::{
@@ -365,7 +366,11 @@ pub(crate) fn dispatch(
                         })
                 }
                 GOAL_AUDIT_REFLEXES => scheduler.goal_reflex_audit(a0, copy),
-                GOAL_AUDIT_HTTPS => scheduler.goal_https_audit(a0, copy),
+                GOAL_AUDIT_HTTPS => match frame.registers[REG_A4] {
+                    0 => scheduler.goal_https_audit(a0, false, copy),
+                    HTTPS_AUDIT_WITH_TRAFFIC => scheduler.goal_https_audit(a0, true, copy),
+                    _ => None,
+                },
                 _ => None,
             };
             write_audit_result(frame, snapshot)

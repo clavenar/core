@@ -1,8 +1,8 @@
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HTTPS_PROBE_TIMEOUT_NS, HttpsAuditOutcome, HttpsAuditRecord, HttpsPeer, HttpsRequest,
-    HttpsStatus, McpToken, valid_mcp_token,
+    HTTPS_PROBE_TIMEOUT_NS, HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTraffic, HttpsPeer,
+    HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 
@@ -60,6 +60,8 @@ struct HttpsExchange {
     kind: HttpsRequest,
     address: usize,
     deadline: u64,
+    tx_start: usize,
+    rx_start: usize,
     phase: Phase,
     token: Option<McpToken>,
     result: [u8; MESSAGE_MAX_BYTES],
@@ -90,7 +92,15 @@ impl HttpsExchange {
                 peer: goal.https_peer,
                 outcome,
             };
-            goal.https_audit.record(record.encode());
+            // Only the active exchange can spend the goal's HTTPS frame budgets.
+            goal.https_audit.record(
+                HttpsAuditWithTraffic {
+                    exchange: record,
+                    tx_bytes: goal.https_tx.sent.saturating_sub(self.tx_start),
+                    rx_bytes: goal.https_rx.received.saturating_sub(self.rx_start),
+                }
+                .encode(),
+            );
         }
     }
 }
@@ -148,6 +158,8 @@ impl Scheduler {
             kind,
             address,
             deadline,
+            tx_start: goal.https_tx.sent,
+            rx_start: goal.https_rx.received,
             phase: Phase::Queued,
             token: None,
             result: [0; MESSAGE_MAX_BYTES],

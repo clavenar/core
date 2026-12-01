@@ -260,7 +260,7 @@ At `clsh>`, use `--https-peer PEER` on goal creation. The choices are
 Each HTTPS operation requires its own goal grant.
 Use `goal status --https` to see the selected peer and unused grants.
 Use `goal audit --https` to see admitted exchanges that finished or were
-cancelled, including their outcomes.
+cancelled, including their outcomes and Ethernet byte counts.
 Add `--last-closed` to read the most recently closed goal's exchanges.
 Each operation uses its configured peer and path. An HTTPS redirect
 ends the operation with `redirect denied`.

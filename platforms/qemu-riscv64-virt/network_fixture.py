@@ -704,8 +704,12 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
             raise RuntimeError("Could not identify the caller of the terminal HTTPS exchange")
         child = launches[-1]
         completed = https_audit_lines(guest)
-        suffix = b" child=%s operation=%s peer=%s status=%s" % (
-            child, operation.encode(), peer.encode(), result.encode(),
+        sent = re.search(rb"(?m)^https_tx_sent=(\d+) ", budget)
+        received = re.search(rb"(?m)^https_rx_received=(\d+) ", budget)
+        if sent is None or received is None:
+            raise RuntimeError("Could not read the HTTPS goal's Ethernet byte counts")
+        suffix = b" child=%s operation=%s peer=%s status=%s tx_bytes=%s rx_bytes=%s" % (
+            child, operation.encode(), peer.encode(), result.encode(), sent[1], received[1],
         )
         if len(completed) != 2 or not completed[0].endswith(b" entries=1 overwritten=0"):
             raise RuntimeError(f"Expected one HTTPS exchange row, got {completed!r}")
@@ -1977,7 +1981,11 @@ def check_https_receive_limit(host, guest, log, *, credentials, profile):
     resolve_tls_peer(link, profile=profile, cached=True)
     dns_bytes = link.host_bytes
     TlsPeer(link, tls_context(credentials, profile), profile)
-    budget = finish_https_goal(guest, b"HTTPS probe receive budget exhausted", allowance=allowance)
+    budget = finish_https_goal(
+        guest, b"HTTPS probe receive budget exhausted", allowance=allowance,
+        https_outcome=("https-probe", profile.selection or "primary", "receive budget exhausted"),
+        log=log,
+    )
     if not 0 < dns_bytes <= rx_limit < link.host_bytes or select([host], [], [], 0.1)[0]:
         raise RuntimeError("The HTTPS receive limit did not stop the exchange before TLS")
     require_receive_balance(budget, dns_bytes, rx_limit)

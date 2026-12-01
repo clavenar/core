@@ -4,6 +4,7 @@ use clv_abi::audit::{
     PublicationOutcome, PublicationReviewer, ReplyRecord,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
+use clv_abi::net::EncodedHttpsAuditRecord;
 
 use crate::fs::ramfs::{RamFs, StagedRename};
 use crate::scheduler::Scheduler;
@@ -243,6 +244,7 @@ impl Scheduler {
     pub(crate) fn goal_https_audit(
         &self,
         handle: usize,
+        with_traffic: bool,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
         let history = self
@@ -252,7 +254,16 @@ impl Scheduler {
                 self.shell_closed_goal_audit(handle)
                     .map(|closed| &closed.https_audit)
             })?;
-        history.read(copy)
+        if with_traffic {
+            return history.read(copy);
+        }
+        let mut compact: [EncodedHttpsAuditRecord; AUDIT_CAPACITY] = Default::default();
+        for (row, [exchange @ .., _, _]) in compact.iter_mut().zip(&history.entries[..history.len])
+        {
+            *row = *exchange;
+        }
+        let bytes = compact[..history.len].as_flattened().as_flattened();
+        copy(bytes).then_some((history.len, history.overwritten))
     }
 
     pub(crate) fn goal_reply_audit(
