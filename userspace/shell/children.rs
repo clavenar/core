@@ -14,11 +14,11 @@ use super::{
     command::GoalFlag,
     files::OpenHandle,
     goal::{
-        CurrentGoal, GoalCommand, GoalOptions, ReplayTarget, denial_watch_label,
+        CurrentGoal, DIGITS, GoalCommand, GoalOptions, ReplayTarget, decimal, denial_watch_label,
         print_denial_watch_status, replay_denials,
     },
     help::Entry,
-    hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
+    decode_hex, hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
 };
 
 pub(super) struct Children {
@@ -538,7 +538,8 @@ impl Children {
         goal: usize,
         arguments: &[u8],
     ) -> Option<agent::AgentLaunch> {
-        let Some((options, program, request)) = agent_run_args(arguments) else {
+        let mut module = [0; MESSAGE_MAX_BYTES];
+        let Some((options, program, request)) = agent_run_args(arguments, &mut module) else {
             Entry::AgentRun.usage();
             return None;
         };
@@ -788,9 +789,10 @@ fn completion_label(kind: CompletionKind) -> &'static [u8] {
     }
 }
 
-fn agent_run_args(
-    arguments: &[u8],
-) -> Option<(GoalOptions<'_>, Program, Option<agent::RunRequest<'_>>)> {
+fn agent_run_args<'a>(
+    arguments: &'a [u8],
+    module: &'a mut [u8],
+) -> Option<(GoalOptions<'a>, Program, Option<agent::RunRequest<'a>>)> {
     let (options, program, rest) = goal_program(arguments, GoalCommand::AgentRun)?;
     let mut request = if rest.is_empty() {
         None
@@ -802,7 +804,7 @@ fn agent_run_args(
                 flag,
                 GoalFlag::Mock | GoalFlag::Plan | GoalFlag::Read | GoalFlag::StageRename | GoalFlag::StageWrite
                     | GoalFlag::StageCreate | GoalFlag::StageDelete | GoalFlag::StageFilePair
-                    | GoalFlag::HttpsProbe | GoalFlag::McpInit | GoalFlag::McpList | GoalFlag::McpCall
+                    | GoalFlag::HttpsProbe | GoalFlag::McpInit | GoalFlag::McpList | GoalFlag::McpCall | GoalFlag::Wasm
             );
         if program != Program::Hello && !external_request {
             return None;
@@ -877,6 +879,10 @@ fn agent_run_args(
             GoalFlag::McpInit if args.is_empty() => agent::RunRequest::McpInit,
             GoalFlag::McpList if args.is_empty() => agent::RunRequest::McpList,
             GoalFlag::McpCall if args.is_empty() => agent::RunRequest::McpCall,
+            GoalFlag::Wasm => {
+                let (hex, b"") = split_word(args) else { return None };
+                agent::RunRequest::Wasm(decode_hex(hex, module)?)
+            }
             _ => return None,
         })
     };
@@ -1033,6 +1039,15 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::ReadFailed => print(b"cannot read requested file\r\n"),
         ReplyKind::ResultTooLarge => print(b"grep result exceeds 64 bytes\r\n"),
         ReplyKind::DelegationFailed => print(b"cannot delegate child\r\n"),
+        ReplyKind::WasmValue => {
+            let Ok(bytes) = bytes.try_into() else { return print(b"invalid Wasm result\r\n") };
+            let value = i32::from_le_bytes(bytes);
+            let sign: &[u8] = if value < 0 { b"-" } else { b"" };
+            print_line(&[
+                b"Wasm result ", sign, decimal(value.unsigned_abs() as usize, &mut [0; DIGITS]),
+            ]);
+        }
+        ReplyKind::WasmRejected => print(b"Wasm module rejected\r\n"),
         ReplyKind::HttpsFailed
         | ReplyKind::McpInitFailed
         | ReplyKind::McpListFailed

@@ -165,6 +165,20 @@ fn number(digits: &[u8]) -> Option<usize> {
 }
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+fn decode_hex<'a>(input: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
+    let (pairs, leftover) = input.as_chunks::<2>();
+    if pairs.is_empty() || !leftover.is_empty() {
+        return None;
+    }
+    let output = output.get_mut(..pairs.len())?;
+    for (byte, &[high, low]) in output.iter_mut().zip(pairs) {
+        let high = char::from(high).to_digit(16)? as u8;
+        let low = char::from(low).to_digit(16)? as u8;
+        *byte = (high << 4) | low;
+    }
+    Some(output)
+}
 fn hex(mut value: usize) -> [u8; 18] {
     let mut bytes = *b"0x0000000000000000";
     for digit in bytes[2..].iter_mut().rev() {

@@ -183,6 +183,7 @@ pub enum RequestKind {
     StageGrantedFilePair = 22,
     StageCreation = 23,
     StageDeletion = 24,
+    Wasm = 25,
 }
 
 impl RequestKind {
@@ -217,6 +218,7 @@ impl RequestKind {
             }
             value if value == Self::StageCreation as usize => Some(Self::StageCreation),
             value if value == Self::StageDeletion as usize => Some(Self::StageDeletion),
+            value if value == Self::Wasm as usize => Some(Self::Wasm),
             _ => None,
         }
     }
@@ -253,6 +255,9 @@ pub enum ReplyKind {
     McpInitFailed = 16,
     McpListFailed = 17,
     McpCallFailed = 18,
+    /// A signed 32-bit WebAssembly result in little-endian order.
+    WasmValue = 19,
+    WasmRejected = 20,
 }
 
 impl ReplyKind {
@@ -279,6 +284,8 @@ impl ReplyKind {
             value if value == Self::McpInitFailed as usize => Some(Self::McpInitFailed),
             value if value == Self::McpListFailed as usize => Some(Self::McpListFailed),
             value if value == Self::McpCallFailed as usize => Some(Self::McpCallFailed),
+            value if value == Self::WasmValue as usize => Some(Self::WasmValue),
+            value if value == Self::WasmRejected as usize => Some(Self::WasmRejected),
             _ => None,
         }
     }

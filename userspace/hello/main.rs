@@ -91,6 +91,15 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             kind: kind @ (RequestKind::HttpsProbe | RequestKind::McpInit | RequestKind::McpList | RequestKind::McpCall),
             ..
         }) => net::reply_to_https_request(kind).unwrap_or(1),
+        Some(LaunchRequest::Received { kind: RequestKind::Wasm, bytes, .. }) => {
+            match clv_wasm::eval_i32(bytes) {
+                Ok(value) => usize::from(!clv::send_reply(ReplyKind::WasmValue, &value.to_le_bytes())),
+                Err(_) => {
+                    clv::send_reply(ReplyKind::WasmRejected, &[]);
+                    1
+                }
+            }
+        }
         _ if grant_kind == GrantKind::File as usize && extra != 0 => {
             let status = copy_file(handle, |bytes| pipe::write(extra, bytes));
             pipe::close(extra);

@@ -5,7 +5,7 @@ use clv_abi::agent::{
     RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
     RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
     RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES, encode_granted_file_pair,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, SHA256_BYTES, encode_granted_file_pair,
     encode_rename_pair,
 };
 pub use clv_abi::agent::{
@@ -119,6 +119,7 @@ pub enum RunRequest<'a> {
     McpCall,
     CheckpointMcpCall,
     ReplaceNativeCheckpoint(u64),
+    Wasm(&'a [u8]),
 }
 
 /// Launches an agent with an optional typed request in its mailbox.
@@ -231,6 +232,10 @@ pub fn try_launch(
             let bytes = generation.to_le_bytes();
             buffer[..bytes.len()].copy_from_slice(&bytes);
             &buffer[..bytes.len()]
+        }
+        RunRequest::Wasm(bytes) => {
+            flags |= RUN_WASM;
+            bytes
         }
     };
     let (agent, child_or_error, ..) = ecall6(

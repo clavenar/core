@@ -196,6 +196,7 @@ entries! {
         "  --stage-create" => "Stage the new file authorized by goal grant-create",
         "  --stage-delete" => "Stage the exact deletion authorized by goal grant-file",
         "  --read <relative-path>" => "Read a file under the goal's directory grant",
+        "  --wasm HEX" => "Evaluate a WebAssembly module of up to 64 bytes supplied as hex",
         "  --stage-file-pair <rename|write|delete> <rename|write|delete>" => "Use two exact grants in grant order",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
         "  --mock organize-file@1" => "Stage a granted name when the file contains Hello",

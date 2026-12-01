@@ -672,9 +672,9 @@ fn open_policy_handle(path: Option<&[u8]>) -> Option<Option<OpenHandle>> {
     }
 }
 
-const DIGITS: usize = usize::MAX.ilog10() as usize + 1;
+pub(super) const DIGITS: usize = usize::MAX.ilog10() as usize + 1;
 
-fn decimal(mut value: usize, buf: &mut [u8; DIGITS]) -> &[u8] {
+pub(super) fn decimal(mut value: usize, buf: &mut [u8; DIGITS]) -> &[u8] {
     let mut start = buf.len();
     loop {
         start -= 1;
@@ -1446,14 +1446,8 @@ fn hex_digest(hash: &[u8; SHA256_BYTES]) -> [u8; 2 * SHA256_BYTES] {
 }
 
 fn parse_digest(text: &[u8]) -> Option<[u8; SHA256_BYTES]> {
-    let text: &[u8; 2 * SHA256_BYTES] = text.try_into().ok()?;
     let mut digest = [0; SHA256_BYTES];
-    for (byte, &[high, low]) in digest.iter_mut().zip(text.as_chunks::<2>().0) {
-        let high = char::from(high).to_digit(16)? as u8;
-        let low = char::from(low).to_digit(16)? as u8;
-        *byte = (high << 4) | low;
-    }
-    Some(digest)
+    (super::decode_hex(text, &mut digest)?.len() == SHA256_BYTES).then_some(digest)
 }
 
 fn print_status(status: GoalStatus) {

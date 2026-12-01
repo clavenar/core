@@ -326,6 +326,8 @@ queued reply.
 | 16 `McpInitFailed` | 1 byte | Failure status for [native MCP initialization](#goal-authorized-https). |
 | 17 `McpListFailed` | 1 byte | Failure status for [native MCP tool discovery](#goal-authorized-https). |
 | 18 `McpCallFailed` | 1 byte | Failure status for the [native MCP search call](#goal-authorized-https). |
+| 19 `WasmValue` | 4 bytes | WebAssembly function result as a signed little-endian `i32`. |
+| 20 `WasmRejected` | Empty | The worker rejected the supplied module. |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0
@@ -1609,9 +1611,9 @@ The kernel binds the child to the goal before its first instruction.
 The agent run calls also create and bind the agent in that operation.
 Call 56 queues a typed request before the agent starts. Bit 0 starts it
 suspended. Bit 1 selects the explicit agent reply allowance in `a3`.
-Otherwise the agent inherits the available balance. Bits 2–5 and 7–16 select
-the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
-`PlanDefinition` request.
+Otherwise the agent inherits the available balance. Bits 2–5 and 7–17 select
+the request format. Bit 6 requests a durable checkpoint for the revision 2 or
+7 `PlanDefinition` request or for a native MCP call.
 
 | Format flags | Request kind | Payload |
 | --- | --- | --- |
@@ -1630,6 +1632,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | Bit 14 only | `StageCreation` (tag 23) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 7 to stage the exact new file. |
 | Bit 15 only | `StageDeletion` (tag 24) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 8 with its granted file handle. |
 | Bit 16 only | `ReadFile` (tag 2) | A path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The agent resolves the path with call 17 and reads using its goal budget. |
+| Bit 17 only | `Wasm` (tag 25) | An inline module of 1–64 bytes for `hello`, `external` or `external2`. The built-in worker evaluates the import-free module in user mode and sends its typed result under the reply budget. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the

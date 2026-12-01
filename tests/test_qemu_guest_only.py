@@ -415,6 +415,24 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("wait external", b"external exited 0x000000000000002a")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    def test_agent_wasm_result_is_charged_to_its_reply_budget(self):
+        module = "0061736d010000000105016000017f030201000707010372756e00000a06010400412a0b"
+        with self.boot_shell():
+            cases = (
+                (module, 4, 0, b"Wasm result 42", 4),
+                (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
+                ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
+                (module, 3, 1, b"no message", 0),
+            )
+            for encoded, limit, exit_code, reply, spent in cases:
+                with self.subTest(limit=limit, reply=reply):
+                    self.create_goal(f"--reply-bytes {limit}")
+                    self.launch_agent(f"--wasm {encoded}")
+                    self.expect_line("wait hello", f"hello exited 0x{exit_code:016x}".encode())
+                    self.expect_line("recv hello", reply)
+                    self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
+                    self.expect_line("goal close", b"goal closed")
+
     def test_external_elf_loads_from_a_valid_newc_archive(self):
         with TemporaryDirectory(prefix="clavenar-initramfs-") as directory:
             path = Path(directory) / "external.elf"

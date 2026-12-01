@@ -28,7 +28,7 @@ impl MessageKind {
 
     fn accepts_length(self, length: usize) -> bool {
         match self {
-            Self::Request(RequestKind::Echo | RequestKind::ReadFile)
+            Self::Request(RequestKind::Echo | RequestKind::ReadFile | RequestKind::Wasm)
             | Self::Reply(ReplyKind::Echo) => (1..=MESSAGE_MAX_BYTES).contains(&length),
             Self::Request(
                 RequestKind::Argument
@@ -75,6 +75,7 @@ impl MessageKind {
             Self::Reply(ReplyKind::RenameReviewed) => {
                 length == size_of::<EncodedRenameReviewReceipt>()
             }
+            Self::Reply(ReplyKind::WasmValue) => length == size_of::<i32>(),
             Self::Reply(
                 ReplyKind::HostPlanFailed
                 | ReplyKind::HostToolFailed
@@ -87,7 +88,8 @@ impl MessageKind {
                 ReplyKind::Denied
                 | ReplyKind::ReadFailed
                 | ReplyKind::ResultTooLarge
-                | ReplyKind::DelegationFailed,
+                | ReplyKind::DelegationFailed
+                | ReplyKind::WasmRejected,
             ) => length == 0,
         }
     }

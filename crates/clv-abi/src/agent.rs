@@ -37,6 +37,8 @@ pub const RUN_STAGE_CREATION: usize = 16384;
 pub const RUN_STAGE_DELETION: usize = 32768;
 /// Selects a path to read under the agent's directory grant.
 pub const RUN_READ_FILE: usize = 65536;
+/// Run a module supplied as raw WebAssembly bytes in the request.
+pub const RUN_WASM: usize = 1 << 17;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

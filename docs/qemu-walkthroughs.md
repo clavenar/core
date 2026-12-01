@@ -301,6 +301,21 @@ Its first profile accepts an import-free module of up to 256 bytes with
 one `run` export of type `() -> i32` and an `i32.const` body.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
+Run the same module with the built-in agent at `clsh>`.
+
+```text
+goal create --reply-bytes 4
+agent run hello --wasm 0061736d010000000105016000017f030201000707010372756e00000a06010400412a0b
+wait hello
+recv hello
+goal budget
+goal close
+```
+
+The agent exits with status zero, `recv` prints `Wasm result 42`, and the
+goal spends four reply bytes. A three-byte allowance leaves the reply
+mailbox empty. A malformed module returns `Wasm module rejected`.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256
