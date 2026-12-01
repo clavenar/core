@@ -4,6 +4,8 @@ import argparse
 from contextlib import closing
 from hashlib import sha256
 import json
+import os
+import sys
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -20,6 +22,7 @@ class Release(NamedTuple):
     kernel: Path
     initrd: Path
     metadata: dict
+    directory: Path
 
     def boot(self, journal=None, *, read_only=False, initrd=None):
         args = ("-initrd", initrd or self.initrd)
@@ -30,7 +33,7 @@ def release(directory):
     arch, kernel, _, initrd, _, _ = boot_bundle(directory)
     run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=directory, check=True)
     metadata = json.loads((directory / "build.json").read_bytes())
-    return Release(arch, kernel, initrd, metadata)
+    return Release(arch, kernel, initrd, metadata, directory)
 
 
 def require(guest, command, expected):
@@ -152,6 +155,45 @@ def verify_executable_pin(source, target, directory):
     assert frozen == disk.read_bytes()
 
 
+def managed(release, directory, definition, *options, succeeds=True):
+    launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
+    manifest = sha256((release.directory / "SHA256SUMS").read_bytes()).hexdigest()
+    args = [sys.executable, "-B", launcher, "--bundle", release.directory, "--bundle-sha256", manifest,
+            "--standalone", "--lease-ms", "15000", "--machine-dir", directory, "--run-goal", definition, *options]
+    if release.arch == "amd64":
+        args.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
+    result = run(args, capture_output=True, timeout=20)
+    if not succeeds:
+        assert result.returncode == 2 and not directory.exists(), result.stderr
+        return None
+    assert result.returncode == 0, (directory, result.stderr)
+    record = json.loads((directory / "machine.json").read_bytes())
+    assert record["state"] == "finished" and record["readiness"] == "guest-shell", record
+    assert record["release"]["manifest_sha256"] == manifest and record["broker_session"] is None
+    assert not (directory / "runtime").exists() and not (directory / "broker.sqlite3").exists()
+    return record
+
+
+def verify_managed_checkpoint(source, target, root):
+    for action, phase in (("resume-search", "completed"), ("cancel-search", "cancelled")):
+        producer = root / ("producer-" + phase)
+        paused = managed(source, producer, "pause-search", "--scratch-checkpoint", "--retain-checkpoint")
+        image = producer / "checkpoint.img"
+        digest = sha256(image.read_bytes()).hexdigest()
+        assert paused["checkpoint"]["sha256"] == digest
+        options = ("--checkpoint-from-machine", producer, "--checkpoint-sha256", digest)
+        managed(target, root / ("wrong-" + phase), action, *options[:-1], "0" * 64, succeeds=False)
+        inspected = managed(target, root / ("inspect-" + phase), "inspect-search", *options)
+        assert inspected["checkpoint_source"]["machine_id"] == paused["machine_id"]
+        directory = root / phase
+        terminal = managed(target, directory, action, *options)
+        assert terminal["checkpoint"] == {"state": "discarded", "phase": phase, "generation": 2}
+        assert not (directory / "checkpoint.img").exists() and sha256(image.read_bytes()).hexdigest() == digest
+        claim = json.loads((producer / "machine.json").read_bytes())["checkpoint"]
+        assert claim["state"] == "claimed" and claim["consumer_id"] == terminal["machine_id"]
+        managed(source, root / ("repeat-" + phase), "resume-search", *options, succeeds=False)
+
+
 def verify_pair(first, second, revision=None):
     if {first.arch, second.arch} != {"rv64", "amd64"}:
         raise ValueError("the pair requires one RV64 bundle and one AMD64 bundle")
@@ -175,6 +217,7 @@ def verify_pair(first, second, revision=None):
             assert banner in guest.read_prompt("paired release boot").splitlines()
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
+            verify_managed_checkpoint(source, target, Path(directory))
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
