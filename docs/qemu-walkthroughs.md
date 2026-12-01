@@ -300,6 +300,8 @@ result of 42 appears as exit status `0x000000000000002a`.
 The example links the allocation-free `clv-wasm` library into the worker.
 The profile accepts an import-free module of up to 256 bytes with one
 `run` export with up to four `i32` arguments and one `i32` result.
+Up to four functions and four signatures can appear in the module.
+Every body is validated before `run` executes.
 It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and
 bitwise and bit-counting operations. Shift and rotation counts use the low

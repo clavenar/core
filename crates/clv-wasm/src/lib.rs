@@ -1,6 +1,6 @@
 //! A bounded interpreter for import-free WebAssembly integer functions.
 //!
-//! The profile accepts a single exported `run` function with integer
+//! The profile accepts an exported `run` function with integer
 //! parameters and an `i32` result. Binary encodings follow the
 //! [WebAssembly specification](https://webassembly.github.io/spec/core/binary/modules.html).
 
@@ -13,6 +13,8 @@ const MAX_INSTRUCTIONS: usize = 64;
 const MAX_OPERANDS: usize = 8;
 const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
+const MAX_TYPES: usize = 4;
+const MAX_FUNCTIONS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -39,7 +41,46 @@ pub fn eval_i32_with_args(bytes: &[u8], arguments: &[i32]) -> Result<i32, Error>
 pub struct Module {
     instructions: [Instruction; MAX_INSTRUCTIONS],
     length: usize,
-    parameters: usize,
+    functions: [Function; MAX_FUNCTIONS],
+    entry: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Signature {
+    parameters: u8,
+    result: bool,
+}
+
+impl Signature {
+    fn read(types: &mut Reader<'_>) -> Result<Self, Error> {
+        if types.byte()? != 0x60 {
+            return Err(Error::UnsupportedModule);
+        }
+        let parameters = types.count(MAX_PARAMETERS)?;
+        if types
+            .take(parameters)?
+            .iter()
+            .any(|&value_type| value_type != 0x7f)
+        {
+            return Err(Error::UnsupportedModule);
+        }
+        let result = match types.leb32(false)? {
+            0 => false,
+            1 if types.byte()? == 0x7f => true,
+            _ => return Err(Error::UnsupportedModule),
+        };
+        Ok(Self {
+            parameters: parameters as u8,
+            result,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Function {
+    signature: Signature,
+    start: u8,
+    end: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -77,57 +118,74 @@ impl Module {
         );
 
         let mut types = module.section(1)?;
-        if types.leb32(false)? != 1 || types.byte()? != 0x60 {
-            return Err(Error::UnsupportedModule);
-        }
-        let parameters = types.leb32(false)? as usize;
-        if parameters > MAX_PARAMETERS {
-            return Err(Error::LimitExceeded);
-        }
-        if types
-            .take(parameters)?
-            .iter()
-            .any(|&value_type| value_type != 0x7f)
-            || types.leb32(false)? != 1
-            || types.byte()? != 0x7f
-        {
-            return Err(Error::UnsupportedModule);
+        let mut signatures = [Signature::default(); MAX_TYPES];
+        let type_count = types.count(MAX_TYPES)?;
+        for signature in &mut signatures[..type_count] {
+            *signature = Signature::read(&mut types)?;
         }
         types.finish()?;
 
         let mut functions = module.section(3)?;
-        if functions.leb32(false)? != 1 || functions.leb32(false)? != 0 {
-            return Err(Error::UnsupportedModule);
+        let function_count = functions.count(MAX_FUNCTIONS)?;
+        let mut decoded = Self {
+            instructions: [Instruction::Nop; MAX_INSTRUCTIONS],
+            length: 0,
+            functions: [Function::default(); MAX_FUNCTIONS],
+            entry: 0,
+        };
+        for function in &mut decoded.functions[..function_count] {
+            let index = functions.leb32(false)? as usize;
+            function.signature = *signatures[..type_count]
+                .get(index)
+                .ok_or(Error::InvalidModule)?;
         }
         functions.finish()?;
 
         let mut exports = module.section(7)?;
-        if exports.leb32(false)? != 1
-            || exports.vector()? != b"run"
-            || exports.byte()? != 0
-            || exports.leb32(false)? != 0
-        {
+        if exports.leb32(false)? != 1 || exports.vector()? != b"run" || exports.byte()? != 0 {
+            return Err(Error::UnsupportedModule);
+        }
+        decoded.entry = exports.leb32(false)? as usize;
+        let entry = decoded.functions[..function_count]
+            .get(decoded.entry)
+            .ok_or(Error::InvalidModule)?;
+        if !entry.signature.result {
             return Err(Error::UnsupportedModule);
         }
         exports.finish()?;
 
         let mut code = module.section(10)?;
-        if code.leb32(false)? != 1 || module.next_section()?.is_some() {
+        if code.leb32(false)? as usize != function_count {
+            return Err(Error::InvalidModule);
+        }
+        if module.next_section()?.is_some() {
             return Err(Error::UnsupportedModule);
         }
-        let mut body = Reader(code.vector()?);
+        for index in 0..function_count {
+            let mut body = Reader(code.vector()?);
+            let signature = decoded.functions[index].signature;
+            let locals = usize::from(signature.parameters) + parse_locals(&mut body)?;
+            let start = decoded.length as u8;
+            let mut labels = [Label::new(0, false); MAX_NESTING + 1];
+            labels[0] = Label::new(0, signature.result);
+            parse_sequence(
+                &mut body,
+                &mut decoded,
+                locals,
+                &mut labels,
+                0,
+                signature.result,
+            )?
+            .expect_end()?;
+            labels[0].resolve(&mut decoded);
+            body.finish()?;
+            decoded.functions[index] = Function {
+                signature,
+                start,
+                end: decoded.length as u8,
+            };
+        }
         code.finish()?;
-        let locals = parameters + parse_locals(&mut body)?;
-        let mut decoded = Self {
-            instructions: [Instruction::Nop; MAX_INSTRUCTIONS],
-            length: 0,
-            parameters,
-        };
-        let mut labels = [Label::new(0, false); MAX_NESTING + 1];
-        labels[0] = Label::new(0, true);
-        parse_sequence(&mut body, &mut decoded, locals, &mut labels, 0, true)?.expect_end()?;
-        labels[0].resolve(&mut decoded);
-        body.finish()?;
         Ok(decoded)
     }
 
@@ -146,7 +204,8 @@ impl Module {
     }
 
     pub fn run_i32_with_args(&self, arguments: &[i32]) -> Result<i32, Error> {
-        if arguments.len() != self.parameters {
+        let function = self.functions[self.entry];
+        if arguments.len() != usize::from(function.signature.parameters) {
             return Err(Error::ArgumentCount);
         }
         let mut operands = [0i32; MAX_OPERANDS];
@@ -154,9 +213,9 @@ impl Module {
         locals[..arguments.len()].copy_from_slice(arguments);
         let mut depth = 0usize;
         // Parsing checked the stack height at every instruction.
-        let mut pc = 0;
+        let mut pc = usize::from(function.start);
         let mut fuel = MAX_EXECUTION_STEPS;
-        while pc < self.length {
+        while pc < usize::from(function.end) {
             fuel = fuel.checked_sub(1).ok_or(Error::FuelExhausted)?;
             let instruction = self.instructions[pc];
             pc += 1;
@@ -593,6 +652,14 @@ impl<'a> Reader<'a> {
         self.take(length)
     }
 
+    fn count(&mut self, max: usize) -> Result<usize, Error> {
+        let count = self.leb32(false)? as usize;
+        if count > max {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(count)
+    }
+
     fn finish(&self) -> Result<(), Error> {
         self.0.is_empty().then_some(()).ok_or(Error::InvalidModule)
     }
@@ -646,6 +713,26 @@ mod tests {
         module[12] = parameter_types.len() as u8;
         module.splice(13..13, parameter_types.iter().copied());
         module
+    }
+
+    fn with_functions(types: &[u8], function_types: &[u8], entry: u8, bodies: &[&[u8]]) -> Vec<u8> {
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        bytes.extend([1, types.len() as u8]);
+        bytes.extend(types);
+        bytes.extend([
+            3,
+            (function_types.len() + 1) as u8,
+            function_types.len() as u8,
+        ]);
+        bytes.extend(function_types);
+        bytes.extend([7, 7, 1, 3, b'r', b'u', b'n', 0, entry]);
+        let code_size = 1 + bodies.iter().map(|body| body.len() + 1).sum::<usize>();
+        bytes.extend([10, code_size as u8, bodies.len() as u8]);
+        for body in bodies {
+            bytes.push(body.len() as u8);
+            bytes.extend(*body);
+        }
+        bytes
     }
 
     #[test]
@@ -1031,6 +1118,33 @@ mod tests {
         }
         let too_many = module(&[0x41, 0, 0x0e, MAX_INSTRUCTIONS as u8, 0x0b]);
         assert_eq!(eval_i32(&too_many), Err(Error::LimitExceeded));
+    }
+
+    #[test]
+    fn validates_all_function_bodies_and_resolves_the_exported_index() {
+        let types = [2, 0x60, 0, 0, 0x60, 0, 1, 0x7f];
+        let bodies: &[&[u8]] = &[&[0, 0x0b], &[0, 0x41, 42, 0x0f, 0x0b]];
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[0, 1], 1, bodies)),
+            Ok(42)
+        );
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[0, 1], 0, bodies)),
+            Err(Error::UnsupportedModule)
+        );
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[2, 1], 1, bodies)),
+            Err(Error::InvalidModule)
+        );
+        let invalid = &[&[0, 0x1a, 0x0b][..], bodies[1]];
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[0, 1], 1, invalid)),
+            Err(Error::InvalidModule)
+        );
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[0, 1], 1, &bodies[..1])),
+            Err(Error::InvalidModule)
+        );
     }
 
     #[test]

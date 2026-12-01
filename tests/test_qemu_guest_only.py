@@ -448,6 +448,10 @@ class GuestOnlyShellTest(unittest.TestCase):
         unreachable = module[:-16] + "0a05010300000b"
         early_return = module[:-16] + "0a0f010d0041070240412a0f0b1a41000b"
         branch_table = module[:-16] + "0a0f010d00027f412a41000e0100010b0b"
+        two_functions = (
+            "0061736d010000000105016000017f0303020000"
+            "0707010372756e00010a0b02040041070b0400412a0b"
+        )
         with self.boot_shell():
             cases = (
                 (module, 4, 0, b"Wasm result 42", 4),
@@ -467,6 +471,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (unreachable, 4, 1, b"Wasm execution trapped", 0),
                 (early_return, 4, 0, b"Wasm result 42", 4),
                 (branch_table, 4, 0, b"Wasm result 42", 4),
+                (two_functions, 4, 0, b"Wasm result 42", 4),
                 (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
                 ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
                 (module, 3, 1, b"no message", 0),
