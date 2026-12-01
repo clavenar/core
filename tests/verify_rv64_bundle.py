@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from struct import pack
 from subprocess import run
 from tempfile import TemporaryDirectory
 import tomllib
@@ -128,29 +129,43 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
         assert b" program=external" in guest.read_prompt("external Wasm worker boot")
         guest.command("mkdir /wasm")
         cases = (
-            ("wasm_fixture", "--fuel 16 0", 4, (b"Wasm result 42",)),
-            ("wasi_stdout_fixture", "--wasi-stdout --fuel 64 1", 8, (b"Wasm result 4", b'Wasm stdout "Hi\\x1b\\n"')),
+            ("wasm_fixture", "--fuel 16 0", 42, b"", (b"Wasm result 42",)),
+            ("wasi_stdout_fixture", "--wasi-stdout --fuel 64 1", 4, b"Hi\x1b\n",
+             (b"Wasm result 4", b'Wasm stdout "Hi\\x1b\\n"')),
         )
-        for fixture, options, reply_bytes, expected in cases:
+        for fixture, options, value, stdout, expected in cases:
             name = metadata[fixture]
             module = (bundle / name).read_bytes()
             pin = metadata.get(f"{fixture}_sha256")
             assert sha256(module).hexdigest() == pin, f"build.json digest differs for {name}"
             guest.command(f"write --hex /wasm/{name} {module.hex()}")
+            payload = pack("<i", value) + stdout
+            reply_bytes = len(payload)
+            result_fingerprint = b"result_sha256=" + sha256(payload).hexdigest().encode()
             goal = (
                 f"goal create --agent-sha256 {digest} --read-under /wasm "
                 f"--read-bytes {len(module)} --reply-bytes {reply_bytes}"
             )
-            assert b"goal created 0x" in guest.command(goal)
-            assert b"file granted" in guest.command("goal grant-file --directory /wasm").splitlines()
-            assert b"agent=0x" in guest.command(f"agent run external --wasm-file {name} --module-sha256 {pin} {options}")
-            assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
-            output = guest.command("recv external").splitlines()
-            assert all(line in output for line in expected), output
-            assert f"read_bytes={len(module)}".encode() in guest.command("goal audit --reads")
-            budget = f"available=0 reserved=0 spent={reply_bytes}".encode()
-            assert budget in guest.command("goal budget").splitlines()
-            assert b"goal closed" in guest.command("goal close").splitlines()
+            for _ in range(2):
+                assert b"goal created 0x" in guest.command(goal)
+                assert b"file granted" in guest.command("goal grant-file --directory /wasm").splitlines()
+                assert b"agent=0x" in guest.command(f"agent run external --wasm-file {name} --module-sha256 {pin} {options}")
+                assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+                queued = guest.command("goal audit --wasm")
+                assert b"queued=yes collected=no completion=exited" in queued, queued
+                assert f"expected_sha256={pin}".encode() in queued, queued
+                assert f"verified_module_bytes={len(module)}".encode() in queued, queued
+                assert result_fingerprint in queued, queued
+
+                output = guest.command("recv external").splitlines()
+                assert all(line in output for line in expected), output
+                assert f"read_bytes={len(module)}".encode() in guest.command("goal audit --reads")
+                budget = f"available=0 reserved=0 spent={reply_bytes}".encode()
+                assert budget in guest.command("goal budget").splitlines()
+                assert b"goal closed" in guest.command("goal close").splitlines()
+                saved = guest.command("goal audit --last-closed --wasm")
+                assert b"queued=yes collected=yes completion=exited" in saved, saved
+                assert result_fingerprint in saved, saved
 
 
 def verify_external_grants(kernel, program, program_digest):

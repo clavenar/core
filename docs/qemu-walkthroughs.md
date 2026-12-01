@@ -377,6 +377,10 @@ the kernel checked and delivered.
 Queued public value and stdout replies include `result_sha256` for the
 exact reply bytes. Guest-only rows omit digests. Use
 `goal audit --last-closed --wasm` after the goal closes.
+The bundle verifier runs each pinned portable fixture twice with the
+same arguments in fresh goals. It compares both result hashes with the
+expected payload and verifies collection in the saved audit. This check
+runs with the NIC detached.
 
 SDK callers can opt into `parse_with_wasi_stdout` and provide an output
 slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1
