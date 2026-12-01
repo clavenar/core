@@ -36,6 +36,8 @@ pub const STAGE_FILE_REPLACEMENT: usize = 1;
 pub const GRANT_FILE_REPLACEMENT: usize = usize::MAX;
 /// Stages the replacement bytes held in the agent's live grant through call 64.
 pub const STAGE_GRANTED_REPLACEMENT: usize = 3;
+/// Reads the calling agent's pending replacement through its live file grant in call 64.
+pub const PREVIEW_GRANTED_REPLACEMENT: usize = 4;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 

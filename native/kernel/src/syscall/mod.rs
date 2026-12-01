@@ -17,12 +17,13 @@ use clv_abi::budget::{
 };
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
-    FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
+    FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
     GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT, GoalCreateRequest, GoalMonitorKind,
-    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, RENAME_DELEGATION_MAX_BYTES,
-    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
-    ReviewToken, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
+    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
+    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_REPLACEMENT,
+    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -299,13 +300,27 @@ pub(crate) fn dispatch(
         SYS_GOAL_STAGE_RENAME if frame.registers[REG_A4] == 0 => scheduler
             .stage_goal_rename(a0, fs, a1, a3, |name| memory.copy_from_user(a2, name))
             .unwrap_or(SYSCALL_ERROR),
-        SYS_AGENT_STAGE_RENAME if a3 == PREVIEW_GRANTED_RENAME => scheduler
-            .agent_rename_preview(a0)
-            .filter(|(name, _)| name.len() <= a2 && memory.copy_to_user(name, a1, name.len()))
-            .map_or(SYSCALL_ERROR, |(name, base)| {
-                frame.registers[REG_A1] = base as usize;
-                name.len()
-            }),
+        SYS_AGENT_STAGE_RENAME
+            if matches!(a3, PREVIEW_GRANTED_RENAME | PREVIEW_GRANTED_REPLACEMENT) =>
+        {
+            scheduler
+                .agent_file_change_preview(a0)
+                .and_then(|(change, base)| match (a3, change) {
+                    (PREVIEW_GRANTED_RENAME, FileChange::Rename(bytes))
+                    | (PREVIEW_GRANTED_REPLACEMENT, FileChange::Replace(bytes)) => {
+                        Some((bytes, base))
+                    }
+                    _ => None,
+                })
+                .filter(|(bytes, _)| {
+                    bytes.len() <= a2
+                        && (bytes.is_empty() || memory.copy_to_user(bytes, a1, bytes.len()))
+                })
+                .map_or(SYSCALL_ERROR, |(bytes, base)| {
+                    frame.registers[REG_A1] = base as usize;
+                    bytes.len()
+                })
+        }
         SYS_AGENT_STAGE_RENAME if a3 == STAGE_GRANTED_REPLACEMENT && a1 == 0 && a2 == 0 => {
             scheduler
                 .stage_agent_replacement(fs, a0)

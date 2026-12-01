@@ -138,21 +138,40 @@ def verify_external_publication(kernel, program):
         closed = guest.command("goal close").splitlines()
         assert b"goal closed" in closed, closed
 
-        created = guest.command("goal create --publish-under /work --require-rename-review echo")
+        created = guest.command("goal create --publish-under /work --publish-limit 2")
         assert b"goal created 0x" in created, created
-        grant = guest.command('goal grant-file --stage-write "approved bytes" /work/source-a.txt')
+        staged = guest.command('goal stage-write /work/source-a.txt "owner bytes"')
+        assert b"replacement staged" in staged, staged
+        grant = guest.command('goal grant-file --stage-write "agent bytes" /work/source-a.txt')
         assert b"file granted" in grant, grant
         launch = guest.command("agent run external --stage-write")
         assert b"agent=0x" in launch, launch
         result = guest.command("wait external").splitlines()
-        assert b"external exited 0x0000000000000000" in result, result
-        reviewed = guest.command("goal diff --via echo").splitlines()
-        assert b'replace /work/source-a.txt with "approved bytes"' in reviewed, reviewed
-        discarded = guest.command("goal discard").splitlines()
-        assert b"replacement discarded" in discarded, discarded
-        original = guest.command("cat /work/source-a.txt").splitlines()
-        assert b"alpha" in original, original
+        assert b"external exited 0x0000000000000001" in result, result
+        reply = guest.command("recv external").splitlines()
+        assert b"no message" in reply and b"owner bytes" not in reply, reply
         assert b"goal closed" in guest.command("goal close").splitlines()
+
+        for contents in ("approved bytes", ""):
+            created = guest.command("goal create --publish-under /work --require-rename-review echo")
+            assert b"goal created 0x" in created, created
+            grant = guest.command(f'goal grant-file --stage-write "{contents}" /work/source-a.txt')
+            assert b"file granted" in grant, grant
+            launch = guest.command("agent run external --stage-write")
+            assert b"agent=0x" in launch, launch
+            result = guest.command("wait external").splitlines()
+            assert b"external exited 0x0000000000000000" in result, result
+            reply = guest.command("recv external").splitlines()
+            assert b"no message" not in reply, reply
+            if contents:
+                assert contents.encode() in reply, reply
+            reviewed = guest.command("goal diff --via echo").splitlines()
+            assert f'replace /work/source-a.txt with "{contents}"'.encode() in reviewed, reviewed
+            discarded = guest.command("goal discard").splitlines()
+            assert b"replacement discarded" in discarded, discarded
+            original = guest.command("cat /work/source-a.txt").splitlines()
+            assert b"alpha" in original, original
+            assert b"goal closed" in guest.command("goal close").splitlines()
 
         created = guest.command(
             "goal create --rename-under /work --rename-limit 2 --require-rename-review echo "

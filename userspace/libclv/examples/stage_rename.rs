@@ -3,7 +3,8 @@
 
 use clv::LaunchRequest;
 use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_rename_pair};
-use clv_abi::{ABI_VERSION, GrantKind, PATH_MAX_BYTES, RequestKind};
+use clv_abi::goal::FILE_REPLACEMENT_MAX_BYTES;
+use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
@@ -19,9 +20,7 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
             kind: RequestKind::StageReplacement,
             bytes: b"",
             ..
-        }) => clv::agent::stage_granted_replacement(file)
-            .then_some(())
-            .ok_or(1),
+        }) => stage_replacement_and_reply(file),
         Some(LaunchRequest::Received {
             kind: RequestKind::StageRename,
             bytes: name,
@@ -43,6 +42,21 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
         _ => Err(1),
     };
     clv::exit(result.err().unwrap_or(0));
+}
+
+fn stage_replacement_and_reply(file: usize) -> Result<(), usize> {
+    let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+    if clv::agent::pending_replacement(file, &mut buffer).is_some() {
+        return Err(4);
+    }
+    if !clv::agent::stage_granted_replacement(file) {
+        return Err(1);
+    }
+    let (contents, _) = clv::agent::pending_replacement(file, &mut buffer).ok_or(2usize)?;
+    if contents.len() <= MESSAGE_MAX_BYTES && !clv::send_reply(ReplyKind::FileData, contents) {
+        return Err(2);
+    }
+    Ok(())
 }
 
 fn stage_and_preview(file: usize, name: &[u8]) -> Result<u64, usize> {

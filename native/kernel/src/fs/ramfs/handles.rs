@@ -373,17 +373,31 @@ impl TaskFs {
         .ok()
     }
 
-    pub(crate) fn staged_rename<'a>(
+    pub(crate) fn staged_file_change<'a>(
         &self,
         fd: usize,
         goal: usize,
         child: usize,
         changes: &'a StagedFileChanges,
-    ) -> Option<&'a StagedFileChange> {
-        let (handle, _) = self.rename_grant(fd, goal).ok()?;
-        changes
+    ) -> Option<(FileChange<'a>, u64)> {
+        let handle = self.handle(fd)?;
+        let Access::GoalFile { goal: owner, mode } = &handle.access else {
+            return None;
+        };
+        if *owner != goal {
+            return None;
+        }
+        let staged = changes
             .iter()
-            .find(|rename| rename.staged_by(handle.node, child))
+            .find(|change| change.staged_by(handle.node, child))?;
+        let change = staged.diff().change;
+        match change {
+            FileChange::Rename(_) if mode.is_for_rename() => Some((change, staged.base_revision())),
+            FileChange::Replace(_) if mode.is_for_replacement() => {
+                Some((change, staged.base_revision()))
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn granted_rename_destination(

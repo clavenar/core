@@ -6038,7 +6038,10 @@ The agent exits 0 after staging. The owner sees the original contents
 until a reviewed commit. In a fresh run, `goal revoke-file` after the review
 discards the proposal and invalidates the review token. Read-only and
 rename grants cannot stage a replacement. The independent `stage_rename`
-example also handles `agent run external --stage-write`.
+example also handles `agent run external --stage-write`. It reads its
+staged replacement through the same grant and returns a typed reply when
+the proposed bytes fit in one message. Use `recv external` after waiting
+to collect the reply.
 
 ### Publish a mixed file batch
 

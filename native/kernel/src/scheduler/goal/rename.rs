@@ -4,8 +4,8 @@ use clv_abi::audit::{
 };
 use clv_abi::goal::{
     CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FILE_REPLACEMENT_MAX_BYTES,
-    GoalDeadline, GoalStatus, PublicationError, RenameJournalStatus, RenameReviewReceipt,
-    ReviewToken, TimedRenameReview, TimedReviewToken,
+    FileChange, GoalDeadline, GoalStatus, PublicationError, RenameJournalStatus,
+    RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -322,14 +322,12 @@ impl Scheduler {
         Some(0)
     }
 
-    pub(crate) fn agent_rename_preview(&self, fd: usize) -> Option<(&[u8], u64)> {
+    pub(crate) fn agent_file_change_preview(&self, fd: usize) -> Option<(FileChange<'_>, u64)> {
         let (goal, member, _) = self.current_agent_member()?;
         let changes = &goal.rename.as_ref()?.changes;
-        let staged =
-            self.tasks[self.current]
-                .fs
-                .staged_rename(fd, goal.handle, member.handle, changes)?;
-        Some((staged.destination()?, staged.base_revision()))
+        self.tasks[self.current]
+            .fs
+            .staged_file_change(fd, goal.handle, member.handle, changes)
     }
 
     fn stage_rename(

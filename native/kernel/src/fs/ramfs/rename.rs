@@ -191,7 +191,7 @@ impl StagedFileChange {
             .ok_or(PublicationError::PostconditionFailed)
     }
 
-    pub(crate) fn destination(&self) -> Option<&[u8]> {
+    fn destination(&self) -> Option<&[u8]> {
         match self.diff().change {
             FileChange::Rename(name) => Some(name),
             FileChange::Replace(_) => None,
