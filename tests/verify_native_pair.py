@@ -75,6 +75,40 @@ def verify_tree(source, target, directory):
     assert disk.read_bytes() == frozen
 
 
+def pause_search(guest, *, program="hello", pin=None):
+    goal = "goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36"
+    require(guest, goal + (f" --agent-sha256 {pin}" if pin else ""), b"goal created")
+    require(guest, "goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
+    launch = require(guest, f"agent run --checkpoint {program} --mock find-greeting@2", b"agent=0x")
+    marker = b"agent checkpoint saved (paused)\r\n"
+    if marker not in launch:
+        guest.read_until(marker, "durable pause")
+    require(guest, "goal budget", b"available=0 reserved=18 spent=18")
+
+
+def verify_checkpoint(source, target, directory):
+    disk = directory / "checkpoint.img"
+    disk.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+    with source.boot(disk) as guest:
+        guest.read_prompt("checkpoint producer")
+        pause_search(guest)
+    with target.boot(disk) as guest:
+        guest.read_prompt("foreign checkpoint resume")
+        require(guest, "agent resume", b"agent checkpoint resumed")
+        require(guest, "wait hello", b"detail protected")
+        hidden = require(guest, "recv hello", b"protected reply pending")
+        assert b"Hello from RamFS" not in hidden
+        require(guest, "recv --show-protected hello", b"Hello from RamFS")
+        require(guest, "goal budget", b"available=0 reserved=0 spent=36")
+        require(guest, "goal close", b"goal closed")
+    frozen = disk.read_bytes()
+    with source.boot(disk, read_only=True) as guest:
+        guest.read_prompt("returned checkpoint receipt")
+        require(guest, "agent status", b"checkpoint=completed egress=guest-only journal_writes=unavailable")
+        require(guest, "recv --show-protected --checkpoint hello", b"read_bytes=18 reply_bytes=36")
+    assert disk.read_bytes() == frozen
+
+
 def verify_pair(first, second, revision=None):
     if {first.arch, second.arch} != {"rv64", "amd64"}:
         raise ValueError("the pair requires one RV64 bundle and one AMD64 bundle")
@@ -89,6 +123,7 @@ def verify_pair(first, second, revision=None):
             assert banner in guest.read_prompt("paired release boot").splitlines()
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
+            verify_checkpoint(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
     print("Verified both native releases at", first.metadata["git_revision"])
 
