@@ -10,7 +10,7 @@ from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import Popen, TimeoutExpired
 from time import monotonic
 
-from machine_artifact import EMPTY_TREE
+from machine_artifact import EMPTY_TREE, read_tree
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 
 
@@ -119,6 +119,17 @@ def supervise(command, milliseconds, record=None, *, scratch=False):
                                 os.waitpid(-worker.pid, 0)
                             except ChildProcessError:
                                 break
+            if scratch and record:
+                storage = {"state": "discarded"}
+                if result == "finished":
+                    try:
+                        latest = read_tree(disk)
+                        storage = ({"state": "empty"} if latest is None else
+                                   {"state": "committed", "generation": latest.generation,
+                                    "checksum": f"{latest.checksum:08x}"})
+                    except ValueError:
+                        storage = {"state": "unconfirmed"}
+                record.data["storage"] = storage
         if record:
             record.finish(result, code)
         return code

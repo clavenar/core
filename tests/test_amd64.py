@@ -401,6 +401,13 @@ class Amd64Boot(unittest.TestCase):
                     self.assertIn(b"cannot open path", guest.command("cat /work/note.txt"))
                     if name == "first":
                         self.commit_workspace_file(guest)
+                result = json.loads((record / "machine.json").read_text())
+                self.assertEqual(result["state"], "finished")
+                if name == "first":
+                    self.assertEqual(result["storage"]["generation"], 1)
+                    self.assertRegex(result["storage"]["checksum"], r"^[0-9a-f]{8}$")
+                else:
+                    self.assertEqual(result["storage"], {"state": "empty"})
                 self.assertFalse((record / "runtime").exists())
 
     def test_native_abi(self):
