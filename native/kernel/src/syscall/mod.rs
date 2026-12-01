@@ -20,17 +20,17 @@ use clv_abi::budget::{
     REPLACEMENT_BYTES_BUDGET,
 };
 use clv_abi::goal::{
-    COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
-    DISCARDED_CREATION, DISCARDED_REPLACEMENT, DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST,
-    FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
-    GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION,
-    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind,
-    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
-    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_CREATION,
-    STAGE_FILE_REPLACEMENT, STAGE_GRANTED_CREATION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
-    STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE,
+    APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS,
+    DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_REPLACEMENT, DenialAction,
+    EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT,
+    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
+    GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
+    GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_RENAME,
+    PREVIEW_GRANTED_REPLACEMENT, RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES,
+    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken,
+    STAGE_FILE_CREATION, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_CREATION, STAGE_GRANTED_FILE_PAIR,
+    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -285,15 +285,44 @@ pub(crate) fn dispatch(
             0,
         )
         .unwrap_or(SYSCALL_ERROR),
-        SYS_GOAL_REVIEW_BATCH_GRANTED => scheduler
-            .review_granted_rename(fs, |changes| {
-                copy_rename_diff(memory, a0, a1, Some(changes))
+        SYS_GOAL_REVIEW_BATCH_GRANTED if a2 == PREVIEW_GRANTED_BATCH => scheduler
+            .preview_granted_rename(|changes, digest| {
+                if !memory.can_write(a0, a1) {
+                    return None;
+                }
+                let address = a0.checked_add(digest.len())?;
+                let capacity = a1.checked_sub(digest.len())?;
+                let (length, entries) = copy_rename_diff(memory, address, capacity, Some(changes))?;
+                memory.copy_to_user(digest, a0, digest.len());
+                Some((digest.len() + length, entries))
             })
-            .map_or(SYSCALL_ERROR, |(count, entries, verdict)| {
+            .map_or(SYSCALL_ERROR, |(count, entries, base)| {
                 frame.registers[REG_A1] = entries;
-                frame.registers[REG_A2] = verdict.map_or_else(|reason| reason as usize, |()| 1);
+                frame.registers[REG_A2] = base as usize;
                 count
             }),
+        SYS_GOAL_REVIEW_BATCH_GRANTED if matches!(a2, 0 | APPROVE_GRANTED_BATCH) => {
+            let mut digest = [0; SHA256_BYTES];
+            let explicit = a2 == APPROVE_GRANTED_BATCH;
+            if explicit && (a1 != digest.len() || !memory.copy_from_user(a0, &mut digest)) {
+                SYSCALL_ERROR
+            } else {
+                scheduler
+                    .review_granted_rename(fs, explicit.then_some(&digest), |changes| {
+                        if explicit {
+                            Some((0, 0))
+                        } else {
+                            copy_rename_diff(memory, a0, a1, Some(changes))
+                        }
+                    })
+                    .map_or(SYSCALL_ERROR, |(count, entries, verdict)| {
+                        frame.registers[REG_A1] = entries;
+                        frame.registers[REG_A2] =
+                            verdict.map_or_else(|reason| reason as usize, |()| 1);
+                        count
+                    })
+            }
+        }
         SYS_GOAL_OBSERVE => scheduler
             .observe_goal(|bytes| memory.copy_to_user(bytes, a0, a1))
             .unwrap_or(SYSCALL_ERROR),

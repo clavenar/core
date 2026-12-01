@@ -19,10 +19,11 @@ pub use clv_abi::budget::{
     ReplyBudget,
 };
 use clv_abi::goal::{
-    COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DISCARDED_CREATION,
-    DISCARDED_REPLACEMENT, EncodedGoalCreate, FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT,
-    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
-    GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
+    APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
+    DISCARDED_CREATION, DISCARDED_REPLACEMENT, EncodedGoalCreate, FILE_BATCH_DIGEST,
+    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, PREVIEW_GRANTED_BATCH,
     RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_CREATION,
     STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
     decode_file_changes, decode_rename_batch,
@@ -437,6 +438,45 @@ pub fn launch_rename_reviewer(goal: usize) -> Option<usize> {
     syscall_result(syscall(SYS_GOAL_LAUNCH_RENAME_REVIEWER, goal, 0, 0))
 }
 
+/// Reads the assigned batch and its SHA-256 digest without sending a review decision.
+pub fn preview_granted_file_changes(
+    buffer: &mut [u8],
+) -> Option<(FileChangeBatch<'_>, FileBatchDigest)> {
+    let (length, entries, base, _) = ecall(
+        SYS_GOAL_REVIEW_BATCH_GRANTED,
+        buffer.as_mut_ptr().expose_provenance(),
+        buffer.len(),
+        PREVIEW_GRANTED_BATCH,
+        0,
+        0,
+    );
+    let (hash, bytes) = buffer.get(..length)?.split_first_chunk::<SHA256_BYTES>()?;
+    let changes = decode_file_changes(bytes, entries)?;
+    Some((
+        changes,
+        FileBatchDigest {
+            hash: *hash,
+            entries,
+            base_revision: base as u64,
+        },
+    ))
+}
+
+/// Requests approval of the previewed digest and queues the checked verdict for the owner.
+pub fn approve_granted_file_changes(
+    digest: &[u8; SHA256_BYTES],
+) -> Option<Result<(), PublicationError>> {
+    let (result, _, status, _) = ecall(
+        SYS_GOAL_REVIEW_BATCH_GRANTED,
+        digest.as_ptr().expose_provenance(),
+        digest.len(),
+        APPROVE_GRANTED_BATCH,
+        0,
+        0,
+    );
+    (result == 0).then(|| review_verdict(status)).flatten()
+}
+
 /// Delivers the whole batch and its verdict to the bound reviewer.
 pub fn review_batch_granted(
     buffer: &mut [u8],
@@ -461,12 +501,15 @@ fn read_granted_diff(buffer: &mut [u8]) -> Option<(&[u8], usize, Result<(), Publ
         0,
         0,
     );
-    let verdict = if status == 1 {
-        Ok(())
+    Some((buffer.get(..length)?, entries, review_verdict(status)?))
+}
+
+fn review_verdict(status: usize) -> Option<Result<(), PublicationError>> {
+    if status == 1 {
+        Some(Ok(()))
     } else {
-        Err(PublicationError::from_register(status)?)
-    };
-    Some((buffer.get(..length)?, entries, verdict))
+        Some(Err(PublicationError::from_register(status)?))
+    }
 }
 
 pub fn commit(goal: usize, token: ReviewToken) -> Option<CommitResult> {

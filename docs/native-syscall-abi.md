@@ -711,7 +711,7 @@ agent's reply-byte allowance.
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3). Set bit 2 in `a4` to include the original stager or bit 3 to include the stager and batch digest. | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview, 1 for a review or 2 for the batch digest | Modes 0–1 return total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, and deadline or verdict in `a3`. Mode 2 returns 32 bytes in `a0`, entry count in `a1` and base revision in `a2`. Failure returns -1 in `a0`. |
-| 75 `goal_review_batch_granted` | `a0` reviewer's output address, `a1` capacity in bytes | Total bytes in `a0`, number of staged changes in `a1`, verdict (1–4) in `a2`. Failure to deliver returns -1 in `a0`. |
+| 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Mode 2 (approval) takes a SHA-256 digest address and length of 32 in `a0` and `a1`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. Mode 2 returns zero in `a0` and verdict (1–4) in `a2` after queuing the receipt. Mode 0 returns bytes copied, entry count and verdict. Invalid inputs or failed delivery return -1 in `a0`. |
 | 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
 ### Host bridge requests
@@ -1452,24 +1452,30 @@ The reviewer starts with an empty RamFS handle table and runs outside the
 goal's membership and byte budgets. Reading the request through call 25
 leaves the grant available. Call 24 cannot issue this assignment.
 
-Call 75 copies the whole diff in call 74's format. The buffer must fit
-the complete diff before RamFS checks the revision, sources, destinations
-and goal postconditions. In `a2`, a passing review returns 1 and a blocked
-review returns 2–4. The kernel queues a `RenameReviewed`
-reply for the owner under the reviewer's launch handle. Call 27 returns
-task 5 as the sender and five little-endian RV64 words in the payload.
+Call 75 mode 1 copies the batch's 32-byte SHA-256 digest followed by the
+complete diff in call 74's format. The preview leaves the review grant
+available. In mode 2, the same launch supplies the matching digest from
+its preview. RamFS then checks the revision, sources, destinations and
+goal postconditions. A passing review returns 1 in `a2`. A blocked review
+returns 2–4. The kernel queues a `RenameReviewed` reply for the owner
+under the reviewer's launch handle. Call 27 returns task 5 as the sender
+and five little-endian RV64 words in the payload.
+
+The embedded `echo` reviewer uses modes 1 and 2. Mode 0 remains available
+to its reporting slot for callers that combine preview and approval.
 
 | Word | Meaning |
 | --- | --- |
 | 0 | Reviewer launch handle |
 | 1 | Goal handle |
-| 2 | RamFS base revision shared by the staged renames |
+| 2 | RamFS base revision shared by the staged batch |
 | 3 | Owner's commit token on success, zero on a blocked review |
 | 4 | Absolute guest deadline in nanoseconds on success, or the reason the review was blocked (2–4 above) |
 
 If the destination is too small or invalid, or the reply mailbox is full,
-call 75 returns -1 and the reviewer can retry. Delivering either verdict
-consumes the grant. A blocked review clears
+call 75 returns -1 and the reviewer can retry. Mode 2 also returns -1 for
+a missing preview or mismatched digest and leaves any existing decision
+available. Delivering either verdict consumes the grant. A blocked review clears
 any earlier token. Removing the pending batch or ending the reviewer launch
 invalidates unused authority. A later goal or batch needs a fresh grant.
 Only the owner's receipt carries the token. Publication requires the

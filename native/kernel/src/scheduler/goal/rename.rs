@@ -22,7 +22,7 @@ use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
 use crate::fs::ramfs::{
     PreparedFileChanges, RamFs, RenamePolicy, StagedFileChange, StagedFileChanges, TaskFs,
 };
-use crate::programs::GOAL_MONITOR_TASK_INDEX;
+use crate::programs::{ECHO_REPORT_TASK_INDEX, GOAL_MONITOR_TASK_INDEX};
 use crate::scheduler::{LaunchGrant, TaskState, WaitResult};
 
 const REVIEW_LIFETIME_NS: u64 = 60 * 1_000_000_000;
@@ -66,6 +66,12 @@ struct RenameApproval {
     reviewer: PublicationReviewer,
 }
 
+#[derive(Clone, Copy)]
+struct BoundReviewer {
+    launch: NonZeroUsize,
+    preview_digest: Option<[u8; SHA256_BYTES]>,
+}
+
 pub(in crate::scheduler) struct DurableCommit {
     token: ReviewToken,
     reviewer: PublicationReviewer,
@@ -76,7 +82,7 @@ pub(in crate::scheduler) struct DurableCommit {
 pub(super) struct PendingRenames {
     changes: StagedFileChanges,
     approval: Option<RenameApproval>,
-    reviewer: Option<usize>,
+    reviewer: Option<BoundReviewer>,
 }
 
 impl PendingRenames {
@@ -143,7 +149,10 @@ impl Goal {
         if self.handle != handle || !matches!(self.status(), GoalStatus::Completed { .. }) {
             return None;
         }
-        self.rename.as_mut()?.reviewer = Some(reviewer);
+        self.rename.as_mut()?.reviewer = Some(BoundReviewer {
+            launch: NonZeroUsize::new(reviewer)?,
+            preview_digest: None,
+        });
         Some(())
     }
 
@@ -606,29 +615,56 @@ impl Scheduler {
         deliver(&changes.digest()).then(|| (changes.len(), changes.base_revision()))
     }
 
-    pub(crate) fn review_granted_rename(
-        &mut self,
-        fs: &RamFs,
-        deliver: impl FnOnce(&StagedFileChanges) -> Option<(usize, usize)>,
-    ) -> Option<(usize, usize, Result<(), PublicationError>)> {
+    fn bound_rename_reviewer(&self) -> Option<BoundReviewer> {
         let launch = self.tasks[self.current].launch.as_ref()?;
         if launch.grant != Some(LaunchGrant::ReviewRename) || launch.reply.is_some() {
             return None;
         }
         self.live_parent(launch.parent)?;
-        let reviewer = NonZeroUsize::new(launch.handle)?;
+        let pending = self.goal.as_ref()?.rename.as_ref()?;
+        pending
+            .reviewer
+            .filter(|reviewer| reviewer.launch.get() == launch.handle)
+    }
+
+    pub(crate) fn preview_granted_rename(
+        &mut self,
+        deliver: impl FnOnce(&StagedFileChanges, &[u8; SHA256_BYTES]) -> Option<(usize, usize)>,
+    ) -> Option<(usize, usize, u64)> {
+        let reviewer = self.bound_rename_reviewer()?;
+        let pending = self.goal.as_mut()?.rename.as_mut()?;
+        let digest = pending.changes.digest();
+        let (count, entries) = deliver(&pending.changes, &digest)?;
+        pending.reviewer = Some(BoundReviewer {
+            preview_digest: Some(digest),
+            ..reviewer
+        });
+        Some((count, entries, pending.changes.base_revision()))
+    }
+
+    pub(crate) fn review_granted_rename(
+        &mut self,
+        fs: &RamFs,
+        expected_digest: Option<&[u8; SHA256_BYTES]>,
+        deliver: impl FnOnce(&StagedFileChanges) -> Option<(usize, usize)>,
+    ) -> Option<(usize, usize, Result<(), PublicationError>)> {
+        let reviewer = self.bound_rename_reviewer()?;
         let goal = self.goal.as_ref()?;
-        let pending = goal
-            .rename
-            .as_ref()
-            .filter(|pending| pending.reviewer == Some(reviewer.get()))?;
+        let pending = goal.rename.as_ref()?;
+        match expected_digest {
+            Some(digest)
+                if reviewer.preview_digest.as_ref() == Some(digest)
+                    && pending.changes.digest() == *digest => {}
+            None if self.current == ECHO_REPORT_TASK_INDEX => {}
+            _ => return None,
+        }
         let (count, detail) = deliver(&pending.changes)?;
 
         // Keep the current token and next handle intact if the receipt cannot be queued.
         let mut next_handle = self.next_handle;
         let checked = pending.check_review(fs, &goal.rename_policy, &mut next_handle);
         let receipt = RenameReviewReceipt {
-            reviewer: reviewer.get(),
+            reviewer: reviewer.launch.get(),
             goal: goal.handle,
             base_revision: pending.changes.base_revision(),
             review: review_with_goal_deadline(checked, goal.deadline),
@@ -642,7 +678,7 @@ impl Scheduler {
         let pending = self.goal.as_mut()?.rename.as_mut()?;
         pending.approval = checked.ok().map(|review| RenameApproval {
             review,
-            reviewer: PublicationReviewer::Supervisor(reviewer),
+            reviewer: PublicationReviewer::Supervisor(reviewer.launch),
         });
         pending.reviewer = None;
         self.next_handle = next_handle;

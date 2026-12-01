@@ -34,6 +34,10 @@ pub const FILE_BATCH_DIGEST: usize = 2;
 pub const FILE_BATCH_DIGEST_DOMAIN: &[u8] = b"clavenar:file-batch:v1\0";
 /// Require a matching batch digest by setting a4 in call 62.
 pub const COMMIT_EXPECTED_DIGEST: usize = 1;
+/// Copies the supervisor's batch preview without issuing an approval through call 75.
+pub const PREVIEW_GRANTED_BATCH: usize = 1;
+/// Submits the supervisor's expected batch digest through call 75.
+pub const APPROVE_GRANTED_BATCH: usize = 2;
 /// Selects the basename stored in the agent's file grant for call 64.
 pub const STAGE_GRANTED_RENAME: usize = 1;
 /// Reads the calling agent's pending basename through its live file grant in call 64.
