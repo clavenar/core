@@ -69,6 +69,16 @@ class Amd64Boot(unittest.TestCase):
             (b"clsh> ", b"exit\n"),
         ])
 
+    def test_shell_edits_workspace(self):
+        boot_until(None, b"AMD64 user exited status=0", interactions=[
+            (b"clsh> ", b"mkdir /work\n"), (b"clsh> ", b"cd /work\n"),
+            (b"clsh> ", b"pwd\n"), (b"/work\r\n", None),
+            (b"clsh> ", b"write note hello-workspace\n"),
+            (b"clsh> ", b"cat note\n"), (b"hello-workspace\r\n", None),
+            (b"clsh> ", b"rm note\n"), (b"clsh> ", b"cd /\n"),
+            (b"clsh> ", b"rmdir /work\n"), (b"clsh> ", b"exit\n"),
+        ])
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

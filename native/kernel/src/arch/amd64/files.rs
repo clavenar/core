@@ -1,10 +1,10 @@
 use super::trap::TrapFrame;
-use crate::fs::calls::with_user_path;
-use crate::fs::ramfs::{OpenMode, RamFs, TaskFs};
+use crate::fs::calls::{open_mode, path_operation, with_user_path, write_file};
+use crate::fs::ramfs::{RamFs, TaskFs};
 use crate::memory::usercopy::UserMemory;
 use clv_abi::{
-    FileReadError, OPEN_READ, READ_SHOW_PROTECTED, SYS_CLOSE, SYS_GETCWD, SYS_OPEN, SYS_OPEN_AT,
-    SYS_READ, SYS_READDIR, SYSCALL_ERROR,
+    FileReadError, READ_SHOW_PROTECTED, SYS_CHDIR, SYS_CLOSE, SYS_GETCWD, SYS_MKDIR, SYS_OPEN,
+    SYS_OPEN_AT, SYS_READ, SYS_READDIR, SYS_RMDIR, SYS_UNLINK, SYS_WRITE, SYSCALL_ERROR,
 };
 
 static mut RAMFS: RamFs = RamFs::new();
@@ -23,8 +23,15 @@ pub(super) fn dispatch(frame: &TrapFrame, memory: UserMemory, shell: bool) -> us
     let handles = unsafe { &mut *(&raw mut HANDLES) };
     let (a0, a1, a2, flags) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
     match frame.rax {
-        SYS_OPEN if a2 == OPEN_READ => with_user_path(memory, a0, a1, |path| {
-            handles.open(fs, path, OpenMode::Read, shell)
+        SYS_OPEN => open_mode(a2, shell).and_then(|mode| {
+            with_user_path(memory, a0, a1, |path| handles.open(fs, path, mode, shell))
+        }),
+        SYS_WRITE => write_file(handles, fs, memory, a0, a1, a2),
+        SYS_MKDIR | SYS_CHDIR | SYS_UNLINK => {
+            path_operation(frame.rax, handles, fs, memory, a0, a1)
+        }
+        SYS_RMDIR => with_user_path(memory, a0, a1, |path| {
+            handles.rmdir(fs, path, core::iter::once(&*handles), |_| false)
         }),
         SYS_OPEN_AT => with_user_path(memory, a1, a2, |path| handles.open_at(fs, a0, path, shell)),
         SYS_CLOSE => handles.close(fs, a0),

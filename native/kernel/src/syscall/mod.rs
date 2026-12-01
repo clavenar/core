@@ -42,16 +42,15 @@ use clv_abi::goal::{
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::wasm::READ_VERIFY_WASI_STDIN;
 use clv_abi::{
-    ABI_VERSION, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ,
-    OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE, PROBE_ABI_VERSION, PROBE_VALUE, PROGRAM_HELLO,
-    PipeStream, Program, READ_CONSOLE_WAIT, READ_SHOW_PROTECTED, READ_VERIFY_SHA256, ReplyKind,
-    RequestKind, SPAWN_STDIO, SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE,
-    SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL, SYS_AGENT_LAUNCH_SUPERVISOR,
-    SYS_AGENT_RESUME, SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN, SYS_AGENT_RUN_SUSPENDED,
-    SYS_AGENT_RUN_WITH_REPLY_BUDGET, SYS_AGENT_RUN_WITH_REQUEST, SYS_AGENT_STAGE_RENAME,
-    SYS_AGENT_STATUS, SYS_AGENT_STATUS_WITH_DEFINITION, SYS_AGENT_SUSPEND, SYS_CHDIR, SYS_CLOSE,
-    SYS_EVENT_WAIT, SYS_EXIT, SYS_GETCWD, SYS_GOAL_AUDIT, SYS_GOAL_BUDGET, SYS_GOAL_CANCEL,
-    SYS_GOAL_CLOSE, SYS_GOAL_COMMIT, SYS_GOAL_CREATE, SYS_GOAL_DISCARD,
+    ABI_VERSION, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, PROBE_ABI_VERSION,
+    PROBE_VALUE, PROGRAM_HELLO, PipeStream, Program, READ_CONSOLE_WAIT, READ_SHOW_PROTECTED,
+    READ_VERIFY_SHA256, ReplyKind, RequestKind, SPAWN_STDIO, SYS_AGENT_DELEGATE,
+    SYS_AGENT_DELEGATE_WITH_FILE, SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL,
+    SYS_AGENT_LAUNCH_SUPERVISOR, SYS_AGENT_RESUME, SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN,
+    SYS_AGENT_RUN_SUSPENDED, SYS_AGENT_RUN_WITH_REPLY_BUDGET, SYS_AGENT_RUN_WITH_REQUEST,
+    SYS_AGENT_STAGE_RENAME, SYS_AGENT_STATUS, SYS_AGENT_STATUS_WITH_DEFINITION, SYS_AGENT_SUSPEND,
+    SYS_CHDIR, SYS_CLOSE, SYS_EVENT_WAIT, SYS_EXIT, SYS_GETCWD, SYS_GOAL_AUDIT, SYS_GOAL_BUDGET,
+    SYS_GOAL_CANCEL, SYS_GOAL_CLOSE, SYS_GOAL_COMMIT, SYS_GOAL_CREATE, SYS_GOAL_DISCARD,
     SYS_GOAL_GRANT_DELEGABLE_FILE, SYS_GOAL_GRANT_FILE, SYS_GOAL_GRANT_FILE_FOR_RENAME,
     SYS_GOAL_GRANT_FILE_TO, SYS_GOAL_GRANT_FILE_TO_WITH_ARG, SYS_GOAL_LAUNCH_OBSERVER,
     SYS_GOAL_LAUNCH_RENAME_REVIEWER, SYS_GOAL_MONITOR, SYS_GOAL_OBSERVE,
@@ -72,10 +71,10 @@ use crate::arch::riscv64::trap::TrapFrame;
 use crate::console::write_task;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, NetError, Nic};
-use crate::fs::calls::with_user_path;
+use crate::fs::calls::{open_mode, path_operation, with_user_path, write_file};
 use crate::fs::ramfs::{
-    FileGrantMode, GrantArgument, GrantReplacement, OpenMode, RamFs, ReadSource, StagedFileChange,
-    StagedFileChanges, TaskFs, WRITABLE_FILE_CAPACITY,
+    FileGrantMode, GrantArgument, GrantReplacement, RamFs, ReadSource, StagedFileChange,
+    StagedFileChanges, TaskFs,
 };
 use crate::ipc::pipe::PipeResult;
 use crate::ipc::{Message, MessageKind};
@@ -214,12 +213,9 @@ pub(crate) fn dispatch(
         SYS_WRITE => {
             write_file(scheduler.task_fs(), fs, memory, a0, a1, a2).unwrap_or(SYSCALL_ERROR)
         }
-        SYS_UNLINK => with_user_path(memory, a0, a1, |path| scheduler.task_fs().unlink(fs, path))
-            .unwrap_or(SYSCALL_ERROR),
-        SYS_MKDIR => with_user_path(memory, a0, a1, |path| scheduler.task_fs().mkdir(fs, path))
-            .unwrap_or(SYSCALL_ERROR),
-        SYS_CHDIR => with_user_path(memory, a0, a1, |path| scheduler.task_fs().chdir(fs, path))
-            .unwrap_or(SYSCALL_ERROR),
+        SYS_UNLINK | SYS_MKDIR | SYS_CHDIR => {
+            path_operation(number, scheduler.task_fs(), fs, memory, a0, a1).unwrap_or(SYSCALL_ERROR)
+        }
         SYS_GETCWD => scheduler
             .task_fs()
             .getcwd(fs, |path| memory.copy_to_user(path, a0, a1))
@@ -1416,34 +1412,11 @@ fn open_file(
     length: usize,
     mode: usize,
 ) -> Option<usize> {
-    let mode = match mode {
-        OPEN_READ => OpenMode::Read,
-        OPEN_WRITE_TRUNCATE => OpenMode::WriteTruncate { guest_only: false },
-        OPEN_WRITE_GUEST_ONLY if scheduler.is_shell() => {
-            OpenMode::WriteTruncate { guest_only: true }
-        }
-        _ => return None,
-    };
+    let mode = open_mode(mode, scheduler.is_shell())?;
     with_user_path(memory, address, length, |path| {
         let allow_protected = scheduler.can_access_protected_names();
         scheduler.task_fs().open(fs, path, mode, allow_protected)
     })
-}
-
-fn write_file(
-    task_fs: &mut TaskFs,
-    fs: &mut RamFs,
-    memory: UserMemory,
-    fd: usize,
-    address: usize,
-    length: usize,
-) -> Option<usize> {
-    let mut buffer = [0; WRITABLE_FILE_CAPACITY];
-    let bytes = buffer.get_mut(..length)?;
-    if !memory.copy_from_user(address, bytes) {
-        return None;
-    }
-    task_fs.write(fs, fd, bytes)
 }
 
 fn write_console(memory: UserMemory, address: usize, length: usize) -> usize {
