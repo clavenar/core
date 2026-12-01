@@ -478,6 +478,19 @@ class Amd64Boot(unittest.TestCase):
                     self.assertFalse((record / "candidate.bin").exists())
                 self.assertFalse(list(record.rglob("*.img")))
 
+    def test_resource_limits_require_real_cgroup_controllers(self):
+        bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+        with TemporaryDirectory() as directory:
+            record = Path(directory) / "machine"
+            result = run([sys.executable, bridge, "--machine-dir", record, "--lease-ms", "12000",
+                          "--arch", "amd64", "--run-goal", "publish-note", "--cgroup-parent", directory],
+                         capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            state = json.loads((record / "machine.json").read_bytes())
+            self.assertEqual(state["state"], "failed")
+            self.assertNotIn("kernel_sha256", state)
+            self.assertFalse((record / "candidate.bin").exists())
+
     def test_cancel_machine_after_model_dispatch(self):
         accepted, release = Event(), Event()
 

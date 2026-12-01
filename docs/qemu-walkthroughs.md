@@ -133,6 +133,27 @@ goals write their SQLite ledger to the private machine directory by default.
 Run `--cancel-machine "$machine"` from another terminal to revoke an active
 lease. An unresolved provider request retains its reservation in the ledger.
 
+## Limit the host resources of a Goal Machine
+
+From the Core directory on a Linux host with cgroup v2, a systemd user
+manager supporting `DelegateSubgroup`, and an AMD64 release bundle, run the
+broker and VM under a single CPU, memory and task allowance.
+
+```sh
+machine=$(mktemp -d)/job
+systemd-run --user --wait --pipe --collect -p Delegate=yes -p DelegateSubgroup=manager \
+  --working-directory="$PWD" python3 platforms/qemu-riscv64-virt/host_bridge.py \
+  --bundle "$bundle" --accel kvm --run-goal publish-note --lease-ms 15000 \
+  --machine-dir "$machine" --systemd-resources --cpu-percent 50 --memory-mib 512 --max-tasks 64
+python3 platforms/qemu-riscv64-virt/host_bridge.py --machine-status "$machine"
+```
+
+The supervisor stays outside the worker's cgroup. The memory limit covers
+the broker and QEMU together, with swap disabled. `resource_usage` records
+CPU time, throttling, task-limit events and OOM kills. An operator with an
+existing delegated subtree can pass its path through `--cgroup-parent`.
+Reading status after supervisor loss also reconciles that machine's cgroup.
+
 ## Review one artifact from a disposable Goal Machine
 
 Build the AMD64 release kernel first. In a host shell, choose a new machine
