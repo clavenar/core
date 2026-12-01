@@ -212,6 +212,14 @@ two programs. Run the second with `run external2`. Each ELF file has a
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
+The same archive can contain `wasm/lookup.wasm`, `wasm/stdout.wasm`,
+`wasm/stream.wasm` and `wasm/stdin.bin`. Boot copies these regular files
+into read-only `/initrd` under their basenames. Each file can hold up to
+256 bytes. Use `goal grant-file --directory /initrd` for their scoped
+reads. An oversized asset invalidates the archive. If journal recovery
+already occupies `/initrd`, boot retains the recovered path and reports
+the mount conflict.
+
 For each successfully loaded external ELF, the boot log prints
 `User ELF measured program=<name> sha256=<digest>`. Compare the digest
 with `sha256sum external.elf` or `sha256sum external2.elf`. It covers the

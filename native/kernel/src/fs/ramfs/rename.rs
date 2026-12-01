@@ -75,6 +75,9 @@ impl RenamePolicy {
             None => DirectoryId::Root,
             Some(fd) => caller.directory_for_handle(fd)?,
         };
+        if directory == DirectoryId::Initrd {
+            return None;
+        }
         if durable.is_some_and(|durable| !durable.format.supports_directories())
             && directory != DirectoryId::Root
         {

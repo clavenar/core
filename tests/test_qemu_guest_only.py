@@ -31,6 +31,7 @@ sys.path.insert(0, str(HOST_BRIDGE.parent))
 import bridge_protocol as bridge
 import host_bridge
 from network_fixture import check_ethernet_echo
+from ollama_backend import read_decision
 from qemu_artifacts import build_cargo_example, build_wasm_fixture, newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
@@ -288,6 +289,20 @@ class QemuShell:
             self.guest.stdout.close()
             if self.guest.stderr is not None:
                 self.guest.stderr.close()
+
+
+class OllamaPlannerTest(unittest.TestCase):
+    def test_rejects_tool_calls_attached_to_a_valid_decision(self):
+        message = {"content": '{"action":"search"}'}
+        reply = {"done_reason": "stop", "message": message}
+        self.assertEqual(read_decision(reply), "search")
+        message["tool_calls"] = []
+        self.assertEqual(read_decision(reply), "search")
+
+        message["tool_calls"] = [
+            {"function": {"name": "text.search", "arguments": {"pattern": "Hello"}}}
+        ]
+        self.assertIsNone(read_decision(reply))
 
 
 class HostJournalTest(unittest.TestCase):
@@ -886,6 +901,46 @@ class GuestOnlyShellTest(unittest.TestCase):
                     run_output = self.shell.command("run external")
                     wait_output = self.expect_line("wait external", b"external exited 0x000000000000002a")
                     self.assertIn(b"external ELF", run_output + wait_output)
+
+    def test_initrd_wasm_assets_mount_read_only_and_follow_directory_grants(self):
+        module = bytes.fromhex(WASM_CONSTANT_MODULE)
+        digest = sha256(module).hexdigest()
+        with TemporaryDirectory(prefix="clavenar-initrd-assets-") as directory:
+            path = Path(directory) / "assets.cpio"
+            files = ((b"wasm/lookup.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"))
+            path.write_bytes(newc_archive(files))
+            args = ("-initrd", str(path))
+            with self.boot_shell(qemu_args=args):
+                self.expect_line("ls /", b"initrd")
+                self.expect_line("ls /initrd", b"lookup.wasm")
+                self.expect_line("cat /initrd/stdin.bin", b"boot input")
+                self.expect_line("write --hex /initrd/lookup.wasm 41", b"cannot open path")
+                self.expect_line("write --hex /initrd/new.bin 41", b"cannot open path")
+                self.expect_line("mkdir /initrd/new", b"cannot create directory")
+                self.expect_line("rm /initrd/stdin.bin", b"cannot remove path")
+                self.expect_line("rmdir /initrd", b"cannot remove directory")
+                self.expect_line("goal create --publish-under /initrd", b"cannot create goal")
+                self.shell.command("cd /initrd")
+                self.expect_line("pwd", b"/initrd")
+                self.shell.command("cd ..")
+                self.expect_line("pwd", b"/")
+
+                self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
+                self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                self.launch_agent(f"--wasm-file lookup.wasm --module-sha256 {digest}")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("recv hello", b"Wasm result 42")
+                self.expect_line("goal audit --reads", f"read_bytes={len(module)}".encode())
+                self.expect_line("goal close", b"goal closed")
+
+            for invalid in (
+                files + ((b"./wasm/lookup.wasm", module),),
+                (files[0], (b"wasm/stdin.bin", bytes(257))),
+            ):
+                path.write_bytes(newc_archive(invalid))
+                with self.boot_shell(qemu_args=args) as boot:
+                    self.assertIn(b"User initramfs archive invalid", boot.splitlines())
+                    self.expect_line("ls /initrd", b"cannot open path")
 
     def test_external_reads_granted_file_into_writable_data(self):
         with TemporaryDirectory(prefix="clavenar-external-file-") as directory:

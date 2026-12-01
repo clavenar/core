@@ -201,6 +201,7 @@ fn decode_parent(tag: u8) -> DirectoryId {
 fn encode_parent(parent: DirectoryId) -> u8 {
     match parent {
         DirectoryId::Root => 0,
+        DirectoryId::Initrd => unreachable!("initrd is read-only"),
         DirectoryId::Child(index) => (index + 1) as u8,
     }
 }

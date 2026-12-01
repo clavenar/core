@@ -23,7 +23,7 @@ use core::panic::PanicInfo;
 use drivers::virtio::console::{Console, Port, ProbeError};
 use drivers::virtio::{block, net, rng};
 use drivers::{plic, rtc, uart};
-use fs::ramfs::{RamFs, RenameJournalFormat, SavedFiles};
+use fs::ramfs::{InitrdAssets, RamFs, RenameJournalFormat, SavedFiles};
 use memory::frame::{FrameAllocator, boot_pool};
 use memory::sv39;
 use memory::user_image;
@@ -72,8 +72,8 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     // SAFETY: The single boot hart claims the frame pool here once.
     let mut frames = unsafe { boot_pool() };
     // SAFETY: QEMU places the supplied payload and DTB in contiguous RAM.
-    let external = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }
-        .map_or([None; EXTERNAL_IMAGE_COUNT], external_elfs);
+    let (external, assets) = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }
+        .map_or_else(empty_boot_files, boot_files);
     let mut measurements = [None; EXTERNAL_IMAGE_COUNT];
     let images: [_; programs::BOOT_IMAGE_COUNT] = core::array::from_fn(|index| {
         let slot = index.checked_sub(EXTERNAL_IMAGE_INDEX);
@@ -124,6 +124,9 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
                 scheduler.attach_durable_disk(recover_durable_disk(disk, fs));
             }
         }
+        if !fs.mount_initrd(assets) {
+            uart::write(b"User initramfs assets conflict with the recovered /initrd path\r\n");
+        }
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));
     };
     // SAFETY: The boot hart installed the trap vector and built every task's address space.
@@ -139,15 +142,36 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     }
 }
 
-fn external_elfs(payload: &[u8]) -> [Option<&[u8]>; EXTERNAL_IMAGE_COUNT] {
-    if cpio::is_newc(payload) {
-        cpio::regular_files(payload, EXTERNAL_FILE_NAMES).unwrap_or_else(|| {
-            uart::write(b"User initramfs archive invalid\r\n");
-            [None; EXTERNAL_IMAGE_COUNT]
-        })
-    } else {
-        [Some(payload), None]
+type BootFiles<'a> = ([Option<&'a [u8]>; EXTERNAL_IMAGE_COUNT], InitrdAssets);
+
+fn empty_boot_files<'a>() -> BootFiles<'a> {
+    ([None; EXTERNAL_IMAGE_COUNT], InitrdAssets::empty())
+}
+
+fn boot_files(payload: &[u8]) -> BootFiles<'_> {
+    if !cpio::is_newc(payload) {
+        return ([Some(payload), None], InitrdAssets::empty());
     }
+    initramfs_files(payload).unwrap_or_else(|| {
+        uart::write(b"User initramfs archive invalid\r\n");
+        empty_boot_files()
+    })
+}
+
+fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
+    let [external, external2, lookup, stdout, stream, stdin] = cpio::regular_files(
+        payload,
+        [
+            EXTERNAL_FILE_NAMES[0],
+            EXTERNAL_FILE_NAMES[1],
+            b"wasm/lookup.wasm",
+            b"wasm/stdout.wasm",
+            b"wasm/stream.wasm",
+            b"wasm/stdin.bin",
+        ],
+    )?;
+    let assets = InitrdAssets::from_files([lookup, stdout, stream, stdin])?;
+    Some(([external, external2], assets))
 }
 
 fn probe_bridge(bridge: Console) -> Option<Port> {

@@ -16,6 +16,44 @@ const CWD_PATH_CAPACITY: usize = DIRECTORY_COUNT * (NAME_LIMIT + 1);
 pub(crate) const WRITABLE_FILE_CAPACITY: usize = 256;
 pub(crate) const HELLO_FILE_CONTENTS: &[u8] = b"Hello from RamFS\r\n";
 const GUEST_ONLY_FILE_NAME: &[u8] = b"guest-only.txt";
+const INITRD_DIRECTORY_NAME: &[u8] = b"initrd";
+const INITRD_FILE_MAX_BYTES: usize = 256;
+pub(crate) const INITRD_FILE_NAMES: [&[u8]; 4] =
+    [b"lookup.wasm", b"stdout.wasm", b"stream.wasm", b"stdin.bin"];
+
+pub(crate) struct InitrdAssets([Option<InitrdFile>; INITRD_FILE_NAMES.len()]);
+
+struct InitrdFile {
+    contents: [u8; INITRD_FILE_MAX_BYTES],
+    length: usize,
+}
+
+impl InitrdAssets {
+    pub(crate) const fn empty() -> Self {
+        Self([const { None }; INITRD_FILE_NAMES.len()])
+    }
+
+    pub(crate) fn from_files(files: [Option<&[u8]>; INITRD_FILE_NAMES.len()]) -> Option<Self> {
+        let mut assets = Self::empty();
+        for (slot, contents) in assets.0.iter_mut().zip(files) {
+            if let Some(contents) = contents {
+                let mut file = InitrdFile {
+                    contents: [0; INITRD_FILE_MAX_BYTES],
+                    length: contents.len(),
+                };
+                file.contents
+                    .get_mut(..file.length)?
+                    .copy_from_slice(contents);
+                *slot = Some(file);
+            }
+        }
+        Some(assets)
+    }
+
+    fn is_mounted(&self) -> bool {
+        self.0.iter().any(Option::is_some)
+    }
+}
 
 struct BootFile {
     name: &'static [u8],
@@ -45,6 +83,7 @@ const BOOT_FILES: [BootFile; 3] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirectoryId {
     Root,
+    Initrd,
     Child(usize),
 }
 
@@ -57,11 +96,15 @@ pub(crate) enum ReadSource {
 
 impl DirectoryId {
     pub(crate) fn contains(self, fs: &RamFs, directory: Self) -> bool {
-        core::iter::successors(Some(directory), |dir| match *dir {
-            Self::Child(index) => Some(fs.directories[index].as_ref()?.parent),
+        core::iter::successors(Some(directory), |dir| dir.parent(fs)).any(|dir| dir == self)
+    }
+
+    fn parent(self, fs: &RamFs) -> Option<Self> {
+        match self {
             Self::Root => None,
-        })
-        .any(|dir| dir == self)
+            Self::Initrd => Some(Self::Root),
+            Self::Child(index) => Some(fs.directories[index].as_ref()?.parent),
+        }
     }
 }
 
@@ -80,6 +123,7 @@ pub(crate) enum OpenMode {
 enum Node {
     Directory(DirectoryId),
     BootFile(usize),
+    InitrdFile(usize),
     WritableFile(usize),
 }
 
@@ -172,6 +216,7 @@ impl Revision {
 }
 
 pub(crate) struct RamFs {
+    initrd: InitrdAssets,
     directories: [Option<Directory>; DIRECTORY_COUNT],
     writable: [Option<WritableFile>; WRITABLE_FILE_COUNT],
     durable_files: [Option<durable::SavedFile>; WRITABLE_FILE_COUNT],
@@ -184,6 +229,7 @@ pub(crate) struct RamFs {
 impl RamFs {
     pub(crate) const fn new() -> Self {
         Self {
+            initrd: InitrdAssets::empty(),
             directories: [const { None }; DIRECTORY_COUNT],
             writable: [const { None }; WRITABLE_FILE_COUNT],
             durable_files: [const { None }; WRITABLE_FILE_COUNT],
@@ -194,9 +240,21 @@ impl RamFs {
         }
     }
 
+    pub(crate) fn mount_initrd(&mut self, assets: InitrdAssets) -> bool {
+        if assets.is_mounted()
+            && self
+                .lookup(DirectoryId::Root, INITRD_DIRECTORY_NAME)
+                .is_some()
+        {
+            return false;
+        }
+        self.initrd = assets;
+        true
+    }
+
     fn requires_guest_only(&self, node: Node) -> bool {
         match node {
-            Node::Directory(_) => false,
+            Node::Directory(_) | Node::InitrdFile(_) => false,
             Node::BootFile(index) => BOOT_FILES[index].requires_guest_only,
             Node::WritableFile(index) => self.writable[index]
                 .as_ref()
@@ -246,7 +304,11 @@ impl RamFs {
             }
             return match node {
                 Node::Directory(_) if write_policy.is_none() => Some(node),
-                Node::BootFile(_) if write_policy.is_none() && !requires_directory => Some(node),
+                Node::BootFile(_) | Node::InitrdFile(_)
+                    if write_policy.is_none() && !requires_directory =>
+                {
+                    Some(node)
+                }
                 Node::WritableFile(index) if !requires_directory => {
                     let file = self.writable[index].as_mut()?;
                     if let Some(guest_only) = write_policy {
@@ -263,7 +325,7 @@ impl RamFs {
                 _ => None,
             };
         }
-        if requires_directory {
+        if requires_directory || parent == DirectoryId::Initrd {
             return None;
         }
 
@@ -282,7 +344,7 @@ impl RamFs {
         else {
             return None;
         };
-        if self.lookup(parent, name).is_some() {
+        if parent == DirectoryId::Initrd || self.lookup(parent, name).is_some() {
             return None;
         }
         let index = self.directories.iter().position(Option::is_none)?;
@@ -370,6 +432,9 @@ impl RamFs {
             prepend(entry.name.as_bytes())?;
             directory = entry.parent;
         }
+        if directory == DirectoryId::Initrd {
+            prepend(INITRD_DIRECTORY_NAME)?;
+        }
         if start == buffer.len() {
             start = start.checked_sub(1)?;
             buffer[start] = b'/';
@@ -409,8 +474,8 @@ impl RamFs {
                     if boundary == Some(directory) {
                         return None;
                     }
-                    if let DirectoryId::Child(index) = directory {
-                        directory = self.directories[index].as_ref()?.parent;
+                    if directory != DirectoryId::Root {
+                        directory = directory.parent(self)?;
                     }
                 }
                 name if components.peek().is_none() => {
@@ -428,6 +493,19 @@ impl RamFs {
     }
 
     fn lookup(&self, parent: DirectoryId, name: &[u8]) -> Option<Node> {
+        if parent == DirectoryId::Initrd {
+            return self
+                .initrd
+                .0
+                .iter()
+                .zip(INITRD_FILE_NAMES)
+                .position(|(file, basename)| file.is_some() && basename == name)
+                .map(Node::InitrdFile);
+        }
+        if parent == DirectoryId::Root && name == INITRD_DIRECTORY_NAME && self.initrd.is_mounted()
+        {
+            return Some(Node::Directory(DirectoryId::Initrd));
+        }
         if parent == DirectoryId::Root
             && let Some(index) = BOOT_FILES
                 .iter()
@@ -488,6 +566,10 @@ impl RamFs {
         match node {
             Node::Directory(_) => None,
             Node::BootFile(index) => Some((BOOT_FILES[index].contents, Some(DirectoryId::Root))),
+            Node::InitrdFile(index) => {
+                let file = self.initrd.0[index].as_ref()?;
+                Some((&file.contents[..file.length], Some(DirectoryId::Initrd)))
+            }
             Node::WritableFile(index) => {
                 let file = self.writable[index].as_ref()?;
                 Some((
@@ -541,10 +623,20 @@ impl RamFs {
             let dir = slot.as_ref().filter(|dir| dir.parent == parent)?;
             Some(dir.name.as_bytes())
         });
+        let mount = (parent == DirectoryId::Root && self.initrd.is_mounted())
+            .then_some(INITRD_DIRECTORY_NAME);
+        let initrd_names = self
+            .initrd
+            .0
+            .iter()
+            .zip(INITRD_FILE_NAMES)
+            .map(|(file, name)| (parent == DirectoryId::Initrd && file.is_some()).then_some(name));
         // Keep cursor positions tied to slots across removals.
         boot_names
             .chain(file_names)
             .chain(directory_names)
+            .chain(core::iter::once(mount))
+            .chain(initrd_names)
             .enumerate()
             .skip(cursor)
             .find_map(|(index, name)| name.map(|name| (index + 1, name)))

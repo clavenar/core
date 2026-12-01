@@ -14,7 +14,7 @@ impl Node {
     fn grant_kind(self) -> GrantKind {
         match self {
             Self::Directory(_) => GrantKind::Directory,
-            Self::BootFile(_) | Self::WritableFile(_) => GrantKind::File,
+            Self::BootFile(_) | Self::InitrdFile(_) | Self::WritableFile(_) => GrantKind::File,
         }
     }
 }
