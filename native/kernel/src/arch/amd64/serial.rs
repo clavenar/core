@@ -16,7 +16,17 @@ pub(super) fn initialize() {
     output(1, 0);
     output(3, 3);
     output(2, 0xc7);
-    output(4, 3);
+    output(4, 0x0b); // OUT2 gates the PC UART interrupt line.
+}
+
+pub(super) fn receive_interrupt(enabled: bool) {
+    output(1, u8::from(enabled));
+}
+
+pub(super) fn interrupt() {
+    // Deassert the level before acknowledging IRQ4. The waiter drains RX.
+    receive_interrupt(false);
+    write_u8(0x20, 0x20);
 }
 
 pub(super) fn read_byte() -> Option<u8> {

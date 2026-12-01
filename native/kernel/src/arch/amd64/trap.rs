@@ -46,12 +46,14 @@ pub(super) unsafe fn install() {
     unsafe extern "C" {
         static exception_entries: [usize; 32];
         fn timer_entry();
+        fn serial_entry();
     }
     let table = &raw mut IDT;
     for (vector, address) in unsafe { exception_entries }.into_iter().enumerate() {
         unsafe { (*table)[vector] = Gate::interrupt(address) };
     }
     unsafe { (*table)[32] = Gate::interrupt(timer_entry as *const () as usize) };
+    unsafe { (*table)[36] = Gate::interrupt(serial_entry as *const () as usize) };
     // A double fault must be able to run even with a damaged kernel stack.
     unsafe { (*table)[8].ist = 1 };
     let descriptor = Descriptor::table(table);
@@ -85,6 +87,9 @@ pub(super) struct TrapFrame {
 // SAFETY: The assembly stubs normalize the CPU error word and save all GPRs.
 #[unsafe(no_mangle)]
 extern "C" fn amd64_trap(frame: &mut TrapFrame) {
+    if frame.vector == 36 {
+        return serial::interrupt();
+    }
     if frame.vector == 32 {
         return super::timer::interrupt();
     }

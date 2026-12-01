@@ -11,6 +11,12 @@ exception_\number:
     exception \vector
 .endr
 
+.global serial_entry
+serial_entry:
+    push 0
+    push 36
+    jmp exception_common
+
 .global timer_entry
 timer_entry:
     push 0

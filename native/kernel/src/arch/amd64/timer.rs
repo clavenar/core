@@ -19,7 +19,7 @@ pub(super) fn initialize() {
         write_u8(port, byte);
     }
     write_u8(0xa1, 0xff);
-    write_u8(0x21, 0xfe); // Only IRQ0 may interrupt the boot CPU.
+    write_u8(0x21, 0xee); // IRQ0 (PIT) and IRQ4 (COM1) are installed.
     // PIT channel zero, periodic rate generator, low then high counter byte.
     write_u8(0x43, 0x34);
     for byte in PIT_DIVISOR.to_le_bytes() {

@@ -62,10 +62,12 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
                 if frame.rdi == 0 {
                     break SYSCALL_ERROR;
                 }
-                // The PIT wakes this waiter until COM1 has a byte available.
+                // Arm RX while IF is clear; STI and HLT close the lost-wakeup window.
+                serial::receive_interrupt(true);
                 unsafe {
                     asm!("sti", "hlt", "cli", options(nomem, nostack));
                 }
+                serial::receive_interrupt(false);
             }
         }
         clv_abi::SYS_TIMER_FIRED => usize::from(super::timer::fired()),
