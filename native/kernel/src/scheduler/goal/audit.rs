@@ -52,7 +52,9 @@ impl GoalAudit {
                 }
                 .encode(),
             ),
-            FileChange::Create(_) => unreachable!("exact file grants target an existing file"),
+            FileChange::Create(_) | FileChange::Delete => {
+                unreachable!("only rename and replacement use the exact file grants")
+            }
         }
     }
 }

@@ -6344,6 +6344,33 @@ stager ELF. Substitute the corresponding digest from `sha256sum external2.elf`.
 A different program's agent launch reports `agent program digest mismatch`.
 The original grant stays available for the matching agent.
 
+#### Stage a reviewed file deletion
+
+At a fresh `clsh>` prompt, stage a deletion in the goal's private batch.
+The source is readable until the owner commits the supervisor's approval.
+
+```text
+mkdir /work
+write /work/obsolete.txt obsolete draft
+goal create --publish-under /work --require-rename-review echo
+goal stage-delete /work/obsolete.txt
+goal run hello
+wait hello
+cat /work/obsolete.txt
+goal diff --via echo
+goal commit
+cat /work/obsolete.txt
+goal audit --publication-digest
+goal close
+```
+
+Commit reports `deletion committed`, and the second read reports
+`cannot open path`. Use `goal discard` in place of commit to keep the file.
+If you select the independent sample with `--require-rename-review external`,
+it reads the original and accepts deletion of a `.txt` file
+under `/work` whose contents start with `obsolete `. Use
+`goal diff --via external` with that reviewer.
+
 #### Give one agent both file grants
 
 Run this in a fresh guest. Grant the edits in the order the agent should

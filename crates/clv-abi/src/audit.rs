@@ -414,6 +414,7 @@ impl DenialEvent {
     const RENAME_STAGE: u64 = 5;
     const REPLACEMENT_STAGE: u64 = 6;
     const CREATION_STAGE: u64 = 7;
+    const DELETION_STAGE: u64 = 8;
 
     pub fn encode(self) -> EncodedDenialEvent {
         let [caller, argument, code] = match self.detail {
@@ -446,6 +447,7 @@ impl DenialEvent {
                     FileChangeKind::Rename => Self::RENAME_STAGE,
                     FileChangeKind::Replace => Self::REPLACEMENT_STAGE,
                     FileChangeKind::Create => Self::CREATION_STAGE,
+                    FileChangeKind::Delete => Self::DELETION_STAGE,
                 };
                 [
                     encode_caller(caller),
@@ -469,17 +471,19 @@ impl DenialEvent {
                 argument,
                 (EgressDenial::GuestOnly as u64).to_le_bytes(),
             ])?),
-            code @ (Self::RENAME_STAGE | Self::REPLACEMENT_STAGE | Self::CREATION_STAGE) => {
-                DenialDetail::FileStage {
-                    caller: decode_caller(caller)?,
-                    operation: match code {
-                        Self::RENAME_STAGE => FileChangeKind::Rename,
-                        Self::REPLACEMENT_STAGE => FileChangeKind::Replace,
-                        _ => FileChangeKind::Create,
-                    },
-                    reason: RenameDenial::from_code(u64::from_le_bytes(argument))?,
-                }
-            }
+            code @ (Self::RENAME_STAGE
+            | Self::REPLACEMENT_STAGE
+            | Self::CREATION_STAGE
+            | Self::DELETION_STAGE) => DenialDetail::FileStage {
+                caller: decode_caller(caller)?,
+                operation: match code {
+                    Self::RENAME_STAGE => FileChangeKind::Rename,
+                    Self::REPLACEMENT_STAGE => FileChangeKind::Replace,
+                    Self::CREATION_STAGE => FileChangeKind::Create,
+                    _ => FileChangeKind::Delete,
+                },
+                reason: RenameDenial::from_code(u64::from_le_bytes(argument))?,
+            },
             code => DenialDetail::ByteRequest {
                 child: u64::from_le_bytes(caller).try_into().ok()?,
                 requested: u64::from_le_bytes(argument).try_into().ok()?,

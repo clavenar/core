@@ -1168,6 +1168,7 @@ impl Scheduler {
             rename_discarded: discarded == DiscardResult::Discarded,
             replacement_discarded: counts.replacements != 0,
             creation_discarded: counts.creations != 0,
+            deletion_discarded: counts.deletions != 0,
         })
     }
 

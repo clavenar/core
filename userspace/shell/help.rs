@@ -152,6 +152,7 @@ entries! {
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },
     StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
     StageCreate { "goal stage-create <basename> <literal>" => "Stage a new file in the approved publication directory" },
+    StageDelete { "goal stage-delete <path>" => "Stage a file deletion that requires supervisor review" },
     GrantCreate { "goal grant-create <basename> <literal>" => "Give the agent one exact new file to stage" },
     GoalDiff {
         "goal diff [--via echo|external]" => "Review staged file changes directly or through the configured supervisor",

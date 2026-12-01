@@ -51,6 +51,7 @@ keywords!(Subcommand {
     StageRename => "stage-rename",
     StageWrite => "stage-write",
     StageCreate => "stage-create",
+    StageDelete => "stage-delete",
     Diff => "diff",
     Commit => "commit",
     Discard => "discard",

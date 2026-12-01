@@ -57,7 +57,7 @@ impl FileGrantMode {
         self.exact_change().and_then(|change| match change {
             FileChange::Rename(_) => Some(GrantedFileChange::Rename),
             FileChange::Replace(_) => Some(GrantedFileChange::Replace),
-            FileChange::Create(_) => None,
+            FileChange::Create(_) | FileChange::Delete => None,
         })
     }
 
@@ -437,6 +437,18 @@ impl TaskFs {
             policy,
             LaunchParent::Shell,
         )
+    }
+
+    pub(crate) fn stage_deletion(
+        &self,
+        fs: &mut RamFs,
+        fd: usize,
+        policy: &RenamePolicy,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        let node = self
+            .node_for_handle(fd)
+            .ok_or(RenameDenial::InvalidSource)?;
+        fs.stage_file_change(node, FileChange::Delete, policy, LaunchParent::Shell)
     }
 
     pub(crate) fn stage_granted_replacement(

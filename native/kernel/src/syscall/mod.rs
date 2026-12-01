@@ -21,15 +21,16 @@ use clv_abi::budget::{
 };
 use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS,
-    DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_REPLACEMENT, DenialAction,
-    EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT,
-    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
-    GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
-    GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_RENAME,
-    PREVIEW_GRANTED_REPLACEMENT, READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH,
-    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_CREATION,
-    STAGE_FILE_REPLACEMENT, STAGE_GRANTED_CREATION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
+    DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT,
+    DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange, FileRecipient,
+    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
+    PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
+    READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES,
+    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
+    ReviewToken, STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT,
+    STAGE_GRANTED_CREATION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
     STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
     WAIT_DENIAL_WATCH_UPDATE,
 };
@@ -339,6 +340,16 @@ pub(crate) fn dispatch(
         SYS_GOAL_OBSERVE => scheduler
             .observe_goal(|bytes| memory.copy_to_user(bytes, a0, a1))
             .unwrap_or(SYSCALL_ERROR),
+        SYS_GOAL_STAGE_RENAME
+            if a2 == 0
+                && a3 == 0
+                && frame.registers[REG_A4] == STAGE_FILE_DELETION
+                && frame.registers[REG_A5] == 0 =>
+        {
+            scheduler
+                .stage_goal_deletion(a0, fs, a1)
+                .unwrap_or(SYSCALL_ERROR)
+        }
         SYS_GOAL_STAGE_RENAME if a3 == 0 && frame.registers[REG_A4] == STAGE_FILE_REPLACEMENT => {
             scheduler
                 .stage_goal_replacement(a0, fs, a1, frame.registers[REG_A5], |contents| {
@@ -731,7 +742,8 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A1] = usize::from(outcome.rename_discarded);
                 frame.registers[REG_A3] = usize::from(outcome.replacement_discarded)
                     * DISCARDED_REPLACEMENT
-                    | usize::from(outcome.creation_discarded) * DISCARDED_CREATION;
+                    | usize::from(outcome.creation_discarded) * DISCARDED_CREATION
+                    | usize::from(outcome.deletion_discarded) * DISCARDED_DELETION;
                 outcome.execution as usize
             }
             Ok(Poll::Pending) => {

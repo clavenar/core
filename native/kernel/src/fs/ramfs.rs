@@ -299,15 +299,19 @@ impl RamFs {
         let Node::WritableFile(index) = self.lookup(parent, name)? else {
             return None;
         };
-        let slot = &mut self.writable[index];
-        let file = slot.as_mut()?;
         self.revision.advance()?;
+        self.unlink_writable(index);
+        Some(0)
+    }
+
+    fn unlink_writable(&mut self, index: usize) {
+        let slot = &mut self.writable[index];
+        let file = slot.as_mut().expect("linked writable file");
         if file.references == 0 {
             *slot = None;
         } else {
             file.linked = false;
         }
-        Some(0)
     }
 
     fn absolute_path<'a>(

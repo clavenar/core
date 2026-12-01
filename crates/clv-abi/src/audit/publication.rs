@@ -117,6 +117,7 @@ pub struct PublicationObservation {
     pub renames: usize,
     pub replacements: usize,
     pub creations: usize,
+    pub deletions: usize,
     pub budget: ReplyBudget,
 }
 
@@ -127,7 +128,10 @@ impl PublicationObservation {
             self.goal as u64,
             self.outcome.code(),
             self.reviewer.map_or(0, PublicationReviewer::register) as u64,
-            self.renames as u64 | (self.replacements as u64) << 32 | (self.creations as u64) << 48,
+            self.renames as u64
+                | (self.replacements as u64) << 32
+                | (self.creations as u64) << 48
+                | (self.deletions as u64) << 56,
             flags as u64,
             available as u64,
             reserved as u64,
@@ -154,9 +158,11 @@ impl PublicationObservation {
         let outcome = PublicationOutcome::from_code(outcome)?;
         let renames = u64::from(counts as u32);
         let replacements = (counts >> 32) & u64::from(u16::MAX);
-        let creations = counts >> 48;
+        let creations = (counts >> 48) & u64::from(u8::MAX);
+        let deletions = counts >> 56;
         if goal == 0
-            || !(1..=MAX_GOAL_RENAMES as u64).contains(&(renames + replacements + creations))
+            || !(1..=MAX_GOAL_RENAMES as u64)
+                .contains(&(renames + replacements + creations + deletions))
             || !matches!(
                 outcome,
                 PublicationOutcome::Commit(CommitResult::Committed)
@@ -175,6 +181,7 @@ impl PublicationObservation {
             renames: renames as usize,
             replacements: replacements as usize,
             creations: creations as usize,
+            deletions: deletions as usize,
             budget: ReplyBudget::from_registers(
                 flags as usize,
                 available as usize,
@@ -189,10 +196,12 @@ pub enum PublishedFileChange<'a> {
     Rename(&'a [u8]),
     Replace { length: usize },
     Create { length: usize },
+    Delete,
 }
 
 const REPLACEMENT_FLAG: u64 = 1 << 63;
 const CREATION_FLAG: u64 = 1 << 62;
+const DELETION_FLAG: u64 = REPLACEMENT_FLAG | CREATION_FLAG;
 
 pub struct PublicationRecord<'a> {
     pub outcome: PublicationOutcome,
@@ -235,6 +244,7 @@ impl<'a> PublicationRecord<'a> {
                 PublishedFileChange::Rename(name) => (1..=PATH_MAX_BYTES).contains(&name.len()),
                 PublishedFileChange::Replace { length }
                 | PublishedFileChange::Create { length } => length <= FILE_REPLACEMENT_MAX_BYTES,
+                PublishedFileChange::Delete => true,
             }
             && self.revision >= self.base_revision
             && (self.outcome != PublicationOutcome::Commit(CommitResult::Committed)
@@ -257,6 +267,7 @@ impl<'a> PublicationRecord<'a> {
             }
             PublishedFileChange::Replace { length } => REPLACEMENT_FLAG | length as u64,
             PublishedFileChange::Create { length } => CREATION_FLAG | length as u64,
+            PublishedFileChange::Delete => DELETION_FLAG,
         };
         source.copy_from_slice(self.source);
         *code = self.outcome.code().to_le_bytes();
@@ -271,13 +282,14 @@ impl<'a> PublicationRecord<'a> {
         let [code, base, revision, source_len, name_len, names @ ..] = record;
         let source_len = usize::try_from(u64::from_le_bytes(*source_len)).ok()?;
         let tagged_len = u64::from_le_bytes(*name_len);
-        let change_tag = tagged_len & (REPLACEMENT_FLAG | CREATION_FLAG);
+        let change_tag = tagged_len & DELETION_FLAG;
         let length = usize::try_from(tagged_len ^ change_tag).ok()?;
         let (source, rest) = names.as_flattened().split_at_checked(source_len)?;
         let change = match change_tag {
             0 => PublishedFileChange::Rename(rest.get(..length)?),
             REPLACEMENT_FLAG => PublishedFileChange::Replace { length },
             CREATION_FLAG => PublishedFileChange::Create { length },
+            DELETION_FLAG if length == 0 => PublishedFileChange::Delete,
             _ => return None,
         };
         let row = Self {

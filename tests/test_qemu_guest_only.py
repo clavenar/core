@@ -3991,6 +3991,77 @@ class GuestOnlyShellTest(unittest.TestCase):
                         )
                     self.expect_line("goal close", b"goal closed")
 
+    def test_staged_file_deletion_requires_review_and_one_current_revision(self):
+        source = "/work/source.txt"
+        survivor = "/work/survivor.txt"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command(f"write {source} obsolete text")
+            self.shell.command(f"write {survivor} original")
+            self.shell.command("write /outside.txt sentinel")
+
+            self.create_goal("--publish-under /work")
+            self.expect_line(f"goal stage-delete {source}", b"cannot stage deletion")
+            replay = self.shell.command("goal observe --replay-file-stage")
+            self.assertIn(b"operation=deletion denied=deletion-review-required caller=shell", replay)
+            self.expect_line("goal diff", b"no staged changes")
+            self.expect_line("goal close", b"goal closed")
+
+            for case in ("cancel", "preserve", "required-text", "stale", "publish"):
+                with self.subTest(case=case):
+                    options = "--publish-under /work --publish-limit 2 --require-rename-review echo"
+                    if case == "preserve":
+                        options += f" --preserve-file {source}"
+                    if case == "required-text":
+                        options += " --require-text obsolete"
+                    goal = self.create_goal(options)
+                    self.expect_line("goal stage-delete /outside.txt", b"cannot stage deletion")
+                    self.expect_line(f"goal stage-delete {source}", b"deletion staged")
+                    self.expect_line(f"cat {source}", b"obsolete text")
+                    if case == "cancel":
+                        self.expect_line("goal cancel", b"staged file changes discarded")
+                        self.expect_line(f"cat {source}", b"obsolete text")
+                        self.expect_line("goal diff", b"no staged changes")
+                        self.expect_line("goal close", b"goal closed")
+                        continue
+
+                    if case in ("stale", "publish"):
+                        self.expect_line(f"goal stage-write {survivor} approved", b"replacement staged")
+                    if case == "publish":
+                        self.assertIn(b"goal monitor=0x", self.shell.command("goal observe --on-publication echo"))
+                    self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                    staged = self.shell.command("goal diff --digest")
+                    digest = re.search(rb"sha256=([0-9a-f]{64})", staged)
+                    self.assertIsNotNone(digest, staged)
+                    reviewed = self.expect_line("goal diff --via echo", b"delete /work/source.txt")
+                    if case in ("preserve", "required-text"):
+                        self.assertIn(b"postcondition failed", reviewed)
+                    else:
+                        self.assertIn(b"ready to commit", reviewed)
+                        if case == "stale":
+                            self.shell.command("write /outside.txt changed")
+                        commit = "goal commit --digest " + digest[1].decode()
+                        expected = b"file changes committed" if case == "publish" else b"commit conflict"
+                        self.assertIn(expected, self.shell.command(commit))
+
+                    if case == "publish":
+                        self.expect_line(f"cat {source}", b"cannot open path")
+                        self.expect_line(f"cat {survivor}", b"approved")
+                        monitor = self.shell.command("goal observe --collect")
+                        self.assertIn(b"outcome=published renames=0 replacements=1 deletions=1", monitor)
+                        rows = self.expect_transaction_audit(goal, "publication-digest", 2)
+                        self.assertTrue(rows[0].startswith(b'source="/work/source.txt" deletion '), rows)
+                        self.assertTrue(all(row.endswith(b" batch_sha256=" + digest[1]) for row in rows), rows)
+                    else:
+                        self.expect_line("goal discard", b"file changes discarded")
+                        self.expect_line(f"cat {source}", b"obsolete text")
+                        self.expect_line(f"cat {survivor}", b"original")
+                    self.expect_line("goal close", b"goal closed")
+
+            self.expect_line("cat /outside.txt", b"changed")
+
     def test_durable_creation_recovers_contents_and_batch_digest(self):
         with TemporaryDirectory(prefix="clavenar-durable-creation-") as directory:
             journal = Path(directory) / "tree.img"

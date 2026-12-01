@@ -20,12 +20,12 @@ pub use clv_abi::budget::{
 };
 use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
-    DISCARDED_CREATION, DISCARDED_REPLACEMENT, EncodedGoalCreate, FILE_BATCH_DIGEST,
-    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
+    DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, EncodedGoalCreate,
+    FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
     GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT,
     GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, PREVIEW_GRANTED_BATCH, READ_GRANTED_ORIGINAL,
     REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, STAGE_FILE_CREATION, STAGE_FILE_REPLACEMENT,
+    RESTART_FINISH_MONITOR, STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT,
     TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
     decode_rename_batch,
 };
@@ -327,6 +327,11 @@ pub fn stage_creation(goal: usize, basename: &[u8], contents: &[u8]) -> bool {
     submit_creation(goal, basename, contents, STAGE_FILE_CREATION)
 }
 
+/// Stages removal of a file under a goal that requires supervisor review.
+pub fn stage_deletion(goal: usize, fd: usize) -> bool {
+    ecall(SYS_GOAL_STAGE_RENAME, goal, fd, 0, 0, STAGE_FILE_DELETION).0 == 0
+}
+
 /// Authorizes the direct agent to stage one exact new file.
 pub fn grant_file_creation(goal: usize, basename: &[u8], contents: &[u8]) -> bool {
     submit_creation(goal, basename, contents, GRANT_FILE_CREATION)
@@ -474,7 +479,7 @@ pub fn preview_granted_file_changes(
     ))
 }
 
-/// Reads the original bytes and captured base revision of a previewed rename or replacement.
+/// Reads the original bytes and captured base revision of a previewed existing file.
 pub fn read_granted_original(entry: usize, output: &mut [u8]) -> Option<(&[u8], u64)> {
     let (length, base, _, _) = ecall(
         SYS_GOAL_REVIEW_BATCH_GRANTED,
@@ -1364,6 +1369,7 @@ pub fn try_cancel_with_outcome(goal: usize) -> Result<CancelOutcome, CheckpointC
             if outcome.rename_discarded {
                 outcome.replacement_discarded = flags & DISCARDED_REPLACEMENT != 0;
                 outcome.creation_discarded = flags & DISCARDED_CREATION != 0;
+                outcome.deletion_discarded = flags & DISCARDED_DELETION != 0;
             }
             outcome
         })

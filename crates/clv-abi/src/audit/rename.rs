@@ -31,6 +31,8 @@ pub enum RenameDenial {
     ReplacementBudgetExceeded = 20,
     NoFileSlots = 21,
     NoCreationGrant = 22,
+    DeletionReviewRequired = 23,
+    DeletionJournalUnsupported = 24,
 }
 
 impl RenameDenial {
@@ -58,6 +60,8 @@ impl RenameDenial {
             20 => Self::ReplacementBudgetExceeded,
             21 => Self::NoFileSlots,
             22 => Self::NoCreationGrant,
+            23 => Self::DeletionReviewRequired,
+            24 => Self::DeletionJournalUnsupported,
             _ => return None,
         })
     }

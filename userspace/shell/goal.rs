@@ -16,7 +16,7 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressOperation,
     EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
-use clv_abi::goal::{DISCARDED_CREATION, DISCARDED_REPLACEMENT, FileChangeCounts};
+use clv_abi::goal::{DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, FileChangeCounts};
 use clv_abi::net::HttpsRequest;
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -82,6 +82,7 @@ pub(super) fn command(
         (Subcommand::StageRename, arguments) => stage_rename(handle, arguments),
         (Subcommand::StageWrite, arguments) => with_current(current, |goal| stage_contents(goal, arguments, false)),
         (Subcommand::StageCreate, arguments) => with_current(current, |goal| stage_contents(goal, arguments, true)),
+        (Subcommand::StageDelete, arguments) => with_current(current, |goal| stage_delete(goal, arguments)),
         (Subcommand::Diff, b"--digest") => with_current(current, |goal| show_diff_digest(goal.handle)),
         (Subcommand::Diff, arguments) => {
             let reviewer = match split_word(arguments) {
@@ -274,7 +275,7 @@ fn revoke_file(goal: &mut CurrentGoal) {
     if rename_discarded {
         goal.review = None;
         print(staged_discard_message(
-            flags & DISCARDED_CREATION != 0,
+            flags & (DISCARDED_CREATION | DISCARDED_DELETION) != 0,
             flags & DISCARDED_REPLACEMENT != 0,
         ));
     }
@@ -323,6 +324,19 @@ fn stage_contents(current: &mut CurrentGoal, arguments: &[u8], create: bool) {
     });
 }
 
+fn stage_delete(current: &mut CurrentGoal, arguments: &[u8]) {
+    let Some((path, b"")) = split_literal(arguments) else {
+        return Entry::StageDelete.usage();
+    };
+    let Some(staged) = with_goal_file(Some(current.handle), path, goal::stage_deletion) else {
+        return;
+    };
+    if staged {
+        current.review = None;
+    }
+    print(if staged { b"deletion staged\r\n" } else { b"cannot stage deletion\r\n" });
+}
+
 fn grant_creation(goal: usize, arguments: &[u8]) {
     let Some((basename, contents)) = file_and_contents(arguments) else {
         return Entry::GrantCreate.usage();
@@ -359,6 +373,7 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<(&mut Children, Program)>)
     for change in changes.into_iter().flatten() {
         match change.change {
             FileChange::Rename(name) => print_line(&[b"rename ", change.source, b" -> ", name]),
+            FileChange::Delete => print_line(&[b"delete ", change.source]),
             FileChange::Replace(contents) | FileChange::Create(contents) => {
                 let mut line = ConsoleLine::new();
                 line.write(if matches!(change.change, FileChange::Create(_)) {
@@ -459,9 +474,10 @@ fn commit(goal: &mut CurrentGoal, digest: Option<&[u8; SHA256_BYTES]>) {
     });
     match outcome.map(|outcome| outcome.result) {
         Some(CommitResult::Committed) => color::print_line(color::GREEN, match goal.reviewed_changes {
-            FileChangeCounts { renames: 0, replacements: 0, creations: 1 } => b"creation committed",
-            FileChangeCounts { replacements: 0, creations: 0, .. } => b"rename committed",
-            FileChangeCounts { renames: 0, replacements: 1, creations: 0 } => b"replacement committed",
+            FileChangeCounts { renames: 0, replacements: 0, creations: 1, deletions: 0 } => b"creation committed",
+            FileChangeCounts { replacements: 0, creations: 0, deletions: 0, .. } => b"rename committed",
+            FileChangeCounts { renames: 0, replacements: 1, creations: 0, deletions: 0 } => b"replacement committed",
+            FileChangeCounts { renames: 0, replacements: 0, creations: 0, deletions: 1 } => b"deletion committed",
             _ => b"file changes committed",
         }),
         Some(CommitResult::Conflict) => color::print_line(color::RED, b"commit conflict"),
@@ -509,7 +525,7 @@ fn discard(goal: &mut CurrentGoal) {
     };
     goal.review = None;
     print(match result {
-        DiscardResult::Discarded if flags & DISCARDED_CREATION != 0 => b"file changes discarded\r\n",
+        DiscardResult::Discarded if flags & (DISCARDED_CREATION | DISCARDED_DELETION) != 0 => b"file changes discarded\r\n",
         DiscardResult::Discarded if flags & DISCARDED_REPLACEMENT != 0 => b"replacement discarded\r\n",
         DiscardResult::Discarded => b"rename discarded\r\n",
         DiscardResult::Empty => b"no staged changes\r\n",
@@ -527,12 +543,15 @@ fn cancel(goal: &mut CurrentGoal) {
         CancelResult::AlreadyFinished => b"goal already finished\r\n",
     });
     if outcome.rename_discarded {
-        print(staged_discard_message(outcome.creation_discarded, outcome.replacement_discarded));
+        print(staged_discard_message(
+            outcome.creation_discarded || outcome.deletion_discarded,
+            outcome.replacement_discarded,
+        ));
     }
 }
 
-fn staged_discard_message(creation: bool, replacement: bool) -> &'static [u8] {
-    if creation {
+fn staged_discard_message(file_changes: bool, replacement: bool) -> &'static [u8] {
+    if file_changes {
         b"staged file changes discarded\r\n"
     } else if replacement {
         b"staged replacement discarded\r\n"
@@ -902,6 +921,10 @@ pub(super) fn print_publication_observation(bytes: &[u8]) {
     if snapshot.creations != 0 {
         line.write(b" creations=");
         line.write(decimal(snapshot.creations, &mut [0; DIGITS]));
+    }
+    if snapshot.deletions != 0 {
+        line.write(b" deletions=");
+        line.write(decimal(snapshot.deletions, &mut [0; DIGITS]));
     }
     line.write(b" reviewer=");
     line.write(reviewer);

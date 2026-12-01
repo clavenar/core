@@ -53,10 +53,14 @@ pub const STAGE_FILE_REPLACEMENT: usize = 1;
 pub const STAGE_FILE_CREATION: usize = 2;
 /// Attaches an exact creation grant to the ready goal through call 61.
 pub const GRANT_FILE_CREATION: usize = 3;
+/// Stages removal of an existing file through call 61.
+pub const STAGE_FILE_DELETION: usize = 4;
 /// Output flag set when a discarded batch included a replacement.
 pub const DISCARDED_REPLACEMENT: usize = 1;
 /// Output flag set when a discarded batch included a file creation.
 pub const DISCARDED_CREATION: usize = 2;
+/// Output flag set when a discarded batch included a deletion.
+pub const DISCARDED_DELETION: usize = 4;
 /// Selects an exact replacement grant in call 63.
 pub const GRANT_FILE_REPLACEMENT: usize = usize::MAX;
 /// Selects a revision-bound replacement size limit in call 63.
@@ -205,6 +209,7 @@ pub const FILE_CHANGE_BATCH_MAX_BYTES: usize =
     MAX_GOAL_RENAMES * (RENAME_DIFF_HEADER_BYTES + FILE_CHANGE_DIFF_MAX_BYTES);
 const REPLACEMENT_FLAG: u16 = 1 << 15;
 const CREATION_FLAG: u16 = 1 << 14;
+const DELETION_FLAG: u16 = REPLACEMENT_FLAG | CREATION_FLAG;
 
 /// Goal lifetime, independent of member completion and the lifetime of a review token.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -451,6 +456,7 @@ pub enum FileChange<'a> {
     Rename(&'a [u8]),
     Replace(&'a [u8]),
     Create(&'a [u8]),
+    Delete,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -458,6 +464,7 @@ pub enum FileChangeKind {
     Rename,
     Replace,
     Create,
+    Delete,
 }
 
 impl<'a> FileChange<'a> {
@@ -466,12 +473,14 @@ impl<'a> FileChange<'a> {
             Self::Rename(_) => FileChangeKind::Rename,
             Self::Replace(_) => FileChangeKind::Replace,
             Self::Create(_) => FileChangeKind::Create,
+            Self::Delete => FileChangeKind::Delete,
         }
     }
 
     pub fn payload(self) -> &'a [u8] {
         match self {
             Self::Rename(bytes) | Self::Replace(bytes) | Self::Create(bytes) => bytes,
+            Self::Delete => &[],
         }
     }
 }
@@ -481,6 +490,7 @@ pub struct FileChangeCounts {
     pub renames: usize,
     pub replacements: usize,
     pub creations: usize,
+    pub deletions: usize,
 }
 
 impl FileChangeCounts {
@@ -491,6 +501,7 @@ impl FileChangeCounts {
                 FileChangeKind::Rename => counts.renames += 1,
                 FileChangeKind::Replace => counts.replacements += 1,
                 FileChangeKind::Create => counts.creations += 1,
+                FileChangeKind::Delete => counts.deletions += 1,
             }
         }
         counts
@@ -499,6 +510,7 @@ impl FileChangeCounts {
     pub fn discard_flags(self) -> usize {
         usize::from(self.replacements != 0) * DISCARDED_REPLACEMENT
             | usize::from(self.creations != 0) * DISCARDED_CREATION
+            | usize::from(self.deletions != 0) * DISCARDED_DELETION
     }
 }
 
@@ -520,6 +532,7 @@ impl<'a> FileChangeDiff<'a> {
             FileChange::Rename(_) => length,
             FileChange::Replace(_) => REPLACEMENT_FLAG | length,
             FileChange::Create(_) => CREATION_FLAG | length,
+            FileChange::Delete => DELETION_FLAG,
         };
         let [lo, hi] = (self.source.len() as u16).to_le_bytes();
         let [payload_lo, payload_hi] = flags.to_le_bytes();
@@ -534,7 +547,7 @@ pub fn decode_file_changes(mut bytes: &[u8], count: usize) -> Option<FileChangeB
             bytes.split_first_chunk::<RENAME_DIFF_HEADER_BYTES>()?;
         let source_len = u16::from_le_bytes([source_lo, source_hi]) as usize;
         let tagged_len = u16::from_le_bytes([name_lo, name_hi]);
-        let change_tag = tagged_len & (REPLACEMENT_FLAG | CREATION_FLAG);
+        let change_tag = tagged_len & DELETION_FLAG;
         let length = usize::from(tagged_len ^ change_tag);
         let total = source_len + length;
         let in_range = match change_tag {
@@ -542,6 +555,7 @@ pub fn decode_file_changes(mut bytes: &[u8], count: usize) -> Option<FileChangeB
             CREATION_FLAG | REPLACEMENT_FLAG => {
                 length <= FILE_REPLACEMENT_MAX_BYTES && total <= FILE_CHANGE_DIFF_MAX_BYTES
             }
+            DELETION_FLAG => length == 0 && total <= RENAME_DIFF_MAX_BYTES,
             _ => false,
         };
         if !in_range {
@@ -558,6 +572,7 @@ pub fn decode_file_changes(mut bytes: &[u8], count: usize) -> Option<FileChangeB
                 0 => FileChange::Rename(payload),
                 REPLACEMENT_FLAG => FileChange::Replace(payload),
                 CREATION_FLAG => FileChange::Create(payload),
+                DELETION_FLAG => FileChange::Delete,
                 _ => return None,
             },
         });
@@ -1714,6 +1729,7 @@ pub struct CancelOutcome {
     pub rename_discarded: bool,
     pub replacement_discarded: bool,
     pub creation_discarded: bool,
+    pub deletion_discarded: bool,
 }
 
 impl CancelOutcome {
@@ -1733,6 +1749,7 @@ impl CancelOutcome {
             rename_discarded,
             replacement_discarded: false,
             creation_discarded: false,
+            deletion_discarded: false,
         })
     }
 }

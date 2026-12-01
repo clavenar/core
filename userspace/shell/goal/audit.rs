@@ -343,6 +343,8 @@ fn staging_decision_label(outcome: Result<(), RenameDenial>) -> &'static [u8] {
         Err(RenameDenial::ReplacementBudgetExceeded) => b" denied=replacement-budget-exceeded",
         Err(RenameDenial::NoFileSlots) => b" denied=no-file-slots",
         Err(RenameDenial::NoCreationGrant) => b" denied=no-creation-grant",
+        Err(RenameDenial::DeletionReviewRequired) => b" denied=deletion-review-required",
+        Err(RenameDenial::DeletionJournalUnsupported) => b" denied=deletion-journal-unsupported",
     }
 }
 
@@ -429,6 +431,7 @@ fn print_publication(
             line.write(b" creation_bytes=");
             line.write(decimal(length, &mut [0; DIGITS]));
         }
+        PublishedFileChange::Delete => line.write(b" deletion"),
     }
     let mut base = [0; DIGITS];
     let mut revision = [0; DIGITS];
@@ -537,6 +540,7 @@ pub(super) fn write_denial_detail(line: &mut ConsoleLine, detail: DenialDetail) 
                 FileChangeKind::Rename => b"operation=rename",
                 FileChangeKind::Replace => b"operation=replacement",
                 FileChangeKind::Create => b"operation=creation",
+                FileChangeKind::Delete => b"operation=deletion",
             });
             let mut child = [0; 18];
             let (caller, identity) = caller_fields(caller, &mut child);

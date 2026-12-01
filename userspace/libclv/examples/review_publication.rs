@@ -65,6 +65,7 @@ fn allowed(entry: &FileChangeDiff<'_>, index: usize, base: u64, buffer: &mut [u8
             bytes.starts_with(b"approved ") && original_starts_with(b"draft ")
         }
         FileChange::Rename(name) => name.ends_with(b".txt") && original_starts_with(b"approved "),
+        FileChange::Delete => original_starts_with(b"obsolete "),
     }
 }
 

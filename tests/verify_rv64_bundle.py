@@ -426,6 +426,26 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
                 assert b"approved source" in guest.command("cat /work/source.txt").splitlines()
             assert b"goal closed" in guest.command("goal close").splitlines()
 
+        for contents, approved in ((b"final record", False), (b"obsolete record", True)):
+            guest.command(f"write /work/obsolete.txt {contents.decode()}")
+            assert b"goal created 0x" in guest.command(create + reviewer_digest)
+            assert b"deletion staged" in guest.command("goal stage-delete /work/obsolete.txt").splitlines()
+            assert b"goal child=0x" in guest.command("goal run hello")
+            assert b"hello exited 0x0000000000000000" in guest.command("wait hello").splitlines()
+            reviewed = guest.command("goal diff --via external")
+            assert b"delete /work/obsolete.txt" in reviewed.splitlines(), reviewed
+            assert contents in guest.command("cat /work/obsolete.txt").splitlines()
+            if approved:
+                assert b"ready to commit" in reviewed, reviewed
+                assert b"deletion committed" in guest.command("goal commit")
+                assert b"cannot open path" in guest.command("cat /work/obsolete.txt").splitlines()
+            else:
+                assert b"review rejected by supervisor" in reviewed.splitlines(), reviewed
+                assert required in guest.command("goal commit").splitlines()
+                assert b"file changes discarded" in guest.command("goal discard").splitlines()
+                assert contents in guest.command("cat /work/obsolete.txt").splitlines()
+            assert b"goal closed" in guest.command("goal close").splitlines()
+
 
 def verify_brokered_review(kernel, archive, reviewer_digest, stager_digest, journal, *,
                           model, model_port, mcp_port, calls):

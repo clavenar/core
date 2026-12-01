@@ -697,7 +697,7 @@ agent's reply-byte allowance.
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
-| 61 `goal_stage_rename` | `a0` goal handle, `a4` staging mode. Mode 0 takes the owner's file handle in `a1` and the new basename address and length (1–64) in `a2` and `a3`. Mode 1 takes the owner's file handle in `a1`, replacement address in `a2`, zero in `a3` and length (0–256) in `a5`. Modes 2 and 3 take the new file's basename address and length (1–64) in `a1` and `a2`, and its contents address and length (0–256) in `a3` and `a5`. Mode 2 stages the file. Mode 3 grants creation to the goal agent. | 0 when staged or granted, or -1 on rejection |
+| 61 `goal_stage_rename` | `a0` goal handle, `a4` staging mode. Mode 0 takes the owner's file handle in `a1` and the new basename address and length (1–64) in `a2` and `a3`. Mode 1 takes the owner's file handle in `a1`, replacement address in `a2`, zero in `a3` and length (0–256) in `a5`. Modes 2 and 3 take the new file's basename address and length (1–64) in `a1` and `a2`, and its contents address and length (0–256) in `a3` and `a5`. Mode 2 stages the file. Mode 3 grants creation to the goal agent. Mode 4 stages deletion of the owner's file handle in `a1`. Set `a2`, `a3` and `a5` to zero. | 0 when staged or granted, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token. With `a4=1`, `a2` points to the expected SHA-256 digest and `a3` is its length (32). | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, 11 on a digest mismatch, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle in modes 0–6. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. Mode 7 takes zeros in `a0`–`a2` and stages the goal's exact creation grant. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
@@ -1077,7 +1077,8 @@ Call 68 delivers and queues a `PublicationObserved` reply. It contains
 eight little-endian RV64 words. The first four are the goal handle, the
 [publication outcome code](#publication-audit), the reviewer register and
 the packed change counts. Bits 0–31 hold renames, bits 32–47 hold
-replacements and bits 48–63 hold creations. For a commit, the reviewer is the one whose approval
+replacements, bits 48–55 hold creations, and bits 56–63 hold deletions.
+For a commit, the reviewer is the one whose approval
 was consumed. For a discard, it identifies any approval still attached to
 the batch. The reviewer register is zero when absent, all ones for an owner
 review, or the supervisor launch handle. The last four words contain the
@@ -1113,8 +1114,8 @@ caller, including caller zero for a shell request.
 
 #### File staging denial watch
 
-Trigger 16 counts rejected rename, replacement and file creation calls from the
-owner or its authenticated agent. An atomic pair contributes one event for
+Trigger 16 counts rejected rename, replacement, creation and deletion calls
+from the owner or its authenticated agent. An atomic pair contributes one event for
 the failed operation. A rejected launch or an unmatched startup grant pair
 ends before the staging check. The alert carries the attempted operation,
 caller and denial code. The owner can choose notification, file-grant
@@ -1288,19 +1289,28 @@ contents count toward the same byte allowance as replacements.
 
 Call 61 mode 3 attaches one exact creation grant to a ready goal, bound to
 the current RamFS revision and the publication directory. The goal's
-direct, unpinned agent invokes call 64 mode 7. The kernel checks the live
+direct agent invokes call 64 mode 7. The kernel checks the live
 grant, captured revision, target name and batch allowances. A successful
 stage consumes the grant and attributes the pending file to the agent's
 launch. File-grant revocation removes unused authority and discards a
 batch staged with the grant. Cancellation and close release it.
 [QEMU agent creation walkthrough](qemu-walkthroughs.md#grant-an-agent-one-new-file)
 
+Call 61 mode 4 stages deletion of a linked ordinary RamFS file inside the
+publication scope. The goal must name a supervisor reviewer. The file stays
+linked through review. Commit unlinks it at the same revision as other
+approved changes, and discard preserves it. A required text postcondition or
+a requirement to preserve the file blocks approval of its deletion.
+This operation currently applies to volatile RamFS publication.
+[QEMU file deletion walkthrough](qemu-walkthroughs.md#stage-a-reviewed-file-deletion)
+
 The goal owner uses call 74 to read the complete diff in staging order.
 Each entry begins with two little-endian 16-bit lengths for the absolute
 path and change payload. The path is followed by the payload. Bit 15
 of the second length marks replacement bytes. Bit 14 marks new file
-contents and the absolute path names the target. When both bits are clear,
-the payload is a rename destination basename. The two bits are mutually exclusive.
+contents and the absolute path names the target. With both bits set, the
+entry is a deletion and the payload length is zero. When both bits are clear,
+the payload is a rename destination basename.
 The result in `a1` gives the number of
 entries, and `FILE_CHANGE_BATCH_MAX_BYTES` covers the full buffer. An empty
 diff accepts zero capacity and returns zero lengths. A short buffer or an invalid
@@ -1489,7 +1499,7 @@ deadline expires too, normal goal expiry discards the batch.
 Call 75 mode 1 copies the batch's 32-byte SHA-256 digest followed by the
 complete diff in call 74's format. The preview leaves the review grant
 available. Mode 4 lets that same live launch read the complete original bytes
-of a rename or replacement at the previewed revision. The index follows the
+of a rename, replacement or deletion at the previewed revision. The index follows the
 preview order. The original source must still be linked at the captured base.
 An empty original returns zero bytes. A creation, an out-of-range entry, a
 stale base, or a call without a matching preview returns -1. Reading leaves the
@@ -2132,6 +2142,8 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 19 | `batch-aborted` — the file passed its staging checks but the second file failed in the same atomic staging call |
 | 21 | `no-file-slots` — RamFS has no free writable slot for a new file |
 | 22 | `no-creation-grant` — the calling agent has no live creation grant |
+| 23 | `deletion-review-required` — the goal has no required supervisor reviewer |
+| 24 | `deletion-journal-unsupported` — the durable publication cannot record a deletion |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and
@@ -2165,8 +2177,8 @@ close, `goal audit --last-closed --replacements` reads the retained snapshot.
 
 View 2 records each file staging denial in call order, including when a
 watch is absent. Each 32-byte row uses the same event format as the file
-staging watch. Event codes 5, 6 and 7 identify rename, replacement and creation
-respectively. An aborted pair records only the operation that failed.
+staging watch. Event codes 5–8 identify rename, replacement, creation and
+deletion in that order. An aborted pair records only the operation that failed.
 The retained and overwritten counts sum to the total denials, saturating
 at the largest RV64 unsigned count. This view has its own four-row history
 and survives goal close in the saved snapshot.
@@ -2203,8 +2215,9 @@ Each 552-byte row starts with five little-endian 64-bit words giving the
 outcome, base revision, observed revision, source path length and destination
 basename length. For a rename, the remaining 512 bytes contain the two names
 followed by zero padding. Bit 63 of the fifth header word marks a replacement.
-Bit 62 marks a creation. Either bit changes the remaining length to a content
-byte count. The row stores the absolute source or creation target path and
+Bit 62 marks a creation. Either bit alone changes the remaining length to a
+content byte count. Both bits mark deletion and the remaining length is zero.
+The row stores the absolute source or creation target path and
 zero padding. With bit 2 set in `a4`, the 560-byte row appends a little-endian
 word containing the original agent launch that staged that file change.
 Zero identifies shell staging. The shell quotes and escapes names and prints

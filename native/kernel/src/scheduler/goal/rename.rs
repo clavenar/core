@@ -308,6 +308,7 @@ impl Goal {
             renames: counts.renames,
             replacements: counts.replacements,
             creations: counts.creations,
+            deletions: counts.deletions,
             budget: self.budget(),
         });
     }
@@ -444,6 +445,26 @@ impl Scheduler {
             })
         });
         self.file_stage_result(caller, FileChangeKind::Create, outcome)
+    }
+
+    pub(crate) fn stage_goal_deletion(
+        &mut self,
+        handle: usize,
+        fs: &mut RamFs,
+        fd: usize,
+    ) -> Option<usize> {
+        self.shell_goal(handle)?;
+        let goal = self.goal.as_mut()?;
+        let outcome = goal.check_file_staging().and_then(|()| {
+            if goal.required_reviewer.is_none() {
+                return Err(RenameDenial::DeletionReviewRequired);
+            }
+            let change = self.tasks[self.current]
+                .fs
+                .stage_deletion(fs, fd, &goal.rename_policy)?;
+            goal.add_file_change(fs, change)
+        });
+        self.file_stage_result(LaunchParent::Shell, FileChangeKind::Delete, outcome)
     }
 
     pub(crate) fn grant_goal_creation(
