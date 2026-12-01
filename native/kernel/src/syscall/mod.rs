@@ -5,9 +5,9 @@ use clv_abi::agent::{
     CURRENT_AGENT, CheckpointResumeError, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED,
     RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
     RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
-    RUN_REPLY_LIMIT, RUN_STAGE_CREATION, RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR,
-    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES,
-    decode_granted_file_pair, decode_rename_pair,
+    RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION, RUN_STAGE_DELETION,
+    RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT,
+    RUN_SUSPENDED, SHA256_BYTES, decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
@@ -1228,6 +1228,9 @@ fn run_requested_agent(
         RUN_STAGE_GRANTED_FILE_PAIR if hello_or_external => RequestKind::StageGrantedFilePair,
         RUN_STAGE_CREATION if empty_agent_request => RequestKind::StageCreation,
         RUN_STAGE_DELETION if empty_agent_request => RequestKind::StageDeletion,
+        RUN_READ_FILE if hello_or_external && (1..=clv_abi::PATH_MAX_BYTES).contains(&length) => {
+            RequestKind::ReadFile
+        }
         RUN_HTTPS_PROBE if empty_agent_request => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_agent_request => RequestKind::McpInit,
         RUN_MCP_LIST if empty_agent_request => RequestKind::McpList,

@@ -356,6 +356,14 @@ impl Goal {
         {
             return None;
         }
+        if request
+            .is_some_and(|request| request.kind == MessageKind::Request(RequestKind::ReadFile))
+            && self.file_grants[0]
+                .as_ref()
+                .is_none_or(|grant| !grant.is_directory())
+        {
+            return None;
+        }
         let slot = self.free_slot()?;
         let replies = ReplyReservation::new(self.budget().available, reply_bytes)?;
         let child_fs = match request {

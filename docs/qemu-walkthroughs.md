@@ -4471,6 +4471,24 @@ granted directory. `goal revoke-file` closes the granted handle and
 any file or directory handles opened through it. The QEMU probe verifies
 revocation after opening a subdirectory and a file inside it.
 
+Read a protected file through the directory grant with these commands.
+
+```text
+mkdir /work
+write --guest-only /work/notes.txt private input
+goal create --read-under /work --read-bytes 15 --reply-bytes 15 --egress guest-only
+goal grant-file --directory /work
+agent run hello --read notes.txt
+wait --show-protected hello
+recv --show-protected hello
+goal audit --reads
+goal close
+```
+
+The read spends 15 bytes including the line ending. An ordinary goal's
+lookup of the protected name fails with zero read bytes spent. The same
+relative read command accepts a compatible external agent.
+
 ### Create a guest-only RamFS file
 
 Start a fresh default QEMU boot and enter these commands at `clsh>`. During

@@ -33,6 +33,8 @@ pub const RUN_STAGE_GRANTED_FILE_PAIR: usize = 8192;
 pub const RUN_STAGE_CREATION: usize = 16384;
 /// Selects an empty request to stage the exact file deletion held by the agent.
 pub const RUN_STAGE_DELETION: usize = 32768;
+/// Selects a path to read under the agent's directory grant.
+pub const RUN_READ_FILE: usize = 65536;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

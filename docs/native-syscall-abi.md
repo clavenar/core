@@ -1599,7 +1599,7 @@ The kernel binds the child to the goal before its first instruction.
 The agent run calls also create and bind the agent in that operation.
 Call 56 queues a typed request before the agent starts. Bit 0 starts it
 suspended. Bit 1 selects the explicit agent reply allowance in `a3`.
-Otherwise the agent inherits the available balance. Bits 2–5 and 7–15 select
+Otherwise the agent inherits the available balance. Bits 2–5 and 7–16 select
 the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 `PlanDefinition` request.
 
@@ -1607,7 +1607,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | --- | --- | --- |
 | All clear | `DelegateWithFile` (tag 4) | Two little-endian RV64 words for the helper selector and its reply allowance, followed by 0–64 literal argument bytes |
 | Bit 2 only | `PlanIntent` (tag 5) | One intent byte. Intent 1 for `hello` pins `find-greeting@1`. Other legacy intents retain their original delivery behavior. |
-| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1–4 selects the corresponding `organize-file` definition for `hello`. |
+| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1–5 selects the corresponding `organize-file` definition for `hello`. |
 | Bit 4 only | `StageRename` (tag 7) | 1–64 bytes for a proposed basename, or zero bytes to use the exact basename bound to the grant. The agent calls 64 with its startup file descriptor. |
 | Bit 5 only | `StageRenamePair` (tag 11) | One byte with the first basename's length, followed by both basenames in grant order. Each basename is 1–64 bytes. The request length determines the second length. |
 | Bit 7 only | `HttpsProbe` (tag 16) | Empty request for `hello`, `external` or `external2`. It asks call 77 to admit the [goal's HTTPS operation](#goal-authorized-https). |
@@ -1619,6 +1619,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello`, `external` or `external2`, with the operation mask described below. |
 | Bit 14 only | `StageCreation` (tag 23) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 7 to stage the exact new file. |
 | Bit 15 only | `StageDeletion` (tag 24) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 8 with its granted file handle. |
+| Bit 16 only | `ReadFile` (tag 2) | A path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The agent resolves the path with call 17 and reads using its goal budget. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the

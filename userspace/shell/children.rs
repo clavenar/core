@@ -791,7 +791,7 @@ fn agent_run_args(
         let external_request = program.external_slot().is_some()
             && matches!(
                 flag,
-                GoalFlag::Mock | GoalFlag::Plan | GoalFlag::StageRename | GoalFlag::StageWrite
+                GoalFlag::Mock | GoalFlag::Plan | GoalFlag::Read | GoalFlag::StageRename | GoalFlag::StageWrite
                     | GoalFlag::StageCreate | GoalFlag::StageDelete | GoalFlag::StageFilePair
                     | GoalFlag::HttpsProbe | GoalFlag::McpInit | GoalFlag::McpList | GoalFlag::McpCall
             );
@@ -801,6 +801,10 @@ fn agent_run_args(
         Some(match flag {
             GoalFlag::Delegate => {
                 agent::RunRequest::DelegateWithFile(Helper::parse(args)?.file_request()?)
+            }
+            GoalFlag::Read => {
+                let (path, b"") = split_literal(args)? else { return None; };
+                agent::RunRequest::ReadFile(path)
             }
             option @ (GoalFlag::Mock | GoalFlag::Plan) => {
                 let definition = named_definition(args)?;

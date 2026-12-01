@@ -150,6 +150,13 @@ def verify_external_grants(kernel, program, program_digest):
         assert b"external exited 0x0000000000000000" in result, result
         result = guest.command("cat /private/message.txt").splitlines()
         assert b"outside the grant" in result, result
+        assert b"goal created 0x" in guest.command("goal create --read-under /work --read-bytes 18")
+        assert b"file granted" in guest.command("goal grant-file --directory /work").splitlines()
+        assert b"agent=0x" in guest.command("agent run external --read message.txt")
+        assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+        assert b"inside the grant" in guest.command("recv external").splitlines()
+        assert b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0" in guest.command("goal budget")
+        assert b"goal closed" in guest.command("goal close").splitlines()
         for path in ("/private/message.txt", "../private/message.txt"):
             result = guest.command(f"askat external /work {path}").splitlines()
             assert b"cannot read requested file" in result and b"outside the grant" not in result, result

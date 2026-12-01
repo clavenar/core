@@ -75,6 +75,7 @@ keywords!(GoalFlag {
     ReplyBytes => "--reply-bytes",
     Children => "--children",
     ReadBytes => "--read-bytes",
+    Read => "--read",
     ReadUnder => "--read-under",
     HelperReadBytes => "--helper-read-bytes",
     AllowHelper => "--allow-helper",

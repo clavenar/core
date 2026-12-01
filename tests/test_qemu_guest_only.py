@@ -716,6 +716,38 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("ls --show-protected /work", b"private.txt")
                 self.expect_line("rmdir /work", b"cannot remove directory")
 
+    def test_agent_reads_under_a_directory_grant(self):
+        private, public = b"private input", b"public input"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/public.txt " + public.decode())
+            self.shell.command("write --guest-only /work/notes.txt " + private.decode())
+            for path, egress, result in (
+                ("public.txt", "", public),
+                ("notes.txt", "", None),
+                ("../hello.txt", "", None),
+                ("notes.txt", " --egress guest-only", private),
+            ):
+                with self.subTest(path=path, egress=egress):
+                    self.create_goal(f"--read-under /work --read-bytes 15 --reply-bytes 15{egress}")
+                    if path == "public.txt":
+                        self.expect_line("agent run hello --read public.txt", b"cannot start agent")
+                    self.expect_line("goal grant-file --directory /work", b"file granted")
+                    self.launch_agent(f"--read {path}")
+                    status = int(result is None)
+                    wait = "wait --show-protected hello" if egress else "wait hello"
+                    self.expect_line(wait, f"hello exited 0x{status:016x}".encode())
+                    if egress:
+                        hidden = self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+                        self.assertNotIn(private, hidden)
+                    recv = "recv --show-protected hello" if egress else "recv hello"
+                    reply = self.expect_line(recv, result or b"cannot read requested file")
+                    if not egress:
+                        self.assertNotIn(private, reply)
+                    spent = len(result) + 2 if result is not None else 0
+                    self.expect_line("goal audit --reads", f"read_bytes={spent}".encode())
+                    self.expect_line("goal close", b"goal closed")
+
     def test_guest_only_file_grant_revocation(self):
         file_bytes = BOOT_PROTECTED_TEXT + b"\r\n"
         byte_count = len(file_bytes)

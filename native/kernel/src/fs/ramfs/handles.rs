@@ -277,6 +277,10 @@ pub(crate) struct FileGrant {
 }
 
 impl FileGrant {
+    pub(crate) fn is_directory(&self) -> bool {
+        matches!(self.node, Node::Directory(_))
+    }
+
     pub(crate) fn pins_directory(&self, directory: DirectoryId) -> bool {
         self.node == Node::Directory(directory)
     }

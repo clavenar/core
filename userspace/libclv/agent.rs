@@ -2,7 +2,7 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, EncodedDefinitionPin,
     LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
+    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
     RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
     RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES, encode_granted_file_pair,
     encode_rename_pair,
@@ -102,6 +102,7 @@ pub enum RunRequest<'a> {
     Plan(PlanIntent),
     Definition(DefinitionId),
     Checkpoint(DefinitionId),
+    ReadFile(&'a [u8]),
     /// An empty name requests the destination bound to the file grant.
     StageRename(&'a [u8]),
     StageRenamePair([&'a [u8]; 2]),
@@ -164,6 +165,11 @@ pub fn try_launch(
             buffer[..2].copy_from_slice(&id.encode());
             &buffer[..2]
         }
+        RunRequest::ReadFile(path) if (1..=PATH_MAX_BYTES).contains(&path.len()) => {
+            flags |= RUN_READ_FILE;
+            path
+        }
+        RunRequest::ReadFile(_) => return Err(Unavailable),
         RunRequest::StageRename(name) => {
             flags |= RUN_STAGE_RENAME;
             let bytes = buffer[..PATH_MAX_BYTES]
