@@ -62,7 +62,8 @@ From a clean checkout, build a versioned AMD64 boot bundle with its portable
 workloads, blank journal, SHA-256 manifest and launch instructions.
 
 ```sh
-python3 xtask/native_release.py --arch amd64 --verify-reproducible --bundle-dir target/release-bundles
+bundle=$(python3 xtask/native_release.py --arch amd64 --verify-reproducible --bundle-dir target/release-bundles)
+CLV_TEST_ARCH=amd64 python3 tests/verify_native_bundle.py "$bundle" --revision "$(git rev-parse HEAD)"
 ```
 
 ## Build and run the RV64 kernel
