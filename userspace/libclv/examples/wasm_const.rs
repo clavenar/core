@@ -20,7 +20,10 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
             let directory = (grant == GrantKind::Directory as usize).then_some(handle);
             clv::wasm::reply_to_request(kind, bytes, directory).unwrap_or(2)
         }
-        Some(LaunchRequest::Empty) => clv_wasm::eval_i32_with_args(black_box(MODULE), &[1])
+        Some(LaunchRequest::Empty) => clv_wasm::Fuel::new(3)
+            .and_then(|mut fuel| {
+                clv_wasm::Module::parse(black_box(MODULE))?.run_i32_metered(&[1], &mut fuel)
+            })
             .map_or(1, |value| value as u32 as usize),
         None => 2,
     };

@@ -334,7 +334,9 @@ instructions after the trap and allows missing operands in the unreachable
 part of its control construct.
 [WebAssembly validation](https://webassembly.github.io/spec/core/appendix/algorithm.html)
 `clv-wasm` validates the complete function and its operand depths before
-execution. SDK callers can reuse the validated `Module` for another run.
+execution. SDK callers can reuse a validated `Module` and give successive
+evaluations one `Fuel` allowance with `run_i32_metered`. The external example
+uses an allowance of three instructions.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
 Run a constant module with the built-in agent at `clsh>`.

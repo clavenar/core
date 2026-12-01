@@ -28,6 +28,29 @@ pub enum Error {
     ArgumentCount,
 }
 
+/// Instruction allowance that can be shared across evaluations.
+pub struct Fuel {
+    remaining: usize,
+}
+
+impl Fuel {
+    pub const fn new(limit: usize) -> Result<Self, Error> {
+        if limit > MAX_EXECUTION_STEPS {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(Self { remaining: limit })
+    }
+
+    pub const fn remaining(&self) -> usize {
+        self.remaining
+    }
+
+    fn charge(&mut self) -> Result<(), Error> {
+        self.remaining = self.remaining.checked_sub(1).ok_or(Error::FuelExhausted)?;
+        Ok(())
+    }
+}
+
 /// Evaluates the validated module's `run` export.
 pub fn eval_i32(bytes: &[u8]) -> Result<i32, Error> {
     Module::parse(bytes)?.run_i32()
@@ -208,19 +231,23 @@ impl Module {
     }
 
     pub fn run_i32_with_args(&self, arguments: &[i32]) -> Result<i32, Error> {
+        let mut fuel = Fuel::new(MAX_EXECUTION_STEPS)?;
+        self.run_i32_metered(arguments, &mut fuel)
+    }
+
+    pub fn run_i32_metered(&self, arguments: &[i32], fuel: &mut Fuel) -> Result<i32, Error> {
         let function = self.functions[self.entry];
         if arguments.len() != usize::from(function.signature.parameters) {
             return Err(Error::ArgumentCount);
         }
-        let mut fuel = MAX_EXECUTION_STEPS;
-        self.run_function(function, arguments, &mut fuel, MAX_CALL_FRAMES)
+        self.run_function(function, arguments, fuel, MAX_CALL_FRAMES)
     }
 
     fn run_function(
         &self,
         function: Function,
         arguments: &[i32],
-        fuel: &mut usize,
+        fuel: &mut Fuel,
         frames: usize,
     ) -> Result<i32, Error> {
         let frames = frames.checked_sub(1).ok_or(Error::Trap)?;
@@ -231,7 +258,7 @@ impl Module {
         // Parsing checked the stack height at every instruction.
         let mut pc = usize::from(function.start);
         while pc < usize::from(function.end) {
-            *fuel = fuel.checked_sub(1).ok_or(Error::FuelExhausted)?;
+            fuel.charge()?;
             let instruction = self.instructions[pc];
             pc += 1;
             match instruction {
@@ -1225,6 +1252,29 @@ mod tests {
         let types = [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 1, 0x7f];
         let bytes = with_functions(&types, &[0, 1], 1, &[&body, &caller]);
         assert_eq!(eval_i32(&bytes), Err(Error::FuelExhausted));
+    }
+
+    #[test]
+    fn caller_fuel_accounts_for_partial_runs_and_survives_reuse() {
+        let bytes = module(&[0x41, 40, 0x41, 2, 0x6a, 0x0b]);
+        let compiled = Module::parse(&bytes).unwrap();
+        let mut fuel = Fuel::new(4).unwrap();
+        assert_eq!(
+            compiled.run_i32_metered(&[0], &mut fuel),
+            Err(Error::ArgumentCount)
+        );
+        assert_eq!(fuel.remaining(), 4);
+        assert_eq!(compiled.run_i32_metered(&[], &mut fuel), Ok(42));
+        assert_eq!(fuel.remaining(), 1);
+        assert_eq!(
+            compiled.run_i32_metered(&[], &mut fuel),
+            Err(Error::FuelExhausted)
+        );
+        assert_eq!(fuel.remaining(), 0);
+        assert!(matches!(
+            Fuel::new(MAX_EXECUTION_STEPS + 1),
+            Err(Error::LimitExceeded)
+        ));
     }
 
     #[test]
