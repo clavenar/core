@@ -562,22 +562,27 @@ def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), veri
         peer.settimeout(7 if verify is not None else 2)
 
         def supply():
+            outstanding = 0
             for index, chunk in enumerate(chunks):
                 remaining = memoryview(chunk)
                 first = True
                 while remaining:
-                    request = bytearray()
-                    while len(request) < 2:
-                        data = peer.recv(2 - len(request))
-                        if not data:
-                            raise RuntimeError("QEMU closed the entropy backend")
-                        request.extend(data)
-                    count = request[1]
-                    if request[0] != 2 or not 0 < count <= len(remaining):
-                        raise RuntimeError(f"Unexpected entropy request {request.hex()}")
+                    if outstanding == 0:
+                        request = bytearray()
+                        while len(request) < 2:
+                            data = peer.recv(2 - len(request))
+                            if not data:
+                                raise RuntimeError("QEMU closed the entropy backend")
+                            request.extend(data)
+                        if request[0] != 2 or not request[1]:
+                            raise RuntimeError(f"Unexpected entropy request {request.hex()}")
+                        outstanding = request[1]
                     if first and on_request is not None and not on_request(index):
                         return
+                    # EGD is a byte stream. QEMU can split or combine the fixture samples.
+                    count = min(outstanding, len(remaining))
                     peer.sendall(remaining[:count])
+                    outstanding -= count
                     remaining = remaining[count:]
                     first = False
 
@@ -588,8 +593,13 @@ def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), veri
             "-object", "rng-egd,id=rng0,chardev=rng-source",
             "-device", virtio(arch, "rng", f"rng=rng0,max-bytes={quota},period={period_ms}"),
         )
-        result = boot(image, http_case="complete" if verify is None else None,
-                      extra_args=args + extra_args, extra_fds=(fd,), verify=verify, shell_exits=shell_exits)
+        try:
+            result = boot(image, http_case="complete" if verify is None else None,
+                          extra_args=args + extra_args, extra_fds=(fd,), verify=verify, shell_exits=shell_exits)
+        except Exception:
+            if pending.done():
+                pending.result()
+            raise
         pending.result()
         return result
 
@@ -3048,8 +3058,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                            ("transmit-timeout-syscall", "a transmit timeout in the frame call"))
             for first_stop, reason in first_stops:
                 test_image = netd_test_images.get(first_stop, image)
-                boot_with_entropy(test_image, chunks, 80, extra_args=rtc(now),
-                                  verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
+                boot(test_image, extra_args=system_rng + rtc(now),
+                     verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
                 print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
                       flush=True)
             for case in ("startup-delay", "startup-timeout"):
@@ -3065,8 +3075,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             print("Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
                   flush=True)
             for case, observer in (("device-reset", "the timer"), ("device-reset-syscall", "the frame call")):
-                boot_with_entropy(netd_test_images[case], chunks, 80, extra_args=rtc(now),
-                                  verify=partial(check_netd_device_reset, credentials=valid))
+                boot(netd_test_images[case], extra_args=system_rng + rtc(now),
+                     verify=partial(check_netd_device_reset, credentials=valid))
                 print(f"Host verified device-requested recovery from {observer}, HTTPS accounting and the "
                       "offline state after a second reset request", flush=True)
             for case in ("reset-delay", "reset-timeout"):
