@@ -50,7 +50,6 @@ pub(super) struct PendingRenames {
     changes: StagedRenames,
     approval: Option<RenameApproval>,
     reviewer: Option<usize>,
-    from_file_grant: bool,
 }
 
 impl PendingRenames {
@@ -142,17 +141,10 @@ impl Goal {
         {
             return Err(RenameDenial::AlreadyStaged);
         }
-        let from_file_grant = matches!(caller, LaunchParent::Agent(_));
-        let change = task_fs.stage_rename(
-            fs,
-            fd,
-            name,
-            from_file_grant.then_some(self.handle),
-            &self.rename_policy,
-        )?;
+        let change =
+            task_fs.stage_rename(fs, fd, name, self.handle, caller, &self.rename_policy)?;
         if let Some(pending) = &mut self.rename {
             pending.changes.append(fs, change)?;
-            pending.from_file_grant |= from_file_grant;
             return Ok(());
         }
         self.publication_report = None;
@@ -160,7 +152,6 @@ impl Goal {
             changes: StagedRenames::new(change),
             approval: None,
             reviewer: None,
-            from_file_grant,
         });
         Ok(())
     }
@@ -205,7 +196,7 @@ impl Goal {
     pub(super) fn has_granted_rename(&self) -> bool {
         self.rename
             .as_ref()
-            .is_some_and(|rename| rename.from_file_grant)
+            .is_some_and(|rename| rename.changes.iter().any(|change| change.from_file_grant()))
     }
 
     pub(super) fn discard_granted_rename(&mut self, fs: &mut RamFs) -> bool {
@@ -261,6 +252,16 @@ impl Scheduler {
     ) -> Option<usize> {
         let (_, member, _) = self.current_agent_member()?;
         self.stage_rename(fs, fd, LaunchParent::Agent(member.handle), length, copy)
+    }
+
+    pub(crate) fn agent_rename_preview(&self, fd: usize) -> Option<(&[u8], u64)> {
+        let (goal, member, _) = self.current_agent_member()?;
+        let changes = &goal.rename.as_ref()?.changes;
+        let staged =
+            self.tasks[self.current]
+                .fs
+                .staged_rename(fd, goal.handle, member.handle, changes)?;
+        Some((staged.destination(), staged.base_revision()))
     }
 
     fn stage_rename(

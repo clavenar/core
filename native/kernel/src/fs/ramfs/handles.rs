@@ -1,10 +1,10 @@
 use clv_abi::audit::{DelegationDenial, RenameDenial};
 use clv_abi::goal::FileRecipient;
-use clv_abi::{FileReadError, GrantKind, MESSAGE_MAX_BYTES, Program};
+use clv_abi::{FileReadError, GrantKind, LaunchParent, MESSAGE_MAX_BYTES, Program};
 
 use super::{
     CWD_PATH_CAPACITY, DirectoryId, Name, Node, OpenMode, PathBase, RamFs, RenamePolicy,
-    StagedRename,
+    StagedRename, StagedRenames,
 };
 
 const HANDLE_COUNT: usize = 4;
@@ -301,11 +301,12 @@ impl TaskFs {
         fs: &mut RamFs,
         fd: usize,
         new_name: &[u8],
-        granting_goal: Option<usize>,
+        goal: usize,
+        caller: LaunchParent,
         policy: &RenamePolicy,
     ) -> Result<StagedRename, RenameDenial> {
-        let handle = if let Some(granting_goal) = granting_goal {
-            let (handle, destination) = self.rename_grant(fd, granting_goal)?;
+        let handle = if matches!(caller, LaunchParent::Agent(_)) {
+            let (handle, destination) = self.rename_grant(fd, goal)?;
             if destination.is_some_and(|target| target.as_bytes() != new_name) {
                 return Err(RenameDenial::DestinationNotGranted);
             }
@@ -313,7 +314,20 @@ impl TaskFs {
         } else {
             self.handle(fd).ok_or(RenameDenial::InvalidSource)?
         };
-        fs.stage_rename(handle.node, new_name, policy)
+        fs.stage_rename(handle.node, new_name, policy, caller)
+    }
+
+    pub(crate) fn staged_rename<'a>(
+        &self,
+        fd: usize,
+        goal: usize,
+        child: usize,
+        changes: &'a StagedRenames,
+    ) -> Option<&'a StagedRename> {
+        let (handle, _) = self.rename_grant(fd, goal).ok()?;
+        changes
+            .iter()
+            .find(|rename| rename.staged_by(handle.node, child))
     }
 
     pub(crate) fn granted_rename_destination(

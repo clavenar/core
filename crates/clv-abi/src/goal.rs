@@ -28,6 +28,8 @@ pub const RENAME_DIFF_MAX_BYTES: usize = 512;
 pub const MAX_GOAL_RENAMES: usize = 2;
 /// Selects the basename stored in the agent's file grant for call 64.
 pub const STAGE_GRANTED_RENAME: usize = 1;
+/// Reads the calling agent's pending basename through its live file grant in call 64.
+pub const PREVIEW_GRANTED_RENAME: usize = 2;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 

@@ -12,7 +12,7 @@ pub use clv_abi::agent::{
     FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4,
     PlanIntent, ResumeReceipt,
 };
-use clv_abi::goal::STAGE_GRANTED_RENAME;
+use clv_abi::goal::{PREVIEW_GRANTED_RENAME, STAGE_GRANTED_RENAME};
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
     MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PATH_MAX_BYTES, Program, SYS_AGENT_DELEGATE,
@@ -196,6 +196,19 @@ pub fn stage_rename(fd: usize, new_name: &[u8]) -> bool {
 /// Stages the exact basename stored in the agent's file grant.
 pub fn stage_granted_rename(fd: usize) -> bool {
     ecall(SYS_AGENT_STAGE_RENAME, fd, 0, 0, STAGE_GRANTED_RENAME, 0).0 == 0
+}
+
+/// Copies the pending basename for this agent's live rename grant and returns its base revision.
+pub fn pending_rename(fd: usize, output: &mut [u8]) -> Option<(&[u8], u64)> {
+    let (length, revision, ..) = ecall(
+        SYS_AGENT_STAGE_RENAME,
+        fd,
+        output.as_mut_ptr().expose_provenance(),
+        output.len(),
+        PREVIEW_GRANTED_RENAME,
+        0,
+    );
+    Some((output.get(..syscall_result(length)?)?, revision as u64))
 }
 
 /// Starts an ordinary helper using bytes from the live agent's reservation.

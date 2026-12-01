@@ -3,7 +3,7 @@
 
 use clv::LaunchRequest;
 use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_rename_pair};
-use clv_abi::{ABI_VERSION, GrantKind, RequestKind};
+use clv_abi::{ABI_VERSION, GrantKind, PATH_MAX_BYTES, RequestKind};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
@@ -14,30 +14,47 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
     }
 
     let mut buffer = [0; LAUNCH_REQUEST_MAX_BYTES];
-    let staged = match clv::receive_request(&mut buffer) {
-        Some(LaunchRequest::Received {
-            kind: RequestKind::StageRename,
-            bytes: b"",
-            ..
-        }) => clv::agent::stage_granted_rename(file),
+    let result = match clv::receive_request(&mut buffer) {
         Some(LaunchRequest::Received {
             kind: RequestKind::StageRename,
             bytes: name,
             ..
-        }) => clv::agent::stage_rename(file, name),
+        }) => stage_and_preview(file, name).map(|_| ()),
         Some(LaunchRequest::Received {
             kind: RequestKind::StageRenamePair,
             bytes,
             ..
         }) if grant == GrantKind::RenamePair as usize => {
-            decode_rename_pair(bytes).is_some_and(|[first_name, second_name]| {
-                clv::agent::stage_rename(file, first_name)
-                    && clv::agent::stage_rename(second, second_name)
+            let Some([first_name, second_name]) = decode_rename_pair(bytes) else {
+                clv::exit(1);
+            };
+            stage_and_preview(file, first_name).and_then(|base| {
+                let second_base = stage_and_preview(second, second_name)?;
+                (base == second_base).then_some(()).ok_or(2)
             })
         }
-        _ => false,
+        _ => Err(1),
     };
-    clv::exit(usize::from(!staged));
+    clv::exit(result.err().unwrap_or(0));
+}
+
+fn stage_and_preview(file: usize, name: &[u8]) -> Result<u64, usize> {
+    let mut buffer = [0; PATH_MAX_BYTES];
+    if clv::agent::pending_rename(file, &mut buffer).is_some() {
+        return Err(4);
+    }
+    let staged = if name.is_empty() {
+        clv::agent::stage_granted_rename(file)
+    } else {
+        clv::agent::stage_rename(file, name)
+    };
+    if !staged {
+        return Err(1);
+    }
+    let (observed, base_revision) = clv::agent::pending_rename(file, &mut buffer).ok_or(2usize)?;
+    (name.is_empty() || name == observed)
+        .then_some(base_revision)
+        .ok_or(2)
 }
 
 #[panic_handler]

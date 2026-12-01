@@ -285,15 +285,17 @@ cat /work/final.txt
 goal audit --publication
 ```
 
-The external agent stages the exact name from its startup file handle. The
-original name stays visible until the owner commits the supervisor-reviewed
-change. Expect `keep` in the published file and the reviewer handle in the
+The external agent stages the exact name from its startup file handle. It
+reads the pending basename and base revision through that grant before it
+exits. The original name stays visible until the owner commits the
+supervisor-reviewed change. Expect `keep` in the published file and the reviewer handle in the
 audit. If you supply a different basename after `--stage-rename`, staging
 is denied with `destination-not-granted` in the rename audit. A staging grant
 without `--destination` requires the agent to supply the name. A plain file
 grant leads to `denied=no-rename-grant`.
 
-The example also accepts a pair of renames in grant order. Use the same
+The example also accepts a pair of renames in grant order and checks both
+previews against the same base revision. Use the same
 contract and sequence as the [two-file walkthrough](#publish-two-renames-in-one-commit)
 with `agent run external` and `wait external`.
 

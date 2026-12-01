@@ -1,3 +1,4 @@
+use clv_abi::LaunchParent;
 use clv_abi::audit::{
     EncodedPublicationRecord, PublicationOutcome, PublicationRecord, RenameDenial,
 };
@@ -106,6 +107,7 @@ impl PreservedFile {
 /// A retained file and the names captured when this rename was staged.
 pub(crate) struct StagedRename {
     file_index: usize,
+    caller: LaunchParent,
     parent: DirectoryId,
     base: Revision,
     names: [u8; DIFF_CAPACITY],
@@ -114,6 +116,14 @@ pub(crate) struct StagedRename {
 }
 
 impl StagedRename {
+    pub(crate) fn from_file_grant(&self) -> bool {
+        matches!(self.caller, LaunchParent::Agent(_))
+    }
+
+    pub(super) fn staged_by(&self, source: Node, child: usize) -> bool {
+        self.caller == LaunchParent::Agent(child) && source == Node::WritableFile(self.file_index)
+    }
+
     pub(crate) fn base_revision(&self) -> u64 {
         self.base.0
     }
@@ -176,7 +186,7 @@ impl StagedRename {
         Name::new(new_name).ok_or(PublicationError::Unavailable)
     }
 
-    fn destination(&self) -> &[u8] {
+    pub(crate) fn destination(&self) -> &[u8] {
         let (names, source_len) = self.diff();
         &names[source_len..]
     }
@@ -363,6 +373,7 @@ impl RamFs {
         source: Node,
         new_name: &[u8],
         policy: &RenamePolicy,
+        caller: LaunchParent,
     ) -> Result<StagedRename, RenameDenial> {
         let (index, file) = self
             .rename_source(source)
@@ -395,6 +406,7 @@ impl RamFs {
         self.retain(source);
         Ok(StagedRename {
             file_index: index,
+            caller,
             parent,
             base: self.revision,
             names,
