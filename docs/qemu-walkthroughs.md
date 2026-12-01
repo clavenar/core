@@ -362,6 +362,13 @@ evaluations one `Fuel` allowance with `run_i32_metered`. The external example
 uses an allowance of three instructions.
 For an agent launch, supply `--fuel N` between the module or path and the
 optional `i32` arguments. The accepted range is 0–1024.
+
+SDK callers can opt into `parse_with_wasi_stdout` and provide an output
+slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1
+`fd_write` import for descriptor 1. Each call accepts up to four iovecs
+and charges fuel per captured byte. Up to 60 bytes reach the caller
+after a successful evaluation.
+[WASI Preview 1 interface](https://raw.githubusercontent.com/WebAssembly/WASI/snapshot-01/phases/snapshot/witx/wasi_snapshot_preview1.witx)
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
 Run a constant module with the built-in agent at `clsh>`.

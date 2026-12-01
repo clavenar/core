@@ -1,4 +1,4 @@
-//! A bounded interpreter for import-free WebAssembly integer functions.
+//! A bounded interpreter for WebAssembly integer functions.
 //!
 //! The profile accepts an exported `run` function with integer
 //! parameters and an `i32` result. Binary encodings follow the
@@ -7,8 +7,11 @@
 #![no_std]
 
 mod memory;
+mod wasi;
 
 use memory::Memory;
+pub use wasi::MAX_STDOUT_BYTES;
+use wasi::Stdout;
 
 pub const MAX_MODULE_BYTES: usize = 256;
 pub const MAX_PARAMETERS: usize = 4;
@@ -34,6 +37,7 @@ pub enum Error {
     Trap,
     FuelExhausted,
     ArgumentCount,
+    MissingStdout,
 }
 
 /// Instruction allowance that can be shared across evaluations.
@@ -76,6 +80,7 @@ pub struct Module {
     length: usize,
     functions: [Function; MAX_FUNCTIONS],
     function_count: usize,
+    imports_stdout: bool,
     entry: usize,
     globals: [Global; MAX_GLOBALS],
     global_count: usize,
@@ -118,6 +123,14 @@ struct Function {
     signature: Signature,
     start: u8,
     end: u8,
+    kind: FunctionKind,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FunctionKind {
+    #[default]
+    Defined,
+    StdoutWrite,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -145,6 +158,7 @@ struct Execution<'a> {
     fuel: &'a mut Fuel,
     globals: [i32; MAX_GLOBALS],
     memory: Memory,
+    stdout: Option<Stdout>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +230,15 @@ enum Instruction {
 
 impl Module {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        Self::parse_profile(bytes, false)
+    }
+
+    /// Accepts the WASI Preview 1 stdout import in addition to the core profile.
+    pub fn parse_with_wasi_stdout(bytes: &[u8]) -> Result<Self, Error> {
+        Self::parse_profile(bytes, true)
+    }
+
+    fn parse_profile(bytes: &[u8], allow_stdout: bool) -> Result<Self, Error> {
         if bytes.len() > MAX_MODULE_BYTES {
             return Err(Error::ModuleTooLarge);
         }
@@ -233,19 +256,49 @@ impl Module {
         }
         types.finish()?;
 
+        let mut functions_by_index = [Function::default(); MAX_FUNCTIONS];
+        let mut imported = 0;
+        if let Some(mut imports) = module.optional_section(2)? {
+            imported = imports.count(1)?;
+            if imported == 1 {
+                if !allow_stdout
+                    || imports.vector()? != b"wasi_snapshot_preview1"
+                    || imports.vector()? != b"fd_write"
+                    || imports.byte()? != 0
+                {
+                    return Err(Error::UnsupportedModule);
+                }
+                let index = imports.leb32(false)? as usize;
+                let signature = *signatures[..type_count]
+                    .get(index)
+                    .ok_or(Error::InvalidModule)?;
+                if signature.parameters != 4 || !signature.result {
+                    return Err(Error::InvalidModule);
+                }
+                functions_by_index[0] = Function {
+                    signature,
+                    kind: FunctionKind::StdoutWrite,
+                    ..Function::default()
+                };
+            }
+            imports.finish()?;
+        }
+
         let mut functions = module.section(3)?;
-        let function_count = functions.count(MAX_FUNCTIONS)?;
+        let defined = functions.count(MAX_FUNCTIONS - imported)?;
+        let function_count = imported + defined;
         let mut decoded = Self {
             instructions: [Instruction::Nop; MAX_INSTRUCTIONS],
             length: 0,
-            functions: [Function::default(); MAX_FUNCTIONS],
+            functions: functions_by_index,
             function_count,
+            imports_stdout: imported != 0,
             entry: 0,
             globals: [Global::default(); MAX_GLOBALS],
             global_count: 0,
             memory: None,
         };
-        for function in &mut decoded.functions[..function_count] {
+        for function in &mut decoded.functions[imported..function_count] {
             let index = functions.leb32(false)? as usize;
             function.signature = *signatures[..type_count]
                 .get(index)
@@ -258,6 +311,9 @@ impl Module {
                 decoded.memory = Some(Memory::new(Some(MemoryLimits::read(&mut memories)?)));
             }
             memories.finish()?;
+        }
+        if decoded.imports_stdout && decoded.memory.is_none() {
+            return Err(Error::InvalidModule);
         }
         if let Some(mut globals) = module.optional_section(6)? {
             decoded.global_count = globals.count(MAX_GLOBALS)?;
@@ -272,10 +328,10 @@ impl Module {
         exports.finish()?;
 
         let mut code = module.section(10)?;
-        if code.leb32(false)? as usize != function_count {
+        if code.leb32(false)? as usize != defined {
             return Err(Error::InvalidModule);
         }
-        for index in 0..function_count {
+        for index in imported..function_count {
             let mut body = Reader(code.vector()?);
             let signature = decoded.functions[index].signature;
             let locals = usize::from(signature.parameters) + parse_locals(&mut body)?;
@@ -297,6 +353,7 @@ impl Module {
                 signature,
                 start,
                 end: decoded.length as u8,
+                kind: FunctionKind::Defined,
             };
         }
         code.finish()?;
@@ -343,7 +400,10 @@ impl Module {
                 return Err(Error::InvalidModule);
             }
             if name == "run" {
-                if kind != 0 || !self.functions[index].signature.result {
+                if kind != 0
+                    || !self.functions[index].signature.result
+                    || self.functions[index].kind != FunctionKind::Defined
+                {
                     return Err(Error::UnsupportedModule);
                 }
                 entry = Some(index);
@@ -372,6 +432,29 @@ impl Module {
     }
 
     pub fn run_i32_metered(&self, arguments: &[i32], fuel: &mut Fuel) -> Result<i32, Error> {
+        self.evaluate(arguments, fuel, None).map(|(value, _)| value)
+    }
+
+    /// Returns the function result and number of captured stdout bytes.
+    /// The output slice is updated only when evaluation completes.
+    pub fn run_i32_with_stdout(
+        &self,
+        arguments: &[i32],
+        fuel: &mut Fuel,
+        stdout: &mut [u8],
+    ) -> Result<(i32, usize), Error> {
+        self.evaluate(arguments, fuel, Some(stdout))
+    }
+
+    fn evaluate(
+        &self,
+        arguments: &[i32],
+        fuel: &mut Fuel,
+        stdout: Option<&mut [u8]>,
+    ) -> Result<(i32, usize), Error> {
+        if self.imports_stdout && stdout.is_none() {
+            return Err(Error::MissingStdout);
+        }
         let function = self.functions[self.entry];
         if arguments.len() != usize::from(function.signature.parameters) {
             return Err(Error::ArgumentCount);
@@ -380,8 +463,18 @@ impl Module {
             fuel,
             globals: self.globals.map(|global| global.initial),
             memory: self.memory.clone().unwrap_or_else(|| Memory::new(None)),
+            stdout: stdout.as_ref().map(|bytes| Stdout::new(bytes.len())),
         };
-        self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)
+        let value = self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)?;
+        let written = match (stdout, execution.stdout) {
+            (Some(output), Some(capture)) => {
+                let bytes = capture.captured();
+                output[..bytes.len()].copy_from_slice(bytes);
+                bytes.len()
+            }
+            _ => 0,
+        };
+        Ok((value, written))
     }
 
     fn run_function(
@@ -511,8 +604,20 @@ impl Module {
                 Instruction::Call(index) => {
                     let callee = self.functions[usize::from(index)];
                     let input = depth - usize::from(callee.signature.parameters);
-                    let value =
-                        self.run_function(callee, &operands[input..depth], execution, frames)?;
+                    let arguments = &operands[input..depth];
+                    let value = match callee.kind {
+                        FunctionKind::Defined => {
+                            self.run_function(callee, arguments, execution, frames)?
+                        }
+                        FunctionKind::StdoutWrite => {
+                            let args = arguments.try_into().expect("validated fd_write signature");
+                            execution
+                                .stdout
+                                .as_mut()
+                                .expect("authorized stdout")
+                                .write(&mut execution.memory, execution.fuel, args)?
+                        }
+                    };
                     depth = input;
                     if callee.signature.result {
                         operands[depth] = value;
@@ -1707,6 +1812,80 @@ mod tests {
         let out_of_bounds =
             with_memory(&[0x41, 0x7f, 0x41, 0, 0x41, 0, 0xfc, 11, 0, 0x41, 42, 0x0b]);
         assert_eq!(eval_i32(&out_of_bounds), Err(Error::Trap));
+    }
+
+    fn stdout_module(tail: &[u8]) -> Vec<u8> {
+        let types = [1, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f];
+        let mut body = std::vec![0, 0x20, 0, 0x20, 1, 0x20, 2, 0x20, 3, 0x10, 0];
+        body.extend(tail);
+        let mut bytes = with_functions(&types, &[0], 1, &[&body]);
+        let mut import = std::vec![2, 35, 1, 22];
+        import.extend(b"wasi_snapshot_preview1");
+        import.push(8);
+        import.extend(b"fd_write");
+        import.extend([0, 0]);
+        let functions_end = 19 + import.len() + 4;
+        bytes.splice(19..19, import);
+        bytes.splice(functions_end..functions_end, [5, 3, 1, 0, 1]);
+        bytes.extend([11, 27, 1, 0, 0x41, 0, 0x0b, 21]);
+        for word in [16u32, 2, 18, 3] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(b"Hello");
+        bytes
+    }
+
+    #[test]
+    fn wasi_stdout_requires_an_explicit_capture_and_checks_every_iovec() {
+        let bytes = stdout_module(&[0x0b]);
+        assert!(matches!(
+            Module::parse(&bytes),
+            Err(Error::UnsupportedModule)
+        ));
+        let module = Module::parse_with_wasi_stdout(&bytes).unwrap();
+        let valid = [1, 0, 2, 32];
+        assert_eq!(module.run_i32_with_args(&valid), Err(Error::MissingStdout));
+        let mut stdout = [0; 5];
+        let mut fuel = Fuel::new(10).unwrap();
+        assert_eq!(
+            module.run_i32_with_stdout(&valid, &mut fuel, &mut stdout),
+            Ok((0, 5))
+        );
+        assert_eq!(&stdout, b"Hello");
+        assert_eq!(fuel.remaining(), 0);
+
+        for (arguments, errno) in [
+            ([2, 0, 2, 32], 8),
+            ([1, -1, 2, 32], 21),
+            ([1, 0, 2, -1], 21),
+            ([1, 0, 5, 32], 28),
+        ] {
+            let mut fuel = Fuel::new(16).unwrap();
+            assert_eq!(
+                module.run_i32_with_stdout(&arguments, &mut fuel, &mut stdout),
+                Ok((errno, 0))
+            );
+        }
+        let mut fuel = Fuel::new(16).unwrap();
+        let mut too_short = [0; 4];
+        assert_eq!(
+            module.run_i32_with_stdout(&valid, &mut fuel, &mut too_short),
+            Ok((51, 0))
+        );
+        assert_eq!(too_short, [0; 4]);
+    }
+
+    #[test]
+    fn wasi_stdout_is_not_copied_out_if_evaluation_traps() {
+        let bytes = stdout_module(&[0x1a, 0x00, 0x0b]);
+        let module = Module::parse_with_wasi_stdout(&bytes).unwrap();
+        let mut fuel = Fuel::new(16).unwrap();
+        let mut stdout = [0; 5];
+        assert_eq!(
+            module.run_i32_with_stdout(&[1, 0, 2, 32], &mut fuel, &mut stdout),
+            Err(Error::Trap)
+        );
+        assert_eq!(stdout, [0; 5]);
     }
 
     #[test]
