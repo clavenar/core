@@ -113,9 +113,11 @@ The bundle includes `lookup.wasm`, `stdout.wasm` and `stream.wasm` with
 instructions in `BOOT.txt`. The stream example reads the bundled
 `stdin.bin`. The SHA-256 values appear in `build.json` and the guest launch
 commands.
+The `portable.cpio` boot archive supplies those files under `/initrd` and
+loads the native worker as `external`.
 The bundle includes a blank `ramfs-tree.img` journal. Follow `BOOT.txt` to
 boot with a writable copy for reviewed publication and recovery.
-Add `--verify-reproducible` to compare the ELF and Wasm modules with
+Add `--verify-reproducible` to compare the kernel, native worker and Wasm modules with
 independent builds. CI requires the hashes to match before
 uploading its default RV64 bundle.
 Successful `main` runs attach a bundle under **Artifacts** after QEMU boots

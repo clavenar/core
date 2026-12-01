@@ -34,6 +34,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         "wasi_stdout_fixture": "stdout.wasm",
         "wasi_stream_fixture": "stream.wasm",
         "wasi_stream_input": "stdin.bin",
+        "portable_initrd": "portable.cpio",
     }
     if any(metadata.get(key) != name for key, name in portable_fixtures.items()):
         raise SystemExit("The bundle does not identify the portable fixtures and their input.")
@@ -131,14 +132,18 @@ def verify_packaged_ramfs_tree(kernel, template, journal):
 
 def verify_packaged_wasm(kernel, worker, bundle, metadata):
     digest = sha256(worker.read_bytes()).hexdigest()
+    assert digest == metadata.get("portable_worker_sha256")
+    initrd = bundle / metadata["portable_initrd"]
+    assert sha256(initrd.read_bytes()).hexdigest() == metadata.get("portable_initrd_sha256")
     stdin_name = metadata["wasi_stream_input"]
     stdin = (bundle / stdin_name).read_bytes()
     stdin_pin = metadata.get("wasi_stream_input_sha256")
     assert stdin == b"AB\n" and sha256(stdin).hexdigest() == stdin_pin
-    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(worker)))) as guest:
-        assert b" program=external" in guest.read_prompt("external Wasm worker boot")
-        guest.command("mkdir /wasm")
-        guest.command(f"write --hex /wasm/{stdin_name} {stdin.hex()}")
+    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(initrd)))) as guest:
+        boot = guest.read_prompt("external Wasm worker boot")
+        assert b"User ELF measured program=external sha256=" + digest.encode() in boot, boot
+        listing = guest.command("ls /initrd").splitlines()
+        assert stdin_name.encode() in listing, listing
         cases = (
             ("wasm_fixture", "--fuel 16 0", 42, b"", (b"Wasm result 42",)),
             ("wasi_stdout_fixture", "--wasi-stdout --fuel 64 1", 4, b"Hi\x1b\n",
@@ -151,18 +156,18 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
             module = (bundle / name).read_bytes()
             pin = metadata.get(f"{fixture}_sha256")
             assert sha256(module).hexdigest() == pin, f"build.json digest differs for {name}"
-            guest.command(f"write --hex /wasm/{name} {module.hex()}")
+            assert name.encode() in listing, listing
             read_bytes = len(module) + (len(stdin) if fixture == "wasi_stream_fixture" else 0)
             payload = pack("<i", value) + stdout
             reply_bytes = len(payload)
             result_fingerprint = b"result_sha256=" + sha256(payload).hexdigest().encode()
             goal = (
-                f"goal create --agent-sha256 {digest} --read-under /wasm "
+                f"goal create --agent-sha256 {digest} --read-under /initrd "
                 f"--read-bytes {read_bytes} --reply-bytes {reply_bytes}"
             )
             for _ in range(2):
                 assert b"goal created 0x" in guest.command(goal)
-                assert b"file granted" in guest.command("goal grant-file --directory /wasm").splitlines()
+                assert b"file granted" in guest.command("goal grant-file --directory /initrd").splitlines()
                 assert b"agent=0x" in guest.command(f"agent run external --wasm-file {name} --module-sha256 {pin} {options}")
                 assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
                 queued = guest.command("goal audit --wasm")

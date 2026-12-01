@@ -16,7 +16,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
-from qemu_artifacts import build_wasm_fixture
+from qemu_artifacts import build_cargo_example, build_wasm_fixture, newc_archive
 
 
 def build(target_dir, profile, network):
@@ -98,6 +98,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         "wasi_stdout_fixture": "stdout.wasm",
         "wasi_stream_fixture": "stream.wasm",
         "wasi_stream_input": "stdin.bin",
+        "portable_initrd": "portable.cpio",
         "ramfs_journal_template": "ramfs-tree.img",
     }
     if network is not None:
@@ -121,52 +122,41 @@ def bundle(image, directory, revision, network, rebuild_verified):
         metadata["wasi_stdout_fixture_sha256"] = module_pins["stdout"]
         metadata["wasi_stream_fixture_sha256"] = module_pins["stream"]
         metadata["wasi_stream_input_sha256"] = stream_input_pin
+        worker = build_cargo_example(Path(staging) / "cargo", "wasm_const").read_bytes()
+        worker_pin = sha256(worker).hexdigest()
+        assets = [(f"wasm/{path.name}".encode("ascii"), path.read_bytes()) for path in modules.values()]
+        assets.append((b"wasm/stdin.bin", stream_input))
+        archive = newc_archive(((b"external.elf", worker), *assets))
+        initrd = output / metadata["portable_initrd"]
+        initrd.write_bytes(archive)
+        metadata["portable_initrd_sha256"] = sha256(archive).hexdigest()
+        metadata["portable_worker_sha256"] = worker_pin
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
                 for fixture, module in modules.items():
                     second = build_wasm_fixture(Path(rebuild_dir), fixture)
                     if module.read_bytes() != second.read_bytes():
                         raise SystemExit(f"{module.name} differs from an independent release build.")
+                second_worker = build_cargo_example(Path(rebuild_dir) / "cargo", "wasm_const").read_bytes()
+                if worker != second_worker:
+                    raise SystemExit("The portable worker differs from an independent release build.")
         (output / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
         instructions = (
             "Run these commands from this directory on a host with QEMU and OpenSBI.\n\n"
             "sha256sum -c SHA256SUMS\n"
             "qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \\\n"
-            f"  -nic none -kernel {elf.name}\n\n"
+            f"  -nic none -kernel {elf.name} -initrd {initrd.name}\n\n"
             f"Expect Clavenar kernel booted (v{version}) and the clsh> prompt.\n"
             "Type help for shell commands. Press Ctrl+a, then x, to exit QEMU.\n"
-            "\nUse this host command to print the line that loads the lookup module.\n"
-            "python3 -c \"from pathlib import Path; print('write --hex /wasm/lookup.wasm', "
-            "Path('lookup.wasm').read_bytes().hex())\"\n"
-            "\nAt clsh>, run mkdir /wasm and paste the printed line. Then run these commands.\n"
-            f"goal create --read-under /wasm --read-bytes {modules['lookup'].stat().st_size} --reply-bytes 4\n"
-            "goal grant-file --directory /wasm\n"
-            f"agent run hello --wasm-file lookup.wasm --module-sha256 {module_pins['lookup']} --fuel 16 0\n"
-            "wait hello\n"
-            "recv hello\n"
-            "goal close\n"
-            "\nExpect Wasm result 42.\n"
-            "\nFor the WASI stdout demo, print and paste its write command in the same way.\n"
-            "python3 -c \"from pathlib import Path; print('write --hex /wasm/stdout.wasm', "
-            "Path('stdout.wasm').read_bytes().hex())\"\n"
-            f"\ngoal create --read-under /wasm --read-bytes {modules['stdout'].stat().st_size} --reply-bytes 8\n"
-            "goal grant-file --directory /wasm\n"
-            f"agent run hello --wasm-file stdout.wasm --module-sha256 {module_pins['stdout']} --wasi-stdout --fuel 64 1\n"
-            "wait hello\n"
-            "recv hello\n"
-            "goal close\n"
-            '\nExpect Wasm result 4 and Wasm stdout "Hi\\x1b\\n".\n'
-            "\nUse this host command to prepare the pinned stdin-to-stdout demo.\n"
-            "python3 -c \"from pathlib import Path; "
-            "[print('write --hex /wasm/' + name, Path(name).read_bytes().hex()) "
-            "for name in ('stream.wasm', 'stdin.bin')]\"\n"
-            "\nPaste both lines at clsh>, then run these commands.\n"
-            f"goal create --read-under /wasm --read-bytes {modules['stream'].stat().st_size + len(stream_input)} --reply-bytes 7\n"
-            "goal grant-file --directory /wasm\n"
-            f"agent run hello --wasm-file stream.wasm --module-sha256 {module_pins['stream']} --fuel 96 "
+            "\nAt clsh>, check the mounted boot files and run the pinned stream example.\n"
+            "ls /initrd\n"
+            f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
+            f"--read-bytes {modules['stream'].stat().st_size + len(stream_input)} --reply-bytes 7\n"
+            "goal grant-file --directory /initrd\n"
+            f"agent run external --wasm-file stream.wasm --module-sha256 {module_pins['stream']} --fuel 96 "
             f"--wasi-stdin stdin.bin --stdin-sha256 {stream_input_pin} --wasi-stdout\n"
-            "wait hello\n"
-            "recv hello\n"
+            "wait external\n"
+            "recv external\n"
             "goal close\n"
             '\nExpect Wasm result 0 and Wasm stdout "AB\\n".\n'
             "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
