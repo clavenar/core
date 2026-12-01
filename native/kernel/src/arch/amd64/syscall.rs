@@ -1,4 +1,4 @@
-use super::{idle, serial, trap::TrapFrame};
+use super::{serial, task, trap::TrapFrame};
 use crate::memory::usercopy::UserMemory;
 use clv_abi::{
     ABI_VERSION, CONSOLE_WRITE_MAX_BYTES, PROBE_ABI_VERSION, PROBE_VALUE, SYS_EXIT, SYS_PROBE,
@@ -49,7 +49,7 @@ pub(super) fn activate(memory: UserMemory, shell: bool) {
 pub(super) fn dispatch(frame: &mut TrapFrame) {
     if frame.rax == SYS_EXIT {
         let _ = write!(serial::Writer, "AMD64 user exited status={}\r\n", frame.rdi);
-        idle()
+        task::finish()
     }
     let task = unsafe { (&raw const CURRENT).read() }.expect("missing current task");
     frame.rax = match frame.rax {

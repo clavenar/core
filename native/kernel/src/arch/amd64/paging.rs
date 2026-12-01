@@ -25,6 +25,7 @@ const USER: u64 = 1 << 2;
 const NX: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 
+#[derive(Clone, Copy)]
 pub(super) struct PageTable(usize);
 
 pub(super) struct UserEntry {
