@@ -1102,7 +1102,7 @@ fn parse_sequence(
                 }
             }
             0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
-            0x45 | 0x67..=0x69 => (Instruction::Unary(opcode), 1, 1),
+            0x45 | 0x67..=0x69 | 0xc0..=0xc1 => (Instruction::Unary(opcode), 1, 1),
             0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), 2, 1),
             0xfc => {
                 let instruction = match body.leb32(false)? {
@@ -1139,6 +1139,8 @@ fn unary(opcode: u8, value: i32) -> i32 {
         0x67 => value.leading_zeros() as i32,
         0x68 => value.trailing_zeros() as i32,
         0x69 => value.count_ones() as i32,
+        0xc0 => i32::from(value as i8),
+        0xc1 => i32::from(value as i16),
         _ => unreachable!("decoded unary instruction"),
     }
 }
@@ -1377,6 +1379,21 @@ mod tests {
         assert_eq!(eval_i32(&bytes), Ok(42));
         bytes.extend([0, 1, 0x80]);
         assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn sign_extends_packed_integer_features() {
+        for (opcode, immediate, expected) in [
+            (0xc0, &[0x80, 1][..], -128),
+            (0xc1, &[0x80, 0x80, 2], -32768),
+            (0xc0, &[0xff, 2], 127),
+            (0xc1, &[1], 1),
+        ] {
+            let mut code = Vec::from([0x41]);
+            code.extend_from_slice(immediate);
+            code.extend_from_slice(&[opcode, 0x0b]);
+            assert_eq!(eval_i32(&module(&code)), Ok(expected));
+        }
     }
 
     #[test]
