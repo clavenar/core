@@ -38,7 +38,9 @@ use clv_abi::goal::{
 };
 use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{FileSearchExit, HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
-use clv_abi::{ChildCancelReason, GrantKind, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
+use clv_abi::{
+    ChildCancelReason, GrantKind, LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion,
+};
 use core::task::Poll;
 
 use super::definition::ORGANIZE_FILE_V4_ACTION;
@@ -51,7 +53,7 @@ use crate::fs::ramfs::{
     TaskFs,
 };
 use crate::ipc::{Message, MessageKind};
-use crate::programs::GOAL_MONITOR_TASK_INDEX;
+use crate::programs::{GOAL_MONITOR_TASK_INDEX, task_index};
 
 pub(crate) enum DelegationTarget {
     Program { selector: usize, with_file: bool },
@@ -156,7 +158,7 @@ pub(super) struct Goal {
     file_grants: [Option<FileGrant>; MAX_GOAL_RENAMES],
     creation_grant: Option<FileCreationGrant>,
     rename_policy: RenamePolicy,
-    require_rename_review: bool,
+    required_reviewer: Option<Program>,
     rename_limit: usize,
     rename: Option<PendingRenames>,
     publication_report: Option<PublicationObservation>,
@@ -225,7 +227,7 @@ impl Goal {
             file_grants: [const { None }; MAX_GOAL_RENAMES],
             creation_grant: None,
             rename_policy,
-            require_rename_review: policy.require_rename_review || policy.durable,
+            required_reviewer: policy.publication_reviewer(),
             rename_limit: policy.rename_limit,
             rename: None,
             publication_report: None,
@@ -473,6 +475,8 @@ impl Scheduler {
         if self.current != SHELL_TASK_INDEX
             || self.goal.is_some()
             || (policy.guest_only && policy.durable)
+            || (policy.required_reviewer == Some(Program::External)
+                && self.tasks[task_index(Program::External)].entry == 0)
             || !(1..=MAX_CHILDREN).contains(&policy.options.child_limit)
             || files.rename.preserve_files.iter().flatten().count() > policy.rename_limit
         {

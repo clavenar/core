@@ -34,7 +34,7 @@ pub(super) struct CurrentGoal {
     agent: Option<usize>,
     review: Option<ReviewToken>,
     reviewed_changes: FileChangeCounts,
-    require_rename_review: bool,
+    required_reviewer: Option<Program>,
     has_read_scope: bool,
 }
 
@@ -52,9 +52,6 @@ impl CurrentGoal {
         }
     }
 }
-
-const SUPERVISOR_REVIEW_REQUIRED: &[u8] =
-    b"supervisor review required (use goal diff --via echo)\r\n";
 
 fn with_current(current: &mut Option<CurrentGoal>, action: impl FnOnce(&mut CurrentGoal)) {
     match current {
@@ -89,7 +86,10 @@ pub(super) fn command(
         (Subcommand::Diff, arguments) => {
             let reviewer = match split_word(arguments) {
                 (b"", b"") => None,
-                (b"--via", b"echo") => Some(children),
+                (b"--via", name) => match options::reviewer_program(name) {
+                    Some(program) => Some((children, program)),
+                    None => return Entry::GoalDiff.usage(),
+                },
                 _ => return Entry::GoalDiff.usage(),
             };
             with_current(current, |goal| show_diff(goal, reviewer));
@@ -341,9 +341,9 @@ fn file_and_contents(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 #[inline(never)]
-fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
+fn show_diff(goal: &mut CurrentGoal, reviewer: Option<(&mut Children, Program)>) {
     let mut buffer = [0; clv_abi::goal::FILE_CHANGE_BATCH_MAX_BYTES];
-    if !goal.require_rename_review {
+    if goal.required_reviewer.is_none() {
         goal.review = None;
     }
     let Some((changes, mut review)) =
@@ -373,9 +373,9 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
             }
         }
     }
-    if let Some(children) = reviewer {
-        let Some(receipt) = children.review_rename(goal.handle) else {
-            return print(b"cannot review rename via echo\r\n");
+    if let Some((children, program)) = reviewer {
+        let Some(receipt) = children.review_rename(goal.handle, program) else {
+            return print_line(&[b"cannot review rename via ", program.name().as_bytes()]);
         };
         print_reviewer(&receipt);
         review = receipt.review;
@@ -387,7 +387,7 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
         }
         _ => None,
     };
-    print_review(review);
+    print_review(review, goal.required_reviewer.unwrap_or(Program::Echo));
 }
 
 fn show_diff_digest(goal: usize) {
@@ -415,10 +415,10 @@ pub(super) fn print_reviewer(receipt: &RenameReviewReceipt) {
     ]);
 }
 
-pub(super) fn print_review(review: TimedRenameReview) {
+pub(super) fn print_review(review: TimedRenameReview, program: Program) {
     match review {
         TimedRenameReview::Preview => print(b"preview only\r\n"),
-        TimedRenameReview::SupervisorRequired => print(SUPERVISOR_REVIEW_REQUIRED),
+        TimedRenameReview::SupervisorRequired => print_required_review(program),
         TimedRenameReview::Ready(review) => print_review_deadline(review.deadline_ns),
         TimedRenameReview::Blocked(reason) => print(match reason {
             PublicationError::Conflict => b"conflict\r\n",
@@ -426,6 +426,10 @@ pub(super) fn print_review(review: TimedRenameReview) {
             PublicationError::Unavailable => b"review unavailable\r\n",
         }),
     }
+}
+
+fn print_required_review(program: Program) {
+    print_line(&[b"supervisor review required (use goal diff --via ", program.name().as_bytes(), b")"]);
 }
 
 fn print_review_deadline(deadline_ns: u64) {
@@ -474,10 +478,11 @@ fn commit(goal: &mut CurrentGoal, digest: Option<&[u8; SHA256_BYTES]>) {
                 Some((_, GoalDeadline::Expired))
             ) {
                 color::print_line(color::YELLOW, b"goal deadline expired");
-            } else if token.is_none() && goal.require_rename_review {
-                print(SUPERVISOR_REVIEW_REQUIRED);
             } else if token.is_none() {
-                print(b"goal commit requires a passing goal diff after completion\r\n");
+                match goal.required_reviewer {
+                    Some(program) => print_required_review(program),
+                    None => print(b"goal commit requires a passing goal diff after completion\r\n"),
+                }
             } else {
                 print(b"cannot commit goal\r\n");
             }
@@ -554,13 +559,13 @@ fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {
         return Entry::GoalCreate.usage();
     };
     match create_goal(&options) {
-        Some(handle) => {
+        Some((handle, required_reviewer)) => {
             *current = Some(CurrentGoal {
                 handle,
                 agent: None,
                 review: None,
                 reviewed_changes: FileChangeCounts::default(),
-                require_rename_review: options.require_rename_review || options.durable,
+                required_reviewer,
                 has_read_scope: options.read_under.is_some(),
             });
             print_handle(b"goal created ", handle);
@@ -571,7 +576,7 @@ fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {
     }
 }
 
-fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
+fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
     let policy = goal::CreatePolicy {
         options: goal::CreateOptions {
             child_limit: options.children.unwrap_or(1),
@@ -580,7 +585,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         },
         read_limits: options.read_limits,
         allowed_tools: options.allowed_tools,
-        require_rename_review: options.require_rename_review,
+        required_reviewer: options.required_reviewer,
         rename_limit: options.rename_limit.unwrap_or(1),
         durable: options.durable,
         allow_https_probe: options.allow_https_probe,
@@ -602,7 +607,8 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
         open_policy_handle(first_file)?,
         open_policy_handle(second_file)?,
     ];
-    goal::create_with_policy(
+    let required_reviewer = policy.publication_reviewer();
+    let handle = goal::create_with_policy(
         policy,
         goal::FileOptions {
             read_directory: read_directory.as_ref().map(OpenHandle::id),
@@ -616,7 +622,8 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<usize> {
             },
         },
         options.timeout_ms,
-    )
+    )?;
+    Some((handle, required_reviewer))
 }
 
 // An omitted path leaves its policy unset. An unreadable supplied path fails goal creation.
@@ -1219,7 +1226,7 @@ pub(super) fn agent_command(
                 agent: Some(launch.agent),
                 review: None,
                 reviewed_changes: FileChangeCounts::default(),
-                require_rename_review: false,
+                required_reviewer: None,
                 // Resumed checkpoints carry the read budget without a directory scope.
                 has_read_scope: false,
             });

@@ -11,7 +11,7 @@ use clv_abi::goal::{
     PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview,
     TimedReviewToken,
 };
-use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
+use clv_abi::{LaunchParent, PATH_MAX_BYTES, Program, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::task::Poll;
 
@@ -145,8 +145,12 @@ impl Goal {
         &mut self,
         handle: usize,
         reviewer: usize,
+        program: Program,
     ) -> Option<()> {
-        if self.handle != handle || !matches!(self.status(), GoalStatus::Completed { .. }) {
+        if self.handle != handle
+            || !matches!(self.status(), GoalStatus::Completed { .. })
+            || program != self.required_reviewer.unwrap_or(Program::Echo)
+        {
             return None;
         }
         self.rename.as_mut()?.reviewer = Some(BoundReviewer {
@@ -590,7 +594,7 @@ impl Scheduler {
         let Some(pending) = &mut goal.rename else {
             return Some((count, detail, TimedRenameReview::Preview));
         };
-        let result = if review && goal.require_rename_review {
+        let result = if review && goal.required_reviewer.is_some() {
             // Inspection preserves the supervisor approval and its original deadline.
             TimedRenameReview::SupervisorRequired
         } else if can_review {
@@ -758,7 +762,7 @@ impl Scheduler {
         let pending = goal.rename.as_mut()?;
         let approval = pending.approval.filter(|approval| {
             approval.review.token == token
-                && (!goal.require_rename_review
+                && (goal.required_reviewer.is_none()
                     || matches!(approval.reviewer, PublicationReviewer::Supervisor(_)))
         })?;
         let live_review = review_is_live(approval.review, monotonic_nanos());

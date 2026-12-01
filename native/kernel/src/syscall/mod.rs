@@ -278,7 +278,7 @@ pub(crate) fn dispatch(
         SYS_GOAL_LAUNCH_RENAME_REVIEWER => spawn_with_request(
             scheduler,
             fs,
-            Program::Echo as usize,
+            if a1 == 0 { Program::Echo as usize } else { a1 },
             LaunchScope::RenameReviewer(a0),
             RequestKind::ReviewRename,
             0,

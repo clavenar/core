@@ -708,7 +708,7 @@ agent's reply-byte allowance.
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
 | 70 `agent_resume_granted` | None | 0 after resuming the bound child and queuing its receipt, or -1 on failure |
 | 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial, 7 any guest-only egress denial, 8–15 [one egress operation](#egress-denial-watch), 16 [file staging denial](#file-staging-denial-watch)). Triggers 2–16 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5 or 16. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
-| 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
+| 72 `goal_launch_rename_reviewer` | `a0` completed goal handle, `a1` reviewer program selector (zero selects `echo`) | Fresh shell-owned launch handle bound to the pending batch, or -1 if the reviewer differs from the goal's policy or cannot start |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3). Set bit 2 in `a4` to include the original stager or bit 3 to include the stager and batch digest. | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview, 1 for a review or 2 for the batch digest | Modes 0–1 return total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, and deadline or verdict in `a3`. Mode 2 returns 32 bytes in `a0`, entry count in `a1` and base revision in `a2`. Failure returns -1 in `a0`. |
 | 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Mode 2 (approval) takes a SHA-256 digest address and length of 32 in `a0` and `a1`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. Mode 2 returns zero in `a0` and verdict (1–4) in `a2` after queuing the receipt. Mode 0 returns bytes copied, entry count and verdict. Invalid inputs or failed delivery return -1 in `a0`. |
@@ -864,7 +864,7 @@ Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
 distinct registered IDs. A host tool always requires an exact grant. Each
 byte budget applies when its flag is set, and zero then means a zero-byte
-budget. Bit 5 requires supervisor review. Bit 6 allows two staged file changes.
+budget. Bit 5 requires supervisor review by `echo`. Bit 6 allows two staged file changes.
 Bit 7 makes the file batch durable and requires supervisor review.
 A durable goal requires
 a writable journal with flush support. Use the single-file format
@@ -911,6 +911,10 @@ A clear bit uses grant-controlled egress.
 Bit 15 enables a finite HTTPS receive allowance in version 7, including a
 zero-byte allowance. Earlier versions and requests with bit 15 clear have
 an unlimited receive balance.
+
+Bit 17 selects the boot-loaded external ELF as the supervisor in versions
+7–9. It requires bit 5 and a successfully loaded external image. For durable
+goals, the default supervisor is `echo`.
 
 A missing or zero CPU word gives an unlimited allowance for its scope.
 A positive value must fit in a 64-bit unsigned nanosecond counter after
@@ -1446,8 +1450,9 @@ Call 62 requires the approval that the kernel recorded for the batch
 when it queued a passing supervisor receipt.
 
 Call 72 requires a successfully completed goal with a pending diff and
-an available reporting slot. It binds that specific batch to a fresh
-`echo` launch and queues an empty `ReviewRename` request (kind 10).
+an available reviewer slot. The kernel checks the requested program
+against the goal's policy and binds the batch to a fresh supervisor launch.
+It queues an empty `ReviewRename` request (kind 10).
 The reviewer starts with an empty RamFS handle table and runs outside the
 goal's membership and byte budgets. Reading the request through call 25
 leaves the grant available. Call 24 cannot issue this assignment.
@@ -1458,11 +1463,14 @@ available. In mode 2, the same launch supplies the matching digest from
 its preview. RamFS then checks the revision, sources, destinations and
 goal postconditions. A passing review returns 1 in `a2`. A blocked review
 returns 2–4. The kernel queues a `RenameReviewed` reply for the owner
-under the reviewer's launch handle. Call 27 returns task 5 as the sender
-and five little-endian RV64 words in the payload.
+under the reviewer's launch handle. Call 27 returns the reviewer's task ID
+(task 5 for `echo`) and five little-endian RV64 words in the payload.
 
 The embedded `echo` reviewer uses modes 1 and 2. Mode 0 remains available
 to its reporting slot for callers that combine preview and approval.
+An external reviewer receives the preview through mode 1 and chooses
+whether to request approval through mode 2.
+[External reviewer walkthrough](qemu-walkthroughs.md#require-an-independent-reviewer)
 
 | Word | Meaning |
 | --- | --- |

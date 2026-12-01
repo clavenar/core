@@ -162,7 +162,7 @@ pub fn create_with_timeout(
             options,
             read_limits: limits,
             allowed_tools: [allowed_tool, None],
-            require_rename_review: false,
+            required_reviewer: None,
             rename_limit: 1,
             durable: false,
             allow_https_probe: false,
@@ -435,7 +435,17 @@ fn read_file_diff(
 
 /// Gives one echo launch authority to review this completed goal's pending rename.
 pub fn launch_rename_reviewer(goal: usize) -> Option<usize> {
-    syscall_result(syscall(SYS_GOAL_LAUNCH_RENAME_REVIEWER, goal, 0, 0))
+    launch_rename_reviewer_with_program(goal, Program::Echo)
+}
+
+/// Starts the supervisor program allowed by the goal's publication policy.
+pub fn launch_rename_reviewer_with_program(goal: usize, program: Program) -> Option<usize> {
+    syscall_result(syscall(
+        SYS_GOAL_LAUNCH_RENAME_REVIEWER,
+        goal,
+        program as usize,
+        0,
+    ))
 }
 
 /// Reads the assigned batch and its SHA-256 digest without sending a review decision.

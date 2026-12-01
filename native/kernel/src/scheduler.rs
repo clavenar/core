@@ -700,9 +700,10 @@ impl Scheduler {
             LaunchScope::RenameReviewer(_) => Some(LaunchGrant::ReviewRename),
             _ => None,
         };
+        let program = Program::from_raw(program)?;
         let launch = self
             .prepare_launch(
-                Program::from_raw(program)?,
+                program,
                 agent.map(|binding| binding.handle),
                 LaunchParent::Shell,
                 grant,
@@ -716,7 +717,7 @@ impl Scheduler {
             LaunchScope::RenameReviewer(handle) => {
                 self.goal
                     .as_mut()?
-                    .bind_rename_reviewer(handle, launch.handle)?;
+                    .bind_rename_reviewer(handle, launch.handle, program)?;
                 TaskFs::empty()
             }
             LaunchScope::Goal {

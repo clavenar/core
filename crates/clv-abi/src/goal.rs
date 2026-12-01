@@ -768,8 +768,8 @@ pub struct CreatePolicy {
     pub options: CreateOptions,
     pub read_limits: ReadLimits,
     pub allowed_tools: [Option<ToolId>; 2],
-    /// Only the bound echo supervisor can approve publication of a rename.
-    pub require_rename_review: bool,
+    /// Selects the mandatory supervisor program for publication.
+    pub required_reviewer: Option<Program>,
     pub rename_limit: usize,
     /// Flush the root-level batch to a journal that supports the requested rename count.
     pub durable: bool,
@@ -808,6 +808,12 @@ impl CreatePolicy {
     const GUEST_ONLY: usize = 1 << 14;
     const LIMIT_HTTPS_RX: usize = 1 << 15;
     const HTTPS_PEER_HIGH: usize = 1 << 16;
+    const EXTERNAL_REVIEWER: usize = 1 << 17;
+
+    pub fn publication_reviewer(&self) -> Option<Program> {
+        self.required_reviewer
+            .or(self.durable.then_some(Program::Echo))
+    }
 
     pub fn registers(&self) -> Option<[usize; 6]> {
         if let [first, Some(second)] = self.allowed_tools
@@ -818,9 +824,12 @@ impl CreatePolicy {
         let mut words = self
             .options
             .registers_with_allowed_tool(self.read_limits, self.allowed_tools[0])?;
-        if self.require_rename_review {
-            words[1] |= Self::REQUIRE_RENAME_REVIEW;
-        }
+        words[1] |= match self.required_reviewer {
+            None => 0,
+            Some(Program::Echo) => Self::REQUIRE_RENAME_REVIEW,
+            Some(Program::External) => Self::REQUIRE_RENAME_REVIEW | Self::EXTERNAL_REVIEWER,
+            Some(_) => return None,
+        };
         match self.rename_limit {
             1 => {}
             MAX_GOAL_RENAMES => words[1] |= Self::ALLOW_TWO_RENAMES,
@@ -867,7 +876,15 @@ impl CreatePolicy {
         helper_cpu_limit_ms: Option<usize>,
         rx_limit_word: Option<usize>,
     ) -> Option<Self> {
-        let require_rename_review = words[1] & Self::REQUIRE_RENAME_REVIEW != 0;
+        let required_reviewer = match (
+            words[1] & Self::REQUIRE_RENAME_REVIEW != 0,
+            words[1] & Self::EXTERNAL_REVIEWER != 0,
+        ) {
+            (false, false) => None,
+            (true, false) => Some(Program::Echo),
+            (true, true) => Some(Program::External),
+            (false, true) => return None,
+        };
         let durable = words[1] & Self::DURABLE != 0;
         let allow_https_probe = words[1] & Self::ALLOW_HTTPS_PROBE != 0;
         let allow_mcp_init = words[1] & Self::ALLOW_MCP_INIT != 0;
@@ -890,6 +907,7 @@ impl CreatePolicy {
             1
         };
         words[1] &= !(Self::REQUIRE_RENAME_REVIEW
+            | Self::EXTERNAL_REVIEWER
             | Self::ALLOW_TWO_RENAMES
             | Self::DURABLE
             | Self::ALLOW_HTTPS_PROBE
@@ -910,7 +928,7 @@ impl CreatePolicy {
             options,
             read_limits,
             allowed_tools: [allowed_tool, second_tool],
-            require_rename_review,
+            required_reviewer,
             rename_limit,
             durable,
             allow_https_probe,
@@ -1029,6 +1047,9 @@ impl GoalCreateRequest {
             _ => return None,
         };
         if encoded.len() != word_count {
+            return None;
+        }
+        if version < 7 && policy[1] & CreatePolicy::EXTERNAL_REVIEWER as u64 != 0 {
             return None;
         }
         let required_text = if version >= 8 {

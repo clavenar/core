@@ -6232,6 +6232,34 @@ Use `goal revoke-file` to revoke the grant or discard the batch it staged.
 A RamFS change between grant and staging causes a `base-changed` denial.
 Inspect the reason with `goal observe --replay-file-stage`.
 
+#### Require an independent reviewer
+
+Build the [review_publication example](../userspace/libclv/examples/review_publication.rs)
+with the [libclv build command](#build-a-rust-program-with-libclv), selecting
+`--example review_publication`. Pass
+`target/riscv64gc-unknown-none-elf/release/examples/review_publication`
+to QEMU with `-initrd`.
+
+```text
+mkdir /work
+goal create --publish-under /work --require-rename-review external
+goal grant-create report.txt "approved result"
+agent run hello --stage-create
+wait hello
+goal diff --via external
+goal commit
+cat /work/report.txt
+goal audit --publication
+goal close
+```
+
+The example approves new `.txt` files under `/work` whose contents start
+with `approved `. Try `"draft result"` with an unused basename in a fresh
+goal to exercise its refusal.
+The kernel requires a passing decision from that external launch before
+commit. The audit identifies the reviewer and the distinct agent launch
+that staged the file.
+
 #### Give one agent both file grants
 
 Run this in a fresh guest. Grant the edits in the order the agent should

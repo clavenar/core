@@ -481,10 +481,15 @@ impl Children {
         true
     }
 
-    pub(super) fn review_rename(&mut self, goal: usize) -> Option<clv::goal::RenameReviewReceipt> {
-        let handle = clv::goal::launch_rename_reviewer(goal)?;
+    pub(super) fn review_rename(&mut self, goal: usize, program: Program) -> Option<clv::goal::RenameReviewReceipt> {
+        let handle = clv::goal::launch_rename_reviewer_with_program(goal, program)?;
         let mut buffer = [0; MESSAGE_MAX_BYTES];
-        let bytes = self.wait_echo_report(handle, ReplyKind::RenameReviewed, &mut buffer)?;
+        let bytes = if program == Program::Echo {
+            self.wait_echo_report(handle, ReplyKind::RenameReviewed, &mut buffer)?
+        } else {
+            self.handles[program as usize] = handle;
+            receive_report(handle, clv::wait(handle)?, ReplyKind::RenameReviewed, &mut buffer)?
+        };
         let receipt = clv::goal::RenameReviewReceipt::decode(bytes)?;
         (receipt.reviewer == handle && receipt.goal == goal).then_some(receipt)
     }
@@ -1006,7 +1011,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::RenameReviewed => {
             if let Some(receipt) = clv::goal::RenameReviewReceipt::decode(bytes) {
                 super::goal::print_reviewer(&receipt);
-                super::goal::print_review(receipt.review);
+                super::goal::print_review(receipt.review, Program::Echo);
             } else {
                 print(b"invalid rename review receipt\r\n");
             }

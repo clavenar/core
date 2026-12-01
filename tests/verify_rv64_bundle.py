@@ -31,6 +31,8 @@ def verify(bundle, revision):
         assert banner in boot and b"Sv39 paging enabled" in boot, boot
         read = guest.command("cat /hello.txt").splitlines()
         assert HELLO_TEXT in read, read
+        denied = guest.command("goal create --require-rename-review external").splitlines()
+        assert b"cannot create goal" in denied, denied
 
     with TemporaryDirectory(prefix="clavenar-boot-bundle-") as directory:
         program = Path(directory) / "external.elf"
@@ -48,6 +50,7 @@ def verify(bundle, revision):
         verify_external_publication(
             kernel, build_cargo_example(target_dir, "stage_rename"), Path(directory) / "publication.img",
         )
+        verify_external_review(kernel, build_cargo_example(target_dir, "review_publication"))
     print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
 
 
@@ -279,6 +282,46 @@ def verify_external_publication(kernel, program, journal):
             result = guest.command(f"cat /work/{name}").splitlines()
             assert contents in result, result
     assert journal.read_bytes() == durable_image, "The read-only boot changed the journal."
+
+
+def verify_external_review(kernel, program):
+    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
+        boot = guest.read_prompt("external reviewer boot")
+        assert b" program=external" in boot, boot
+        guest.command("mkdir /work")
+        required = b"supervisor review required (use goal diff --via external)"
+        for approved, contents in ((False, "draft result"), (True, "approved result")):
+            created = guest.command("goal create --publish-under /work --require-rename-review external")
+            assert b"goal created 0x" in created, created
+            grant = guest.command(f'goal grant-create report.txt "{contents}"').splitlines()
+            assert b"creation granted" in grant, grant
+            launch = guest.command("agent run hello --stage-create")
+            child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
+            assert child, launch
+            assert b"hello exited 0x0000000000000000" in guest.command("wait hello").splitlines()
+            assert required in guest.command("goal diff").splitlines()
+            assert b"cannot review rename via echo" in guest.command("goal diff --via echo").splitlines()
+            assert required in guest.command("goal commit").splitlines()
+            review = guest.command("goal diff --via external")
+            if approved:
+                reviewer = re.search(rb"reviewed by supervisor=(0x[0-9a-f]{16}) ", review)
+                assert reviewer and b"ready to commit" in review, review
+                assert b"cannot open path" in guest.command("cat /work/report.txt").splitlines()
+                committed = guest.command("goal commit")
+                assert b"creation committed" in committed, committed
+                assert contents.encode() in guest.command("cat /work/report.txt").splitlines()
+                audit = guest.command("goal audit --publication").splitlines()
+                assert any(
+                    b"outcome=published" in row and b" reviewer=" + reviewer[1] in row
+                    and row.endswith(b" staged_by=" + child[1])
+                    for row in audit
+                ), audit
+            else:
+                assert b"cannot review rename via external" in review.splitlines(), review
+                assert required in guest.command("goal commit").splitlines()
+                assert b"cannot open path" in guest.command("cat /work/report.txt").splitlines()
+                assert b"file changes discarded" in guest.command("goal discard").splitlines()
+            assert b"goal closed" in guest.command("goal close").splitlines()
 
 
 def main():

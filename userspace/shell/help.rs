@@ -84,7 +84,7 @@ entries! {
         "  --publish-limit 1|2" => "Limit staged file changes in one commit (default 1)",
         "  --replacement-bytes N" => "Limit total staged replacement and creation bytes",
         "  --rename-limit 1|2" => "Alias for --publish-limit",
-        "  --require-rename-review echo" => "Require echo to review staged file changes before commit",
+        "  --require-rename-review <echo|external>" => "Require a supervisor program to approve the staged batch",
         "  --durable" => "Save one or two reviewed files to a matching journal",
         "  --allow-helper <program> | --allow-tool <name@rev>" =>
             "Allow one helper or up to two exact tools (repeat --allow-tool)",
@@ -152,7 +152,7 @@ entries! {
     StageCreate { "goal stage-create <basename> <literal>" => "Stage a new file in the approved publication directory" },
     GrantCreate { "goal grant-create <basename> <literal>" => "Give the agent one exact new file to stage" },
     GoalDiff {
-        "goal diff [--via echo]" => "Review staged file changes directly or through a supervisor",
+        "goal diff [--via echo|external]" => "Review staged file changes directly or through the configured supervisor",
         "goal diff --digest" => "Show the SHA-256 digest and base revision of the staged batch",
     },
     GoalActions {

@@ -36,7 +36,7 @@ pub(crate) struct GoalOptions<'a> {
     pub replacement_bytes: Option<usize>,
     pub rename_under: Option<&'a [u8]>,
     pub rename_limit: Option<usize>,
-    pub require_rename_review: bool,
+    pub required_reviewer: Option<Program>,
     pub durable: bool,
     pub suspended: bool,
     pub checkpoint: bool,
@@ -175,12 +175,10 @@ impl<'a> GoalOptions<'a> {
                     parse_count(rest, &mut options.replacement_bytes)?
                 }
                 GoalFlag::RequireRenameReview
-                    if matches!(command, GoalCommand::Create) && !options.require_rename_review =>
+                    if matches!(command, GoalCommand::Create) && options.required_reviewer.is_none() =>
                 {
-                    let (b"echo", rest) = split_word(rest) else {
-                        return None;
-                    };
-                    options.require_rename_review = true;
+                    let (name, rest) = split_word(rest);
+                    options.required_reviewer = Some(reviewer_program(name)?);
                     rest
                 }
                 GoalFlag::Durable if matches!(command, GoalCommand::Create) && !options.durable => {
@@ -222,6 +220,10 @@ impl<'a> GoalOptions<'a> {
         }
         Some((options, arguments))
     }
+}
+
+pub(super) fn reviewer_program(name: &[u8]) -> Option<Program> {
+    Program::named(name).filter(|program| matches!(program, Program::Echo | Program::External))
 }
 
 fn parse_count<'a>(arguments: &'a [u8], slot: &mut Option<usize>) -> Option<&'a [u8]> {

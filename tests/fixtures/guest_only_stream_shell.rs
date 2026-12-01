@@ -25,7 +25,7 @@ fn create_search_goal() -> usize {
                 helpers: None,
             },
             allowed_tools: [Some(TEXT_SEARCH_V1.id), None],
-            require_rename_review: false,
+            required_reviewer: None,
             rename_limit: 1,
             durable: false,
             allow_https_probe: false,
