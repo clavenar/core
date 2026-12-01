@@ -14,10 +14,18 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize) -> ! {
     else {
         clv::exit(2);
     };
-    if grant != GrantKind::File as usize || agent::stage_rename(file, b"final.txt") {
+    if grant != GrantKind::File as usize {
         clv::exit(2);
     }
     let definition = agent::DefinitionId::from_request(kind, bytes);
+    if definition.is_some_and(|definition| definition.intent == agent::PlanIntent::FindGreeting) {
+        let rename = agent::stage_rename(file, b"final.txt");
+        let replacement = agent::stage_granted_replacement(file);
+        clv::exit(usize::from(rename || replacement));
+    }
+    if agent::stage_rename(file, b"final.txt") {
+        clv::exit(2);
+    }
     if definition == Some(agent::ORGANIZE_FILE_V5) {
         clv::exit(run_native(file));
     }

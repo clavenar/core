@@ -1,6 +1,6 @@
 use clv_abi::agent::{
     DefinitionPin, GrantedFileChange, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5,
-    SHA256_BYTES,
+    PlanIntent, SHA256_BYTES,
 };
 use clv_abi::audit::{
     DenialDetail, DenialEvent, PublicationObservation, PublicationOutcome, PublicationReviewer,
@@ -189,6 +189,9 @@ impl Goal {
             && let MemberRole::Agent(binding) = member.role
             && let Some(pin) = binding.definition.and_then(DefinitionPin::decode)
         {
+            if pin.id.intent != PlanIntent::OrganizeFile {
+                return Err(RenameDenial::DefinitionEffectDenied);
+            }
             match pin.id {
                 ORGANIZE_FILE_V2 if member.host_step != HostStep::SearchApproved => {
                     return Err(RenameDenial::PlanRequired);
@@ -505,7 +508,7 @@ impl Scheduler {
         let goal = self.goal.as_mut()?;
         let staged = goal.check_deletion_staging().and_then(|()| {
             if binding.definition.is_some() {
-                return Err(RenameDenial::NoDeletionGrant);
+                return Err(RenameDenial::DefinitionEffectDenied);
             }
             self.tasks[self.current].fs.stage_granted_deletion(
                 fs,
@@ -545,10 +548,12 @@ impl Scheduler {
         let caller = LaunchParent::Agent(member.handle);
         let goal = self.goal.as_mut()?;
         let outcome = goal.check_file_staging().and_then(|()| {
+            if binding.definition.is_some() {
+                return Err(RenameDenial::DefinitionEffectDenied);
+            }
             let grant = goal
                 .creation_grant
                 .as_ref()
-                .filter(|_| binding.definition.is_none())
                 .ok_or(RenameDenial::NoCreationGrant)?;
             let change = grant.stage(fs, &goal.rename_policy, caller)?;
             goal.add_file_change(fs, change)?;
@@ -576,10 +581,13 @@ impl Scheduler {
         length: Option<usize>,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
-        let (_, member, _) = self.current_agent_member()?;
+        let (_, member, binding) = self.current_agent_member()?;
         let child = member.handle;
         let goal = self.goal.as_mut()?;
         let staged = goal.check_file_staging().and_then(|()| {
+            if binding.definition.is_some() {
+                return Err(RenameDenial::DefinitionEffectDenied);
+            }
             self.tasks[self.current].fs.stage_granted_replacement(
                 fs,
                 fd,

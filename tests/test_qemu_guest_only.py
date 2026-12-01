@@ -5518,6 +5518,26 @@ class GuestOnlyShellTest(unittest.TestCase):
                             self.expect_line("goal diff", b"no staged changes")
                         self.expect_line("goal close", b"goal closed")
 
+    def test_pinned_search_definition_cannot_stage_file_effects(self):
+        feature = "qemu-organizer-policy-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with self.boot_shell(kernel=kernel):
+            self.shell.command("write /source.txt original")
+            for grant in ("--stage-rename --destination final.txt", '--stage-write "proposed"'):
+                with self.subTest(grant=grant):
+                    goal = self.create_goal("")
+                    self.expect_line(f"goal grant-file {grant} /source.txt", b"file granted")
+                    child = self.launch_agent("--mock find-greeting@2")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    denial = b" denied=definition-effect-denied caller=agent caller_child=" + child
+                    self.assertEqual(self.expect_transaction_audit(goal, "renames", 1),
+                                     [b'name="final.txt"' + denial])
+                    self.expect_line("goal audit --replacements", b"replacement_bytes=<unavailable>" + denial)
+                    self.expect_line("goal diff", b"no staged changes")
+                    self.expect_line("cat /source.txt", b"original")
+                    self.expect_line("cat /final.txt", b"cannot open path")
+                    self.expect_line("goal close", b"goal closed")
+
     def test_organizer_requires_an_authenticated_local_mcp_match(self):
         feature = "qemu-organizer-policy-test"
         kernel = build_kernel(TARGET_DIR / feature, feature=feature)

@@ -965,6 +965,9 @@ A matching external agent can run `find-greeting@2`, `find-greeting@7`,
 `PlanDefinition` request. The kernel uses the same definition pin, grants
 and resource checks as for the embedded worker. Both organizer revisions
 require authenticated MCP evidence before staging.
+Pinned search definitions carry read-only file authority. Pinned organizer
+definitions authorize only scoped rename staging. The kernel checks the
+definition's file-effect limits even when the goal supplies a file grant.
 The local `find-greeting@2` checkpoint accepts a digest-pinned external worker.
 
 A missing or zero CPU word gives an unlimited allowance for its scope.
@@ -2235,6 +2238,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 24 | `deletion-journal-unsupported` — the durable publication cannot record a deletion |
 | 25 | `no-deletion-grant` — the calling agent has no matching live deletion grant |
 | 26 | `native-tool-required` — the native organizer has yet to collect a nonempty native MCP reply |
+| 27 | `definition-effect-denied` — the pinned agent definition excludes the requested file effect |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and
