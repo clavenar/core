@@ -24,6 +24,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
+from machine_checkpoint import checkpoint_image
 from machine_artifact import approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -725,7 +726,12 @@ def main() -> int:
     checkpoint_disk = args.checkpoint_disk
     if args.mode == "recover" and checkpoint_disk is None:
         parser.error("--mode recover requires --checkpoint-disk")
-    if checkpoint_disk is not None and args.mode not in ("mcp", "recover"):
+    if checkpoint_disk is not None and args.standalone:
+        try:
+            checkpoint_image(checkpoint_disk)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif checkpoint_disk is not None and args.mode not in ("mcp", "recover"):
         parser.error("--checkpoint-disk requires --mode mcp or --mode recover")
     replay_source = (args.replay_journal, args.replay_session, args.replay_goal)
     if args.mode == "replay":
@@ -782,6 +788,8 @@ def main() -> int:
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
                        restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone, on_ready=partial(notify_ready, identity, journal=path))
+        if args.standalone:
+            return boot(b"", checkpoint_disk=checkpoint_disk)
         return run_session(args, parser, path, checkpoint_disk, boot, identity)
 
 
