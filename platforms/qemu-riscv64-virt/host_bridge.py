@@ -26,9 +26,10 @@ from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
     TokenUsage, choose_action,
 )
+from qemu_native import TARGETS, kernel_path, machine, virtio
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
-KERNEL = Path("target/riscv64gc-unknown-none-elf/release/clavenar-kernel")
+KERNEL = kernel_path("rv64")
 JOURNAL = Path("target/host-bridge.sqlite3")
 REPLAY_JOURNAL = Path("target/host-bridge-replay.sqlite3")
 SOCKET_TIMEOUT = 5
@@ -417,6 +418,8 @@ def run_qemu(
     *,
     durable_disk: Path | None = None,
     kernel: Path = KERNEL,
+    arch: str = "rv64",
+    accel: str = "tcg",
     initrd: Path | None = None,
 ) -> int:
     boot_files = ["-kernel", str(kernel)]
@@ -429,7 +432,7 @@ def run_qemu(
         filename = str(image).replace(",", ",,")
         drives.extend([
             "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback",
-            "-device", f"virtio-blk-device,drive={drive_id}",
+            "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
     with TemporaryDirectory(prefix="clavenar-bridge-") as directory:
         path = str(Path(directory) / "bridge.sock")
@@ -438,12 +441,10 @@ def run_qemu(
             listener.bind(path)
             listener.listen(1)
             guest = subprocess.Popen([
-                "qemu-system-riscv64", "-machine", "virt", "-accel", "tcg",
-                "-m", "128M", "-smp", "1", "-bios", "default", "-nographic",
+                *machine(arch, accel), "-m", "128M", "-smp", "1", "-nographic",
                 "-nic", "none", *boot_files,
-                "-global", "virtio-mmio.force-legacy=off",
                 "-chardev", f"socket,id=bridge,path={path},server=off",
-                "-device", "virtio-serial-device,max_ports=1",
+                "-device", virtio(arch, "serial", "max_ports=1"),
                 "-device", "virtconsole,chardev=bridge,nr=0",
                 *drives,
             ])
@@ -467,7 +468,9 @@ def run_qemu(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel", type=Path, default=KERNEL, help="RV64 kernel ELF to boot")
+    parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native guest architecture")
+    parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
+    parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
     parser.add_argument("--initrd", type=Path, help="external ELF or newc boot archive")
     parser.add_argument("--journal", type=Path, help="SQLite journal for live requests or replay receipts")
     parser.add_argument("--checkpoint-disk", type=Path, help="host checkpoint image for MCP or recovery")
@@ -490,6 +493,10 @@ def main() -> int:
         help="host response to exercise",
     )
     args = parser.parse_args()
+    if args.accel == "kvm" and args.arch != "amd64":
+        parser.error("--accel kvm requires --arch amd64")
+    if args.kernel is None:
+        args.kernel = kernel_path(args.arch)
     checkpoint_disk = args.checkpoint_disk
     if args.mode == "recover" and checkpoint_disk is None:
         parser.error("--mode recover requires --checkpoint-disk")
@@ -516,7 +523,7 @@ def main() -> int:
     ):
         parser.error(f"--mode {args.mode} requires --mcp-port between 1 and 65535")
     if not args.kernel.is_file():
-        parser.error(f"RV64 kernel ELF does not exist ({args.kernel})")
+        parser.error(f"{args.arch} kernel ELF does not exist ({args.kernel})")
     if args.initrd is not None and not args.initrd.is_file():
         parser.error(f"initial RAM disk does not exist ({args.initrd})")
 
@@ -536,7 +543,8 @@ def main() -> int:
         for sqlite_path in (path, args.replay_journal):
             if sqlite_path is not None and identity in journal_files(sqlite_path.resolve()):
                 parser.error("--durable-disk must be separate from SQLite journals and their sidecars")
-    boot = partial(run_qemu, durable_disk=durable_disk, kernel=args.kernel, initrd=args.initrd)
+    boot = partial(run_qemu, durable_disk=durable_disk, kernel=args.kernel, initrd=args.initrd,
+                   arch=args.arch, accel=args.accel)
 
     if args.mode == "replay":
         source = args.replay_journal.resolve()

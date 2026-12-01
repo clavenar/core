@@ -154,3 +154,21 @@ impl Port {
         Ok(length)
     }
 }
+
+pub(crate) fn probe_bridge(bridge: Console) -> Option<Port> {
+    // SAFETY: This runs on the boot CPU with the selected transport registers mapped.
+    match unsafe { bridge.probe() } {
+        Ok(port) => {
+            crate::drivers::uart::write(b"host bridge ready\r\n");
+            Some(port)
+        }
+        Err(error) => {
+            crate::drivers::uart::write(match error {
+                ProbeError::Device => b"host bridge unavailable\r\n",
+                ProbeError::InvalidReply => b"host bridge invalid reply\r\n",
+                ProbeError::Timeout => b"host bridge timed out\r\n",
+            });
+            None
+        }
+    }
+}

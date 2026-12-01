@@ -1,5 +1,6 @@
 """Boot the AMD64 PC and verify a separately linked native SDK program."""
 
+from contextlib import closing
 from hashlib import sha256
 import os
 import re
@@ -14,6 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
+from test_qemu_guest_only import QemuShell
 from qemu_artifacts import build_cargo_example, newc_archive
 
 TARGET = "x86_64-unknown-none"
@@ -182,6 +184,16 @@ class Amd64Boot(unittest.TestCase):
                 (b"clsh> ", b"cat /final.txt\n"),
             ])
             self.assertEqual(journal.read_bytes(), saved)
+
+    def test_console_bridge_negotiation(self):
+        for mode, expected in [("probe-only", b"host bridge ready"),
+                               ("invalid-probe", b"host bridge invalid reply"),
+                               ("silent-probe", b"host bridge timed out")]:
+            with self.subTest(mode=mode), closing(QemuShell(broker_args=[
+                "--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"), "--mode", mode,
+            ])) as guest:
+                self.assertIn(expected, guest.read_prompt("boot"))
+                self.assertIn(b"Hello from RamFS", guest.command("cat /hello.txt"))
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

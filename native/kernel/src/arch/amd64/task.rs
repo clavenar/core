@@ -42,6 +42,12 @@ pub(super) fn start(
     for disk in scheduler.journal_disks() {
         disk.enable_interrupt();
     }
+    use crate::drivers::virtio::console::{Console, probe_bridge};
+    let console = unsafe { Console::discover() }.and_then(probe_bridge);
+    scheduler.attach_host_bridge(console);
+    if let Some(port) = scheduler.host_bridge_port() {
+        port.enable_interrupt();
+    }
     if direct {
         scheduler.start_external_boot(digests.map(|digest| digest.is_some()));
     }
@@ -61,8 +67,15 @@ fn expire(scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
 fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs) {
     for source in super::pic::take_pending() {
         scheduler.wake_journal_saves(Some(source), fs);
+        if scheduler
+            .host_bridge_port()
+            .is_some_and(|port| port.interrupt_source() == source)
+        {
+            scheduler.wake_host_reply(true);
+        }
     }
     scheduler.wake_journal_saves(None, fs);
+    scheduler.wake_host_reply(false);
     if serial::take_receive_event() {
         scheduler.wake_console();
     }

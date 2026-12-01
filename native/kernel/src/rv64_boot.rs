@@ -1,7 +1,7 @@
 use crate::arch::riscv64::{boot_payload, idle, initialize_timer, trap};
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::{write_hex, write_hex_bytes};
-use crate::drivers::virtio::console::{Console, Port, ProbeError};
+use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
 use crate::drivers::{plic, rtc, uart};
 use crate::fs::ramfs::RamFs;
@@ -113,24 +113,6 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
             unix_time_offset,
             after_paging,
         )
-    }
-}
-
-fn probe_bridge(bridge: Console) -> Option<Port> {
-    // SAFETY: This runs on the boot hart with the selected MMIO page mapped.
-    match unsafe { bridge.probe() } {
-        Ok(port) => {
-            uart::write(b"host bridge ready\r\n");
-            Some(port)
-        }
-        Err(error) => {
-            uart::write(match error {
-                ProbeError::Device => b"host bridge unavailable\r\n",
-                ProbeError::InvalidReply => b"host bridge invalid reply\r\n",
-                ProbeError::Timeout => b"host bridge timed out\r\n",
-            });
-            None
-        }
     }
 }
 
