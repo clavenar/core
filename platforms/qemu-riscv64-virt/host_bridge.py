@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import BinaryIO, NamedTuple
 from uuid import uuid4
 
+from boot_bundle import boot_bundle
 from boot_images import digest_argument, snapshot
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
@@ -511,6 +512,8 @@ def main() -> int:
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
+    lease_options.add_argument("--bundle", type=Path, help="boot a native release bundle")
+    lease_options.add_argument("--bundle-sha256", type=digest_argument, help="pin the release SHA256SUMS file")
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
@@ -525,7 +528,7 @@ def main() -> int:
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
     actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
-    parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native guest architecture")
+    parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
     parser.add_argument("--initrd", type=Path, help="external ELF or newc boot archive")
@@ -573,6 +576,21 @@ def main() -> int:
     if args.machine_status is not None:
         print(json.dumps(owner_status(args.machine_status), sort_keys=True))
         return 0
+    release = None
+    if args.bundle_sha256 and not args.bundle:
+        parser.error("--bundle-sha256 requires --bundle")
+    if args.bundle:
+        if any((args.kernel, args.initrd, args.kernel_sha256, args.initrd_sha256)):
+            parser.error("--bundle supplies the kernel, initrd and their digests")
+        try:
+            arch, args.kernel, args.kernel_sha256, args.initrd, args.initrd_sha256, release = boot_bundle(
+                args.bundle, args.bundle_sha256)
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(str(error))
+        if args.arch is not None and args.arch != arch:
+            parser.error("release target differs from the requested architecture")
+        args.arch = arch
+    args.arch = args.arch or "rv64"
     explicit_mode = args.mode
     goal = None
     if args.goal_sha256 and not (args.run_goal or args.goal_spec):
@@ -605,9 +623,14 @@ def main() -> int:
         if not 0 < args.lease_ms < 2**63:
             parser.error("--lease-ms requires a positive 63-bit duration")
         _, worker_args = lease_options.parse_known_args()
+        if release:
+            worker_args.extend(["--arch", args.arch, "--kernel", str(args.kernel), "--kernel-sha256", args.kernel_sha256,
+                                "--initrd", str(args.initrd), "--initrd-sha256", args.initrd_sha256])
         if goal and explicit_mode is None:
             worker_args.extend(["--mode", args.mode])
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
+        if record and release:
+            record.update("starting", release=release)
         journal = None
         if record and args.mode not in (*PROBE_REPLIES, "recover", "replay"):
             journal = args.journal or record.directory / "broker.sqlite3"
