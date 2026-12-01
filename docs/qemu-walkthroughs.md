@@ -112,14 +112,14 @@ out=$(mktemp -d)
 bundle=$(python3 -B xtask/native_release.py --arch amd64 --bundle-dir "$out")
 bridge=platforms/qemu-riscv64-virt/host_bridge.py
 python3 "$bridge" --bundle "$bundle" --accel kvm --lease-ms 15000 \
-  --machine-dir "$out/rank" --run-goal local-rank
+  --machine-dir "$out/rank" --run-goal local-rank --standalone
 python3 "$bridge" --machine-status "$out/rank"
 ```
 
 The example supplies counts 4 and 1 and records score 9. The receipt includes
 the result digest, instruction allowance, module bytes read, four reply bytes
 and guest CPU nanoseconds. For RV64 use `--arch rv64` when building and omit
-`--accel kvm`. In either guest, the model runs without an inference provider.
+`--accel kvm`. In either guest, the VM has a serial console and boots without a NIC or host service device.
 A `--goal-spec` file can choose its own counts or withhold the score.
 
 ```json

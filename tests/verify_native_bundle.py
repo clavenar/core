@@ -65,13 +65,15 @@ def verify_managed_goal(bundle, directory):
     if "local_rank_model" in json.loads((bundle / "build.json").read_bytes()):
         local = directory / "managed-local-rank"
         result = [sys.executable, host, *pins, "--machine-dir", local, "--lease-ms", "15000",
-                  "--run-goal", "local-rank"]
+                  "--run-goal", "local-rank", "--standalone"]
         if ARCH == "amd64":
             result.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
         run(result, check=True, timeout=20)
         ranked = json.loads((local / "machine.json").read_bytes())
         goal = ranked["goal"]
         assert ranked["state"] == "finished" and ranked["broker_session"] is None
+        assert ranked["transport"] == "standalone" and ranked["readiness"] == "guest-shell"
+        assert not (local / "broker.sqlite3").exists()
         assert goal["score"] == 9 and goal["result_sha256"] == sha256(pack("<i", 9)).hexdigest()
         assert goal["reply_bytes"] == 4 and goal["cpu_ns"] > 0
     verify_revoked_machine(pins, directory, host)
