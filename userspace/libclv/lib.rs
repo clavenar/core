@@ -123,7 +123,7 @@ pub fn read_console_blocking() -> Option<u8> {
     u8::try_from(syscall(SYS_READ_CONSOLE, READ_CONSOLE_WAIT, 0, 0)).ok()
 }
 
-/// Writes from a caller-owned stack buffer in one syscall.
+/// Writes from caller-owned memory in one syscall.
 pub fn write_console(bytes: &[u8]) -> Option<usize> {
     syscall_result(syscall(
         SYS_WRITE_CONSOLE,

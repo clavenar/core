@@ -12,7 +12,7 @@ use crate::arch::monotonic_nanos;
 use crate::arch::riscv64::trap::TrapFrame;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{BUFFER_BYTES, NetError, Nic};
-use crate::memory::usercopy::UserStack;
+use crate::memory::usercopy::UserMemory;
 use crate::scheduler::{Scheduler, WaitResult};
 
 pub(super) fn dispatch(
@@ -37,12 +37,12 @@ pub(super) fn dispatch(
             if mode & !(HTTPS_RESULT_WAIT | HTTPS_RESULT_BODY) != 0 {
                 return Ok(WaitResult::Unavailable);
             }
-            let stack = scheduler.address_space().stack;
+            let memory = scheduler.address_space().memory;
             let address = frame.registers[REG_A2];
             let capacity = frame.registers[REG_A3];
             let include_body = mode & HTTPS_RESULT_BODY != 0;
             let Some((status, length)) = scheduler.poll_https(argument, include_body, |result| {
-                stack.copy_to_user(result, address, capacity)
+                memory.copy_to_user(result, address, capacity)
             }) else {
                 return Ok(WaitResult::Unavailable);
             };
@@ -56,12 +56,12 @@ pub(super) fn dispatch(
             return Ok(WaitResult::Ready(status));
         }
         SET_MCP_TOKEN => {
-            let stack = scheduler.address_space().stack;
+            let memory = scheduler.address_space().memory;
             let address = frame.registers[REG_A2];
             let length = frame.registers[REG_A3];
             return Ok(
                 if scheduler.set_mcp_token(argument, length, |bytes| {
-                    stack.copy_from_user(address, bytes)
+                    memory.copy_from_user(address, bytes)
                 }) {
                     WaitResult::Ready(0)
                 } else {
@@ -90,10 +90,10 @@ pub(super) fn dispatch(
                 .map_or(WaitResult::Unavailable, WaitResult::Ready));
         }
         TAKE_HTTPS_PROBE => {
-            let stack = scheduler.address_space().stack;
+            let memory = scheduler.address_space().memory;
             let capacity = frame.registers[REG_A2];
             let Some((request, address, deadline, kind)) = scheduler.take_https(|token| {
-                capacity == MCP_TOKEN_BYTES && stack.copy_to_user(token, argument, capacity)
+                capacity == MCP_TOKEN_BYTES && memory.copy_to_user(token, argument, capacity)
             }) else {
                 return Ok(WaitResult::Ready(0));
             };
@@ -103,13 +103,13 @@ pub(super) fn dispatch(
             return Ok(WaitResult::Ready(request));
         }
         COMPLETE_HTTPS_PROBE => {
-            let stack = scheduler.address_space().stack;
+            let memory = scheduler.address_space().memory;
             let address = frame.registers[REG_A3];
             let length = frame.registers[REG_A4];
             return Ok(HttpsStatus::from_raw(frame.registers[REG_A2])
                 .and_then(|status| {
                     scheduler.complete_https(argument, status, length, |result| {
-                        stack.copy_from_user(address, result)
+                        memory.copy_from_user(address, result)
                     })
                 })
                 .map_or(WaitResult::Unavailable, |status| {
@@ -124,12 +124,15 @@ pub(super) fn dispatch(
     };
     let address = frame.registers[REG_A1];
     let length = frame.registers[REG_A2];
-    let valid_length = match operation {
-        FrameOperation::Receive => length == MAX_FRAME_BYTES,
-        FrameOperation::Transmit => (ETHERNET_HEADER_BYTES..=MAX_FRAME_BYTES).contains(&length),
+    let memory = scheduler.address_space().memory;
+    let valid = match operation {
+        FrameOperation::Receive => length == MAX_FRAME_BYTES && memory.can_write(address, length),
+        FrameOperation::Transmit => {
+            (ETHERNET_HEADER_BYTES..=MAX_FRAME_BYTES).contains(&length)
+                && memory.can_read(address, length)
+        }
     };
-    let stack = scheduler.address_space().stack;
-    if !valid_length || !stack.contains(address, length) {
+    if !valid {
         return Ok(WaitResult::Unavailable);
     }
     let Some(nic) = interface else {
@@ -154,7 +157,7 @@ pub(super) fn dispatch(
             Ok(Some(0))
         }
         FrameOperation::Transmit if expired => return Ok(WaitResult::Unavailable),
-        FrameOperation::Receive => receive(scheduler, nic, stack, address, request),
+        FrameOperation::Receive => receive(scheduler, nic, memory, address, request),
         FrameOperation::Transmit => {
             let budget = if request == 0 {
                 None
@@ -164,7 +167,7 @@ pub(super) fn dispatch(
                 };
                 Some(budget)
             };
-            transmit(nic, stack, address, length, budget)
+            transmit(nic, memory, address, length, budget)
         }
     };
     let length = match result? {
@@ -185,7 +188,7 @@ pub(super) fn dispatch(
 fn receive(
     scheduler: &mut Scheduler,
     nic: &mut Nic,
-    stack: UserStack,
+    memory: UserMemory,
     address: usize,
     request: usize,
 ) -> Result<Option<usize>, NetError> {
@@ -200,7 +203,7 @@ fn receive(
             };
             Some(budget)
         };
-        if !stack.copy_to_user(frame, address, MAX_FRAME_BYTES) {
+        if !memory.copy_to_user(frame, address, MAX_FRAME_BYTES) {
             return SYSCALL_ERROR;
         }
         if let Some(budget) = budget {
@@ -213,7 +216,7 @@ fn receive(
 
 fn transmit(
     nic: &mut Nic,
-    stack: UserStack,
+    memory: UserMemory,
     address: usize,
     length: usize,
     budget: Option<&mut HttpsTxBudget>,
@@ -223,7 +226,7 @@ fn transmit(
     }
     let mut bytes = [0; MAX_FRAME_BYTES];
     let frame = &mut bytes[..length];
-    if !stack.copy_from_user(address, frame) {
+    if !memory.copy_from_user(address, frame) {
         return Ok(Some(SYSCALL_ERROR));
     }
     nic.send_frame(frame)?;

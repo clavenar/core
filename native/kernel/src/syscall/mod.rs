@@ -59,7 +59,7 @@ use crate::fs::ramfs::{
 };
 use crate::ipc::pipe::PipeResult;
 use crate::ipc::{Message, MessageKind};
-use crate::memory::usercopy::UserStack;
+use crate::memory::usercopy::UserMemory;
 use crate::scheduler::{
     AgentControlOutcome, AgentRunOptions, DelegationTarget, LaunchScope, Mailbox, ReceiveResult,
     Scheduler, WaitResult,
@@ -91,7 +91,7 @@ pub(crate) fn dispatch(
     let a2 = frame.registers[REG_A2];
     let a3 = frame.registers[REG_A3];
     let number = frame.registers[REG_A7];
-    let stack = scheduler.address_space().stack;
+    let memory = scheduler.address_space().memory;
     let mut deadline_ns = None;
     frame.registers[REG_A0] = match number {
         SYS_PROBE => {
@@ -104,7 +104,7 @@ pub(crate) fn dispatch(
             if scheduler.record_console_write_denial() {
                 SYSCALL_ERROR
             } else {
-                write_console(stack, a0, a1)
+                write_console(memory, a0, a1)
             }
         }
         SYS_TIMER_FIRED => usize::from(scheduler.timer_fired()),
@@ -130,42 +130,41 @@ pub(crate) fn dispatch(
                 None => SYSCALL_ERROR,
             }
         }
-        SYS_OPEN => open_file(scheduler, fs, stack, a0, a1, a2).unwrap_or(SYSCALL_ERROR),
-        SYS_OPEN_AT => with_user_path(stack, a1, a2, |path| {
+        SYS_OPEN => open_file(scheduler, fs, memory, a0, a1, a2).unwrap_or(SYSCALL_ERROR),
+        SYS_OPEN_AT => with_user_path(memory, a1, a2, |path| {
             scheduler.task_fs().open_at(fs, a0, path)
         })
         .unwrap_or(SYSCALL_ERROR),
         SYS_READ
             if (a3 == 0 || (a3 == READ_SHOW_PROTECTED && scheduler.is_shell()))
-                && stack.contains(a1, a2) =>
+                && memory.can_write(a1, a2) =>
         {
             scheduler
                 .read_file(fs, a0, a2, a3 == READ_SHOW_PROTECTED, |bytes| {
-                    stack.copy_to_user(bytes, a1, a2)
+                    memory.copy_to_user(bytes, a1, a2)
                 })
                 .unwrap_or_else(|error| error as usize)
         }
         SYS_READDIR => scheduler
             .task_fs()
-            .readdir(fs, a0, |name| stack.copy_to_user(name, a1, a2))
+            .readdir(fs, a0, |name| memory.copy_to_user(name, a1, a2))
             .unwrap_or(SYSCALL_ERROR),
         SYS_CLOSE => scheduler.task_fs().close(fs, a0).unwrap_or(SYSCALL_ERROR),
         SYS_WRITE => {
-            write_file(scheduler.task_fs(), fs, stack, a0, a1, a2).unwrap_or(SYSCALL_ERROR)
+            write_file(scheduler.task_fs(), fs, memory, a0, a1, a2).unwrap_or(SYSCALL_ERROR)
         }
-        SYS_UNLINK => with_user_path(stack, a0, a1, |path| scheduler.task_fs().unlink(fs, path))
+        SYS_UNLINK => with_user_path(memory, a0, a1, |path| scheduler.task_fs().unlink(fs, path))
             .unwrap_or(SYSCALL_ERROR),
-        SYS_MKDIR => with_user_path(stack, a0, a1, |path| scheduler.task_fs().mkdir(fs, path))
+        SYS_MKDIR => with_user_path(memory, a0, a1, |path| scheduler.task_fs().mkdir(fs, path))
             .unwrap_or(SYSCALL_ERROR),
-        SYS_CHDIR => with_user_path(stack, a0, a1, |path| scheduler.task_fs().chdir(fs, path))
+        SYS_CHDIR => with_user_path(memory, a0, a1, |path| scheduler.task_fs().chdir(fs, path))
             .unwrap_or(SYSCALL_ERROR),
         SYS_GETCWD => scheduler
             .task_fs()
-            .getcwd(fs, |path| stack.copy_to_user(path, a0, a1))
+            .getcwd(fs, |path| memory.copy_to_user(path, a0, a1))
             .unwrap_or(SYSCALL_ERROR),
-        SYS_RMDIR => {
-            with_user_path(stack, a0, a1, |path| scheduler.rmdir(fs, path)).unwrap_or(SYSCALL_ERROR)
-        }
+        SYS_RMDIR => with_user_path(memory, a0, a1, |path| scheduler.rmdir(fs, path))
+            .unwrap_or(SYSCALL_ERROR),
         SYS_SPAWN => match a1 {
             0 => Some(LaunchScope::Plain),
             SPAWN_STDIO => Some(LaunchScope::Stdio),
@@ -192,7 +191,7 @@ pub(crate) fn dispatch(
         SYS_SPAWN_WITH_FILE_PIPE => scheduler
             .spawn(fs, a0, LaunchScope::FileWithPipe(a1), None)
             .unwrap_or(SYSCALL_ERROR),
-        SYS_GOAL_CREATE => read_goal_create_request(stack, a0, a1)
+        SYS_GOAL_CREATE => read_goal_create_request(memory, a0, a1)
             .and_then(|request| {
                 scheduler.create_goal(request.policy, request.files, request.timeout_ms, fs)
             })
@@ -236,10 +235,10 @@ pub(crate) fn dispatch(
                 })
             }
             WAIT_DENIAL_WATCH_UPDATE
-                if a1 >= size_of::<EncodedDenialSnapshot>() && stack.contains(a0, a1) =>
+                if a1 >= size_of::<EncodedDenialSnapshot>() && memory.can_write(a0, a1) =>
             {
                 match scheduler
-                    .wait_denial_snapshot(frame, |bytes| stack.copy_to_user(bytes, a0, a1))
+                    .wait_denial_snapshot(frame, |bytes| memory.copy_to_user(bytes, a0, a1))
                 {
                     WaitResult::Blocked => return Outcome::Wait,
                     WaitResult::Ready(length) => Some(length),
@@ -269,24 +268,26 @@ pub(crate) fn dispatch(
         )
         .unwrap_or(SYSCALL_ERROR),
         SYS_GOAL_REVIEW_BATCH_GRANTED => scheduler
-            .review_granted_rename(fs, |changes| copy_rename_diff(stack, a0, a1, Some(changes)))
+            .review_granted_rename(fs, |changes| {
+                copy_rename_diff(memory, a0, a1, Some(changes))
+            })
             .map_or(SYSCALL_ERROR, |(count, entries, verdict)| {
                 frame.registers[REG_A1] = entries;
                 frame.registers[REG_A2] = verdict.map_or_else(|reason| reason as usize, |()| 1);
                 count
             }),
         SYS_GOAL_OBSERVE => scheduler
-            .observe_goal(|bytes| stack.copy_to_user(bytes, a0, a1))
+            .observe_goal(|bytes| memory.copy_to_user(bytes, a0, a1))
             .unwrap_or(SYSCALL_ERROR),
         SYS_GOAL_STAGE_RENAME => scheduler
-            .stage_goal_rename(a0, fs, a1, a3, |name| stack.copy_from_user(a2, name))
+            .stage_goal_rename(a0, fs, a1, a3, |name| memory.copy_from_user(a2, name))
             .unwrap_or(SYSCALL_ERROR),
         SYS_AGENT_STAGE_RENAME => scheduler
-            .stage_agent_rename(fs, a0, a2, |name| stack.copy_from_user(a1, name))
+            .stage_agent_rename(fs, a0, a2, |name| memory.copy_from_user(a1, name))
             .unwrap_or(SYSCALL_ERROR),
         SYS_GOAL_RENAME_DIFF if a3 <= 1 => scheduler
             .read_goal_diff(a0, a3 == 1, fs, |changes| {
-                copy_rename_diff(stack, a1, a2, changes)
+                copy_rename_diff(memory, a1, a2, changes)
             })
             .map_or(SYSCALL_ERROR, |(count, entries, review)| {
                 frame.registers[REG_A1] = entries;
@@ -349,7 +350,7 @@ pub(crate) fn dispatch(
                 }
             }),
         SYS_GOAL_AUDIT => {
-            let copy = |bytes: &[u8]| stack.copy_to_user(bytes, a1, a2);
+            let copy = |bytes: &[u8]| memory.copy_to_user(bytes, a1, a2);
             let snapshot = match a3 {
                 0 => scheduler.goal_delegation_audit(a0, copy),
                 GOAL_AUDIT_EGRESS => {
@@ -371,7 +372,7 @@ pub(crate) fn dispatch(
             write_audit_result(frame, snapshot)
         }
         SYS_GOAL_REPLY_AUDIT => scheduler
-            .goal_reply_audit(a0, |bytes| stack.copy_to_user(bytes, a1, a2))
+            .goal_reply_audit(a0, |bytes| memory.copy_to_user(bytes, a1, a2))
             .map_or(SYSCALL_ERROR, |(count, overwritten, denials)| {
                 frame.registers[REG_A1] = overwritten;
                 frame.registers[REG_A2] = denials;
@@ -379,13 +380,13 @@ pub(crate) fn dispatch(
             }),
         SYS_GOAL_RENAME_AUDIT => write_audit_result(
             frame,
-            scheduler.goal_rename_audit(a0, |bytes| stack.copy_to_user(bytes, a1, a2)),
+            scheduler.goal_rename_audit(a0, |bytes| memory.copy_to_user(bytes, a1, a2)),
         ),
         SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER => {
             PublicationAuditView::from_register(frame.registers[REG_A4])
                 .and_then(|view| {
                     scheduler.goal_publication_audit(a0, a3, view, |bytes| {
-                        stack.copy_to_user(bytes, a1, a2)
+                        memory.copy_to_user(bytes, a1, a2)
                     })
                 })
                 .map_or(SYSCALL_ERROR, |(count, overwritten, reviewer)| {
@@ -405,7 +406,7 @@ pub(crate) fn dispatch(
                     ),
                 };
                 scheduler.goal_read_audit(a0, view, selector, |bytes| {
-                    stack.copy_to_user(bytes, a1, a2)
+                    memory.copy_to_user(bytes, a1, a2)
                 })
             })
             .map_or(SYSCALL_ERROR, |(count, overwritten, spent, denials)| {
@@ -429,7 +430,7 @@ pub(crate) fn dispatch(
                 let argument = if number == SYS_GOAL_GRANT_FILE_TO_WITH_ARG {
                     Some(GrantArgument::copy_from(
                         frame.registers[REG_A4],
-                        |bytes| stack.copy_from_user(a3, bytes),
+                        |bytes| memory.copy_from_user(a3, bytes),
                     )?)
                 } else {
                     None
@@ -550,10 +551,10 @@ pub(crate) fn dispatch(
                 }
                 POLL if matches!(a3, 0 | WAIT_FOR_REPLY)
                     && a2 == MAX_FRAME_BYTES
-                    && stack.contains(a1, a2) =>
+                    && memory.can_write(a1, a2) =>
                 {
                     let reply =
-                        scheduler.poll_host_reply(|bytes| stack.copy_to_user(bytes, a1, a2));
+                        scheduler.poll_host_reply(|bytes| memory.copy_to_user(bytes, a1, a2));
                     if matches!(reply, Ok(0)) && a3 == WAIT_FOR_REPLY {
                         scheduler.wait_for_host_reply(frame);
                         return Outcome::Wait;
@@ -613,7 +614,7 @@ pub(crate) fn dispatch(
                 .agent_status(a0)
                 .map_or(SYSCALL_ERROR, |(agent, pin)| {
                     if number == SYS_AGENT_STATUS_WITH_DEFINITION
-                        && !stack.copy_to_user(pin.unwrap_or(&NO_DEFINITION), a1, a2)
+                        && !memory.copy_to_user(pin.unwrap_or(&NO_DEFINITION), a1, a2)
                     {
                         return SYSCALL_ERROR;
                     }
@@ -661,11 +662,14 @@ pub(crate) fn dispatch(
         SYS_AGENT_RESUME_GRANTED => scheduler
             .resume_granted_agent()
             .map_or(SYSCALL_ERROR, |()| 0),
-        SYS_PIPE_READ | SYS_PIPE_WRITE if stack.contains(a1, a2) => {
+        SYS_PIPE_READ | SYS_PIPE_WRITE
+            if (number == SYS_PIPE_READ && memory.can_write(a1, a2))
+                || (number == SYS_PIPE_WRITE && memory.can_read(a1, a2)) =>
+        {
             let result = if number == SYS_PIPE_READ {
-                scheduler.read_pipe(a0, a2, frame, |bytes| stack.copy_to_user(bytes, a1, a2))
+                scheduler.read_pipe(a0, a2, frame, |bytes| memory.copy_to_user(bytes, a1, a2))
             } else {
-                scheduler.write_pipe(a0, a2, frame, |bytes| stack.copy_from_user(a1, bytes))
+                scheduler.write_pipe(a0, a2, frame, |bytes| memory.copy_from_user(a1, bytes))
             };
             match result {
                 PipeResult::Ready(count) => count,
@@ -743,10 +747,10 @@ pub(crate) fn dispatch(
             }
         },
         SYS_MESSAGE_SEND => scheduler
-            .send_reply(None, a1, |bytes| stack.copy_from_user(a0, bytes))
+            .send_reply(None, a1, |bytes| memory.copy_from_user(a0, bytes))
             .unwrap_or(SYSCALL_ERROR),
         SYS_REPLY_SEND => {
-            let copy = |bytes: &mut [u8]| stack.copy_from_user(a0, bytes);
+            let copy = |bytes: &mut [u8]| memory.copy_from_user(a0, bytes);
             match ReplyKind::from_raw(a2) {
                 Some(ReplyKind::DenialAlert) => {
                     if scheduler.wait_for_file_revocation(frame) {
@@ -768,7 +772,7 @@ pub(crate) fn dispatch(
         SYS_REPLY_RECV
             if a3 & !RECV_SHOW_PROTECTED == RECV_CHECKPOINT
                 && a2 == NO_CHILD_HANDLE
-                && stack.contains(a0, a1) =>
+                && memory.can_write(a0, a1) =>
         {
             scheduler
                 .checkpoint_reply()
@@ -776,7 +780,7 @@ pub(crate) fn dispatch(
                     if guest_only && a3 & RECV_SHOW_PROTECTED == 0 {
                         return RECV_PROTECTED;
                     }
-                    if !stack.copy_to_user(reply.bytes, a0, a1) {
+                    if !memory.copy_to_user(reply.bytes, a0, a1) {
                         return SYSCALL_ERROR;
                     }
                     frame.registers[REG_A1] = reply.read_spent;
@@ -790,7 +794,7 @@ pub(crate) fn dispatch(
                 && (number != SYS_REPLY_RECV
                     || a3 == 0
                     || (a3 == RECV_SHOW_PROTECTED && scheduler.is_shell()))
-                && stack.contains(a0, a1) =>
+                && memory.can_write(a0, a1) =>
         {
             let legacy = number == SYS_MESSAGE_RECV;
             let mailbox = match number {
@@ -802,7 +806,7 @@ pub(crate) fn dispatch(
                 },
             };
             match scheduler.receive_message(mailbox, legacy, frame, |bytes| {
-                stack.copy_to_user(bytes, a0, a1)
+                memory.copy_to_user(bytes, a0, a1)
             }) {
                 ReceiveResult::Error => SYSCALL_ERROR,
                 ReceiveResult::Blocked => return Outcome::Wait,
@@ -829,7 +833,7 @@ pub(crate) fn dispatch(
 }
 
 fn copy_rename_diff(
-    stack: UserStack,
+    memory: UserMemory,
     destination: usize,
     capacity: usize,
     changes: Option<&StagedRenames>,
@@ -843,7 +847,7 @@ fn copy_rename_diff(
     let length: usize = entries()
         .map(|(names, _)| RENAME_DIFF_HEADER_BYTES + names.len())
         .sum();
-    if length > capacity || !stack.contains(destination, capacity) {
+    if length > capacity || !memory.can_write(destination, capacity) {
         return None;
     }
     // The entire destination has been checked before the first write.
@@ -852,9 +856,9 @@ fn copy_rename_diff(
         let [source_lo, source_hi] = (source_len as u16).to_le_bytes();
         let [name_lo, name_hi] = ((names.len() - source_len) as u16).to_le_bytes();
         let header = [source_lo, source_hi, name_lo, name_hi];
-        stack.copy_to_user(&header, address, header.len());
+        memory.copy_to_user(&header, address, header.len());
         address += header.len();
-        stack.copy_to_user(names, address, names.len());
+        memory.copy_to_user(names, address, names.len());
         address += names.len();
     }
     Some((length, changes.map_or(0, StagedRenames::len)))
@@ -955,24 +959,24 @@ fn copy_request(
     address: usize,
     length: usize,
 ) -> Option<Message> {
-    let stack = scheduler.address_space().stack;
+    let memory = scheduler.address_space().memory;
     Message::new(
         scheduler.current_id(),
         MessageKind::Request(kind),
         length,
-        |bytes| stack.copy_from_user(address, bytes),
+        |bytes| memory.copy_from_user(address, bytes),
     )
 }
 
 fn read_goal_create_request(
-    stack: UserStack,
+    memory: UserMemory,
     address: usize,
     length: usize,
 ) -> Option<GoalCreateRequest> {
     let mut words: EncodedGoalCreate = [[0; 8]; _];
     let words = words.get_mut(..length / size_of::<[u8; 8]>())?;
     let bytes = words.as_flattened_mut();
-    if length != bytes.len() || !stack.copy_from_user(address, bytes) {
+    if length != bytes.len() || !memory.copy_from_user(address, bytes) {
         return None;
     }
     GoalCreateRequest::decode(words)
@@ -981,7 +985,7 @@ fn read_goal_create_request(
 fn open_file(
     scheduler: &mut Scheduler,
     fs: &mut RamFs,
-    stack: UserStack,
+    memory: UserMemory,
     address: usize,
     length: usize,
     mode: usize,
@@ -994,20 +998,20 @@ fn open_file(
         }
         _ => return None,
     };
-    with_user_path(stack, address, length, |path| {
+    with_user_path(memory, address, length, |path| {
         scheduler.task_fs().open(fs, path, mode)
     })
 }
 
 fn with_user_path(
-    stack: UserStack,
+    memory: UserMemory,
     address: usize,
     length: usize,
     operation: impl FnOnce(&[u8]) -> Option<usize>,
 ) -> Option<usize> {
     let mut buffer = [0; PATH_MAX_BYTES];
     let path = buffer.get_mut(..length)?;
-    if !stack.copy_from_user(address, path) {
+    if !memory.copy_from_user(address, path) {
         return None;
     }
     operation(path)
@@ -1016,25 +1020,25 @@ fn with_user_path(
 fn write_file(
     task_fs: &mut TaskFs,
     fs: &mut RamFs,
-    stack: UserStack,
+    memory: UserMemory,
     fd: usize,
     address: usize,
     length: usize,
 ) -> Option<usize> {
     let mut buffer = [0; WRITABLE_FILE_CAPACITY];
     let bytes = buffer.get_mut(..length)?;
-    if !stack.copy_from_user(address, bytes) {
+    if !memory.copy_from_user(address, bytes) {
         return None;
     }
     task_fs.write(fs, fd, bytes)
 }
 
-fn write_console(stack: UserStack, address: usize, length: usize) -> usize {
+fn write_console(memory: UserMemory, address: usize, length: usize) -> usize {
     let mut buffer = [0; clv_abi::CONSOLE_WRITE_MAX_BYTES];
     let Some(bytes) = buffer.get_mut(..length) else {
         return SYSCALL_ERROR;
     };
-    if !stack.copy_from_user(address, bytes) {
+    if !memory.copy_from_user(address, bytes) {
         return SYSCALL_ERROR;
     }
 

@@ -3,30 +3,53 @@ use core::arch::asm;
 pub(crate) const SSTATUS_SUM: usize = 1 << 18;
 
 #[derive(Clone, Copy)]
-pub(crate) struct UserStack {
+pub(super) struct UserRange {
     pub(super) base: usize,
     pub(super) size: usize,
 }
 
-impl UserStack {
-    pub(crate) fn top(self) -> usize {
+impl UserRange {
+    fn end(self) -> usize {
         self.base + self.size
     }
 
-    pub(crate) fn contains(self, address: usize, length: usize) -> bool {
+    fn contains(self, address: usize, length: usize) -> bool {
         length == 0
             || (address >= self.base
                 && address
                     .checked_add(length)
-                    .is_some_and(|end| end <= self.top()))
+                    .is_some_and(|end| end <= self.end()))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct UserMemory {
+    pub(super) stack: UserRange,
+    pub(super) text: UserRange,
+    pub(super) data: Option<UserRange>,
+}
+
+impl UserMemory {
+    pub(crate) fn stack_top(self) -> usize {
+        self.stack.end()
+    }
+
+    pub(crate) fn can_read(self, address: usize, length: usize) -> bool {
+        self.stack.contains(address, length)
+            || self.text.contains(address, length)
+            || self.data.is_some_and(|data| data.contains(address, length))
+    }
+
+    pub(crate) fn can_write(self, address: usize, length: usize) -> bool {
+        self.stack.contains(address, length)
     }
 
     pub(crate) fn copy_from_user(self, source: usize, destination: &mut [u8]) -> bool {
-        if !self.contains(source, destination.len()) {
+        if !self.can_read(source, destination.len()) {
             return false;
         }
-        // SAFETY: Syscall dispatch uses the active task's stack. The source is
-        // in that stack and the destination slice is writable supervisor memory.
+        // SAFETY: The source lies in a readable mapping of the active task.
+        // The destination slice is writable supervisor memory.
         unsafe {
             copy_bytes(
                 source,
@@ -38,7 +61,7 @@ impl UserStack {
     }
 
     pub(crate) fn copy_to_user(self, source: &[u8], destination: usize, capacity: usize) -> bool {
-        if source.len() > capacity || !self.contains(destination, capacity) {
+        if source.len() > capacity || !self.can_write(destination, capacity) {
             return false;
         }
         // SAFETY: The source slice is readable supervisor memory and the copied

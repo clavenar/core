@@ -3,7 +3,9 @@
 The RV64 prototype implements the 78 calls defined by `clv-abi`, numbered
 from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
-`a0`–`a5`, and executes `ecall`.
+`a0`–`a5`, and executes `ecall`. A nonempty input buffer must fit in one
+readable mapping of the active task, including its text, data or stack. A
+nonempty output buffer must fit in its mapped stack.
 [Shared call numbers](../crates/clv-abi/src/lib.rs) · [User-space wrappers](../userspace/libclv/lib.rs)
 
 - [Console and timer calls](#console-and-timer-calls)
@@ -46,10 +48,10 @@ the calling task has received a timer interrupt and 0 until then. The hello
 program stores its task ID on its stack before waiting for the interrupt. It
 checks that value and its saved registers after resuming.
 
-Call 2 writes to the console. It takes a user stack address in `a0` and a byte
+Call 2 writes to the console. It takes a user source address in `a0` and a byte
 count in `a1`. The kernel accepts up to 128 bytes, copies the full range before
 writing, and returns the byte count in `a0`. An empty write returns 0. An
-oversized write or a range outside the user stack returns -1 without output.
+oversized write or an unreadable range returns -1 without output.
 The `libclv` print helper uses the same 128-byte limit. A diagnostic that
 fits in one write stays together when another task prints to the console.
 
@@ -113,8 +115,9 @@ returns -1 before truncating it. `write --guest-only <path> <text>` uses
 mode 2. The shell echoes the command and path and accepts the text silently.
 [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
-File calls return -1 for general errors. Paths and data buffers must reside
-in the calling task's stack. Writes validate and copy the entire input before
+File calls return -1 for general errors. Paths and write input must fit in a
+readable user mapping. Read destinations fit in the task's stack. Writes
+validate and copy the entire input before
 changing bytes or the cursor. Reads and directory listings advance their
 cursor only after a successful copy. Directory entries contain the name bytes
 without a trailing newline or NUL.
@@ -217,7 +220,7 @@ from the caller in `a1`. It returns a child handle on success and -1 on error.
 The child receives its own directory handle in `a1` and a grant kind of 1 in
 `a2`. Launches without a grant set `a2` to 0.
 
-Call 19 (`message_send`) takes a user stack address in `a0` and a length from
+Call 19 (`message_send`) takes a user source address in `a0` and a length from
 1 to 64 bytes in `a1`. A launched child can queue one message for its
 live parent. The call returns the byte count on success and -1 on error. A
 send to a full mailbox preserves its queued message.
@@ -230,7 +233,7 @@ blocks while the selected child runs. Other empty reads return 0 in both
 registers. An invalid handle or an invalid or undersized buffer returns -1
 and preserves any queued message.
 
-Call 21 (`spawn_with_message`) takes a program selector in `a0`, a user stack
+Call 21 (`spawn_with_message`) takes a program selector in `a0`, a user
 address in `a1`, and a length from 1 to 64 bytes in `a2`. It copies the request
 before making the child runnable and returns a child handle on success or
 -1 on error.
@@ -238,7 +241,7 @@ The child starts with the same empty RamFS state as `spawn`. This call
 assigns request kind `Echo`. Exit or fault discards any unread request.
 
 Call 22 (`spawn_at_with_message`) takes a program selector in `a0`, a
-directory handle in `a1`, a user stack request address in `a2`, and a length
+directory handle in `a1`, a user request address in `a2`, and a length
 from 1 to 64 bytes in `a3`. It validates the grant and copies the request
 before scheduling the child. It returns a child handle on success or -1 on
 error.
@@ -258,7 +261,7 @@ handle, and ordinary path lookups by this child return -1.
 ## Typed requests and replies
 
 Call 24 (`spawn_request`) takes a program selector in `a0`, request kind in
-`a1`, user stack payload address in `a2`, byte count in `a3`, and an optional
+`a1`, user payload address in `a2`, byte count in `a3`, and an optional
 directory handle in `a4`. Use `NO_DIRECTORY_GRANT` (`usize::MAX`) for a
 launch without a grant. Handle 0 is valid. The kernel accepts `Echo` (1) and
 `ReadFile` (2) with 1 to 64 payload bytes, and `Argument` (3) with 0 to 64.
@@ -274,7 +277,7 @@ insufficient capacity, or a caller without a child launch returns -1 in
 `a0`. A failed copy preserves the pending request. Calls 20 and 25 consume
 the same request once.
 
-Call 26 (`reply_send`) takes a user stack payload address in `a0`, length in
+Call 26 (`reply_send`) takes a user payload address in `a0`, length in
 `a1`, and reply kind in `a2`. A launched child can queue one reply for
 its live parent. The kernel records the sending task's ID. The call returns the
 payload length on success. For an empty payload it ignores the address and
@@ -359,7 +362,7 @@ handle to read stdout.
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
 | 29 `pipe_read` | `a0` launch handle, `a1` stack destination, `a2` capacity | Bytes read in order, or 0 at EOF |
-| 30 `pipe_write` | `a0` launch handle, `a1` stack source, `a2` length | Bytes accepted, possibly a prefix |
+| 30 `pipe_write` | `a0` launch handle, `a1` user source, `a2` length | Bytes accepted, possibly a prefix |
 | 31 `pipe_close` | `a0` launch handle, `a1` stream (0 stdout or 1 stdin) | 0 after closing the caller's endpoint |
 
 Each pipe holds 32 bytes. A nonempty write can sleep while the pipe is full.
@@ -502,8 +505,8 @@ five seconds.
 | 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
 | 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests the HTTPS GET body). For GET body or MCP call text, stack destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning text. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
 | 5 take | `netd`, with optional stack destination in `a1` and capacity 128 in `a2` for the one-use bearer token | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
-| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET or MCP call, stack source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
-| 8 set MCP token | Boot shell, ready goal handle in `a1`, stack source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
+| 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET or MCP call, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
+| 8 set MCP token | Boot shell, ready goal handle in `a1`, user source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
 
 The HTTPS probe supplies the verified GET body to requesting callers.
 The body must match the peer's configured `https_body` exactly.
@@ -654,7 +657,7 @@ agent's reply-byte allowance.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 33 `goal_create` | `a0` request address in the owner's stack, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
+| 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for view 3 (rename journal). | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. The rename journal view returns the format, writable flag and generation in `a0`–`a2`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
@@ -790,7 +793,7 @@ of up to 64 bytes.
 
 ### Goal creation
 
-Call 33 copies a single request from the owner's stack. Version 1 uses the
+Call 33 copies a single request from the owner's memory. Version 1 uses the
 first eleven little-endian 64-bit words. Versions 2 through 7 each append one
 word to the preceding version.
 
@@ -873,7 +876,7 @@ must fit the goal's rename limit. The kernel retains each file and
 snapshots all its contents (0–256 bytes), independent of its descriptor
 cursor. The owner can close the supplied descriptors after creation.
 
-An unsupported version, wrong size, invalid stack range, unknown flags,
+An unsupported version, wrong size, unreadable buffer, unknown flags,
 invalid policy, descriptor, timeout or CPU limit, busy slot, or exhausted handles
 returns -1 before allocating a goal handle or pinning resources.
 
@@ -1410,7 +1413,8 @@ to pass that file on, even while the goal still holds a reference.
 
 Call 58 binds the selected program and an owned copy of its literal argument
 to the grant. A zero length pins an explicitly empty argument and ignores the
-address. A nonempty literal must fit in the caller's stack. Calls 54 and 60 must
+address. A nonempty literal must fit in a readable user mapping. Calls 54 and
+60 must
 present the exact bytes to receive the file. Call 49 omits the argument and
 therefore receives denial code 12 on a pinned grant, including an empty pin.
 A mismatch allocates no helper, file handle or reply reservation. Revoking a
@@ -1885,7 +1889,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 4 | `already-staged` — the active goal has filled its staging slots |
 | 5 | `invalid-source` — the owner's descriptor is invalid or the source is unavailable as an ordinary linked writable file |
 | 6 | `goal-inactive` — the goal has completed, failed or been cancelled |
-| 7 | `invalid-buffer` — the nonempty name does not fit inside the caller's user stack |
+| 7 | `invalid-buffer` — the nonempty name does not fit in a readable user mapping |
 | 8 | `outside-rename-scope` — the source falls outside the goal's directory tree or its durable file scope |
 | 9 | `base-changed` — the additional rename comes from a different RamFS revision |
 | 10 | `source-already-staged` — the source file already has a staged rename |
@@ -2125,7 +2129,7 @@ it prints `all tasks exited` and idles.
 
 Each user stack has an unmapped 4 KiB guard immediately below it. A direct
 read there takes a user load page fault and records the guard address in
-`stval`. Nonempty syscall buffers must fit within the mapped stack.
+`stval`. The guard is outside all valid syscall input and output ranges.
 [User guard check](qemu-walkthroughs.md#verify-a-user-stack-guard)
 
 User reads and writes to the mapped supervisor test marker take the same

@@ -142,7 +142,8 @@ stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
 `tls-probe`. The other tasks have 4 KiB each.
 An unmapped 4 KiB guard page sits between the last mapped user image page
 and the stack. The initial stack pointer is at the top of the mapped stack.
-Nonempty syscall buffers must fit within that mapped range. The kernel, UART,
+Syscall inputs can use a readable program mapping or the stack. Output
+buffers use the stack. The kernel, UART,
 PLIC registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, eight task stacks, up to six images and private writable
@@ -196,7 +197,8 @@ command and use `userspace/external.ld` as its linker script. Start QEMU with
 that ELF and run `run external` and `wait external` twice. The fixture
 modifies its initialized and zero-filled data before exiting. Both runs
 exit with status 42 because the kernel restores the initial data on every
-launch. Syscall buffers still use the task's stack.
+launch. The fixture writes console messages directly from its text and
+writable data mappings.
 
 ### Wait for UART input at the shell
 

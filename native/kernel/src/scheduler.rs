@@ -208,7 +208,7 @@ impl Task {
     fn boot(index: usize, address_space: AddressSpace, entry: usize, sstatus: usize) -> Self {
         Self {
             entry,
-            frame: TrapFrame::new_user(entry, address_space.stack.top(), index + 1, sstatus),
+            frame: TrapFrame::new_user(entry, address_space.memory.stack_top(), index + 1, sstatus),
             address_space,
             fs: if index == SHELL_TASK_INDEX {
                 TaskFs::at_root()
@@ -305,7 +305,7 @@ impl Scheduler {
         assert!(task.state == TaskState::Stopped);
         let mut frame = TrapFrame::new_user(
             task.entry,
-            task.address_space.stack.top(),
+            task.address_space.memory.stack_top(),
             NETD_TASK_INDEX + 1,
             self.initial_status,
         );
@@ -754,7 +754,7 @@ impl Scheduler {
         let task = &mut self.tasks[slot];
         let mut frame = TrapFrame::new_user(
             task.entry,
-            task.address_space.stack.top(),
+            task.address_space.memory.stack_top(),
             slot + 1,
             self.initial_status,
         );

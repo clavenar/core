@@ -3,7 +3,7 @@ use core::ptr::NonNull;
 
 use super::frame::{FRAME_SIZE, Frame, FrameAllocator};
 use super::user_image::{DataImage, MAX_USER_IMAGE_PAGES, USER_TEXT_BASE};
-use super::usercopy::UserStack;
+use super::usercopy::{UserMemory, UserRange};
 
 // Leave room for a one-page image and its guard below the first possible stack.
 const MIN_USER_STACK_BASE: usize = USER_TEXT_BASE + 2 * FRAME_SIZE;
@@ -112,16 +112,17 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         data_image: Option<&DataImage<'_>>,
     ) -> Option<AddressSpace> {
         let user_code = self.user_code.get(program)?;
+        let text_pages = user_code.iter().take_while(|page| page.is_some()).count();
+        let text_bytes = text_pages * FRAME_SIZE;
+        let data = data_image.map(|image| UserRange {
+            base: image.base,
+            size: image.frames.len() * FRAME_SIZE,
+        });
         // Leave an unmapped guard page immediately after the final image page.
-        let stack_base = if let Some(data) = data_image {
-            data.base + (data.frames.len() + 1) * FRAME_SIZE
+        let stack_base = if let Some(data) = data {
+            data.base + data.size + FRAME_SIZE
         } else {
-            user_code
-                .iter()
-                .rposition(Option::is_some)
-                .map_or(MIN_USER_STACK_BASE, |index| {
-                    USER_TEXT_BASE + (index + 2) * FRAME_SIZE
-                })
+            (USER_TEXT_BASE + text_bytes + FRAME_SIZE).max(MIN_USER_STACK_BASE)
         };
         let stack_bytes = stack_pages.checked_mul(FRAME_SIZE)?;
         if stack_bytes == 0 || stack_base.checked_add(stack_bytes)? > USER_LEAF_END {
@@ -152,7 +153,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
                 VALID | ACCESSED | READ | WRITE | DIRTY | USER,
             );
         }
-        let data = data_image.map(|image| {
+        let private_data = data_image.map(|image| {
             for (index, frame) in data_frames.iter().enumerate() {
                 entries[vpn_index(image.base + index * FRAME_SIZE, 0)] = pte(
                     frame.address(),
@@ -173,12 +174,19 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         root.words_mut()[vpn_index(USER_TEXT_BASE, 2)] = pte(low_middle.address(), VALID);
         Some(AddressSpace {
             root: root.address(),
-            stack: UserStack {
-                base: stack_base,
-                size: stack_bytes,
+            memory: UserMemory {
+                stack: UserRange {
+                    base: stack_base,
+                    size: stack_bytes,
+                },
+                text: UserRange {
+                    base: USER_TEXT_BASE,
+                    size: text_bytes,
+                },
+                data,
             },
             stack_frames: NonNull::from(stack_frames),
-            data,
+            data: private_data,
         })
     }
 }
@@ -186,7 +194,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
 #[derive(Clone, Copy)]
 pub(crate) struct AddressSpace {
     root: usize,
-    pub(crate) stack: UserStack,
+    pub(crate) memory: UserMemory,
     stack_frames: NonNull<[Frame]>,
     data: Option<UserData>,
 }
@@ -241,7 +249,7 @@ impl AddressSpace {
     #[cfg(feature = "qemu-netd-restart-test")]
     pub(crate) unsafe fn user_stack_is_clear(self) -> bool {
         let bytes = self.stack_frames.cast::<u8>().as_ptr();
-        (0..self.stack.size).all(|offset| {
+        (0..self.memory.stack.size).all(|offset| {
             // SAFETY: The offset is inside the reserved, contiguous stack frames.
             unsafe { bytes.add(offset).read_volatile() == 0 }
         })
