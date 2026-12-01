@@ -109,6 +109,24 @@ def verify_checkpoint(source, target, directory):
     assert disk.read_bytes() == frozen
 
 
+def verify_checkpoint_cancel(source, target, directory):
+    disk = directory / "cancel.img"
+    disk.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+    with source.boot(disk) as guest:
+        guest.read_prompt("cancellation producer")
+        pause_search(guest)
+    with target.boot(disk) as guest:
+        guest.read_prompt("foreign checkpoint cancellation")
+        require(guest, "goal cancel --checkpoint", b"agent checkpoint cancelled")
+    frozen = disk.read_bytes()
+    with source.boot(disk, read_only=True) as guest:
+        guest.read_prompt("returned cancellation")
+        require(guest, "agent status", b"checkpoint=cancelled")
+        require(guest, "agent resume", b"no current agent")
+        require(guest, "recv --checkpoint hello", b"no completed checkpoint reply")
+    assert frozen == disk.read_bytes()
+
+
 def verify_pair(first, second, revision=None):
     if {first.arch, second.arch} != {"rv64", "amd64"}:
         raise ValueError("the pair requires one RV64 bundle and one AMD64 bundle")
@@ -123,6 +141,7 @@ def verify_pair(first, second, revision=None):
             assert banner in guest.read_prompt("paired release boot").splitlines()
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
+            verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
     print("Verified both native releases at", first.metadata["git_revision"])
