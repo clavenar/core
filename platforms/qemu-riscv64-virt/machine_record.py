@@ -5,12 +5,16 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 import json
 import os
 import socket
+import sqlite3
 import stat
 from shutil import rmtree
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from time import monotonic, sleep, time_ns
 from uuid import uuid4
+
+
+from machine_account import accounting
 
 
 class MachineRecord:
@@ -96,6 +100,13 @@ def read_status(directory):
         data = load_state(directory)
         if data["state"] in ACTIVE:
             clear_runtime(directory)
+            journal = directory / "broker.sqlite3"
+            if journal.is_file():
+                try:
+                    usage = accounting(journal, data["machine_id"], data.get("broker_session"))
+                    data.update(broker_session=usage["broker_session"], accounting=usage)
+                except (sqlite3.Error, ValueError):
+                    data["accounting"] = {"state": "unconfirmed"}
             if data.get("goal", {}).get("state") == "running":
                 data["goal"]["state"] = "interrupted"
             data.update(state="interrupted", exit_status=None, reconciled_unix_ns=time_ns())

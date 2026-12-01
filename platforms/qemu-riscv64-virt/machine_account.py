@@ -9,8 +9,9 @@ def accounting(path, machine_id, session):
         with db:
             db.execute("BEGIN")
             row = db.execute("SELECT session_id FROM machine_leases WHERE machine_id = ?", (machine_id,)).fetchone()
-            if row != (session,):
+            if row is None or (session is not None and row != (session,)):
                 raise ValueError("service journal does not belong to the recorded machine")
+            session, = row
             total, denied, pending = db.execute("""
                 SELECT count(*), count(*) FILTER (WHERE state='denied'),
                        count(*) FILTER (WHERE state='in_flight')
@@ -30,6 +31,6 @@ def accounting(path, machine_id, session):
                 SELECT coalesce(sum(used_units), 0) FROM mcp_calls JOIN requests USING (session_id, request_id)
                 WHERE session_id=?
             """, (session,)).fetchone()
-    return {"outcome": "pending-reconciliation" if pending else "settled", "requests": total, "denied": denied, "in_flight": pending, "reserved_units": reserved_units,
+    return {"broker_session": session, "outcome": "pending-reconciliation" if pending else "settled", "requests": total, "denied": denied, "in_flight": pending, "reserved_units": reserved_units,
             "reserved_tool_calls": reserved_calls,
             "prompt_tokens": prompt, "generation_tokens": generated, "tool_calls": calls}
