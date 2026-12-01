@@ -864,6 +864,7 @@ fn show_durable_status() {
         RenameJournalFormat::Tree => b"tree",
         RenameJournalFormat::TreeWithDigest => b"tree-digest",
         RenameJournalFormat::TreeWithRevision => b"tree-revision",
+        RenameJournalFormat::FullTree => b"full-tree",
     };
     let writes: &[u8] = if status.writable {
         b"available"

@@ -4702,6 +4702,43 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("ls /work", b"cannot open path")
             self.assertEqual(journal.read_bytes(), image)
 
+    def test_full_tree_recovers_empty_committed_directories(self):
+        def finish_publication(message):
+            self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+            receipt = self.expect_durable_commit(message)
+            self.expect_line("goal close", b"goal closed")
+            return receipt
+
+        with TemporaryDirectory(prefix="clavenar-durable-directories-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.expect_durable_receipt(b"full-tree", b"generation=none", writable=True)
+                self.shell.command("mkdir /work")
+                self.shell.command("mkdir /work/inbox")
+                self.shell.command("mkdir /unrelated")
+                self.create_goal("--durable --publish-under /work/inbox")
+                self.expect_line("goal stage-create note.txt approved", b"creation staged")
+                finish_publication(b"creation committed")
+                self.create_goal("--durable --publish-under /work/inbox")
+                self.expect_line("goal stage-delete /work/inbox/note.txt", b"deletion staged")
+                receipt = finish_publication(b"deletion committed")
+                self.expect_line("rmdir /work/inbox", b"cannot remove directory")
+            image = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
+                status = self.shell.command("goal status --durable")
+                self.assertRegex(status, rb"(?m)^durable_format=full-tree journal_writes=unavailable "
+                                 + re.escape(receipt) + rb" batch_sha256=[0-9a-f]{64} revision=\d+\r?$")
+                self.expect_line("ls /work", b"inbox")
+                self.expect_line("cat /work/inbox/note.txt", b"cannot open path")
+                self.expect_line("ls /unrelated", b"cannot open path")
+                self.shell.command("cd /work/inbox")
+                self.expect_line("pwd", b"/work/inbox")
+            self.assertEqual(journal.read_bytes(), image)
+
     def test_goal_replacement_budget_applies_to_the_whole_staged_batch(self):
         def balance(staged, limit, command="goal budget"):
             self.expect_line(

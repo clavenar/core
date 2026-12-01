@@ -412,7 +412,10 @@ impl PreparedFileChanges {
             }
         }
         fs.revision = self.revision;
-        if self.durable_format.is_some() {
+        if let Some(format) = self.durable_format {
+            if format.saves_empty_directories() {
+                fs.retain_durable_directories();
+            }
             fs.durable_publication = self.publication;
         }
     }

@@ -130,7 +130,8 @@ impl SavedFiles {
             RenameJournalFormat::Snapshot
             | RenameJournalFormat::Tree
             | RenameJournalFormat::TreeWithDigest
-            | RenameJournalFormat::TreeWithRevision => decode_length(payload)?,
+            | RenameJournalFormat::TreeWithRevision
+            | RenameJournalFormat::FullTree => decode_length(payload)?,
         };
         if count > files.len() || (count == 0 && !format.records_batch_digest()) {
             return None;
@@ -170,10 +171,11 @@ impl SavedFiles {
         if format.supports_directories() {
             let parents = files.iter().flatten().map(|file| file.parent);
             let used = referenced_directories(&directories, parents)?;
-            if directories
-                .iter()
-                .zip(used)
-                .any(|(slot, used)| slot.is_some() != used)
+            if !format.saves_empty_directories()
+                && directories
+                    .iter()
+                    .zip(used)
+                    .any(|(slot, used)| slot.is_some() != used)
             {
                 return None;
             }
@@ -297,7 +299,7 @@ impl EncodedFiles {
         }
         let mut length = count_offset + usize::from(format.retains_saved_files()) * LENGTH_BYTES;
         if format.supports_directories() {
-            length += encode_directories(fs, files.clone(), &mut bytes[length..]);
+            length += encode_directories(fs, files.clone(), format, &mut bytes[length..]);
         }
         let mut count = 0u16;
         for FileEntry {
@@ -338,11 +340,17 @@ impl EncodedFiles {
 fn encode_directories<'a>(
     fs: &RamFs,
     files: impl Iterator<Item = FileEntry<'a>>,
+    format: RenameJournalFormat,
     bytes: &mut [u8],
 ) -> usize {
     let parents = files.map(|file| file.parent);
-    let used = referenced_directories(&fs.directories, parents)
+    let mut used = referenced_directories(&fs.directories, parents)
         .expect("live and pinned directory chains reach root");
+    if format.saves_empty_directories() {
+        for (used, saved) in used.iter_mut().zip(fs.durable_directories) {
+            *used |= saved;
+        }
+    }
     let count = used
         .iter()
         .rposition(|&used| used)
@@ -368,12 +376,15 @@ fn encode_directories<'a>(
 
 impl RamFs {
     /// Called on the fresh filesystem before the first user task runs.
-    pub(crate) fn restore_durable_files(&mut self, saved: SavedFiles) {
+    pub(crate) fn restore_durable_files(&mut self, saved: SavedFiles, format: RenameJournalFormat) {
         if let Some(revision) = saved.publication.as_ref().and_then(|saved| saved.revision) {
             self.revision = Revision(revision.get());
         }
         self.durable_publication = saved.publication;
         self.directories = saved.directories;
+        if format.saves_empty_directories() {
+            self.durable_directories = self.directories.each_ref().map(Option::is_some);
+        }
         for (index, file) in saved.files.into_iter().flatten().enumerate() {
             self.writable[index] = Some(file.restore(self.revision));
             self.set_durable_file(index, file);
@@ -437,10 +448,21 @@ impl RamFs {
     }
 
     pub(super) fn durable_directory_in_use(&self, directory: DirectoryId) -> bool {
-        self.durable_files
-            .iter()
-            .flatten()
-            .any(|file| file.parent == directory)
+        matches!(directory, DirectoryId::Child(index) if self.durable_directories[index])
+            || self
+                .durable_files
+                .iter()
+                .flatten()
+                .any(|file| file.parent == directory)
+    }
+
+    pub(super) fn retain_durable_directories(&mut self) {
+        let parents = self.durable_files.iter().flatten().map(|file| file.parent);
+        let referenced = referenced_directories(&self.directories, parents)
+            .expect("saved directory chains reach root");
+        for (saved, referenced) in self.durable_directories.iter_mut().zip(referenced) {
+            *saved |= referenced;
+        }
     }
 
     pub(super) fn capture_durable_file(&mut self, index: usize) {

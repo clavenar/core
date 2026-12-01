@@ -186,7 +186,8 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
                     }
                     RenameJournalFormat::Tree
                     | RenameJournalFormat::TreeWithDigest
-                    | RenameJournalFormat::TreeWithRevision => {
+                    | RenameJournalFormat::TreeWithRevision
+                    | RenameJournalFormat::FullTree => {
                         b"durable rename journal needs nine sectors\r\n"
                     }
                 },
@@ -197,7 +198,7 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
         }
     };
     if let Some(files) = saved {
-        fs.restore_durable_files(files);
+        fs.restore_durable_files(files, format);
         let record = journal
             .latest_record()
             .expect("recovered files have a journal record");

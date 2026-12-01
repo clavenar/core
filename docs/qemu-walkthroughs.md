@@ -6414,6 +6414,22 @@ the deletion and confirms the advanced revision in a read-only boot.
 python3 -B -m unittest discover -s tests -v -k versioned_tree
 ```
 
+#### Recover empty directories in the committed tree
+
+Initialize a separate nine-sector journal with `CLVRNM07`. A durable
+file publication remembers its directory and ancestors. Deleting the
+last saved file preserves those directories. The shell reports
+`durable_format=full-tree`. Standard `rmdir` refuses a directory held by
+the durable tree.
+
+The QEMU regression creates and removes a file in a nested directory,
+then verifies the empty directory in a read-only boot. An unrelated
+directory created during the first boot remains volatile.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k full_tree
+```
+
 ### Trace a rename commit to its reviewer
 
 At a fresh `clsh>` prompt, require supervisor review and compare the review

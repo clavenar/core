@@ -926,23 +926,24 @@ A durable goal requires
 a writable journal with flush support. Use the single-file format
 (`CLVRNM01`) for bit 7 alone or the pair format (`CLVRNM02`) for bits 6 and 7.
 The root snapshot format (`CLVRNM03`) and all tree formats
-(`CLVRNM04`–`CLVRNM06`) support either batch size. The tree formats also accept a rename
+(`CLVRNM04`–`CLVRNM07`) support either batch size. The tree formats also accept a rename
 directory below root. The other formats require a root rename scope.
-Durable deletion uses `CLVRNM05` or `CLVRNM06`. A successful deletion can leave a
+Durable deletion uses `CLVRNM05` through `CLVRNM07`. A successful deletion can leave a
 zero-file snapshot with its own generation, digest and checksum.
 View 3 of call 35 is available to the boot shell with or without an open
 goal. It reports format 1 for single-file, 2 for pair, 3 for root snapshot,
-4 for tree, 5 for tree with batch digest or 6 for tree with batch digest
-and committed RamFS revision.
+4 for tree, 5 for tree with batch digest, 6 for tree with batch digest and
+committed RamFS revision, or 7 to keep previously committed directories
+even after the last file is deleted.
 Register `a1` is 1 when writes are available and 0 otherwise.
 Registers `a2` and `a3` hold the latest validated generation and its CRC-32,
 or both zero for an empty journal. An unconfirmed write leaves this
 receipt at the previous validated record until recovery.
 An unattached journal, invalid argument or unauthorized caller returns
 -1 in `a0`. The shell displays this view through `goal status --durable`.
-For `CLVRNM05` and `CLVRNM06`, view 4 copies the batch's 32-byte SHA-256
+For `CLVRNM05` through `CLVRNM07`, view 4 copies the batch's 32-byte SHA-256
 digest from the latest confirmed generation. It returns the committed RamFS
-revision for `CLVRNM06` and zero for `CLVRNM05`. The shell prints
+revision for `CLVRNM06` and `CLVRNM07`, and zero for `CLVRNM05`. The shell prints
 `batch_sha256` and, when present, `revision` on the same status line.
 The kernel restores that revision together with the saved files and
 directories. Later volatile writes advance the live revision and the status
@@ -1362,7 +1363,7 @@ linked through review. Commit unlinks it at the same revision as other
 approved changes, and discard preserves it. A required text postcondition or
 a requirement to preserve the file blocks approval of its deletion.
 Durable deletion requires a tree journal with a batch digest
-(`CLVRNM05` or `CLVRNM06`).
+(`CLVRNM05` through `CLVRNM07`).
 The journal stores the post-commit tree. Removing the last saved file
 records a valid empty tree. Recovering it requires kernel 0.3.72 or newer.
 [QEMU file deletion walkthrough](qemu-walkthroughs.md#stage-a-reviewed-file-deletion)
