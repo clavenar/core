@@ -655,6 +655,9 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
+    if args.standalone and any((args.journal, args.mcp_port is not None, args.ollama_model,
+                                args.replay_journal, args.replay_session, args.replay_goal)):
+        parser.error("standalone machines cannot attach a host service or its journal")
     if args.standalone and args.mode != "probe-only":
         parser.error("--standalone requires a local workload without a broker service")
     if args.review_ms is not None and (not args.artifact_path or not 1 <= args.review_ms < 2**43):
