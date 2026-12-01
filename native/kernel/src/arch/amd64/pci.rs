@@ -22,6 +22,14 @@ impl Function {
         (self.read32(offset) >> (8 * (offset & 3))) as u8
     }
 
+    pub(super) fn capabilities(self) -> Option<clavenar_kernel_portable::virtio_pci::Capabilities> {
+        let mut config = [0; 256];
+        for (i, bytes) in config.chunks_exact_mut(4).enumerate() {
+            bytes.copy_from_slice(&self.read32((i * 4) as u8).to_le_bytes());
+        }
+        clavenar_kernel_portable::virtio_pci::parse(&config)
+    }
+
     fn virtio_kind(self) -> Option<u16> {
         let id = self.read32(0);
         if id as u16 != 0x1af4 || self.read8(0x0e) & 0x7f != 0 {

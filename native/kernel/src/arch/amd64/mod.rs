@@ -36,6 +36,9 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
             device.slot,
             device.function
         );
+        if device.capabilities().is_some() {
+            serial::write(b"PCI modern transport capabilities present\r\n");
+        }
     }
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
