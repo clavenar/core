@@ -27,7 +27,7 @@ use crate::fs::ramfs::{RamFs, TaskFs};
 use crate::host_bridge::HostBridge;
 use crate::ipc::pipe::Pipe;
 use crate::ipc::{Message, MessageKind};
-use crate::memory::sv39::AddressSpace;
+use crate::memory::address_space::AddressSpace;
 use crate::programs::{
     ECHO_REPORT_TASK_INDEX, EXTERNAL_IMAGE_COUNT, GOAL_MONITOR_TASK_INDEX, INITIAL_TASK_INDEX,
     NETD_TASK_INDEX, SHELL_TASK_INDEX, TASK_COUNT, task_index,

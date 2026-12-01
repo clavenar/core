@@ -9,7 +9,7 @@ use crate::drivers::virtio::net::{self, Nic, NicStartup};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::drivers::{plic, uart};
 use crate::fs::ramfs::RamFs;
-use crate::memory::sv39::AddressSpace;
+use crate::memory::address_space::AddressSpace;
 use crate::memory::usercopy::SSTATUS_SUM;
 use crate::programs::{INITIAL_TASK_INDEX, NETD_TASK_INDEX, TASK_COUNT};
 use crate::scheduler::{HttpsServiceTimeout, Scheduler};

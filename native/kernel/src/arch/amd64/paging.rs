@@ -1,4 +1,5 @@
 use super::pvh::BootInfo;
+use crate::memory::address_space::AddressSpace;
 use crate::memory::usercopy::{UserMemory, UserRange};
 use clavenar_kernel_portable::elf::{self, Machine};
 use clavenar_kernel_portable::frame::{FRAME_SIZE, Frame, FrameAllocator};
@@ -30,7 +31,7 @@ pub(super) struct PageTable(usize);
 
 pub(super) struct UserEntry {
     pub(super) ip: usize,
-    pub(super) memory: UserMemory,
+    pub(super) space: AddressSpace,
 }
 
 impl PageTable {
@@ -125,46 +126,78 @@ impl PageTable {
                 size: STACK_SIZE,
             },
         };
-        for (segment, flags) in core::iter::once((image.text, USER))
-            .chain(image.data.map(|data| (data, USER | WRITE | NX)))
-        {
-            for offset in (0..segment.memory_size).step_by(FRAME_SIZE) {
-                let frame = frames.allocate_zeroed()?;
-                if let Some(data) = segment.bytes.get(offset..) {
-                    let count = data.len().min(FRAME_SIZE);
-                    frame.bytes_mut()[..count].copy_from_slice(&data[..count]);
-                }
-                self.map(frames, segment.base + offset, frame.address(), flags)?;
+        self.load_segment(frames, &image.text, USER)?;
+        let data = if let Some(segment) = image.data {
+            let current = self.load_segment(frames, &segment, USER | WRITE | NX)?;
+            let initial = frames.allocate_zeroed_frames(current.len())?;
+            for (dest, source) in initial.iter_mut().zip(current.iter_mut()) {
+                dest.words_mut().copy_from_slice(source.words_mut());
             }
+            Some((&*initial, current))
+        } else {
+            None
+        };
+        let stack = frames.allocate_zeroed_frames(STACK_SIZE / FRAME_SIZE)?;
+        for (index, frame) in stack.iter().enumerate() {
+            self.map(
+                frames,
+                memory.stack.base + index * FRAME_SIZE,
+                frame.address(),
+                USER | WRITE | NX,
+            )?;
         }
-        // The guard below the stack and the page above it remain unmapped.
-        for address in (memory.stack.base..memory.stack_top()).step_by(FRAME_SIZE) {
-            let frame = frames.allocate_zeroed()?;
-            self.map(frames, address, frame.address(), USER | WRITE | NX)?;
-        }
-        // Clavenar invokes _start with the alignment of a SysV C function.
+        let space = AddressSpace::new(self.0, memory, stack, data);
         Some(UserEntry {
             ip: image.entry,
-            memory,
+            space,
         })
+    }
+
+    fn load_segment<'a>(
+        &self,
+        frames: &mut FrameAllocator<'a>,
+        segment: &elf::Segment<'_>,
+        flags: u64,
+    ) -> Option<&'a mut [Frame]> {
+        let backing = frames.allocate_zeroed_frames(segment.memory_size.div_ceil(FRAME_SIZE))?;
+        for (frame, bytes) in backing.iter_mut().zip(segment.bytes.chunks(FRAME_SIZE)) {
+            frame.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+        }
+        for (index, frame) in backing.iter().enumerate() {
+            self.map(
+                frames,
+                segment.base + index * FRAME_SIZE,
+                frame.address(),
+                flags,
+            )?;
+        }
+        Some(backing)
     }
 
     pub(super) fn address(&self) -> usize {
         self.0
     }
+}
 
-    pub(super) fn activate(&self) {
-        assert!(
-            __cpuid(0x80000000).eax >= 0x80000001 && __cpuid(0x80000001).edx & (1 << 20) != 0,
-            "NX required"
-        );
-        // SAFETY: Ring zero, an NX-capable CPU and mappings for this code and stack.
-        unsafe {
-            asm!("rdmsr", "or eax, 1 << 11", "wrmsr", in("ecx") 0xc0000080u32,
+pub(super) fn enable_protection() {
+    assert!(
+        __cpuid(0x80000000).eax >= 0x80000001 && __cpuid(0x80000001).edx & (1 << 20) != 0,
+        "NX required"
+    );
+    // SAFETY: Ring zero, an NX-capable CPU and mappings for this code and stack.
+    unsafe {
+        asm!("rdmsr", "or eax, 1 << 11", "wrmsr", in("ecx") 0xc0000080u32,
                  out("eax") _, out("edx") _, options(nostack));
-            asm!("mov cr3, {}", in(reg) self.0, options(nostack, preserves_flags));
-            asm!("mov {tmp}, cr0", "bts {tmp}, 16", "mov cr0, {tmp}",
+        asm!("mov {tmp}, cr0", "bts {tmp}, 16", "mov cr0, {tmp}",
                  tmp = out(reg) _, options(nostack));
-        }
     }
+}
+
+pub(crate) fn activate_root(root: usize) -> bool {
+    let active: usize;
+    // Every task retains identical supervisor mappings for kernel code and data.
+    unsafe {
+        asm!("mov cr3, {root}", "mov {active}, cr3", root = in(reg) root, active = lateout(reg) active, options(nostack, preserves_flags))
+    };
+    active == root
 }

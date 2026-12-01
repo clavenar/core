@@ -1,6 +1,6 @@
 mod files;
 mod io;
-mod paging;
+pub(super) mod paging;
 mod pvh;
 mod segments;
 mod serial;
@@ -52,7 +52,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
             crate::image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
         )
         .expect("invalid boot shell");
-    let shell = task::Task::new(root, builtin, true);
+    let shell = task::Task::new(builtin, true);
     let launch = if let Some(bytes) = external {
         let external_root =
             paging::PageTable::kernel(&mut frames).expect("could not map external task kernel");
@@ -71,7 +71,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
             }
             serial::write(b"\r\n");
             task::queue_shell(shell);
-            task::Task::new(external_root, image, false)
+            task::Task::new(image, false)
         } else {
             serial::write(b"AMD64 user ELF rejected\r\n");
             shell
@@ -79,7 +79,8 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     } else {
         shell
     };
-    root.activate();
+    paging::enable_protection();
+    assert!(paging::activate_root(root.address()));
     syscall::initialize();
     timer::initialize();
     let root = root.address();

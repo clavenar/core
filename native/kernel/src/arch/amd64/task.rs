@@ -1,31 +1,28 @@
-use super::{
-    idle,
-    paging::{PageTable, UserEntry},
-    syscall,
-};
+use super::{idle, paging::UserEntry, syscall};
 
 pub(super) struct Task {
-    root: PageTable,
     image: UserEntry,
     shell: bool,
 }
 
 impl Task {
-    pub(super) fn new(root: PageTable, image: UserEntry, shell: bool) -> Self {
-        Self { root, image, shell }
+    pub(super) fn new(image: UserEntry, shell: bool) -> Self {
+        Self { image, shell }
     }
 
     pub(super) fn enter(self) -> ! {
         unsafe extern "C" {
             fn amd64_enter_user(ip: usize, sp: usize) -> !;
         }
-        self.root.activate();
-        syscall::activate(self.image.memory, self.shell);
+        // The task has not run yet and owns its stack and writable pages.
+        unsafe { self.image.space.reset_user_memory() };
+        assert!(self.image.space.activate());
+        syscall::activate(self.image.space.memory, self.shell);
         // SAFETY: Both the entry and the private stack belong to the active root.
         unsafe {
             amd64_enter_user(
                 self.image.ip,
-                self.image.memory.stack_top() - size_of::<usize>(),
+                self.image.space.memory.stack_top() - size_of::<usize>(),
             )
         }
     }

@@ -1,5 +1,5 @@
+use super::address_space::AddressSpace;
 use core::arch::asm;
-use core::ptr::NonNull;
 
 use super::frame::{FRAME_SIZE, Frame, FrameAllocator};
 use super::user_image::{DataImage, MAX_USER_IMAGE_PAGES, USER_TEXT_BASE};
@@ -160,10 +160,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
                     VALID | ACCESSED | READ | WRITE | DIRTY | USER,
                 );
             }
-            UserData {
-                initial: NonNull::from(image.frames),
-                current: NonNull::from(data_frames),
-            }
+            (image.frames, data_frames)
         });
 
         for &(index, leaves) in self.mmio_tables.iter().flatten() {
@@ -172,9 +169,9 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         low_middle.words_mut()[vpn_index(USER_TEXT_BASE, 1)] = pte(user_leaves.address(), VALID);
         root.words_mut()[vpn_index(self.text, 2)] = pte(self.kernel_middle, VALID);
         root.words_mut()[vpn_index(USER_TEXT_BASE, 2)] = pte(low_middle.address(), VALID);
-        Some(AddressSpace {
-            root: root.address(),
-            memory: UserMemory {
+        Some(AddressSpace::new(
+            root.address(),
+            UserMemory {
                 stack: UserRange {
                     base: stack_base,
                     size: stack_bytes,
@@ -185,94 +182,29 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
                 },
                 data,
             },
-            stack_frames: NonNull::from(stack_frames),
-            data: private_data,
-        })
+            stack_frames,
+            private_data,
+        ))
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct AddressSpace {
-    root: usize,
-    pub(crate) memory: UserMemory,
-    stack_frames: NonNull<[Frame]>,
-    data: Option<UserData>,
-}
-
-#[derive(Clone, Copy)]
-struct UserData {
-    initial: NonNull<[Frame]>,
-    current: NonNull<[Frame]>,
-}
-
-impl AddressSpace {
-    /// # Safety
-    /// The task must be stopped. Its data and stack frames and the data
-    /// template must be mapped in the supervisor identity map.
-    pub(crate) unsafe fn reset_user_memory(self) {
-        // SAFETY: The caller guarantees exclusive access to the stopped task's frames.
-        unsafe { self.clear_user_stack() };
-        if let Some(data) = self.data {
-            // SAFETY: Boot reserves an equally sized, non-overlapping data template.
-            unsafe {
-                data.current
-                    .cast::<Frame>()
-                    .as_ptr()
-                    .copy_from_nonoverlapping(
-                        data.initial.cast::<Frame>().as_ptr(),
-                        data.initial.len(),
-                    );
-            }
-        }
+pub(crate) fn activate_root(root: usize) -> bool {
+    let satp = SATP_SV39 | (root >> PAGE_SHIFT);
+    let active: usize;
+    // SAFETY: All address spaces keep the same supervisor mappings and
+    // their tables stay reserved. ASID zero is reused after a full fence.
+    unsafe {
+        asm!(
+            "sfence.vma zero, zero",
+            "csrw satp, {satp}",
+            "sfence.vma zero, zero",
+            "csrr {active}, satp",
+            satp = in(reg) satp,
+            active = lateout(reg) active,
+            options(nostack),
+        );
     }
-
-    pub(crate) fn root_address(self) -> usize {
-        self.root
-    }
-
-    /// # Safety
-    /// The task must be stopped and its stack frames must be writable through
-    /// the supervisor identity map.
-    pub(crate) unsafe fn clear_user_stack(self) {
-        // SAFETY: The frames are reserved for this task and the caller ensures
-        // exclusive access while clearing it.
-        unsafe {
-            self.stack_frames
-                .cast::<Frame>()
-                .as_ptr()
-                .write_bytes(0, self.stack_frames.len());
-        }
-    }
-
-    /// # Safety
-    /// The task must be stopped and its stack frames readable in the supervisor identity map.
-    #[cfg(feature = "qemu-netd-restart-test")]
-    pub(crate) unsafe fn user_stack_is_clear(self) -> bool {
-        let bytes = self.stack_frames.cast::<u8>().as_ptr();
-        (0..self.memory.stack.size).all(|offset| {
-            // SAFETY: The offset is inside the reserved, contiguous stack frames.
-            unsafe { bytes.add(offset).read_volatile() == 0 }
-        })
-    }
-
-    pub(crate) fn activate(self) -> bool {
-        let satp = SATP_SV39 | (self.root >> PAGE_SHIFT);
-        let active: usize;
-        // SAFETY: All address spaces keep the same supervisor mappings and
-        // their tables stay reserved. ASID zero is reused after a full fence.
-        unsafe {
-            asm!(
-                "sfence.vma zero, zero",
-                "csrw satp, {satp}",
-                "sfence.vma zero, zero",
-                "csrr {active}, satp",
-                satp = in(reg) satp,
-                active = lateout(reg) active,
-                options(nostack),
-            );
-        }
-        active == satp
-    }
+    active == satp
 }
 
 fn map_range(table: &mut Frame, start: usize, end: usize, access: u64) {
