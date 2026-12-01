@@ -98,6 +98,23 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Run the organizer with native MCP](#run-the-organizer-with-native-mcp)
 - [Helper accounting and revocation](#helper-accounting-and-revocation)
 
+## Exchange journals between native releases
+
+From a clean Core checkout with both QEMU system emulators installed, build
+the two bundles at one revision and exercise the handoff in both directions.
+
+```sh
+out=$(mktemp -d)
+rv=$(python3 -B xtask/native_release.py --arch rv64 --bundle-dir "$out")
+pc=$(python3 -B xtask/native_release.py --arch amd64 --bundle-dir "$out")
+python3 -B tests/verify_native_pair.py "$rv" "$pc" --revision "$(git rev-parse HEAD)"
+```
+
+A committed RamFS tree can be read, extended and returned. A built-in search
+can resume with its protected reply and remaining budget, or be cancelled.
+A checkpoint pinned to an independent native ELF retains its exact digest.
+Use `CLV_AMD64_ACCEL=kvm` on a Linux host with access to `/dev/kvm`.
+
 ## Run a disposable goal from a release
 
 From a clean Core checkout on a Linux AMD64 host with QEMU and access to

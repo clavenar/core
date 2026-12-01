@@ -32,6 +32,11 @@ guest review and before commit. The AMD64 network fixture observes a quiet
 deadline. The PC also runs with a PIT-only timer on QEMU TCG.
 [AMD64 timer and boot checks](README.md#boot-the-amd64-prototype)
 
+The paired release gate exchanges a durable file tree and a protected logical
+checkpoint between RV64 and AMD64 in both directions. It checks read-only
+recovery, continued publication, cancellation and native ELF identity.
+[Exchange native journals](docs/qemu-walkthroughs.md#exchange-journals-between-native-releases)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
