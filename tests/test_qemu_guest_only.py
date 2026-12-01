@@ -645,6 +645,20 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("askat hello / hello.txt", HELLO_TEXT)
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
 
+    def test_guest_only_names_are_filtered_in_granted_directory(self):
+        with TemporaryDirectory(prefix="clavenar-protected-directory-") as directory:
+            program = Path(directory) / "external.elf"
+            build_external_probe(program, source="tests/fixtures/protected_directory_probe.rs")
+            with self.boot_shell(qemu_args=("-initrd", str(program))):
+                self.write_protected_file()
+                self.shell.command("write /visible.txt ordinary")
+                self.shell.command("mkdir /work")
+                listing = self.shell.command("ls /").splitlines()
+                for name in (b"guest-only.txt", b"notes.txt", b"visible.txt", b"work"):
+                    self.assertIn(name, listing)
+                self.shell.command("askat external / unused")
+                self.expect_line("wait external", b"external exited 0x0000000000000000")
+
     def test_guest_only_file_grant_revocation(self):
         file_bytes = BOOT_PROTECTED_TEXT + b"\r\n"
         byte_count = len(file_bytes)

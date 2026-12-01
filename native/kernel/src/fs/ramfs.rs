@@ -292,7 +292,7 @@ impl RamFs {
         else {
             return None;
         };
-        if self.next_entry(directory, 0).is_some()
+        if self.next_entry(directory, 0, true).is_some()
             || self.durable_directory_in_use(directory)
             || in_use(directory)
         {
@@ -499,14 +499,24 @@ impl RamFs {
         Some(bytes.len())
     }
 
-    fn next_entry(&self, parent: DirectoryId, cursor: usize) -> Option<(usize, &[u8])> {
+    fn next_entry(
+        &self,
+        parent: DirectoryId,
+        cursor: usize,
+        show_protected: bool,
+    ) -> Option<(usize, &[u8])> {
         let boot_names = BOOT_FILES.iter().map(|file| {
-            (parent == DirectoryId::Root && self.boot_file_visible(file)).then_some(file.name)
+            (parent == DirectoryId::Root
+                && (show_protected || !file.requires_guest_only)
+                && self.boot_file_visible(file))
+            .then_some(file.name)
         });
         let file_names = self.writable.iter().map(|slot| {
-            let file = slot
-                .as_ref()
-                .filter(|file| file.linked && file.parent == parent)?;
+            let file = slot.as_ref().filter(|file| {
+                file.linked
+                    && file.parent == parent
+                    && (show_protected || !file.requires_guest_only)
+            })?;
             Some(file.name.as_bytes())
         });
         let directory_names = self.directories.iter().map(|slot| {

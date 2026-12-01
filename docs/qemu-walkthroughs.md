@@ -4456,6 +4456,10 @@ An older durable journal can restore a writable file at this path.
 That file keeps the name until it is moved or unlinked, when the fixture
 appears. [RamFS access rules](native-syscall-abi.md#ramfs)
 
+An ordinary child listing a granted directory sees its ordinary files
+and directories. The QEMU check uses an external ELF to confirm that
+protected filenames are omitted before any name is copied.
+
 ### Create a guest-only RamFS file
 
 Start a fresh default QEMU boot and enter these commands at `clsh>`. During

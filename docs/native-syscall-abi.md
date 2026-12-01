@@ -125,6 +125,10 @@ returns -1 before truncating it. `write --guest-only <path> <text>` uses
 mode 2. The shell echoes the command and path and accepts the text silently.
 [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
+Call 7 lists protected filenames for the boot shell and live guest-only
+goal members. Ordinary directory grants let a task enumerate ordinary
+entries while omitting protected files.
+
 File calls return -1 for general errors. Paths and write input must fit in a
 readable user mapping. Read destinations use writable user memory. Writes
 validate and copy the entire input before changing bytes or the cursor.

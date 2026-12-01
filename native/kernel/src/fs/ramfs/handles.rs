@@ -799,6 +799,7 @@ impl TaskFs {
         &mut self,
         fs: &RamFs,
         fd: usize,
+        show_protected: bool,
         deliver: impl FnOnce(&[u8]) -> bool,
     ) -> Option<usize> {
         let handle = self.handle_mut(fd)?;
@@ -806,7 +807,7 @@ impl TaskFs {
             return None;
         };
         let (next, name) = fs
-            .next_entry(directory, handle.cursor)
+            .next_entry(directory, handle.cursor, show_protected)
             .unwrap_or((handle.cursor, &[]));
         if !deliver(name) {
             return None;

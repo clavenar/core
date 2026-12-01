@@ -166,10 +166,16 @@ pub(crate) fn dispatch(
                 })
                 .unwrap_or_else(|error| error as usize)
         }
-        SYS_READDIR => scheduler
-            .task_fs()
-            .readdir(fs, a0, |name| memory.copy_to_user(name, a1, a2))
-            .unwrap_or(SYSCALL_ERROR),
+        SYS_READDIR => {
+            let show_protected =
+                scheduler.is_shell() || scheduler.current_guest_only_launch().is_some();
+            scheduler
+                .task_fs()
+                .readdir(fs, a0, show_protected, |name| {
+                    memory.copy_to_user(name, a1, a2)
+                })
+                .unwrap_or(SYSCALL_ERROR)
+        }
         SYS_CLOSE => scheduler.task_fs().close(fs, a0).unwrap_or(SYSCALL_ERROR),
         SYS_WRITE => {
             write_file(scheduler.task_fs(), fs, memory, a0, a1, a2).unwrap_or(SYSCALL_ERROR)
