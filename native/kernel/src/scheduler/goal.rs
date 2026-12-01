@@ -43,7 +43,8 @@ use super::{
 };
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{
-    DirectoryId, FileGrant, FileGrantMode, GrantArgument, RamFs, RenamePolicy, TaskFs,
+    DirectoryId, DurableRename, FileGrant, FileGrantMode, GrantArgument, RamFs, RenamePolicy,
+    TaskFs,
 };
 use crate::ipc::{Message, MessageKind};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
@@ -413,21 +414,21 @@ impl Scheduler {
         timeout_ms: Option<usize>,
         fs: &mut RamFs,
     ) -> Option<usize> {
-        let durable_renames = policy.durable.then_some(policy.rename_limit);
         if self.current != SHELL_TASK_INDEX
             || self.goal.is_some()
             || (policy.guest_only && policy.durable)
             || !(1..=MAX_CHILDREN).contains(&policy.options.child_limit)
             || files.rename.preserve_files.iter().flatten().count() > policy.rename_limit
-            || durable_renames.is_some_and(|count| {
-                !self
-                    .durable_disk
-                    .as_ref()
-                    .is_some_and(|disk| disk.supports_renames(count))
-            })
         {
             return None;
         }
+        let durable = if policy.durable {
+            let count = policy.rename_limit;
+            let format = self.durable_disk.as_ref()?.writable_rename_format(count)?;
+            Some(DurableRename { format, count })
+        } else {
+            None
+        };
         https::peer_address(policy.https_peer)?;
         for id in policy.allowed_tools.into_iter().flatten() {
             if id != HOST_TEXT_SEARCH_V1 {
@@ -445,7 +446,7 @@ impl Scheduler {
             Some(ms) => GoalDeadline::after_millis(monotonic_nanos(), ms)?,
             None => GoalDeadline::Unlimited,
         };
-        let rename_policy = RenamePolicy::capture(caller, fs, files.rename, durable_renames)?;
+        let rename_policy = RenamePolicy::capture(caller, fs, files.rename, durable)?;
         let reads = GoalReads::new(policy.read_limits, read_directory);
         self.next_handle = next_handle;
         self.goal = Some(Goal::new(handle, policy, deadline, reads, rename_policy));

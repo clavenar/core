@@ -33,6 +33,7 @@ const DEMO_HEADER: Sector = padded_sector(b"CLVDEMO1");
 const DEMO_MARKER: Sector = padded_sector(b"CLVSAVE1");
 const DURABLE_HEADER: Sector = padded_sector(b"CLVRNM01");
 const DURABLE_PAIR_HEADER: Sector = padded_sector(b"CLVRNM02");
+const DURABLE_SNAPSHOT_HEADER: Sector = padded_sector(b"CLVRNM03");
 const CHECKPOINT_HEADER: Sector = padded_sector(b"CLVCHK01");
 const HOST_CHECKPOINT_MAGIC: &[u8; 8] = b"CLVHCP01";
 
@@ -172,6 +173,7 @@ impl JournalKind {
                 Format::SingleSector
             }
             Self::Renames(RenameJournalFormat::Pair) => Format::TwoSectors,
+            Self::Renames(RenameJournalFormat::Snapshot) => Format::ThreeSectors,
         }
     }
 
@@ -270,11 +272,10 @@ impl JournalDisk {
         self.block.device.acknowledge_interrupt();
     }
 
-    pub(crate) fn supports_renames(&self, count: usize) -> bool {
+    pub(crate) fn writable_rename_format(&self, count: usize) -> Option<RenameJournalFormat> {
         self.kind
             .rename_format()
-            .is_some_and(|format| count == format.batch_size())
-            && self.is_writable()
+            .filter(|format| format.accepts_batch(count) && self.is_writable())
     }
 
     pub(crate) fn latest_record(&self) -> Option<JournalRecord> {
@@ -457,6 +458,9 @@ impl Block {
             DURABLE_HEADER => DiskKind::Durable(JournalKind::Renames(RenameJournalFormat::Single)),
             DURABLE_PAIR_HEADER => {
                 DiskKind::Durable(JournalKind::Renames(RenameJournalFormat::Pair))
+            }
+            DURABLE_SNAPSHOT_HEADER => {
+                DiskKind::Durable(JournalKind::Renames(RenameJournalFormat::Snapshot))
             }
             CHECKPOINT_HEADER => DiskKind::Durable(JournalKind::Checkpoint(None)),
             _ => host_checkpoint_operation(&first).map_or(DiskKind::Other, |operation| {

@@ -88,6 +88,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
     - [Verify abrupt stops during a durable rename](#verify-abrupt-stops-during-a-durable-rename)
     - [Use both durable journals in one boot](#use-both-durable-journals-in-one-boot)
     - [Verify a durable commit wait](#verify-a-durable-commit-wait)
+  - [Persist four files across rename goals](#persist-four-files-across-rename-goals)
   - [Trace a rename commit to its reviewer](#trace-a-rename-commit-to-its-reviewer)
   - [Publish two renames in one commit](#publish-two-renames-in-one-commit)
   - [Observe a reviewed publication](#observe-a-reviewed-publication)
@@ -5300,6 +5301,53 @@ The new goal shows one row with `base=4 revision=5 outcome=published` and
 `reviewer=owner`. The file `final.txt` contains `revised`. To see
 `outcome=review-expired`, leave QEMU running for at least 61 seconds between
 `goal diff` and `goal commit`.
+
+### Persist four files across rename goals
+
+Prepare a raw snapshot journal at the Linux prompt in `core`. Use the
+`boot_pair` function from the earlier walkthrough to attach the new disk.
+[Define the QEMU boot command](#persist-two-renames-in-one-commit)
+
+```sh
+snapshot_disk="$(mktemp -t clavenar-rename-snapshot.XXXXXX)"
+truncate -s 1M "$snapshot_disk"
+printf 'CLVRNM03' | dd of="$snapshot_disk" conv=notrunc status=none
+boot_pair off "$snapshot_disk"
+```
+
+In the guest shell, commit the first file.
+
+```text
+write /first-draft.txt alpha
+goal create --durable --preserve-file /first-draft.txt
+goal grant-file --stage-rename /first-draft.txt
+agent run hello --stage-rename first.txt
+wait hello
+goal diff --via echo
+goal commit
+goal close
+```
+
+Repeat with `/second-draft.txt` and `second.txt`, then quit QEMU. Boot
+with `boot_pair on "$snapshot_disk"` and read both committed files with
+`cat`. The kernel reports recovered generation 2. A goal can stage one
+rename or specify `--rename-limit 2` and stage two.
+
+Sector 0 contains `CLVRNM03` and zero padding. Slots occupy sectors 1–3
+and 4–6. A slot contains a generation, a 16-bit count followed by the
+name and contents of each saved root file, a copy of the generation in
+the last sector and a CRC-32 over the preceding bytes. Each file keeps
+the 256-byte RamFS limit. The kernel writes the complete alternate slot
+and flushes it before publishing the new names.
+
+The QEMU regression commits a pair and then two more files through
+separate goals. It overwrites and unlinks earlier files in live RamFS
+between commits. After reboot, all four files contain their most recently
+committed versions.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k durable_snapshot_preserves_committed_versions_across_goals
+```
 
 ### Trace a rename commit to its reviewer
 

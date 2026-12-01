@@ -2499,6 +2499,39 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(checkpoint.read_bytes(), completed)
             self.assertEqual(other_checkpoint.read_bytes(), paused)
 
+    def test_durable_snapshot_preserves_committed_versions_across_goals(self):
+        with TemporaryDirectory(prefix="clavenar-durable-snapshot-") as directory:
+            journal = Path(directory) / "snapshot.img"
+            journal.write_bytes(b"CLVRNM03".ljust(7 * 512, b"\0"))
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                self.expect_line("goal close", b"goal closed")
+                self.shell.command("write /final-a.txt volatile")
+                self.expect_line("cat /final-a.txt", b"volatile")
+                self.shell.command("rm /final-b.txt")
+                self.expect_line("cat /final-b.txt", b"cannot open path")
+
+                for suffix, contents in (("c", "gamma"), ("d", "delta")):
+                    source = f"/draft-{suffix}.txt"
+                    destination = f"final-{suffix}.txt"
+                    self.shell.command(f"write {source} {contents}")
+                    self.create_goal(f"--durable --preserve-file {source}")
+                    self.expect_line(f"goal grant-file --stage-rename {source}", b"file granted")
+                    self.launch_agent(f"--stage-rename {destination}")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("goal diff --via echo", f"rename {source} -> {destination}".encode())
+                    self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                    self.expect_line("goal close", b"goal closed")
+
+            contents = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+3 checksum=0x[0-9a-f]+")
+                for suffix, text in (("a", b"alpha"), ("b", b"beta"), ("c", b"gamma"), ("d", b"delta")):
+                    self.expect_line(f"cat /final-{suffix}.txt", text)
+            self.assertEqual(journal.read_bytes(), contents)
+
     def test_durable_commit_waits_for_disk_and_recovers(self):
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"

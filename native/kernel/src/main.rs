@@ -136,10 +136,15 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
         Ok(recovered) => recovered,
         Err(error) => {
             uart::write(match error {
-                JournalLoadError::TooSmall if matches!(format, RenameJournalFormat::Pair) => {
-                    b"durable rename journal needs five sectors\r\n"
-                }
-                JournalLoadError::TooSmall => b"durable rename journal needs three sectors\r\n",
+                JournalLoadError::TooSmall => match format {
+                    RenameJournalFormat::Single => {
+                        b"durable rename journal needs three sectors\r\n"
+                    }
+                    RenameJournalFormat::Pair => b"durable rename journal needs five sectors\r\n",
+                    RenameJournalFormat::Snapshot => {
+                        b"durable rename journal needs seven sectors\r\n"
+                    }
+                },
                 JournalLoadError::InvalidSlots => b"durable rename journal invalid slots\r\n",
                 JournalLoadError::Io(error) => block_error_message(error),
             });

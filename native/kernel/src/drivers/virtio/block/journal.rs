@@ -8,7 +8,7 @@ pub(super) const HEADER: Sector = padded_sector(b"CLVJNL01");
 const DEMO_PAYLOADS: [&[u8]; 2] = [b"CLVSLOT1", b"CLVSLOT2"];
 
 const RECORD_HEADER_BYTES: usize = 16;
-const MAX_SLOT_BYTES: usize = 2 * SECTOR_BYTES;
+const MAX_SLOT_BYTES: usize = 3 * SECTOR_BYTES;
 type Slot = [u8; MAX_SLOT_BYTES];
 
 #[derive(Clone, Copy)]
@@ -16,6 +16,7 @@ type Slot = [u8; MAX_SLOT_BYTES];
 pub(super) enum Format {
     SingleSector = 1,
     TwoSectors = 2,
+    ThreeSectors = 3,
 }
 
 impl Format {
@@ -23,6 +24,7 @@ impl Format {
         match self {
             Self::SingleSector => 1,
             Self::TwoSectors => 2,
+            Self::ThreeSectors => 3,
         }
     }
 
@@ -41,7 +43,7 @@ impl Format {
     fn payload_end(self) -> usize {
         match self {
             Self::SingleSector => self.checksum_offset(),
-            Self::TwoSectors => self.checksum_offset() - size_of::<u64>(),
+            Self::TwoSectors | Self::ThreeSectors => self.checksum_offset() - size_of::<u64>(),
         }
     }
 
@@ -78,7 +80,7 @@ impl<'a> Record<'a> {
         let (payload, padding) = body[RECORD_HEADER_BYTES..].split_at_checked(length)?;
         if version != format as u32
             || generation == 0
-            || (matches!(format, Format::TwoSectors) && footer != generation.to_le_bytes())
+            || (format.slot_sectors() > 1 && footer != generation.to_le_bytes())
             || padding.iter().any(|&byte| byte != 0)
             || crc32(record) != checksum
         {
@@ -103,8 +105,8 @@ impl<'a> Record<'a> {
         record[4..8].copy_from_slice(&(self.payload.len() as u32).to_le_bytes());
         record[8..16].copy_from_slice(&self.generation.to_le_bytes());
         record[RECORD_HEADER_BYTES..][..self.payload.len()].copy_from_slice(self.payload);
-        if matches!(format, Format::TwoSectors) {
-            // Reject two sectors from different generations before checking the slot CRC.
+        if format.slot_sectors() > 1 {
+            // Detect a stale tail sector before checking the full slot checksum.
             record[format.payload_end()..].copy_from_slice(&self.generation.to_le_bytes());
         }
         let crc = crc32(record);

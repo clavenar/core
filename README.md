@@ -9,8 +9,9 @@ RamFS reads, replies and native HTTPS transmit bytes.
 At goal creation the owner can require a separate supervisor to review a
 staged rename. The owner decides whether to publish it.
 A durable goal can save one or two root-level files to a dedicated VirtIO
-block journal and restore them at boot.
-[Try a required supervisor review](docs/qemu-walkthroughs.md#require-a-supervisor-review-before-commit) · [Persist a reviewed rename](docs/qemu-walkthroughs.md#persist-a-reviewed-rename) · [Persist a two-file batch](docs/qemu-walkthroughs.md#persist-two-renames-in-one-commit)
+block journal in one commit. A snapshot journal keeps up to four committed
+root files across goals and restores them at boot.
+[Try a required supervisor review](docs/qemu-walkthroughs.md#require-a-supervisor-review-before-commit) · [Persist a reviewed rename](docs/qemu-walkthroughs.md#persist-a-reviewed-rename) · [Persist a two-file batch](docs/qemu-walkthroughs.md#persist-two-renames-in-one-commit) · [Persist files across goals](docs/qemu-walkthroughs.md#persist-four-files-across-rename-goals)
 
 `goal create --egress guest-only` blocks native HTTPS, host-broker requests,
 direct serial writes from goal members and publication of RamFS renames.
