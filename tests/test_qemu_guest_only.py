@@ -911,7 +911,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (b"wasm/const-v2.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"),
                 (b"wasm/input_2.bin", b""), (b"wasm/data.dat", b"constant"),
             )
-            path.write_bytes(newc_archive(files))
+            tree = bytearray(newc_archive(((b"wasm/", b""), *files)))
+            tree[14:22] = b"000041ed"  # Directory with mode 0755.
+            path.write_bytes(tree)
             args = ("-initrd", str(path))
             with self.boot_shell(qemu_args=args):
                 self.expect_line("ls /", b"initrd")
@@ -948,6 +950,34 @@ class GuestOnlyShellTest(unittest.TestCase):
                 with self.boot_shell(qemu_args=args) as boot:
                     self.assertIn(b"User initramfs archive invalid", boot.splitlines())
                     self.expect_line("ls /initrd", b"cannot open path")
+
+            hardlink = bytearray(newc_archive(files))
+            hardlink[38:46] = b"00000002"
+            path.write_bytes(hardlink)
+            with self.boot_shell(qemu_args=args) as boot:
+                self.assertIn(b"User initramfs archive invalid", boot.splitlines())
+                self.expect_line("ls /initrd", b"cannot open path")
+
+    def test_initrd_assets_preserve_a_recovered_path_with_the_same_name(self):
+        with TemporaryDirectory(prefix="clavenar-initrd-conflict-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+            path = Path(directory) / "assets.cpio"
+            path.write_bytes(newc_archive(((b"wasm/stdin.bin", b"boot input"),)))
+            with self.boot_shell(journal):
+                self.create_goal("--durable")
+                self.expect_line('goal stage-create initrd "retained path"', b"creation staged")
+                self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+                self.expect_durable_commit(b"creation committed")
+                self.expect_line("goal close", b"goal closed")
+            before = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True, qemu_args=("-initrd", str(path))) as boot:
+                self.assertIn(b"User initramfs assets conflict with the recovered /initrd path", boot.splitlines())
+                self.expect_line("cat /initrd", b"retained path")
+                self.expect_line("cat /initrd/stdin.bin", b"cannot open path")
+            self.assertEqual(journal.read_bytes(), before)
 
     def test_external_reads_granted_file_into_writable_data(self):
         with TemporaryDirectory(prefix="clavenar-external-file-") as directory:

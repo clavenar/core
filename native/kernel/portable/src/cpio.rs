@@ -2,6 +2,7 @@ const MAGIC: &[u8] = b"070701";
 const HEADER_BYTES: usize = 6 + 13 * 8;
 const FILE_TYPE: usize = 0o170000;
 const REGULAR_FILE: usize = 0o100000;
+const DIRECTORY: usize = 0o040000;
 
 pub fn is_newc(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
@@ -31,12 +32,17 @@ pub fn regular_files<'a, const N: usize>(
 pub struct Entry<'a> {
     pub name: &'a [u8],
     pub contents: &'a [u8],
+    pub links: usize,
     mode: usize,
 }
 
 impl Entry<'_> {
     pub fn is_regular(&self) -> bool {
         self.mode & FILE_TYPE == REGULAR_FILE
+    }
+
+    pub fn is_directory(&self) -> bool {
+        self.mode & FILE_TYPE == DIRECTORY
     }
 }
 
@@ -58,7 +64,7 @@ pub fn scan<'a>(
         for (field, digits) in fields.iter_mut().zip(words.as_chunks::<8>().0) {
             *field = hex_word(digits)?;
         }
-        let [_, mode, _, _, _, _, size, _, _, _, _, name_size, check] = fields;
+        let [_, mode, _, _, links, _, size, _, _, _, _, name_size, check] = fields;
         if check != 0 {
             return None;
         }
@@ -79,6 +85,7 @@ pub fn scan<'a>(
             name,
             contents: body,
             mode,
+            links,
         })?;
     }
 }

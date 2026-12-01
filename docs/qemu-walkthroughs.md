@@ -218,8 +218,9 @@ basenames. A file can hold up to 256 bytes. Names contain up to
 64 ASCII letters, digits, dots, underscores or hyphens. Use
 `goal grant-file --directory /initrd` for scoped reads. An oversized
 asset, reserved basename or invalid path invalidates the archive.
-If journal recovery
-already occupies `/initrd`, boot retains the recovered path and reports
+The archive can include a single empty `wasm` directory entry. Each asset
+has one link and carries its own data. If journal recovery already
+occupies `/initrd`, boot retains the recovered path and reports
 the mount conflict.
 
 For each successfully loaded external ELF, the boot log prints

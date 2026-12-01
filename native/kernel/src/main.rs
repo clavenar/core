@@ -161,6 +161,7 @@ fn boot_files(payload: &[u8]) -> BootFiles<'_> {
 fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
     let mut external = [None; EXTERNAL_IMAGE_COUNT];
     let mut assets = InitrdAssets::empty();
+    let mut wasm_directory = false;
     cpio::scan(payload, |entry| {
         if let Some(slot) = EXTERNAL_FILE_NAMES
             .iter()
@@ -170,8 +171,13 @@ fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
                 return None;
             }
             external[slot] = Some(entry.contents);
+        } else if matches!(entry.name, b"wasm" | b"wasm/") {
+            if wasm_directory || !entry.is_directory() || !entry.contents.is_empty() {
+                return None;
+            }
+            wasm_directory = true;
         } else if let Some(basename) = entry.name.strip_prefix(b"wasm/") {
-            if !entry.is_regular() {
+            if !entry.is_regular() || entry.links != 1 {
                 return None;
             }
             assets.insert(basename, entry.contents)?;
