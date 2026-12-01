@@ -657,6 +657,34 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
                 self.expect_line("goal close", b"goal closed")
 
+    def test_wasi_stdin_pin_preserves_guest_only_policy_and_read_accounting(self):
+        with TemporaryDirectory(prefix="clavenar-wasm-stdin-pin-") as directory:
+            module = build_wasm_fixture(Path(directory), "stdin").read_bytes()
+        module_pin = sha256(module).hexdigest()
+        stdin_pin = sha256(b"ABCD").hexdigest()
+        cases = (
+            (False, stdin_pin, 1, b"cannot read Wasm stdin", len(module)),
+            (True, "00" * 32, 1, b"cannot read Wasm stdin", len(module)),
+            (True, stdin_pin, 0, b"Wasm result 69", len(module) + 4),
+        )
+        with self.boot_shell():
+            self.shell.command("mkdir /code")
+            self.shell.command(f"write --hex /code/stdin.wasm {module.hex()}")
+            self.shell.command("write --guest-only --hex /code/input.bin 41424344")
+            for protected, pin, code, result, read in cases:
+                egress = " --egress guest-only" if protected else ""
+                self.create_goal(f"--read-under /code --read-bytes {len(module) + 4} --reply-bytes 4{egress}")
+                self.expect_line("goal grant-file --directory /code", b"file granted")
+                self.launch_agent(f"--wasm-file stdin.wasm --module-sha256 {module_pin} "
+                                  f"--wasi-stdin input.bin --stdin-sha256 {pin} 0")
+                display = " --show-protected" if protected else ""
+                self.expect_line(f"wait{display} hello", f"hello exited 0x{code:016x}".encode())
+                if protected:
+                    self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+                self.expect_line(f"recv{display} hello", result)
+                self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
+                self.expect_line("goal close", b"goal closed")
+
     def test_closed_wasm_audit_tracks_only_authorized_reply_collection(self):
         queued = b"reply=value reply_bytes=4 queued=yes collected=no"
         with self.boot_shell():

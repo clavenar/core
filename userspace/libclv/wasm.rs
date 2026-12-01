@@ -17,6 +17,7 @@ struct Evaluation<'a> {
     capture_stdout: bool,
     expected_sha256: Option<[u8; SHA256_BYTES]>,
     stdin_path: Option<&'a [u8]>,
+    stdin_sha256: Option<[u8; SHA256_BYTES]>,
 }
 
 const DEFAULT: Evaluation<'static> = Evaluation {
@@ -24,6 +25,7 @@ const DEFAULT: Evaluation<'static> = Evaluation {
     capture_stdout: false,
     expected_sha256: None,
     stdin_path: None,
+    stdin_sha256: None,
 };
 
 /// Evaluates a WebAssembly launch request and queues its typed reply.
@@ -62,6 +64,7 @@ pub fn reply_to_request(
                 capture_stdout: metered.capture_stdout,
                 expected_sha256: metered.expected_sha256,
                 stdin_path: metered.stdin_path,
+                stdin_sha256: metered.stdin_sha256,
             };
             if kind == RequestKind::WasmFileMetered {
                 Some(reply_from_file(directory, input, arguments, evaluation))
@@ -138,7 +141,12 @@ fn reply_from_file(
             let input = evaluation
                 .stdin_path
                 .map(|path| {
-                    let bytes = read_granted_file(directory, path, &mut input_buffer, None)?;
+                    let bytes = read_granted_file(
+                        directory,
+                        path,
+                        &mut input_buffer,
+                        evaluation.stdin_sha256.as_ref(),
+                    )?;
                     (bytes.len() <= MAX_STDIN_BYTES)
                         .then_some(bytes)
                         .ok_or(FileReadError::Unavailable)

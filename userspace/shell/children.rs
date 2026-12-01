@@ -931,6 +931,7 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
     let mut capture_stdout = false;
     let mut expected_sha256 = None;
     let mut stdin_path = None;
+    let mut stdin_sha256 = None;
     loop {
         let (option, rest) = split_word(options);
         match option {
@@ -957,11 +958,19 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
                 stdin_path = Some(path);
                 options = remaining;
             }
-            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" | b"--wasi-stdin" => return None,
+            b"--stdin-sha256" if file && stdin_sha256.is_none() => {
+                let (digest, remaining) = split_word(rest);
+                stdin_sha256 = Some(super::goal::parse_digest(digest)?);
+                options = remaining;
+            }
+            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" | b"--wasi-stdin" | b"--stdin-sha256" => return None,
             _ => break,
         }
     }
 
+    if stdin_sha256.is_some() && stdin_path.is_none() {
+        return None;
+    }
     let arguments = wasm_arguments(options)?;
     if fuel.is_some() || capture_stdout || expected_sha256.is_some() || stdin_path.is_some() {
         let request = agent::MeteredWasm {
@@ -970,6 +979,7 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
             capture_stdout,
             expected_sha256,
             stdin_path,
+            stdin_sha256,
         };
         Some(if file {
             agent::RunRequest::WasmFileMetered(input, request)

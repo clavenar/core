@@ -398,6 +398,9 @@ Use `--wasi-stdin <relative-path>` after `--wasm-file <module>` to bind
 stdin to a file under the same directory grant. The module and stdin
 reads share the goal's read budget. A 65-byte probe detects an oversize
 stdin file, and any bytes delivered by that read count toward the budget.
+Pair `--stdin-sha256 HEX` with `--wasi-stdin` to verify the whole input
+before delivery. A mismatch returns `cannot read Wasm stdin` and leaves
+the stdin portion of the read budget available.
 
 In the shell, pass `--wasi-stdout` after the module or path and before any
 integer arguments. For example, an fd-writing module that takes its

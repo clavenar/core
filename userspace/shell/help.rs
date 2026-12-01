@@ -202,6 +202,7 @@ entries! {
         "  --wasm-file <path> [--fuel N] [I32 ...]" => "Evaluate a module under the goal's directory grant",
         "  --wasi-stdout" => "Capture WASI stdout in a Wasm reply",
         "  --wasi-stdin <path>" => "Read WASI stdin under the module's directory grant",
+        "  --stdin-sha256 <hex>" => "Require a SHA-256 for the WASI stdin file",
         "  --module-sha256 <hex>" => "Verify a file-backed Wasm module before evaluation",
         "  --stage-file-pair <rename|write|delete> <rename|write|delete>" => "Use two exact grants in grant order",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
