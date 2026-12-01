@@ -152,12 +152,18 @@ def verify_external_publication(kernel, program):
         assert b"no message" in reply and b"owner bytes" not in reply, reply
         assert b"goal closed" in guest.command("goal close").splitlines()
 
-        for contents in ("approved bytes", ""):
+        for limit, contents in ((False, "approved bytes"), (False, ""), (True, "proposal"), (True, "")):
             created = guest.command("goal create --publish-under /work --require-rename-review echo")
             assert b"goal created 0x" in created, created
-            grant = guest.command(f'goal grant-file --stage-write "{contents}" /work/source-a.txt')
+            if limit:
+                mode = f"--stage-write-limit {len(contents)}"
+                request = f'--stage-write "{contents}"'
+            else:
+                mode = f'--stage-write "{contents}"'
+                request = "--stage-write"
+            grant = guest.command(f"goal grant-file {mode} /work/source-a.txt")
             assert b"file granted" in grant, grant
-            launch = guest.command("agent run external --stage-write")
+            launch = guest.command(f"agent run external {request}")
             assert b"agent=0x" in launch, launch
             result = guest.command("wait external").splitlines()
             assert b"external exited 0x0000000000000000" in result, result

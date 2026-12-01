@@ -4,8 +4,8 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError,
     NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, decode_rename_pair,
+    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME,
+    RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
@@ -18,12 +18,12 @@ use clv_abi::budget::{
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
-    GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT, GoalCreateRequest, GoalMonitorKind,
-    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
+    GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
+    GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
     RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
     RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_REPLACEMENT,
-    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE,
+    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -321,9 +321,17 @@ pub(crate) fn dispatch(
                     bytes.len()
                 })
         }
-        SYS_AGENT_STAGE_RENAME if a3 == STAGE_GRANTED_REPLACEMENT && a1 == 0 && a2 == 0 => {
+        SYS_AGENT_STAGE_RENAME
+            if a3 == STAGE_PROPOSED_REPLACEMENT
+                || (a3 == STAGE_GRANTED_REPLACEMENT && a1 == 0 && a2 == 0) =>
+        {
             scheduler
-                .stage_agent_replacement(fs, a0)
+                .stage_agent_replacement(
+                    fs,
+                    a0,
+                    (a3 == STAGE_PROPOSED_REPLACEMENT).then_some(a2),
+                    |contents| memory.copy_from_user(a1, contents),
+                )
                 .unwrap_or(SYSCALL_ERROR)
         }
         SYS_AGENT_STAGE_RENAME if a3 == 0 || (a3 == STAGE_GRANTED_RENAME && a1 == 0 && a2 == 0) => {
@@ -476,6 +484,13 @@ pub(crate) fn dispatch(
                 scheduler.grant_goal_file(a0, a1, FileGrantMode::StageReplacement(contents), fs)
             })
             .map_or(SYSCALL_ERROR, |()| 0)
+        }
+        SYS_GOAL_GRANT_FILE_FOR_RENAME
+            if frame.registers[REG_A4] == GRANT_FILE_REPLACEMENT_LIMIT && a2 == 0 =>
+        {
+            fs.limited_replacement_grant(a3)
+                .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
+                .map_or(SYSCALL_ERROR, |()| 0)
         }
         SYS_GOAL_GRANT_FILE_FOR_RENAME if frame.registers[REG_A4] != 0 => {
             rename_and_delegate_mode(memory, a2, a3, frame.registers[REG_A4])
@@ -989,17 +1004,15 @@ fn run_requested_agent(
 
     let length = frame.registers[REG_A5];
     let empty_hello = program == PROGRAM_HELLO && length == 0;
+    let replacement_agent = program == PROGRAM_HELLO || program == Program::External as usize;
     let kind = match flags & !(RUN_SUSPENDED | RUN_REPLY_LIMIT | RUN_CHECKPOINT) {
         0 => RequestKind::DelegateWithFile,
         RUN_PLAN_INTENT => RequestKind::PlanIntent,
         RUN_PLAN_DEFINITION => RequestKind::PlanDefinition,
         RUN_STAGE_RENAME => RequestKind::StageRename,
         RUN_STAGE_RENAME_PAIR => RequestKind::StageRenamePair,
-        RUN_STAGE_REPLACEMENT
-            if length == 0 && (empty_hello || program == Program::External as usize) =>
-        {
-            RequestKind::StageReplacement
-        }
+        RUN_STAGE_REPLACEMENT if replacement_agent && length == 0 => RequestKind::StageReplacement,
+        RUN_PROPOSE_REPLACEMENT if replacement_agent => RequestKind::ProposeReplacement,
         RUN_HTTPS_PROBE if empty_hello => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_hello => RequestKind::McpInit,
         RUN_MCP_LIST if empty_hello => RequestKind::McpList,

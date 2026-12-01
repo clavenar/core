@@ -107,5 +107,6 @@ keywords!(GoalFlag {
     Plan => "--plan",
     StageRename => "--stage-rename",
     StageWrite => "--stage-write",
+    StageWriteLimit => "--stage-write-limit",
     Destination => "--destination",
 });

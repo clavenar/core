@@ -34,6 +34,10 @@ pub(crate) enum FileGrantMode {
         argument: GrantArgument,
     },
     StageReplacement(GrantReplacement),
+    StageReplacementLimit {
+        maximum: usize,
+        base_revision: u64,
+    },
 }
 
 impl FileGrantMode {
@@ -42,7 +46,10 @@ impl FileGrantMode {
     }
 
     pub(crate) fn is_for_replacement(&self) -> bool {
-        matches!(self, Self::StageReplacement(_))
+        matches!(
+            self,
+            Self::StageReplacement(_) | Self::StageReplacementLimit { .. }
+        )
     }
 
     fn rename_destination(&self) -> Result<Option<&GrantArgument>, RenameDenial> {
@@ -66,6 +73,15 @@ impl FileGrantMode {
             } => Some((FileRecipient::Program(*recipient), Some(argument))),
             _ => None,
         }
+    }
+}
+
+impl RamFs {
+    pub(crate) fn limited_replacement_grant(&self, maximum: usize) -> Option<FileGrantMode> {
+        (maximum <= FILE_REPLACEMENT_MAX_BYTES).then_some(FileGrantMode::StageReplacementLimit {
+            maximum,
+            base_revision: self.revision.0,
+        })
     }
 }
 
@@ -352,21 +368,29 @@ impl TaskFs {
         goal: usize,
         child: usize,
         policy: &RenamePolicy,
+        proposal: Option<&[u8]>,
     ) -> Option<StagedFileChange> {
         let handle = self.handle(fd)?;
-        let Access::GoalFile {
-            goal: owner,
-            mode: FileGrantMode::StageReplacement(contents),
-        } = &handle.access
-        else {
+        let Access::GoalFile { goal: owner, mode } = &handle.access else {
             return None;
         };
         if *owner != goal {
             return None;
         }
+        let contents = match (mode, proposal) {
+            (FileGrantMode::StageReplacement(contents), None) => contents.as_bytes(),
+            (
+                FileGrantMode::StageReplacementLimit {
+                    maximum,
+                    base_revision,
+                },
+                Some(contents),
+            ) if contents.len() <= *maximum && fs.revision.0 == *base_revision => contents,
+            _ => return None,
+        };
         fs.stage_file_change(
             handle.node,
-            FileChange::Replace(contents.as_bytes()),
+            FileChange::Replace(contents),
             policy,
             LaunchParent::Agent(child),
         )

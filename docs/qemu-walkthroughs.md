@@ -6043,6 +6043,33 @@ staged replacement through the same grant and returns a typed reply when
 the proposed bytes fit in one message. Use `recv external` after waiting
 to collect the reply.
 
+#### Let an agent propose a bounded replacement
+
+Run this in a fresh guest. The owner chooses the file and byte limit.
+The agent supplies the proposal to stage, and the supervisor reviews it
+before the owner can publish it.
+
+```text
+mkdir /work
+write /work/source.txt original
+goal create --publish-under /work --require-rename-review echo
+goal grant-file --stage-write-limit 16 /work/source.txt
+agent run hello --stage-write "proposed text"
+wait hello
+cat /work/source.txt
+goal diff --via echo
+goal commit
+cat /work/source.txt
+goal close
+```
+
+The agent exits 0 and the two reads return `original` and `proposed text`.
+The agent exits 1 if it exceeds the grant or the public RamFS revision
+changes after the grant. `--stage-write ""` proposes an empty file under
+a size-limited grant. The shell's typed request carries up to 64 bytes.
+A program using `clv::agent::stage_proposed_replacement` can submit up to
+256 bytes when its grant allows that many.
+
 ### Publish a mixed file batch
 
 Stage a replacement and a rename on two files in a single volatile goal.

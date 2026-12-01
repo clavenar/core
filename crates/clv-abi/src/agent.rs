@@ -25,6 +25,8 @@ pub const RUN_MCP_LIST: usize = 512;
 pub const RUN_MCP_CALL: usize = 1024;
 /// Selects an empty request to stage the replacement authorized by the file grant.
 pub const RUN_STAGE_REPLACEMENT: usize = 2048;
+/// Selects replacement bytes for the agent to propose under a size-limited grant.
+pub const RUN_PROPOSE_REPLACEMENT: usize = 4096;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

@@ -25,7 +25,7 @@ use super::{
     children::Children,
     files::OpenHandle,
     help::{self, Entry},
-    hex, print_handle, print_line, split_literal, split_word,
+    hex, number, print_handle, print_line, split_literal, split_word,
 };
 
 pub(super) struct CurrentGoal {
@@ -142,6 +142,7 @@ enum FileTarget<'a> {
     WithArgument(Program, &'a [u8]),
     StageRename(Option<&'a [u8]>),
     StageReplacement(&'a [u8]),
+    ProposeReplacement(usize),
     RenameAndDelegate(Program, goal::RenameDelegation<'a>),
 }
 
@@ -182,6 +183,11 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
             let (path, b"") = split_literal(rest)? else { return None; };
             (FileTarget::StageReplacement(contents), path)
         }
+        GoalFlag::StageWriteLimit => {
+            let (limit, rest) = split_word(rest);
+            let (path, b"") = split_literal(rest)? else { return None; };
+            (FileTarget::ProposeReplacement(number(limit)?), path)
+        }
         GoalFlag::Delegable => (FileTarget::Recipient(Some(FileRecipient::Any)), rest),
         GoalFlag::DelegateTo => {
             let (name, path) = split_word(rest);
@@ -214,6 +220,7 @@ fn grant_file(goal: Option<usize>, arguments: &[u8]) {
             goal::grant_file_for_rename_to(goal, fd, destination)
         }
         FileTarget::StageReplacement(contents) => goal::grant_file_for_replacement(goal, fd, contents),
+        FileTarget::ProposeReplacement(maximum) => goal::grant_file_for_limited_replacement(goal, fd, maximum),
         FileTarget::RenameAndDelegate(program, request) => {
             goal::grant_file_for_rename_and_delegate(goal, fd, program, request)
         }

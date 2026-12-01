@@ -24,9 +24,10 @@ pub use clv_abi::goal::{
 use clv_abi::goal::{
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, GOAL_CANCEL_CHECKPOINT,
     GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
-    GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
-    STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
-    decode_file_changes, decode_rename_batch,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
+    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
+    decode_rename_batch,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
@@ -314,6 +315,19 @@ pub fn grant_file_for_replacement(goal: usize, fd: usize, contents: &[u8]) -> bo
         contents.as_ptr().expose_provenance(),
         contents.len(),
         GRANT_FILE_REPLACEMENT,
+    )
+    .0 == 0
+}
+
+/// Allows the direct agent to propose up to `maximum` bytes on the current RamFS revision.
+pub fn grant_file_for_limited_replacement(goal: usize, fd: usize, maximum: usize) -> bool {
+    ecall(
+        SYS_GOAL_GRANT_FILE_FOR_RENAME,
+        goal,
+        fd,
+        0,
+        maximum,
+        GRANT_FILE_REPLACEMENT_LIMIT,
     )
     .0 == 0
 }

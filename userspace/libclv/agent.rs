@@ -1,8 +1,8 @@
 use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT,
     RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
-    RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_REPLY_LIMIT,
-    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
+    RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
+    RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
     encode_rename_pair,
 };
 pub use clv_abi::agent::{
@@ -15,7 +15,7 @@ pub use clv_abi::agent::{
 };
 use clv_abi::goal::{
     PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, STAGE_GRANTED_RENAME,
-    STAGE_GRANTED_REPLACEMENT,
+    STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
@@ -93,6 +93,7 @@ pub enum RunRequest<'a> {
     StageRename(&'a [u8]),
     StageRenamePair([&'a [u8]; 2]),
     StageReplacement,
+    ProposeReplacement(&'a [u8]),
     HttpsProbe,
     McpInit,
     McpList,
@@ -163,6 +164,10 @@ pub fn try_launch(
             flags |= RUN_STAGE_REPLACEMENT;
             &[]
         }
+        RunRequest::ProposeReplacement(contents) => {
+            flags |= RUN_PROPOSE_REPLACEMENT;
+            contents
+        }
         RunRequest::HttpsProbe => {
             flags |= RUN_HTTPS_PROBE;
             &[]
@@ -215,6 +220,19 @@ pub fn stage_granted_replacement(fd: usize) -> bool {
         0,
         0,
         STAGE_GRANTED_REPLACEMENT,
+        0,
+    )
+    .0 == 0
+}
+
+/// Stages agent-supplied bytes through a live size-limited replacement grant.
+pub fn stage_proposed_replacement(fd: usize, contents: &[u8]) -> bool {
+    ecall(
+        SYS_AGENT_STAGE_RENAME,
+        fd,
+        contents.as_ptr().expose_provenance(),
+        contents.len(),
+        STAGE_PROPOSED_REPLACEMENT,
         0,
     )
     .0 == 0

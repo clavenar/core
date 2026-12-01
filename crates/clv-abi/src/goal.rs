@@ -34,10 +34,14 @@ pub const PREVIEW_GRANTED_RENAME: usize = 2;
 pub const STAGE_FILE_REPLACEMENT: usize = 1;
 /// Selects an exact replacement grant in call 63.
 pub const GRANT_FILE_REPLACEMENT: usize = usize::MAX;
+/// Selects a revision-bound replacement size limit in call 63.
+pub const GRANT_FILE_REPLACEMENT_LIMIT: usize = usize::MAX - 1;
 /// Stages the replacement bytes held in the agent's live grant through call 64.
 pub const STAGE_GRANTED_REPLACEMENT: usize = 3;
 /// Reads the calling agent's pending replacement through its live file grant in call 64.
 pub const PREVIEW_GRANTED_REPLACEMENT: usize = 4;
+/// Stages proposed replacement bytes through a size-limited grant in call 64.
+pub const STAGE_PROPOSED_REPLACEMENT: usize = 5;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 

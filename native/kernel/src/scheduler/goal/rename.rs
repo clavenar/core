@@ -306,17 +306,34 @@ impl Scheduler {
         self.stage_rename(fs, fd, LaunchParent::Agent(member.handle), length, copy)
     }
 
-    pub(crate) fn stage_agent_replacement(&mut self, fs: &mut RamFs, fd: usize) -> Option<usize> {
+    pub(crate) fn stage_agent_replacement(
+        &mut self,
+        fs: &mut RamFs,
+        fd: usize,
+        length: Option<usize>,
+        copy: impl FnOnce(&mut [u8]) -> bool,
+    ) -> Option<usize> {
         let (goal, member, _) = self.current_agent_member()?;
         if !goal.can_stage_replacement() {
             return None;
         }
+        let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+        let proposal = if let Some(length) = length {
+            let contents = buffer.get_mut(..length)?;
+            if !contents.is_empty() && !copy(contents) {
+                return None;
+            }
+            Some(&*contents)
+        } else {
+            None
+        };
         let staged = self.tasks[self.current].fs.stage_granted_replacement(
             fs,
             fd,
             goal.handle,
             member.handle,
             &goal.rename_policy,
+            proposal,
         )?;
         self.goal.as_mut()?.add_file_change(fs, staged).ok()?;
         Some(0)

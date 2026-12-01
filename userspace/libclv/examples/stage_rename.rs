@@ -20,7 +20,12 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
             kind: RequestKind::StageReplacement,
             bytes: b"",
             ..
-        }) => stage_replacement_and_reply(file),
+        }) => stage_replacement_and_reply(file, None),
+        Some(LaunchRequest::Received {
+            kind: RequestKind::ProposeReplacement,
+            bytes,
+            ..
+        }) => stage_replacement_and_reply(file, Some(bytes)),
         Some(LaunchRequest::Received {
             kind: RequestKind::StageRename,
             bytes: name,
@@ -44,15 +49,22 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
     clv::exit(result.err().unwrap_or(0));
 }
 
-fn stage_replacement_and_reply(file: usize) -> Result<(), usize> {
+fn stage_replacement_and_reply(file: usize, proposal: Option<&[u8]>) -> Result<(), usize> {
     let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
     if clv::agent::pending_replacement(file, &mut buffer).is_some() {
         return Err(4);
     }
-    if !clv::agent::stage_granted_replacement(file) {
+    let staged = match proposal {
+        Some(contents) => clv::agent::stage_proposed_replacement(file, contents),
+        None => clv::agent::stage_granted_replacement(file),
+    };
+    if !staged {
         return Err(1);
     }
     let (contents, _) = clv::agent::pending_replacement(file, &mut buffer).ok_or(2usize)?;
+    if proposal.is_some_and(|proposal| proposal != contents) {
+        return Err(2);
+    }
     if contents.len() <= MESSAGE_MAX_BYTES && !clv::send_reply(ReplyKind::FileData, contents) {
         return Err(2);
     }

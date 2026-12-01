@@ -3537,6 +3537,52 @@ class GuestOnlyShellTest(unittest.TestCase):
                                 self.assertIn(contents.encode(), result)
                     self.expect_line("goal close", b"goal closed")
 
+    def test_agent_replacement_proposal_respects_granted_limit_and_revision(self):
+        path = "/work/source.txt"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command(f"write {path} original")
+            self.create_goal("--egress guest-only")
+            self.expect_line(f"goal grant-file --stage-write-limit 1 {path}", b"cannot grant file")
+            self.expect_line("goal close", b"goal closed")
+            for case in ("oversize", "stale", "exact", "read", "no-proposal", "revoke", "empty", "publish"):
+                with self.subTest(case=case):
+                    self.shell.command(f"write {path} original")
+                    self.create_goal("--publish-under /work --require-rename-review echo")
+                    self.expect_line(f"goal grant-file --stage-write-limit 257 {path}", b"cannot grant file")
+                    proposed = "" if case == "empty" else "new text"
+                    if case == "exact":
+                        grant = f'goal grant-file --stage-write "fixed" {path}'
+                    elif case == "read":
+                        grant = f"goal grant-file {path}"
+                    else:
+                        maximum = len(proposed) - (case == "oversize")
+                        grant = f"goal grant-file --stage-write-limit {maximum} {path}"
+                    self.expect_line(grant, b"file granted")
+                    if case == "stale":
+                        self.shell.command("write /work/unrelated.txt newer")
+                    argument = "" if case == "no-proposal" else f' "{proposed}"'
+                    self.launch_agent(f"--stage-write{argument}")
+                    admitted = case in ("revoke", "empty", "publish")
+                    self.expect_line("wait hello", f"hello exited 0x{int(not admitted):016x}".encode())
+                    self.expect_line(f"cat {path}", b"original")
+                    if admitted:
+                        row = f'replace {path} with "{proposed}"'.encode()
+                        self.expect_line("goal diff --via echo", row)
+                        if case == "revoke":
+                            self.expect_line("goal revoke-file", b"staged replacement discarded")
+                            self.expect_line("goal diff", b"no staged changes")
+                            self.expect_line(f"cat {path}", b"original")
+                        else:
+                            self.expect_line("goal commit", b"\x1b[32mreplacement committed\x1b[0m")
+                            contents = self.shell.command(f"cat {path}").splitlines()
+                            self.assertNotIn(b"original", contents)
+                            if proposed:
+                                self.assertIn(proposed.encode(), contents)
+                    else:
+                        self.expect_line("goal diff", b"no staged changes")
+                    self.expect_line("goal close", b"goal closed")
+
     def test_mixed_file_changes_publish_as_one_revision(self):
         edit = "/work/edit.txt"
         source = "/work/source.txt"

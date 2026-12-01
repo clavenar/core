@@ -767,6 +767,10 @@ fn agent_run_args(
             }
             GoalFlag::StageRename if args.is_empty() => agent::RunRequest::StageRename(&[]),
             GoalFlag::StageWrite if args.is_empty() => agent::RunRequest::StageReplacement,
+            GoalFlag::StageWrite => {
+                let (contents, b"") = split_literal(args)? else { return None; };
+                agent::RunRequest::ProposeReplacement(contents)
+            }
             GoalFlag::StageRename => {
                 let (first, rest) = split_literal(args)?;
                 if first.is_empty() {

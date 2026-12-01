@@ -101,6 +101,7 @@ entries! {
         "  --stage-rename" => "Grant staging access (repeat for a two-rename goal)",
         "  --stage-rename --destination <basename>" => "Limit staging to one exact basename",
         "  --stage-write <literal>" => "Grant staging of these exact replacement bytes",
+        "  --stage-write-limit N" => "Allow a proposal of up to N bytes on the current revision (max 256)",
         "  --stage-rename --destination <basename> --delegate-to <program> --argument <literal>" =>
             "Grant an exact rename and an exact read-only helper call on the same file",
         "  --delegable" => "Allow any helper to receive it",
@@ -169,7 +170,7 @@ entries! {
             "Start an agent with an optional typed request",
         "  --checkpoint" => "Pause at a durable checkpoint for find-greeting@2 or @7",
         "  --stage-rename [<new-name>]" => "Use the granted name or supply one (repeat with names for two files)",
-        "  --stage-write" => "Stage the exact replacement in the agent's grant",
+        "  --stage-write [<literal>]" => "Use the exact grant or propose bytes within a size-limited grant",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
         "  --mock organize-file@1" => "Stage a granted name when the file contains Hello",
         "  --plan organize-file@2" => "Ask the host model whether to run the local file check",
