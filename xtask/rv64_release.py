@@ -1,12 +1,14 @@
 """Build an RV64 release ELF and optionally assemble a boot bundle."""
 
 import argparse
+from fcntl import LOCK_EX, flock
 from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
 from shutil import copyfile
 from subprocess import check_output, run
+import sys
 from tempfile import TemporaryDirectory
 import tomllib
 
@@ -65,7 +67,16 @@ def network_inputs(profile):
     return {"profile_sha256": sha256(profile_bytes).hexdigest(), "trust_anchor_sha256": anchors}
 
 
-def bundle(image, directory, revision, network):
+def confirm_rebuild(image, profile, network):
+    with TemporaryDirectory(prefix="clavenar-rebuild-") as directory:
+        second = build(Path(directory), profile, network)
+        with image.open("rb") as first_elf, second.open("rb") as second_elf:
+            if file_digest(first_elf, "sha256").digest() != file_digest(second_elf, "sha256").digest():
+                raise SystemExit("The ELF differs from an independent release build.")
+    print("The independent build produced the same ELF.", file=sys.stderr)
+
+
+def bundle(image, directory, revision, network, rebuild_verified):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     name = f"clavenar-riscv64-{version}{suffix}"
@@ -85,6 +96,8 @@ def bundle(image, directory, revision, network):
     if network is not None:
         metadata["kernel_features"] = ["tls-probe"]
         metadata["network_profile"] = network
+    if rebuild_verified:
+        metadata["rebuild_verified"] = True
 
     with TemporaryDirectory(prefix=".clavenar-release-", dir=directory) as staging:
         output = Path(staging) / name
@@ -120,17 +133,26 @@ def main():
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/rv64-release")
     parser.add_argument("--bundle-dir", type=Path, help="directory for the versioned boot bundle")
     parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
+    parser.add_argument("--verify-reproducible", action="store_true",
+                        help="compare the ELF with a second build in a fresh target directory")
     args = parser.parse_args()
     revision = source_revision() if args.bundle_dir else None
     profile = args.network_profile.absolute() if args.network_profile is not None else None
     network = network_inputs(profile) if profile is not None else None
-    image = build(args.target_dir.resolve(), profile, network)
-    if profile is not None and network_inputs(profile) != network:
-        raise SystemExit("The network profile or a trust anchor changed during the release build.")
-    if args.bundle_dir:
-        if source_revision() != revision:
-            raise SystemExit("The Git revision changed during the release build.")
-        image = bundle(image, args.bundle_dir.resolve(), revision, network)
+    target_dir = args.target_dir.resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    # Cargo releases its lock before the packager copies the ELF.
+    with (target_dir / ".clavenar-release.lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        image = build(target_dir, profile, network)
+        if args.verify_reproducible:
+            confirm_rebuild(image, profile, network)
+        if profile is not None and network_inputs(profile) != network:
+            raise SystemExit("The network profile or a trust anchor changed during the release build.")
+        if args.bundle_dir:
+            if source_revision() != revision:
+                raise SystemExit("The Git revision changed during the release build.")
+            image = bundle(image, args.bundle_dir.resolve(), revision, network, args.verify_reproducible)
     print(image)
 
 

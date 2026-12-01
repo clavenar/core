@@ -37,7 +37,7 @@ jobs:
         id: bundle
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          bundle=$(python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles)
+          bundle=$(python3 -B xtask/rv64_release.py --verify-reproducible --bundle-dir target/release-bundles)
           python3 -B tests/verify_rv64_bundle.py "$bundle" --revision "$GITHUB_SHA"
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"

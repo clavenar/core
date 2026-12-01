@@ -2549,6 +2549,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             bundle = Path(run([
                 sys.executable, "-B", core_root / "xtask/rv64_release.py",
                 "--network-profile", profile_path, "--bundle-dir", files,
+                "--verify-reproducible",
             ], cwd=core_root, check=True, stdout=PIPE, text=True).stdout.strip())
             run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=bundle, check=True)
             metadata = json.loads((bundle / "build.json").read_text())
@@ -2559,8 +2560,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 "trust_anchor_sha256": {"https": sha256(ca.read_bytes()).hexdigest()},
             }
             if (metadata["network_profile"] != expected or metadata["git_revision"] != revision or
-                    metadata["kernel_features"] != ["tls-probe"]):
-                raise RuntimeError("The TLS bundle does not identify its source and network inputs")
+                    metadata["kernel_features"] != ["tls-probe"] or metadata.get("rebuild_verified") is not True):
+                raise RuntimeError("The TLS bundle is missing verified build metadata")
             args = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
                     "-device", "virtio-rng-device,rng=rng0")
             check_independent_organizer(bundle / f"{bundle.name}.elf", files, args,
