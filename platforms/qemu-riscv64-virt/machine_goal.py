@@ -121,7 +121,13 @@ MODEL_SEARCH = (
     ("goal close", b"goal closed"),
 )
 
-SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
+INSPECT_SEARCH = (
+    (None, rb"agent checkpoint recovered \(paused\)"),
+    ("agent status", b"checkpoint=paused egress=guest-only journal_writes=unavailable"),
+    ("goal status", b"no current goal"),
+)
+
+SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, "inspect-search": INSPECT_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 DEFINITIONS = ("publish-note", "rename-input", "local-rank", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 

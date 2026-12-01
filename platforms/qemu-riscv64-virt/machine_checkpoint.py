@@ -1,12 +1,13 @@
 """Bounded local checkpoint images for standalone native machines."""
 
+from fcntl import LOCK_SH, flock
 from hashlib import sha256
 import os
 import stat
 from struct import unpack_from
 from zlib import crc32
 
-from machine_record import sync_directory
+from machine_record import load_state, read_status, sync_directory
 
 
 SECTOR = 512
@@ -51,3 +52,20 @@ def retain_pause(path, directory):
     os.link(path, directory / "checkpoint.img")
     sync_directory(directory)
     return receipt
+
+
+def checkpoint_seed(directory, expected):
+    if read_status(directory)["state"] != "finished":
+        raise ValueError("the checkpoint producer must have finished")
+    with (directory / "lease.lock").open("rb") as lock:
+        flock(lock, LOCK_SH)
+        machine = load_state(directory)
+        receipt = machine.get("checkpoint", {})
+        if (machine["state"] != "finished" or receipt.get("state") != "retained"
+                or receipt.get("sha256") != expected):
+            raise ValueError("expected an available checkpoint with the specified SHA-256")
+        data = checkpoint_image(directory / "checkpoint.img")
+        if pause_receipt(data) != receipt:
+            raise ValueError("checkpoint bytes differ from the producer receipt")
+        return data, {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
+                      "sha256": expected, "generation": receipt["generation"]}

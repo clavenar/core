@@ -24,7 +24,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image
+from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed
 from machine_artifact import approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -541,7 +541,10 @@ def main() -> int:
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
     lease_options.add_argument("--retain-checkpoint", action="store_true", help="keep a verified paused search in the private machine directory")
-    lease_options.add_argument("--scratch-checkpoint", action="store_true", help="attach a disposable local checkpoint journal")
+    checkpoints = lease_options.add_mutually_exclusive_group()
+    checkpoints.add_argument("--checkpoint-from-machine", type=Path, help="copy an owner-retained local checkpoint")
+    lease_options.add_argument("--checkpoint-sha256", type=digest_argument, help="required digest of the source checkpoint")
+    checkpoints.add_argument("--scratch-checkpoint", action="store_true", help="attach a disposable local checkpoint journal")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
@@ -634,6 +637,15 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
+    checkpoint = EMPTY_CHECKPOINT if args.scratch_checkpoint else None
+    checkpoint_source = None
+    if bool(args.checkpoint_from_machine) != bool(args.checkpoint_sha256):
+        parser.error("checkpoint transfer requires --checkpoint-from-machine and --checkpoint-sha256")
+    if args.checkpoint_from_machine:
+        try:
+            checkpoint, checkpoint_source = checkpoint_seed(args.checkpoint_from_machine, args.checkpoint_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     explicit_mode = args.mode
     goal = None
     if args.goal_sha256 and not (args.run_goal or args.goal_spec):
@@ -665,8 +677,11 @@ def main() -> int:
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
     if args.retain_checkpoint and (goal is None or goal.receipt["definition"] != "pause-search"):
         parser.error("--retain-checkpoint requires the pause-search goal")
-    if args.scratch_checkpoint and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
-        parser.error("--scratch-checkpoint requires a standalone machine with its own checkpoint disk slot")
+    definition = goal.receipt["definition"] if goal else None
+    if (definition == "inspect-search") != bool(checkpoint_source):
+        parser.error("inspect-search requires a pinned source checkpoint")
+    if checkpoint is not None and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
+        parser.error("a managed checkpoint requires a standalone machine with its own checkpoint disk slot")
     if args.checkpoint_read_only and (not args.standalone or args.checkpoint_disk is None):
         parser.error("--checkpoint-read-only requires a standalone checkpoint disk")
     if args.standalone and any((args.journal, args.mcp_port is not None, args.ollama_model,
@@ -711,6 +726,9 @@ def main() -> int:
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
         if record:
             record.update("starting", transport="standalone" if args.standalone else "mediated")
+        if checkpoint_source:
+            record.update("starting", checkpoint_source=checkpoint_source)
+            worker_args.append("--checkpoint-read-only")
         if record and provenance:
             record.update("starting", input_artifact=provenance)
         if record and release:
@@ -727,7 +745,7 @@ def main() -> int:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
-                             checkpoint=EMPTY_CHECKPOINT if args.scratch_checkpoint else None,
+                             checkpoint=checkpoint,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
         finally:
