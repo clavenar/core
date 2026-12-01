@@ -552,8 +552,8 @@ impl Children {
     pub(super) fn resume_checkpoint(
         &mut self,
     ) -> Result<(usize, agent::AgentLaunch), agent::CheckpointResumeError> {
-        let (goal, launch) = agent::resume_checkpoint()?;
-        self.handles[Program::Hello as usize] = launch.child;
+        let (goal, launch, program) = agent::resume_checkpoint_with_program()?;
+        self.handles[program as usize] = launch.child;
         Ok((goal, launch))
     }
 

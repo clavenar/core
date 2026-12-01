@@ -177,7 +177,11 @@ pub(crate) enum WaitResult<T> {
 
 pub(crate) enum AgentControlOutcome {
     Control(ControlResult),
-    Recovered { goal: usize, launch: AgentLaunch },
+    Recovered {
+        goal: usize,
+        launch: AgentLaunch,
+        program: Program,
+    },
 }
 
 pub(crate) enum Mailbox {
@@ -606,10 +610,6 @@ impl Scheduler {
                 .and_then(|slot| self.external_elf_digests[slot]);
             if loaded != Some(expected) {
                 return Err(ProgramDigestMismatch);
-            }
-            if options.checkpoint {
-                // Recovery currently reconstructs the embedded hello launch.
-                return Err(Unavailable);
             }
         }
         let agent = self.next_handle;

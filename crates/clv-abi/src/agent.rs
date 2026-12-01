@@ -409,6 +409,7 @@ pub enum CheckpointResumeError {
     Unavailable = 0,
     Waiting = 1,
     OutcomeUnknown = 2,
+    ProgramDigestMismatch = 3,
 }
 
 impl CheckpointResumeError {
@@ -416,6 +417,7 @@ impl CheckpointResumeError {
         match value {
             1 => Self::Waiting,
             2 => Self::OutcomeUnknown,
+            3 => Self::ProgramDigestMismatch,
             _ => Self::Unavailable,
         }
     }

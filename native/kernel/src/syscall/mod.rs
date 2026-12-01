@@ -894,8 +894,13 @@ pub(crate) fn dispatch(
             };
             match result {
                 Ok(Poll::Ready(AgentControlOutcome::Control(result))) => result as usize,
-                Ok(Poll::Ready(AgentControlOutcome::Recovered { goal, launch })) => {
+                Ok(Poll::Ready(AgentControlOutcome::Recovered {
+                    goal,
+                    launch,
+                    program,
+                })) => {
                     frame.registers[REG_A2] = goal;
+                    frame.registers[REG_A3] = program as usize;
                     write_agent_launch(frame, Ok(launch))
                 }
                 Ok(Poll::Pending) => {

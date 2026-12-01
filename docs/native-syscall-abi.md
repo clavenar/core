@@ -677,7 +677,7 @@ agent's reply-byte allowance.
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1`, write availability in `a2` and the confirmed generation in `a3`. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
-| 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
+| 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` and the program selector in `a3` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
 | 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive, 5 for staged replacement bytes), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The [replacement view](#staged-replacement-balance) uses the same limit flag and returns staged bytes in `a2`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
@@ -943,8 +943,7 @@ A matching external agent can run `find-greeting@2` or `organize-file@4`
 through call 56 with the `PlanDefinition` request. The kernel uses the same
 definition pin, tool grants and resource checks as for the embedded worker.
 The organizer also needs authenticated MCP evidence before staging.
-The local `find-greeting@2` checkpoint path currently uses the embedded
-`hello` worker.
+The local `find-greeting@2` checkpoint accepts a digest-pinned external worker.
 
 A missing or zero CPU word gives an unlimited allowance for its scope.
 A positive value must fit in a 64-bit unsigned nanosecond counter after
@@ -1737,6 +1736,13 @@ authorization and charging apply to the search. Either CPU allowance can be
 finite. Exhaustion before the pause aborts the save.
 [Check the checkpoint read allowance](qemu-walkthroughs.md#check-the-checkpoint-read-allowance)
 
+A digest-pinned external worker can use the same local checkpoint. Both
+the program selector and its ELF digest are recorded with the pause.
+Resuming after reboot requires that image in the original slot. An absent
+or different image returns -1 in `a0` and status 3 in `a3` before any
+disk write or recovered goal admission. A matching image resumes under
+the original program identity and forwards the saved helper reply.
+
 When the helper exits successfully, the kernel prepares a pause record
 with its `Matches` reply, both read limits, read and reply spending, and
 both CPU balances. The parent waits for VirtIO block interrupts to advance
@@ -1792,8 +1798,11 @@ allowances and zero recorded usage.
 The 133-byte format appends one little-endian 64-bit helper read limit in
 bytes. Zero means unlimited. A finite limit must cover the recorded read
 bytes. Both older formats decode with an unlimited helper read allowance.
-Kernel 0.1.90 writes the 133-byte format for new paused and completed local
-results. [Compare budgets after checkpoint recovery](qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
+Embedded workers use the 133-byte format for new paused and completed local
+results. A pinned external worker appends its one-byte program selector
+and 32-byte ELF digest to that format. The completed record must preserve
+the identity from its paused record.
+[Compare budgets after checkpoint recovery](qemu-walkthroughs.md#compare-cpu-balances-after-checkpoint-recovery)
 
 With no open goal, the boot shell can query the saved checkpoint using
 call 39 with `a0=0` and `a1=AGENT_STATUS_CHECKPOINT` (1). The read-only

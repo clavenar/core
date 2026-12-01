@@ -485,15 +485,22 @@ pub fn resume(agent: usize) -> Result<ControlResult, CheckpointResumeError> {
 
 /// Completes a recovered checkpoint and returns its new goal and launch handles.
 pub fn resume_checkpoint() -> Result<(usize, AgentLaunch), CheckpointResumeError> {
-    let (agent, child, goal) = resume_call(CURRENT_AGENT)?;
-    Ok((goal, AgentLaunch { agent, child }))
+    resume_checkpoint_with_program().map(|(goal, launch, _)| (goal, launch))
 }
 
-fn resume_call(agent: usize) -> Result<(usize, usize, usize), CheckpointResumeError> {
+/// Completes a recovered checkpoint and identifies the original worker program.
+pub fn resume_checkpoint_with_program()
+-> Result<(usize, AgentLaunch, Program), CheckpointResumeError> {
+    let (agent, child, goal, program) = resume_call(CURRENT_AGENT)?;
+    let program = Program::from_raw(program).ok_or(CheckpointResumeError::Unavailable)?;
+    Ok((goal, AgentLaunch { agent, child }, program))
+}
+
+fn resume_call(agent: usize) -> Result<(usize, usize, usize, usize), CheckpointResumeError> {
     let (value, child, goal, status) =
         ecall(SYS_AGENT_RESUME, agent, RESUME_WAIT_FOR_RECEIPT, 0, 0, 0);
     syscall_result(value)
-        .map(|value| (value, child, goal))
+        .map(|value| (value, child, goal, status))
         .ok_or_else(|| CheckpointResumeError::from_raw(status))
 }
 

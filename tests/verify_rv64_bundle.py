@@ -55,7 +55,9 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         grant_elf = grant_example.read_bytes()
         archive = Path(directory) / "programs.cpio"
         archive.write_bytes(newc_archive(((b"external.elf", grant_elf),)))
-        verify_external_grants(kernel, archive, sha256(grant_elf).hexdigest())
+        grant_digest = sha256(grant_elf).hexdigest()
+        verify_external_grants(kernel, archive, grant_digest)
+        verify_external_checkpoint(kernel, archive, program, grant_digest, Path(directory) / "checkpoint.img")
         stager = build_cargo_example(target_dir, "stage_rename")
         verify_external_publication(kernel, stager, Path(directory) / "publication.img")
         reviewer = build_cargo_example(target_dir, "review_publication")
@@ -161,6 +163,51 @@ def verify_external_grants(kernel, program, program_digest):
             assert b"cannot read requested file" in result and b"outside the grant" not in result, result
             result = guest.command("wait external").splitlines()
             assert b"external exited 0x0000000000000001" in result, result
+
+
+def verify_external_checkpoint(kernel, archive, other_program, program_digest, journal):
+    journal.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+    options = ("-initrd", str(archive))
+    with closing(QemuShell(journal, kernel=kernel, qemu_args=options)) as guest:
+        boot = guest.read_prompt("external checkpoint boot")
+        assert b"agent checkpoint journal ready" in boot.splitlines(), boot
+        created = guest.command(
+            "goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36"
+            " --agent-sha256 " + program_digest
+        )
+        assert b"goal created 0x" in created, created
+        grant = guest.command("goal grant-file --delegate-to grep --argument Hello /hello.txt")
+        assert b"file granted" in grant, grant
+        launched = guest.command("agent run --checkpoint external --mock find-greeting@2")
+        assert b"agent=0x" in launched, launched
+        paused = b"agent checkpoint saved (paused)\r\n"
+        if paused not in launched:
+            guest.read_until(paused, "external checkpoint pause")
+        assert b"available=0 reserved=18 spent=18" in guest.command("goal budget").splitlines()
+
+    image = journal.read_bytes()
+    for args in ((), ("-initrd", str(other_program))):
+        with closing(QemuShell(journal, kernel=kernel, qemu_args=args)) as guest:
+            boot = guest.read_prompt("external checkpoint with mismatched image")
+            assert b"agent checkpoint recovered (paused)" in boot.splitlines(), boot
+            denied = guest.command("agent resume")
+            assert b"checkpoint program digest mismatch" in denied.splitlines(), denied
+            assert b"no current goal" in guest.command("goal status").splitlines()
+        assert journal.read_bytes() == image
+
+    with closing(QemuShell(journal, kernel=kernel, qemu_args=options)) as guest:
+        boot = guest.read_prompt("external checkpoint recovery")
+        assert b"agent checkpoint recovered (paused)" in boot.splitlines(), boot
+        resumed = guest.command("agent resume")
+        assert b"agent checkpoint resumed" in resumed.splitlines(), resumed
+        assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+        assert HELLO_TEXT in guest.command("recv external").splitlines()
+        assert b"no pending launch" in guest.command("wait hello").splitlines()
+        budget = guest.command("goal budget").splitlines()
+        assert b"available=0 reserved=0 spent=36" in budget, budget
+        assert b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0" in budget, budget
+        assert b"entries=0 overwritten=0" in guest.command("goal audit")
+        assert b"goal closed" in guest.command("goal close").splitlines()
 
 
 def verify_external_publication(kernel, program, journal):

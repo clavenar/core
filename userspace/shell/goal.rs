@@ -1261,6 +1261,9 @@ pub(super) fn agent_command(
                 Err(agent::CheckpointResumeError::OutcomeUnknown) => {
                     return print(b"host checkpoint outcome unknown\r\n");
                 }
+                Err(agent::CheckpointResumeError::ProgramDigestMismatch) => {
+                    return print(b"checkpoint program digest mismatch\r\n");
+                }
                 Err(_) => return print(b"no current agent\r\n"),
             };
             *current = Some(CurrentGoal {

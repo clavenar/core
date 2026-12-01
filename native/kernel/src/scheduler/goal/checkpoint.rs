@@ -3,7 +3,7 @@ mod host;
 use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointReply, CheckpointResumeError,
     CheckpointState, CheckpointStatus, ControlResult, DefinitionPin, EncodedDefinitionPin,
-    FIND_GREETING_V2,
+    FIND_GREETING_V2, SHA256_BYTES,
 };
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::{CheckpointId, SearchReceipt};
@@ -46,6 +46,7 @@ const PLAN_REPLY_BUDGET: usize = 2 * REPLY_BYTES;
 const CPU_BUDGET_BYTES: usize = 4 * size_of::<u64>();
 const BUDGET_SUFFIX_BYTES: usize = CPU_BUDGET_BYTES + size_of::<u64>();
 const RESULT_RECORD_BYTES: usize = 1 + PIN_BYTES + BUDGET_BYTES + REPLY_BYTES + BUDGET_SUFFIX_BYTES;
+const EXECUTABLE_BYTES: usize = 1 + SHA256_BYTES;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct CheckpointCpu {
@@ -81,8 +82,15 @@ impl CheckpointCpu {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+struct CheckpointExecutable {
+    program: Program,
+    digest: [u8; SHA256_BYTES],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct GreetingCheckpoint {
     definition: EncodedDefinitionPin,
+    executable: Option<CheckpointExecutable>,
     guest_only: bool,
     read_limit: usize,
     read_spent: usize,
@@ -95,7 +103,12 @@ struct GreetingCheckpoint {
 }
 
 impl GreetingCheckpoint {
-    fn capture(goal: &Goal, binding: AgentBinding, message: &Message) -> Option<Self> {
+    fn capture(
+        goal: &Goal,
+        binding: AgentBinding,
+        message: &Message,
+        executable: Option<CheckpointExecutable>,
+    ) -> Option<Self> {
         if message.kind != MessageKind::Reply(ReplyKind::Matches) {
             return None;
         }
@@ -107,6 +120,7 @@ impl GreetingCheckpoint {
         let budget = goal.budget();
         let checkpoint = Self {
             definition: *binding.definition?,
+            executable,
             guest_only: goal.guest_only,
             read_limit: reads.limit?,
             read_spent: reads.spent,
@@ -150,8 +164,9 @@ impl GreetingCheckpoint {
         }
     }
 
-    fn encode(self, tag: u8) -> [u8; RESULT_RECORD_BYTES] {
-        let mut bytes = [0; RESULT_RECORD_BYTES];
+    fn encode(self, tag: u8) -> ([u8; RESULT_RECORD_BYTES + EXECUTABLE_BYTES], usize) {
+        let mut encoded = [0; RESULT_RECORD_BYTES + EXECUTABLE_BYTES];
+        let (bytes, executable) = encoded.split_at_mut(RESULT_RECORD_BYTES);
         bytes[0] = tag | if self.guest_only { GUEST_ONLY } else { 0 };
         bytes[1..1 + PIN_BYTES].copy_from_slice(&self.definition);
         let (budget, rest) = bytes[1 + PIN_BYTES..].split_at_mut(BUDGET_BYTES);
@@ -171,13 +186,34 @@ impl GreetingCheckpoint {
         cpu.copy_from_slice(self.cpu.encode().as_flattened());
         helper_read_limit
             .copy_from_slice(&(self.helper_read_limit.unwrap_or(0) as u64).to_le_bytes());
-        bytes
+        let mut length = RESULT_RECORD_BYTES;
+        if let Some(saved) = self.executable {
+            executable[0] = saved.program as u8;
+            executable[1..].copy_from_slice(&saved.digest);
+            length += EXECUTABLE_BYTES;
+        }
+        (encoded, length)
     }
 
     fn decode(bytes: &[u8], guest_only: bool) -> Option<Self> {
         let (definition, rest) = bytes.split_first_chunk::<PIN_BYTES>()?;
         let (budget, rest) = rest.split_at_checked(BUDGET_BYTES)?;
         let (reply, suffix) = rest.split_first_chunk::<REPLY_BYTES>()?;
+        let (suffix, executable) = if suffix.len() == BUDGET_SUFFIX_BYTES + EXECUTABLE_BYTES {
+            let (suffix, executable) = suffix.split_last_chunk::<EXECUTABLE_BYTES>()?;
+            let (&program, digest) = executable.split_first()?;
+            let program = Program::from_raw(program as usize)
+                .filter(|program| program.external_slot().is_some())?;
+            (
+                suffix,
+                Some(CheckpointExecutable {
+                    program,
+                    digest: digest.try_into().ok()?,
+                }),
+            )
+        } else {
+            (suffix, None)
+        };
         let (
             [
                 read_limit,
@@ -203,6 +239,7 @@ impl GreetingCheckpoint {
         };
         let checkpoint = Self {
             definition: *definition,
+            executable,
             guest_only,
             read_limit: count(read_limit)?,
             read_spent: count(read_spent)?,
@@ -319,8 +356,15 @@ impl CheckpointRecord {
 
     fn with_payload<T>(&self, use_payload: impl FnOnce(&[u8]) -> T) -> T {
         match self {
-            Self::Paused(checkpoint) => use_payload(&checkpoint.encode(PAUSED)),
-            Self::Completed(checkpoint) => use_payload(&checkpoint.encode(COMPLETED)),
+            Self::Paused(checkpoint) | Self::Completed(checkpoint) => {
+                let tag = if matches!(self, Self::Paused(_)) {
+                    PAUSED
+                } else {
+                    COMPLETED
+                };
+                let (bytes, length) = checkpoint.encode(tag);
+                use_payload(&bytes[..length])
+            }
             Self::Host(pending, receipt) => {
                 let (bytes, length) = pending.encode(receipt.as_ref());
                 use_payload(&bytes[..length])
@@ -332,6 +376,8 @@ impl CheckpointRecord {
 }
 
 struct RecoveredGoal {
+    program: Program,
+    agent_digest: Option<[u8; SHA256_BYTES]>,
     definition: &'static EncodedDefinitionPin,
     guest_only: bool,
     read_limits: ReadLimits,
@@ -640,9 +686,16 @@ impl Scheduler {
         let parent = self
             .launch_index(child)
             .expect("live checkpoint agent has a slot");
+        let executable = goal.agent_digest.map(|digest| CheckpointExecutable {
+            program: [Program::External, Program::External2]
+                .into_iter()
+                .find(|&program| task_index(program) == parent)
+                .expect("pinned checkpoint runs in an external slot"),
+            digest,
+        });
         let saved = match (completion, &launch.reply) {
             (TaskCompletion::Exited(0), Some(reply)) => {
-                GreetingCheckpoint::capture(goal, binding, reply)
+                GreetingCheckpoint::capture(goal, binding, reply, executable)
             }
             _ => None,
         };
@@ -875,6 +928,12 @@ impl Scheduler {
             return self.begin_host_checkpoint_resume(slot, pending);
         }
         let saved = journal.paused().ok_or(CheckpointResumeError::Unavailable)?;
+        if saved
+            .executable
+            .is_some_and(|executable| task_index(executable.program) != slot)
+        {
+            return Err(CheckpointResumeError::ProgramDigestMismatch);
+        }
         self.prepare_live_checkpoint_resume(
             slot,
             FIND_GREETING_V2_PIN,
@@ -923,6 +982,8 @@ impl Scheduler {
             let receipt = self.reconcile_host_checkpoint(pending)?;
             (
                 RecoveredGoal {
+                    program: Program::Hello,
+                    agent_digest: None,
                     definition: FIND_GREETING_V7_PIN,
                     guest_only: false,
                     read_limits: ReadLimits {
@@ -937,8 +998,22 @@ impl Scheduler {
             )
         } else {
             let saved = journal.paused().ok_or(CheckpointResumeError::Unavailable)?;
+            let (program, agent_digest) = if let Some(executable) = saved.executable {
+                let slot = executable
+                    .program
+                    .external_slot()
+                    .expect("decoded external program");
+                if self.external_elf_digests[slot] != Some(executable.digest) {
+                    return Err(CheckpointResumeError::ProgramDigestMismatch);
+                }
+                (executable.program, Some(executable.digest))
+            } else {
+                (Program::Hello, None)
+            };
             (
                 RecoveredGoal {
+                    program,
+                    agent_digest,
                     definition: FIND_GREETING_V2_PIN,
                     guest_only: saved.guest_only,
                     read_limits: ReadLimits {
@@ -965,7 +1040,7 @@ impl Scheduler {
         let goal = self.next_handle;
         let agent = goal.checked_add(1)?;
         let launch = self
-            .prepare_launch(Program::Hello, Some(agent), LaunchParent::Shell, None)
+            .prepare_launch(recovered.program, Some(agent), LaunchParent::Shell, None)
             .ok()?;
         let saved = completed.reply()?;
         let rename_policy = RenamePolicy::capture(
@@ -1028,7 +1103,7 @@ impl Scheduler {
             read_limits: recovered.read_limits,
             durable: false,
             required_reviewer: None,
-            agent_digest: None,
+            agent_digest: recovered.agent_digest,
             rename_limit: 1,
             allow_https_probe: false,
             allow_mcp_init: false,
@@ -1063,6 +1138,7 @@ impl Scheduler {
         AgentControlOutcome::Recovered {
             goal: handle,
             launch: AgentLaunch { agent, child },
+            program: recovered.program,
         }
     }
 

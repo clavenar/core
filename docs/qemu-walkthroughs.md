@@ -3646,6 +3646,15 @@ delegations and zero new read audit entries. It still reports
 The original search was already charged for its reply, and this resume
 charged for forwarding the result. Both CPU balances match the saved pause.
 
+To checkpoint the independently compiled worker, add
+`--agent-sha256 SHA256` to the goal and run
+`agent run --checkpoint external --mock find-greeting@2`. Supply the
+same `read_grant` ELF through `-initrd` on both boots. After recovery,
+`agent resume`, `wait external` and `recv external` collect the
+saved result. A boot with a missing or changed ELF reports
+`checkpoint program digest mismatch` at resume and preserves the paused
+record. [Build the external worker](#run-a-pinned-local-search-as-an-independent-agent)
+
 To exercise egress recovery, include `--egress guest-only` in the initial
 `goal create` on a fresh checkpoint image. Run `goal status` after
 `agent resume` and before closing the goal. It shows `egress=guest-only`.
