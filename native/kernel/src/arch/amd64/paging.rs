@@ -1,6 +1,7 @@
 use super::pvh::MemoryMap;
-use clavenar_kernel_portable::frame::{Frame, FrameAllocator};
-use core::arch::asm;
+use clavenar_kernel_portable::frame::{FRAME_SIZE, Frame, FrameAllocator};
+use core::arch::{asm, x86_64::__cpuid};
+use core::ptr;
 
 // The loader reserves these frames as part of the kernel's writable segment.
 static mut BOOT_FRAMES: [Frame; 96] = [const { Frame::zeroed() }; 96];
@@ -16,15 +17,85 @@ pub(super) unsafe fn boot_allocator(map: &MemoryMap) -> Option<FrameAllocator<'s
     Some(FrameAllocator::new(unsafe { &mut *pool }))
 }
 
-/// Installs an allocator-owned PML4 retaining the bootstrap identity map.
-pub(super) fn install_root(frames: &mut FrameAllocator<'_>) -> Option<usize> {
-    unsafe extern "C" {
-        static bootstrap_pdpt: u8;
+const PRESENT: u64 = 1;
+const WRITE: u64 = 1 << 1;
+const NX: u64 = 1 << 63;
+const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+
+pub(super) struct PageTable(usize);
+
+impl PageTable {
+    pub(super) fn kernel(frames: &mut FrameAllocator<'_>) -> Option<Self> {
+        unsafe extern "C" {
+            static __kernel_start: u8;
+            static __rodata_start: u8;
+            static __writable_start: u8;
+            static __kernel_end: u8;
+        }
+        let root = Self(frames.allocate_zeroed()?.address());
+        let start = (&raw const __kernel_start).addr();
+        let rodata = (&raw const __rodata_start).addr();
+        let writable = (&raw const __writable_start).addr();
+        let end = (&raw const __kernel_end).addr();
+        for (range, flags) in [
+            (start..rodata, 0),
+            (rodata..writable, NX),
+            (writable..end, WRITE | NX),
+        ] {
+            for addr in range.step_by(FRAME_SIZE) {
+                root.map(frames, addr, addr, flags)?;
+            }
+        }
+        Some(root)
     }
-    let root = frames.allocate_zeroed()?;
-    root.words_mut()[0] = (&raw const bootstrap_pdpt).addr() as u64 | 3;
-    let address = root.address();
-    // SAFETY: The new root maps the current code, stack and all boot data.
-    unsafe { asm!("mov cr3, {}", in(reg) address, options(nostack, preserves_flags)) };
-    Some(address)
+
+    fn map(
+        &self,
+        frames: &mut FrameAllocator<'_>,
+        virt: usize,
+        phys: usize,
+        flags: u64,
+    ) -> Option<()> {
+        let mut table = self.0;
+        for shift in [39, 30, 21, 12] {
+            let index = (virt >> shift) & 511;
+            // SAFETY: Each table is an aligned frame reserved by this builder.
+            let slot = unsafe { (table as *mut u64).add(index) };
+            let entry = unsafe { ptr::read_volatile(slot) };
+            if shift == 12 {
+                if entry != 0 {
+                    return None;
+                }
+                unsafe { ptr::write_volatile(slot, phys as u64 | flags | PRESENT) };
+                return Some(());
+            }
+            table = if entry == 0 {
+                let next = frames.allocate_zeroed()?.address();
+                unsafe { ptr::write_volatile(slot, next as u64 | PRESENT | WRITE) };
+                next
+            } else {
+                (entry & ADDRESS) as usize
+            };
+        }
+        None
+    }
+
+    pub(super) fn address(&self) -> usize {
+        self.0
+    }
+
+    pub(super) fn activate(&self) {
+        assert!(
+            __cpuid(0x80000000).eax >= 0x80000001 && __cpuid(0x80000001).edx & (1 << 20) != 0,
+            "NX required"
+        );
+        // SAFETY: Ring zero, an NX-capable CPU and mappings for this code and stack.
+        unsafe {
+            asm!("rdmsr", "or eax, 1 << 11", "wrmsr", in("ecx") 0xc0000080u32,
+                 out("eax") _, out("edx") _, options(nostack));
+            asm!("mov cr3, {}", in(reg) self.0, options(nostack, preserves_flags));
+            asm!("mov {tmp}, cr0", "bts {tmp}, 16", "mov cr0, {tmp}",
+                 tmp = out(reg) _, options(nostack));
+        }
+    }
 }

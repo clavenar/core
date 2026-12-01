@@ -19,8 +19,13 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
-    let root = paging::install_root(&mut frames).expect("no frame for PML4");
-    let _ = write!(serial::Writer, "AMD64 kernel page table={root:#x}\r\n");
+    let root = paging::PageTable::kernel(&mut frames).expect("could not map kernel");
+    root.activate();
+    let root = root.address();
+    let _ = write!(
+        serial::Writer,
+        "AMD64 kernel page table={root:#x} W^X enabled\r\n"
+    );
     idle()
 }
 
@@ -32,7 +37,7 @@ fn idle() -> ! {
 }
 
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
-    serial::write(b"AMD64 kernel panic\r\n");
+fn panic(info: &PanicInfo<'_>) -> ! {
+    let _ = write!(serial::Writer, "AMD64 kernel panic: {info}\r\n");
     idle()
 }
