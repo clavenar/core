@@ -1185,6 +1185,10 @@ impl GoalMonitorKind {
         )
     }
 
+    pub const fn permits_file_revocation(self) -> bool {
+        self.is_read_budget_watch() || matches!(self, Self::FileStageDenial)
+    }
+
     pub const fn matches_denial(self, reason: DenialReason) -> bool {
         matches!(
             (self, reason),
@@ -1281,7 +1285,7 @@ impl DenialWatchRequest {
     pub fn new(selector: GoalMonitorKind, threshold: usize, action: DenialAction) -> Option<Self> {
         if !selector.is_denial_watch()
             || !(1..=MAX_DENIAL_THRESHOLD).contains(&threshold)
-            || (action != DenialAction::Notify && !selector.is_read_budget_watch())
+            || (action != DenialAction::Notify && !selector.permits_file_revocation())
         {
             return None;
         }

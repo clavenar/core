@@ -257,11 +257,11 @@ impl Children {
                         b"--last-closed" if replay && !last_closed => last_closed = true,
                         _ if replay => return Entry::GoalObserve.usage(),
                         b"--revoke-file"
-                            if kind.is_read_budget_watch() && action == DenialAction::Notify =>
+                            if kind.permits_file_revocation() && action == DenialAction::Notify =>
                         {
                             action = DenialAction::RevokeFile;
                         }
-                        b"--dry-run" if kind.is_read_budget_watch() && !dry_run => dry_run = true,
+                        b"--dry-run" if kind.permits_file_revocation() && !dry_run => dry_run = true,
                         b"--restart-once" if !monitor_options.restart_once => {
                             monitor_options.restart_once = true;
                         }

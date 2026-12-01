@@ -122,12 +122,12 @@ entries! {
             "Alert after N goal or helper read-budget denials (default 1, max 16)",
         "  --limit goal|helper" => "Count denials attributed to the selected budget",
         "  --revoke-file" => "Revoke the goal's file grants at the alert threshold",
-        "  --dry-run" => "Preview descriptor closures and staged rename discard (requires --revoke-file)",
+        "  --dry-run" => "Preview closed descriptors and discarded file changes (requires --revoke-file)",
         "goal observe --on-reply-budget-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert after N reply-budget denials (default 1, max 16)",
         "goal observe --on-egress-denial echo [--operation NAME] [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert after N guest-only egress denials (default 1, max 16)",
-        "goal observe --on-file-stage-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
+        "goal observe --on-file-stage-denial echo [--after-denials N] [--revoke-file [--dry-run]] [--restart-once] [--timeout-ms N]" =>
             "Alert on rejected rename or replacement staging",
         "  --operation NAME" => "Match one operation shown by goal audit --egress",
         "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",

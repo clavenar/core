@@ -3792,6 +3792,40 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal observe --replay-file-stage --last-closed --after-denials 16", summary)
             self.expect_line("goal close", b"goal closed")
 
+    def test_file_stage_denial_watch_can_revoke_or_preview(self):
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run), self.boot_shell():
+                self.shell.command("mkdir /work")
+                self.shell.command("write /work/source.txt original")
+                self.shell.command("write /outside.txt sentinel")
+                goal = self.create_goal("--publish-under /work --require-rename-review echo")
+                self.expect_line('goal grant-file --stage-write "proposed" /work/source.txt', b"file granted")
+                self.agent_child_handle(self.shell.command("agent run --suspended hello --stage-write"))
+                arm = "goal observe --on-file-stage-denial echo --revoke-file"
+                armed = self.shell.command(arm + (" --dry-run" if dry_run else ""))
+                monitor = re.search(rb"goal monitor=(0x[0-9a-f]{16})", armed)
+                self.assertIsNotNone(monitor, armed)
+
+                self.expect_line("goal stage-write /outside.txt denied", b"cannot stage replacement")
+                self.expect_line("event", b"goal monitor exited")
+                denial = b"operation=replacement denied=outside-rename-scope caller=shell"
+                rows = self.expect_reflex_audit(goal, int(not dry_run))
+                if not dry_run:
+                    self.assertEqual(rows, [b"monitor=" + monitor[1] + b" " + denial
+                                            + b" action=revoke-file revoked_descriptors=1 rename_discarded=no"])
+
+                self.expect_line("agent resume", b"agent resumed")
+                self.expect_line("wait hello", f"hello exited 0x{int(not dry_run):016x}".encode())
+                self.expect_line("goal diff", b'replace /work/source.txt with "proposed"' if dry_run else b"no staged changes")
+                self.expect_line("cat /work/source.txt", b"original")
+                self.expect_line("cat /outside.txt", b"sentinel")
+                alert = b"file-stage-denial alert goal=%s %s suppressed=%d action=revoke-file" % (goal, denial, int(not dry_run))
+                if dry_run:
+                    alert += b" mode=dry-run would_revoke_descriptors=1 would_discard_rename=no"
+                self.expect_line("goal observe --collect", alert)
+                self.expect_line("goal close", b"goal closed")
+                self.assertEqual(self.expect_reflex_audit(goal, len(rows), last_closed=True), rows)
+
     def test_agent_exact_pair_rejection_leaves_no_partial_stage(self):
         for case in ("outside", "duplicate-destination", "pending-owner-change"):
             with self.subTest(case=case), self.boot_shell():

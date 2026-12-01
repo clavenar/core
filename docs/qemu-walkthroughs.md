@@ -4131,6 +4131,12 @@ add `--last-closed` to replay the same history. Replay counts denials that
 have rolled out of the four-row history and reports the oldest retained
 match. The monitor alert still describes the first denial after arming.
 
+Add `--revoke-file` when arming to revoke the goal's issued file grants on
+the alert. The revocation happens before `goal observe --collect`. To
+inspect its effect while keeping the grants, add `--dry-run` as well. A
+suspended agent can still stage its exact replacement after a dry run.
+After applied revocation, the same staging call is refused.
+
 ### Replay an egress denial rule
 
 At `clsh>`, record a blocked serial write and replay two thresholds before
