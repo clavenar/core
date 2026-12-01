@@ -1207,7 +1207,7 @@ fn run_requested_agent(
     let program = frame.registers[REG_A1];
     let flags = frame.registers[REG_A2];
     let checkpoint = flags & RUN_CHECKPOINT != 0;
-    if checkpoint && let Some(saving) = scheduler.collect_host_checkpoint_launch(goal, fs) {
+    if checkpoint && let Some(saving) = scheduler.collect_checkpoint_launch(goal, fs) {
         // The saved ecall already admitted the child and reserved its budget.
         return Ok(saving);
     }

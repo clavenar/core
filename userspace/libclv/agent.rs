@@ -115,6 +115,7 @@ pub enum RunRequest<'a> {
     McpInit,
     McpList,
     McpCall,
+    CheckpointMcpCall,
 }
 
 /// Launches an agent with an optional typed request in its mailbox.
@@ -215,8 +216,11 @@ pub fn try_launch(
             flags |= RUN_MCP_LIST;
             &[]
         }
-        RunRequest::McpCall => {
+        RunRequest::McpCall | RunRequest::CheckpointMcpCall => {
             flags |= RUN_MCP_CALL;
+            if matches!(request, RunRequest::CheckpointMcpCall) {
+                flags |= RUN_CHECKPOINT;
+            }
             &[]
         }
     };

@@ -1,4 +1,5 @@
 mod host;
+mod native;
 
 use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointReply, CheckpointResumeError,
@@ -11,8 +12,9 @@ use clv_abi::goal::{
     CheckpointCancelError, CreateOptions, CreatePolicy, GoalDeadline, GoalStatus, ReadLimits,
     RenameOptions,
 };
+use clv_abi::net::HttpsRequest;
 use clv_abi::tool::TEXT_SEARCH_V1;
-use clv_abi::{LaunchParent, Program, ReplyKind, TaskCompletion};
+use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
 
 use super::{CpuUsage, Goal, GoalReads, MemberRole, ReplyReservation};
@@ -25,13 +27,14 @@ use crate::fs::ramfs::{HELLO_FILE_CONTENTS, RamFs, RenamePolicy, TaskFs};
 use crate::ipc::{Message, MessageKind};
 use crate::scheduler::definition::{AgentBinding, FIND_GREETING_V2_PIN, FIND_GREETING_V7_PIN};
 use crate::scheduler::{
-    AgentControlOutcome, LaunchPipes, PreparedLaunch, SHELL_TASK_INDEX, Scheduler, TaskState,
-    task_index,
+    AgentControlOutcome, AgentRunOptions, LaunchPipes, PreparedLaunch, SHELL_TASK_INDEX, Scheduler,
+    TaskState, task_index,
 };
 
 use self::host::{
     HOST_COMPLETED, HOST_EXTERNAL_COMPLETED, HOST_EXTERNAL_PENDING, HOST_PENDING, HostCheckpoint,
 };
+use self::native::{NATIVE_PENDING, NativeCheckpoint};
 
 const PAUSED: u8 = 1;
 const CONSUMED: u8 = 2;
@@ -279,6 +282,7 @@ enum CheckpointRecord {
     Paused(GreetingCheckpoint),
     Completed(GreetingCheckpoint),
     Host(HostCheckpoint, Option<SearchReceipt>),
+    NativePending(NativeCheckpoint),
     Cancelled,
     // Older kernels used this marker for either completion or cancellation.
     Consumed,
@@ -311,6 +315,9 @@ impl CheckpointRecord {
             }
             [CANCELLED] => Some(Self::Cancelled),
             [CONSUMED] => Some(Self::Consumed),
+            [NATIVE_PENDING, bytes @ ..] => {
+                NativeCheckpoint::decode(bytes).map(Self::NativePending)
+            }
             _ => None,
         }
     }
@@ -318,12 +325,14 @@ impl CheckpointRecord {
     fn valid_history(&self, entry: JournalRecord, previous: Option<&Self>) -> bool {
         // The journal verifies slot parity and adjacency before checking the transition.
         match (self, previous, entry.sector, entry.generation) {
-            (Self::Paused(_) | Self::Host(_, None), None, 1, 1) => true,
-            (Self::Paused(_), Some(Self::Cancelled), 1, generation) => generation != u64::MAX,
+            (Self::Paused(_) | Self::Host(_, None) | Self::NativePending(_), None, 1, 1) => true,
+            (Self::Paused(_) | Self::NativePending(_), Some(Self::Cancelled), 1, generation) => {
+                generation != u64::MAX
+            }
             (Self::Completed(completed), Some(Self::Paused(paused)), 2, _) => {
                 *completed == paused.completed()
             }
-            (Self::Cancelled, Some(Self::Paused(_)), 2, _)
+            (Self::Cancelled, Some(Self::Paused(_) | Self::NativePending(_)), 2, _)
             | (Self::Consumed, Some(Self::Paused(_)), 2, 2)
             | (Self::Cancelled, Some(Self::Host(_, None)), 2, 2) => true,
             (Self::Host(completed, Some(_)), Some(Self::Host(pending, None)), 2, 2) => {
@@ -397,6 +406,7 @@ impl CheckpointRecord {
                 let (bytes, length) = pending.encode(receipt.as_ref());
                 use_payload(&bytes[..length])
             }
+            Self::NativePending(pending) => use_payload(&pending.encode()),
             Self::Cancelled => use_payload(&[CANCELLED]),
             Self::Consumed => unreachable!("legacy checkpoint marker is read-only"),
         }
@@ -433,7 +443,7 @@ enum CheckpointSaveAction {
     Pause {
         child: usize,
     },
-    HostLaunch {
+    Launch {
         goal: usize,
         agent: usize,
         child: usize,
@@ -455,6 +465,7 @@ struct PendingCheckpointSave {
 pub(in crate::scheduler) enum CheckpointLaunch {
     Local,
     Host(HostCheckpoint),
+    Native(NativeCheckpoint),
 }
 
 pub(in crate::scheduler) struct CheckpointJournal {
@@ -480,7 +491,11 @@ impl CheckpointJournal {
     fn is_pending(&self) -> bool {
         matches!(
             self.record,
-            Some(CheckpointRecord::Paused(_) | CheckpointRecord::Host(_, None))
+            Some(
+                CheckpointRecord::Paused(_)
+                    | CheckpointRecord::Host(_, None)
+                    | CheckpointRecord::NativePending(_)
+            )
         )
     }
 
@@ -614,6 +629,9 @@ impl Scheduler {
                     b"agent host checkpoint recovered (pending)\r\n"
                 }
             }
+            Some(CheckpointRecord::NativePending(_)) => {
+                b"agent native MCP checkpoint recovered (pending)\r\n"
+            }
             Some(
                 CheckpointRecord::Paused(_)
                 | CheckpointRecord::Completed(_)
@@ -635,8 +653,7 @@ impl Scheduler {
         handle: usize,
         binding: AgentBinding,
         program: Program,
-        reply_bytes: Option<usize>,
-        suspended: bool,
+        options: &AgentRunOptions,
     ) -> Result<CheckpointLaunch, AgentLaunchError> {
         use AgentLaunchError::{EgressDenied, Unavailable};
 
@@ -649,6 +666,22 @@ impl Scheduler {
         {
             return Err(Unavailable);
         }
+        if options
+            .request
+            .as_ref()
+            .is_some_and(|request| request.kind == MessageKind::Request(RequestKind::McpCall))
+        {
+            if goal.guest_only {
+                self.record_guest_only_egress(None, HttpsRequest::McpCall.into());
+                return Err(AgentLaunchError::NativeEgressDenied);
+            }
+            if journal.operation.is_some() || options.suspended || program != Program::Hello {
+                return Err(Unavailable);
+            }
+            return NativeCheckpoint::prepare(goal, options.reply_bytes)
+                .map(CheckpointLaunch::Native)
+                .ok_or(Unavailable);
+        }
         if let Some(operation) = journal.operation {
             if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
                 return Err(Unavailable);
@@ -657,15 +690,21 @@ impl Scheduler {
                 self.record_guest_only_egress(None, EgressOperation::HostCheckpoint);
                 return Err(EgressDenied);
             }
-            if suspended || self.host_bridge.is_none() {
+            if options.suspended || self.host_bridge.is_none() {
                 return Err(Unavailable);
             }
             let executable = goal
                 .agent_digest
                 .map(|digest| CheckpointExecutable { program, digest });
-            return HostCheckpoint::prepare(operation, goal, binding, reply_bytes, executable)
-                .map(CheckpointLaunch::Host)
-                .ok_or(Unavailable);
+            return HostCheckpoint::prepare(
+                operation,
+                goal,
+                binding,
+                options.reply_bytes,
+                executable,
+            )
+            .map(CheckpointLaunch::Host)
+            .ok_or(Unavailable);
         }
         let (read, helper_read) = goal.reads.balances();
         let read_remaining = read.remaining().ok_or(Unavailable)?;
@@ -677,7 +716,7 @@ impl Scheduler {
             || helper_read
                 .remaining()
                 .is_some_and(|remaining| remaining < REPLY_BYTES)
-            || reply_bytes.unwrap_or(reply_limit) < PLAN_REPLY_BUDGET
+            || options.reply_bytes.unwrap_or(reply_limit) < PLAN_REPLY_BUDGET
             || !input.delegates_boot_file(b"hello.txt", Program::Grep, b"Hello")
         {
             return Err(Unavailable);
@@ -692,6 +731,75 @@ impl Scheduler {
             .as_mut()
             .expect("agent started in a goal")
             .checkpoint_child = Some(child);
+    }
+
+    pub(in crate::scheduler) fn begin_checkpoint_launch(
+        &mut self,
+        checkpoint: CheckpointLaunch,
+        goal: usize,
+        launch: AgentLaunch,
+        fs: &mut RamFs,
+    ) -> Poll<AgentLaunch> {
+        let record = match checkpoint {
+            CheckpointLaunch::Local => return Poll::Ready(launch),
+            CheckpointLaunch::Host(pending) => CheckpointRecord::Host(pending, None),
+            CheckpointLaunch::Native(pending) => CheckpointRecord::NativePending(pending),
+        };
+        let journal = self
+            .checkpoint_disk
+            .as_mut()
+            .expect("checkpoint launch requires a journal");
+        let action = CheckpointSaveAction::Launch {
+            goal,
+            agent: launch.agent,
+            child: launch.child,
+        };
+        if journal.begin_save(record, action).is_some() {
+            return Poll::Pending;
+        }
+        self.fail_checkpoint_launch(launch.child, fs);
+        Poll::Ready(launch)
+    }
+
+    pub(crate) fn collect_checkpoint_launch(
+        &mut self,
+        goal: usize,
+        fs: &mut RamFs,
+    ) -> Option<Poll<AgentLaunch>> {
+        if !self.is_shell() {
+            return None;
+        }
+        let journal = self.checkpoint_disk.as_mut()?;
+        if !matches!(journal.pending_save.as_ref()?.action, CheckpointSaveAction::Launch { goal: owner, .. } if owner == goal)
+        {
+            return None;
+        }
+        let Poll::Ready((action, flushed)) = journal.collect_save() else {
+            return Some(Poll::Pending);
+        };
+        let CheckpointSaveAction::Launch { agent, child, .. } = action else {
+            unreachable!("the checkpoint save belongs to a launch");
+        };
+        if !flushed {
+            self.fail_checkpoint_launch(child, fs);
+        } else if let Some(pending) = journal.host_pending() {
+            self.dispatch_host_checkpoint(pending, goal, child);
+        } else {
+            let slot = self
+                .launch_index(child)
+                .expect("checkpoint child is installed");
+            self.tasks[slot].state.wake_from(TaskState::Suspended);
+            uart::write(b"agent native MCP checkpoint saved (pending)\r\n");
+        }
+        Some(Poll::Ready(AgentLaunch { agent, child }))
+    }
+
+    fn fail_checkpoint_launch(&mut self, child: usize, fs: &mut RamFs) {
+        let slot = self
+            .launch_index(child)
+            .expect("checkpoint child is installed");
+        self.stop_task(slot, fs, TaskCompletion::Exited(2));
+        self.wake_goal_monitor();
     }
 
     pub(in crate::scheduler) fn checkpoint_after_helper_exit(
@@ -801,10 +909,9 @@ impl Scheduler {
         self.goal
             .as_ref()
             .is_some_and(|goal| goal.checkpoint_child == Some(child))
-            && self
-                .checkpoint_disk
-                .as_ref()
-                .is_some_and(CheckpointJournal::is_pending)
+            && self.checkpoint_disk.as_ref().is_some_and(|journal| {
+                journal.paused().is_some() || journal.host_pending().is_some()
+            })
     }
 
     pub(super) fn cancel_checkpoint(&mut self) -> Result<Poll<()>, CheckpointCancelError> {
@@ -858,7 +965,8 @@ impl Scheduler {
 
     pub(crate) fn checkpoint_status(&self) -> Option<CheckpointStatus> {
         use CheckpointState::{
-            Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending, Paused,
+            Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending,
+            NativePending, Paused,
         };
 
         if !self.is_shell() || self.goal.is_some() {
@@ -873,6 +981,7 @@ impl Scheduler {
             CheckpointRecord::Consumed => (Consumed, None),
             CheckpointRecord::Host(_, None) => (HostPending, None),
             CheckpointRecord::Host(_, Some(_)) => (HostCompleted, None),
+            CheckpointRecord::NativePending(_) => (NativePending, None),
         };
         Some(CheckpointStatus {
             state,
@@ -1034,6 +1143,9 @@ impl Scheduler {
             .checkpoint_disk
             .as_ref()
             .ok_or(CheckpointResumeError::Unavailable)?;
+        if matches!(journal.record, Some(CheckpointRecord::NativePending(_))) {
+            return Err(CheckpointResumeError::NativeOutcomeUnknown);
+        }
         let (recovered, completed) = if let Some(pending) = journal.host_pending() {
             let (program, agent_digest) = self.checkpoint_identity(pending.executable)?;
             let receipt = self.reconcile_host_checkpoint(pending)?;

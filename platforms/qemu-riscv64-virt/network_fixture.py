@@ -645,7 +645,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
                      allowance=None, peer=None, tx_limit=None, rx_limit=None, guest_only=False,
-                     bearer=None, program="hello", agent_digest=None):
+                     bearer=None, program="hello", agent_digest=None, checkpoint=False):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -685,9 +685,12 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         if b"goal monitor=0x" not in armed:
             raise RuntimeError("Could not arm the HTTPS goal's egress denial watch")
         log.extend(armed)
-    launched = guest_command(guest, f"agent run {program} --{operation}")
+    flags = "--checkpoint " if checkpoint else ""
+    launched = guest_command(guest, f"agent run {flags}{program} --{operation}")
     if b"child=0x" not in launched:
         raise RuntimeError("Could not launch the HTTPS goal")
+    if checkpoint and b"agent native MCP checkpoint saved (pending)" not in launched.splitlines():
+        raise RuntimeError("The agent launched without a confirmed checkpoint")
     log.extend(launched)
     return allowance
 
@@ -1535,18 +1538,20 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
-                   profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None):
+                   profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None,
+                   checkpoint=False):
     if case == "guest-only":
         return check_guest_only_https(host, guest, log, operation=operation, profile=profile,
                                       tx_limit=tx_limit, program=program, agent_digest=agent_digest)
 
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
-        allowance={"short-budget": 13, "max-result": 64,
-                   "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case), peer=profile.selection,
+        allowance=64 if checkpoint else {"short-budget": 13, "max-result": 64,
+                                         "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case),
+        peer=profile.selection,
         tx_limit=tx_limit,
         bearer=MCP_FIXTURE_BEARERS.get(case),
-        program=program, agent_digest=agent_digest,
+        program=program, agent_digest=agent_digest, checkpoint=checkpoint,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -1670,7 +1675,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "mcp-list": b"text.search",
                 "mcp-call": (profile.result_text or "Hello from MCP").encode(),
             }[operation] if case != "max-result" else b"x" * 63
-            spent, exit_status = allowance, 0
+            spent, exit_status = (len(reply) if checkpoint else allowance), 0
         else:
             reply, spent = label + b" invalid response", 1
     https_status = ()
@@ -2493,6 +2498,54 @@ def check_https_with_journals(image, directory, args, *, credentials, profile):
           flush=True)
 
 
+def check_native_checkpoint_start(image, directory, args, *, credentials, profile):
+    journal = directory / "native-mcp.img"
+    blank = b"CLVCHK01".ljust(1024 * 1024, b"\0")
+    journal.write_bytes(blank)
+
+    def journal_args(read_only):
+        mode = "on" if read_only else "off"
+        return args + (
+            "-drive", f"file={journal},format=raw,if=none,id=checkpoint,cache=writeback,readonly={mode}",
+            "-device", "virtio-blk-device,drive=checkpoint",
+        )
+
+    def no_dispatch(host, guest, log):
+        created = guest_command(guest, "goal create --reply-bytes 64 --allow-mcp-call")
+        if b"goal created" not in created:
+            raise RuntimeError("Could not create the native checkpoint test goal")
+        launch = guest_command(guest, "agent run --checkpoint hello --mcp-call")
+        if b"cannot start agent" not in launch or select([host], [], [], 0.1)[0]:
+            raise RuntimeError("A read-only journal allowed a checkpointed MCP launch")
+
+    def dispatch(host, guest, log):
+        check_mcp_peer(host, guest, log, credentials=credentials, profile=profile,
+                       case="complete", operation="mcp-call", checkpoint=True)
+
+    def recover(host, guest, log):
+        if b"agent native MCP checkpoint recovered (pending)" not in log.splitlines():
+            raise RuntimeError("QEMU did not recover the native pending record")
+        status = guest_command(guest, "agent status").splitlines()
+        if (b"checkpoint=native-pending journal_writes=unavailable" not in status or
+                b"checkpoint_generation=0x0000000000000001" not in status):
+            raise RuntimeError(f"Unexpected native checkpoint state {status!r}")
+        resumed = guest_command(guest, "agent resume").splitlines()
+        if b"native MCP checkpoint outcome unknown" not in resumed or select([host], [], [], 0.1)[0]:
+            raise RuntimeError("A pending native checkpoint attempted to contact the peer on recovery")
+
+    boot(image, extra_args=journal_args(True), verify=no_dispatch)
+    if journal.read_bytes() != blank:
+        raise RuntimeError("The denied MCP launch changed the journal")
+    boot(image, extra_args=journal_args(False), verify=dispatch)
+    pending = journal.read_bytes()
+    if pending == blank:
+        raise RuntimeError("The completed test call left no pending record")
+    boot(image, extra_args=journal_args(True), verify=recover)
+    if journal.read_bytes() != pending:
+        raise RuntimeError("Read-only recovery changed the native pending record")
+    print("Host verified native MCP requires a writable checkpoint and never retries a pending call", flush=True)
+
+
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
               restart=False, pin_secondary=False, packaged=False):
     def openssl(*args):
@@ -2821,6 +2874,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             boot(image, extra_args=args,
                  verify=partial(check_mcp_certificate_denial, credentials=untrusted, profile=profile))
             print("Host verified routed MCP rejects the untrusted CA before any POST", flush=True)
+            check_native_checkpoint_start(image, files, args, credentials=valid, profile=profile)
             return
 
         if mcp_operation:

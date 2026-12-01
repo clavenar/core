@@ -1,22 +1,16 @@
+use super::{CheckpointExecutable, CheckpointRecord, EXECUTABLE_BYTES, Goal};
+use crate::arch::monotonic_nanos;
+use crate::drivers::uart;
+use crate::scheduler::definition::{AgentBinding, FIND_GREETING_V7_PIN};
+use crate::scheduler::{Scheduler, task_index};
 use clv_abi::LaunchParent;
 use clv_abi::agent::{
-    AgentLaunch, CheckpointResumeError, DefinitionPin, EncodedDefinitionPin, FIND_GREETING_V7,
+    CheckpointResumeError, DefinitionPin, EncodedDefinitionPin, FIND_GREETING_V7,
 };
 use clv_abi::bridge::{
     CheckpointId, HostRequest, SearchReceipt, TOOL_TEXT_BYTES, checkpoint_receipt,
 };
 use clv_abi::tool::HOST_TEXT_SEARCH_V1;
-use core::task::Poll;
-
-use super::{
-    CheckpointExecutable, CheckpointRecord, CheckpointSaveAction, EXECUTABLE_BYTES, Goal,
-    TaskCompletion,
-};
-use crate::arch::monotonic_nanos;
-use crate::drivers::uart;
-use crate::fs::ramfs::RamFs;
-use crate::scheduler::definition::{AgentBinding, FIND_GREETING_V7_PIN};
-use crate::scheduler::{Scheduler, task_index};
 
 pub(super) const HOST_PENDING: u8 = 5;
 pub(super) const HOST_COMPLETED: u8 = 6;
@@ -147,71 +141,12 @@ impl HostCheckpoint {
 }
 
 impl Scheduler {
-    pub(in crate::scheduler) fn begin_host_checkpoint_launch(
+    pub(super) fn dispatch_host_checkpoint(
         &mut self,
         pending: HostCheckpoint,
         goal: usize,
-        launch: AgentLaunch,
-        fs: &mut RamFs,
-    ) -> Poll<AgentLaunch> {
-        let journal = self
-            .checkpoint_disk
-            .as_mut()
-            .expect("host checkpoint launch requires a journal");
-        let action = CheckpointSaveAction::HostLaunch {
-            goal,
-            agent: launch.agent,
-            child: launch.child,
-        };
-        if journal
-            .begin_save(CheckpointRecord::Host(pending, None), action)
-            .is_some()
-        {
-            return Poll::Pending;
-        }
-        self.fail_host_checkpoint_launch(launch.child, fs);
-        Poll::Ready(launch)
-    }
-
-    pub(crate) fn collect_host_checkpoint_launch(
-        &mut self,
-        goal: usize,
-        fs: &mut RamFs,
-    ) -> Option<Poll<AgentLaunch>> {
-        if !self.is_shell() {
-            return None;
-        }
-        let journal = self.checkpoint_disk.as_mut()?;
-        if !matches!(
-            journal.pending_save.as_ref()?.action,
-            CheckpointSaveAction::HostLaunch { goal: owner, .. } if owner == goal
-        ) {
-            return None;
-        }
-        let Poll::Ready((action, flushed)) = journal.collect_save() else {
-            return Some(Poll::Pending);
-        };
-        let CheckpointSaveAction::HostLaunch { agent, child, .. } = action else {
-            unreachable!("the checkpoint save belongs to a host launch");
-        };
-        if flushed {
-            let pending = journal.host_pending().expect("host checkpoint flushed");
-            self.dispatch_host_checkpoint(pending, goal, child);
-        } else {
-            self.fail_host_checkpoint_launch(child, fs);
-        }
-        Some(Poll::Ready(AgentLaunch { agent, child }))
-    }
-
-    fn fail_host_checkpoint_launch(&mut self, child: usize, fs: &mut RamFs) {
-        let slot = self
-            .launch_index(child)
-            .expect("host checkpoint child is installed");
-        self.stop_task(slot, fs, TaskCompletion::Exited(2));
-        self.wake_goal_monitor();
-    }
-
-    fn dispatch_host_checkpoint(&mut self, pending: HostCheckpoint, goal: usize, child: usize) {
+        child: usize,
+    ) {
         let request = HostRequest::CheckpointSearch {
             operation: pending.operation,
             goal: goal as u64,

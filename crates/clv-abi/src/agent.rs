@@ -365,6 +365,7 @@ pub enum AgentLaunchError {
     Unavailable = 0,
     EgressDenied = 1,
     ProgramDigestMismatch = 2,
+    NativeEgressDenied = 3,
 }
 
 impl AgentLaunchError {
@@ -372,6 +373,7 @@ impl AgentLaunchError {
         match value {
             1 => Self::EgressDenied,
             2 => Self::ProgramDigestMismatch,
+            3 => Self::NativeEgressDenied,
             _ => Self::Unavailable,
         }
     }
@@ -419,6 +421,7 @@ pub enum CheckpointResumeError {
     Waiting = 1,
     OutcomeUnknown = 2,
     ProgramDigestMismatch = 3,
+    NativeOutcomeUnknown = 4,
 }
 
 impl CheckpointResumeError {
@@ -427,6 +430,7 @@ impl CheckpointResumeError {
             1 => Self::Waiting,
             2 => Self::OutcomeUnknown,
             3 => Self::ProgramDigestMismatch,
+            4 => Self::NativeOutcomeUnknown,
             _ => Self::Unavailable,
         }
     }
@@ -442,6 +446,7 @@ pub enum CheckpointState {
     HostPending = 4,
     HostCompleted = 5,
     HostCancelled = 6,
+    NativePending = 7,
 }
 
 /// Metadata for a validated checkpoint journal record.
@@ -495,6 +500,7 @@ impl CheckpointStatus {
             4 => CheckpointState::HostPending,
             5 => CheckpointState::HostCompleted,
             6 => CheckpointState::HostCancelled,
+            7 => CheckpointState::NativePending,
             _ => return None,
         };
         let guest_only = match policy {

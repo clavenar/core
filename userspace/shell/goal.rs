@@ -1300,6 +1300,9 @@ pub(super) fn agent_command(
                 Err(agent::CheckpointResumeError::OutcomeUnknown) => {
                     return print(b"host checkpoint outcome unknown\r\n");
                 }
+                Err(agent::CheckpointResumeError::NativeOutcomeUnknown) => {
+                    return print(b"native MCP checkpoint outcome unknown\r\n");
+                }
                 Err(agent::CheckpointResumeError::ProgramDigestMismatch) => {
                     return print(b"checkpoint program digest mismatch\r\n");
                 }
@@ -1350,7 +1353,7 @@ fn print_handles(label: &[u8], handle: usize, related_label: &[u8], related: usi
 
 fn print_checkpoint_status() {
     use agent::CheckpointState::{
-        Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending, Paused,
+        Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending, NativePending, Paused,
     };
 
     let Some(status) = agent::checkpoint_status() else {
@@ -1364,6 +1367,7 @@ fn print_checkpoint_status() {
         HostPending => b"host-pending",
         HostCompleted => b"host-completed",
         HostCancelled => b"host-cancelled",
+        NativePending => b"native-pending",
     };
     let policy: &[u8] = match status.guest_only {
         Some(true) => b" egress=guest-only",

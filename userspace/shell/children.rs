@@ -556,6 +556,9 @@ impl Children {
                     agent::AgentLaunchError::EgressDenied => {
                         b"host checkpoint denied by guest-only egress policy\r\n"
                     }
+                    agent::AgentLaunchError::NativeEgressDenied => {
+                        b"native MCP checkpoint denied by guest-only egress policy\r\n"
+                    }
                     agent::AgentLaunchError::Unavailable => b"cannot start agent\r\n",
                     agent::AgentLaunchError::ProgramDigestMismatch => b"agent program digest mismatch\r\n",
                 });
@@ -872,15 +875,17 @@ fn agent_run_args(
         })
     };
     if options.checkpoint {
-        let Some(agent::RunRequest::Definition(id)) = request else {
-            return None;
-        };
-        if !matches!(id, agent::FIND_GREETING_V2 | agent::FIND_GREETING_V7)
-            || (id == agent::FIND_GREETING_V7 && options.suspended)
-        {
-            return None;
-        }
-        request = Some(agent::RunRequest::Checkpoint(id));
+        request = Some(match request {
+            Some(agent::RunRequest::Definition(id))
+                if id == agent::FIND_GREETING_V2 || (id == agent::FIND_GREETING_V7 && !options.suspended) =>
+            {
+                agent::RunRequest::Checkpoint(id)
+            }
+            Some(agent::RunRequest::McpCall) if program == Program::Hello && !options.suspended => {
+                agent::RunRequest::CheckpointMcpCall
+            }
+            _ => return None,
+        });
     }
     Some((options, program, request))
 }

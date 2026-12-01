@@ -883,6 +883,19 @@ The server logs one `tools/call text.search`. The guest prints the
 server's `Hello from MCP`, reports `available=0 reserved=0 spent=14`
 and shows `entries=0 overwritten=0` in the egress audit.
 
+The routed fixture also starts a checkpointed MCP call using a writable
+`CLVCHK01` VirtIO block image. Run it with the same loopback server.
+
+```sh
+python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-routed
+```
+
+The fixture runs `goal create --reply-bytes 64 --allow-mcp-call` and
+`agent run --checkpoint hello --mcp-call`. It checks that a read-only
+journal blocks launch, a writable journal flushes the pending record before
+the call, and a reboot reports an unknown outcome without sending a second
+request. [Native MCP checkpoint ABI](native-syscall-abi.md#native-mcp-pending-checkpoint)
+
 The fixture also runs the independently compiled `read_grant` ELF through
 the native transport. For an interactive run, supply that ELF with
 `-initrd`, add `--agent-sha256 SHA256` to the goal, then use

@@ -716,7 +716,7 @@ agent's reply-byte allowance.
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
 | 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) and `a4` selecting the read-denial total (0 or 2–5) | Retained read entry count (0–4), overwritten count in `a1`, lifetime bytes delivered in `a2` and selected denial total in `a3`, or -1 on failure |
-| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, or 2 for an agent ELF digest mismatch. |
+| 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic failure, 1 for a guest-only host checkpoint denial, 2 for an agent ELF digest mismatch, or 3 for a guest-only native MCP checkpoint denial. |
 | 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, and `a2` holds its discarded content flags. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
@@ -1966,6 +1966,26 @@ confirmed flush of the terminal record (tag 4) releases any guest receipt
 lookup. The original call retains its accounting in the broker journal,
 including its reservation when the outcome is unknown.
 [Host checkpoint walkthrough](qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint)
+
+### Native MCP pending checkpoint
+
+Call 56 accepts `RUN_CHECKPOINT` with `RUN_MCP_CALL` for the built-in
+`hello` agent. The ready, untimed goal needs one child slot, only the HTTPS
+MCP call grant, no file grant and a finite reply reservation of at least
+64 bytes. It also needs a configured TLS peer and a writable `CLVCHK01`
+journal. Guest-only policy blocks launch and records a shell-attributed
+`mcp-call` denial.
+
+Before the agent can run, the kernel flushes tag 9, the one-byte peer
+selector and the 32-byte peer policy fingerprint. A write failure stops the
+agent before dispatch. The one-use MCP token stays in guest memory.
+
+After reboot, `agent status` reports `checkpoint=native-pending`. Call 41
+returns -1 with reason 4 in `a3`, and the shell prints
+`native MCP checkpoint outcome unknown`. Recovery leaves the journal
+and network untouched. `goal cancel --checkpoint` can retire a pending
+record after the live goal is closed. This version retains the pending
+record after the live agent collects its result.
 
 ## Audit records
 

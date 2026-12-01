@@ -33,6 +33,10 @@ pub(super) fn peer_settings(peer: HttpsPeer) -> Option<PeerSettings> {
     PEER_SETTINGS[peer as usize]
 }
 
+pub(super) fn peer_fingerprint(peer: HttpsPeer) -> Option<&'static [u8; SHA256_BYTES]> {
+    PEER_FINGERPRINTS[peer as usize].as_ref()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Queued,
@@ -142,7 +146,7 @@ impl Scheduler {
         deliver: impl FnOnce(&[u8; SHA256_BYTES]) -> bool,
     ) -> Option<()> {
         let peer = self.shell_goal(handle)?.https_peer;
-        deliver(PEER_FINGERPRINTS[peer as usize].as_ref()?).then_some(())
+        deliver(peer_fingerprint(peer)?).then_some(())
     }
 
     pub(crate) fn submit_https(

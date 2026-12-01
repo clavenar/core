@@ -621,13 +621,15 @@ impl Scheduler {
                 goal,
                 binding,
                 Program::from_raw(program).ok_or(Unavailable)?,
-                options.reply_bytes,
-                options.suspended,
+                &options,
             )?)
         } else {
             None
         };
-        let await_receipt = matches!(checkpoint, Some(CheckpointLaunch::Host(_)));
+        let await_write = matches!(
+            checkpoint,
+            Some(CheckpointLaunch::Host(_) | CheckpointLaunch::Native(_))
+        );
         let child = self
             .start_child(
                 fs,
@@ -638,7 +640,7 @@ impl Scheduler {
                 },
                 options.request,
                 Some(binding),
-                TaskState::for_agent(options.suspended || await_receipt),
+                TaskState::for_agent(options.suspended || await_write),
             )
             .ok_or(Unavailable)?;
         if checkpoint.is_some() {
@@ -646,10 +648,8 @@ impl Scheduler {
         }
         let launch = AgentLaunch { agent, child };
         Ok(match checkpoint {
-            Some(CheckpointLaunch::Host(pending)) => {
-                self.begin_host_checkpoint_launch(pending, goal, launch, fs)
-            }
-            _ => Poll::Ready(launch),
+            Some(checkpoint) => self.begin_checkpoint_launch(checkpoint, goal, launch, fs),
+            None => Poll::Ready(launch),
         })
     }
 
