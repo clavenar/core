@@ -209,6 +209,12 @@ two programs. Run the second with `run external2`. Each ELF file has a
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
+For each successfully loaded external ELF, the boot log prints
+`User ELF measured program=<name> sha256=<digest>`. Compare the digest
+with `sha256sum external.elf` or `sha256sum external2.elf`. It covers the
+complete ELF file supplied to the loader, including when it comes from
+an archive.
+
 To try private writable data, add `--cfg external_data` to the compile
 command and use `userspace/external.ld` as its linker script. Start QEMU with
 that ELF and run `run external` and `wait external` twice. The fixture

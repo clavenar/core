@@ -411,6 +411,10 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
                 self.assertIn(b" program=external", boot)
                 self.assertNotIn(b"external ELF", boot)
+                self.assertIn(
+                    b"User ELF measured program=external sha256=" + sha256(path.read_bytes()).hexdigest().encode(),
+                    boot.splitlines(),
+                )
                 run_output = self.shell.command("run external")
                 wait_output = self.expect_line("wait external", b"external exited 0x000000000000002a")
                 self.assertIn(b"external ELF", run_output + wait_output)
@@ -460,11 +464,17 @@ class GuestOnlyShellTest(unittest.TestCase):
             build_external_probe(second, writable=True)
             archive = path / "programs.cpio"
             args = ("-initrd", str(archive))
-            second_entry = (b"external2.elf", second.read_bytes())
-            archive.write_bytes(newc_archive(((b"external.elf", first.read_bytes()), second_entry)))
+            first_elf, second_elf = first.read_bytes(), second.read_bytes()
+            second_entry = (b"external2.elf", second_elf)
+            archive.write_bytes(newc_archive(((b"external.elf", first_elf), second_entry)))
             with self.boot_shell(qemu_args=args) as boot:
                 self.assertTrue(any(line.endswith(b" program=external") for line in boot.splitlines()), boot)
                 self.assertTrue(any(line.endswith(b" program=external2") for line in boot.splitlines()), boot)
+                for program, elf in ((b"external", first_elf), (b"external2", second_elf)):
+                    self.assertIn(
+                        b"User ELF measured program=%s sha256=%s" % (program, sha256(elf).hexdigest().encode()),
+                        boot.splitlines(),
+                    )
                 for _ in range(2):
                     output = self.shell.command("run external")
                     output += self.shell.command("run external2")
@@ -475,6 +485,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             archive.write_bytes(newc_archive(((b"external.elf", b"invalid ELF"), second_entry)))
             with self.boot_shell(qemu_args=args) as boot:
                 self.assertIn(b"User ELF load failed for external", boot.splitlines())
+                self.assertNotIn(b"User ELF measured program=external sha256=", boot)
                 self.expect_line("run external", b"external could not start")
                 self.shell.command("run external2")
                 self.expect_line("wait external2", b"external2 exited 0x000000000000002a")

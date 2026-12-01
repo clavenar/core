@@ -17,7 +17,7 @@ use arch::riscv64::{boot_payload, idle, initialize_timer, trap};
 use clavenar_kernel_portable::cpio;
 use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::net::NO_UNIX_TIME_OFFSET;
-use console::write_hex;
+use console::{write_hex, write_hex_bytes};
 use core::panic::PanicInfo;
 use drivers::virtio::console::{Console, Port, ProbeError};
 use drivers::virtio::{block, net, rng};
@@ -28,6 +28,7 @@ use memory::sv39;
 use memory::user_image;
 use programs::{EXTERNAL_FILE_NAMES, EXTERNAL_IMAGE_COUNT, EXTERNAL_IMAGE_INDEX};
 use scheduler::Scheduler;
+use sha2::{Digest, Sha256};
 
 // Make Cargo rebuild the kernel when the linker script changes.
 const _: &str = include_str!("../../linker/riscv64.ld");
@@ -298,17 +299,18 @@ fn load_user_program<'a>(
 ) -> Option<user_image::LoadedImage<'a>> {
     let name = image.name.as_bytes();
     let bytes = image.elf.or(external)?;
-    if image.elf.is_none() && bytes.len() > MAX_EXTERNAL_ELF_BYTES {
+    let is_external = image.elf.is_none();
+    if is_external && bytes.len() > MAX_EXTERNAL_ELF_BYTES {
         uart::write(b"User ELF exceeds boot payload limit for ");
         uart::write(name);
         uart::write(b"\r\n");
         return None;
     }
-    let Some(loaded) = user_image::load(bytes, image.max_bytes, image.elf.is_none(), frames) else {
+    let Some(loaded) = user_image::load(bytes, image.max_bytes, is_external, frames) else {
         uart::write(b"User ELF load failed for ");
         uart::write(name);
         uart::write(b"\r\n");
-        if image.elf.is_some() {
+        if !is_external {
             idle();
         }
         return None;
@@ -318,6 +320,14 @@ fn load_user_program<'a>(
     uart::write(b" program=");
     uart::write(name);
     uart::write(b"\r\n");
+    if is_external {
+        let digest = Sha256::digest(bytes);
+        uart::write(b"User ELF measured program=");
+        uart::write(name);
+        uart::write(b" sha256=");
+        write_hex_bytes(&digest);
+        uart::write(b"\r\n");
+    }
     Some(loaded)
 }
 
