@@ -1282,7 +1282,9 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-protected-directory-") as directory:
             program = Path(directory) / "external.elf"
             build_external_probe(program, source="tests/fixtures/protected_directory_probe.rs")
-            with self.boot_shell(qemu_args=("-initrd", str(program))):
+            archive = Path(directory) / "programs.cpio"
+            archive.write_bytes(newc_archive(((b"external.elf", program.read_bytes()),)))
+            with self.boot_shell(qemu_args=("-initrd", archive)):
                 self.write_protected_file()
                 self.shell.command("write /visible.txt ordinary")
                 self.shell.command("mkdir /work")

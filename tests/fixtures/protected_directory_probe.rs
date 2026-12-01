@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
+mod native_syscall;
 use core::panic::PanicInfo;
 
 const EXIT: usize = 1;
@@ -14,19 +14,7 @@ const SHOW_PROTECTED: usize = 1;
 const SYSCALL_ERROR: usize = usize::MAX;
 
 fn call(number: usize, a0: usize, a1: usize, a2: usize, a3: usize) -> usize {
-    let result: usize;
-    // SAFETY: Callers provide a live buffer or readable bytes when the call needs memory.
-    unsafe {
-        asm!(
-            "ecall",
-            in("a7") number,
-            inlateout("a0") a0 => result,
-            in("a1") a1,
-            in("a2") a2,
-            in("a3") a3,
-        );
-    }
-    result
+    native_syscall::syscall(number, a0, a1, a2, a3, 0)
 }
 
 fn read_entry(directory: usize, buffer: &mut [u8], flags: usize) -> Option<&[u8]> {
@@ -100,8 +88,8 @@ extern "C" fn _start(_task: usize, directory: usize, grant: usize) -> ! {
 }
 
 fn exit(status: usize) -> ! {
-    // SAFETY: The exit syscall stops this launch and has no memory arguments.
-    unsafe { asm!("ecall", in("a7") EXIT, in("a0") status, options(noreturn)) }
+    call(EXIT, status, 0, 0, 0);
+    loop { core::hint::spin_loop() }
 }
 
 #[panic_handler]

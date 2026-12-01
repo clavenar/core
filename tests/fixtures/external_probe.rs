@@ -1,33 +1,9 @@
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
 
-// This executable links without libclv. Exercise the public register convention
-// and validate the memory backing of an independently loaded native image.
-fn syscall(
-    number: usize,
-    first: usize,
-    second: usize,
-    third: usize,
-    fourth: usize,
-    fifth: usize,
-) -> usize {
-    let result;
-    #[cfg(target_arch = "riscv64")]
-    unsafe {
-        asm!("ecall", in("a7") number, inlateout("a0") first => result,
-             inlateout("a1") second => _, inlateout("a2") third => _, inlateout("a3") fourth => _,
-             in("a4") fifth, options(nostack));
-    }
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        asm!("syscall", inlateout("rax") number => result, in("rdi") first,
-             inlateout("rsi") second => _, inlateout("rdx") third => _, inlateout("r10") fourth => _,
-             in("r8") fifth, lateout("rcx") _, lateout("r11") _, options(nostack));
-    }
-    result
-}
+mod native_syscall;
+use native_syscall::syscall;
 
 fn print(bytes: &[u8]) -> bool {
     syscall(2, bytes.as_ptr().addr(), bytes.len(), 0, 0, 0) == bytes.len()
