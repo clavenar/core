@@ -37,9 +37,20 @@ unsafe fn records<T>(address: u64, count: usize) -> Option<&'static [T]> {
     Some(unsafe { slice::from_raw_parts(start as *const T, count) })
 }
 
-pub(super) struct MemoryMap(&'static [Region]);
+#[repr(C)]
+struct Module {
+    address: u64,
+    size: u64,
+    cmdline: u64,
+    reserved: u64,
+}
 
-impl MemoryMap {
+pub(super) struct BootInfo {
+    start: &'static StartInfo,
+    regions: &'static [Region],
+}
+
+impl BootInfo {
     /// The caller must pass the unmodified PVH entry register.
     pub(super) unsafe fn from_loader(address: usize) -> Option<Self> {
         let start = unsafe { records::<StartInfo>(address as u64, 1)? }.first()?;
@@ -50,23 +61,48 @@ impl MemoryMap {
         for region in regions {
             region.start.checked_add(region.length)?;
         }
-        Some(Self(regions))
+        Some(Self { start, regions })
+    }
+
+    /// Borrow the single direct-boot module while the bootstrap map is active.
+    pub(super) fn payload(&self) -> Result<Option<&[u8]>, ()> {
+        match self.start.modules {
+            0 => return Ok(None),
+            1 => {}
+            _ => return Err(()),
+        }
+        // SAFETY: from_loader validated the loader header; records checks each extent.
+        let module = unsafe { records::<Module>(self.start.modlist, 1) }
+            .ok_or(())?
+            .first()
+            .ok_or(())?;
+        let size = usize::try_from(module.size).map_err(|_| ())?;
+        let start = usize::try_from(module.address).map_err(|_| ())?;
+        if size == 0
+            || size > 2 * clv_abi::USER_IMAGE_MAX_BYTES
+            || !self.contains_ram(start, start.checked_add(size).ok_or(())?)
+        {
+            return Err(());
+        }
+        unsafe { records::<u8>(module.address, size) }
+            .map(Some)
+            .ok_or(())
     }
 
     pub(super) fn contains_ram(&self, start: usize, end: usize) -> bool {
         let (start, end) = (start as u64, end as u64);
         start < end
             && self
-                .0
+                .regions
                 .iter()
                 .any(|r| r.kind == 1 && r.start <= start && end <= r.start + r.length)
-            && !self.0.iter().any(|r| {
+            && !self.regions.iter().any(|r| {
                 r.kind != 1 && r.length != 0 && r.start < end && start < r.start + r.length
             })
     }
 
     pub(super) fn usable_bytes(&self) -> Option<u64> {
-        self.0
+        self.regions
             .iter()
             .filter(|r| r.kind == 1)
             .try_fold(0u64, |sum, r| sum.checked_add(r.length))

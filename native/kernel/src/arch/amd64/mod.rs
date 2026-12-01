@@ -20,12 +20,22 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let _ = write!(serial::Writer, "AMD64 task register={selector:#x}\r\n");
     unsafe { trap::install() };
     // SAFETY: The assembly entry preserves EBX until Rust takes ownership.
-    let map = unsafe { pvh::MemoryMap::from_loader(start_info) }.expect("invalid PVH memory map");
+    let map = unsafe { pvh::BootInfo::from_loader(start_info) }.expect("invalid PVH memory map");
     let bytes = map.usable_bytes().expect("invalid PVH RAM size");
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
     let root = paging::PageTable::kernel(&mut frames).expect("could not map kernel");
+    match map.payload() {
+        Ok(Some(bytes)) => match root.load_image(&mut frames, bytes) {
+            Some(entry) => {
+                let _ = write!(serial::Writer, "AMD64 user ELF entry={entry:#x}\r\n");
+            }
+            None => serial::write(b"AMD64 user ELF rejected\r\n"),
+        },
+        Err(()) => serial::write(b"AMD64 boot module rejected\r\n"),
+        Ok(None) => {}
+    }
     root.activate();
     let root = root.address();
     let _ = write!(

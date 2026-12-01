@@ -1,4 +1,5 @@
-use super::pvh::MemoryMap;
+use super::pvh::BootInfo;
+use clavenar_kernel_portable::elf::{self, Machine};
 use clavenar_kernel_portable::frame::{FRAME_SIZE, Frame, FrameAllocator};
 use core::arch::{asm, x86_64::__cpuid};
 use core::ptr;
@@ -7,7 +8,7 @@ use core::ptr;
 static mut BOOT_FRAMES: [Frame; 96] = [const { Frame::zeroed() }; 96];
 
 /// Called once with exclusive ownership of the boot CPU and frame pool.
-pub(super) unsafe fn boot_allocator(map: &MemoryMap) -> Option<FrameAllocator<'static>> {
+pub(super) unsafe fn boot_allocator(map: &BootInfo) -> Option<FrameAllocator<'static>> {
     let pool = &raw mut BOOT_FRAMES;
     let start = pool.addr();
     let end = start.checked_add(size_of::<[Frame; 96]>())?;
@@ -19,6 +20,7 @@ pub(super) unsafe fn boot_allocator(map: &MemoryMap) -> Option<FrameAllocator<'s
 
 const PRESENT: u64 = 1;
 const WRITE: u64 = 1 << 1;
+const USER: u64 = 1 << 2;
 const NX: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 
@@ -81,13 +83,39 @@ impl PageTable {
             }
             table = if entry == 0 {
                 let next = frames.allocate_zeroed()?.address();
-                unsafe { ptr::write_volatile(slot, next as u64 | PRESENT | WRITE) };
+                unsafe {
+                    ptr::write_volatile(slot, next as u64 | PRESENT | WRITE | (flags & USER))
+                };
                 next
             } else {
+                if flags & USER != 0 && entry & USER == 0 {
+                    unsafe { ptr::write_volatile(slot, entry | USER) };
+                }
                 (entry & ADDRESS) as usize
             };
         }
         None
+    }
+
+    pub(super) fn load_image(
+        &self,
+        frames: &mut FrameAllocator<'_>,
+        bytes: &[u8],
+    ) -> Option<usize> {
+        let image = elf::parse_for(Machine::Amd64, bytes, clv_abi::USER_IMAGE_MAX_BYTES, true)?;
+        for (segment, flags) in core::iter::once((image.text, USER))
+            .chain(image.data.map(|data| (data, USER | WRITE | NX)))
+        {
+            for offset in (0..segment.memory_size).step_by(FRAME_SIZE) {
+                let frame = frames.allocate_zeroed()?;
+                if let Some(data) = segment.bytes.get(offset..) {
+                    let count = data.len().min(FRAME_SIZE);
+                    frame.bytes_mut()[..count].copy_from_slice(&data[..count]);
+                }
+                self.map(frames, segment.base + offset, frame.address(), flags)?;
+            }
+        }
+        Some(image.entry)
     }
 
     pub(super) fn address(&self) -> usize {
