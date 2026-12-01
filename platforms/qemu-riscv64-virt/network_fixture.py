@@ -1951,8 +1951,8 @@ def rename_journal_args(journal, *, read_only=False):
 
 def check_independent_organizer(image, files, args, *, credentials, profile, version=None, durable=False):
     cargo_target = files / "external"
-    stager = build_cargo_example(cargo_target, "stage_rename").read_bytes()
-    reviewer = build_cargo_example(cargo_target, "review_publication").read_bytes()
+    stager = build_cargo_example(cargo_target, "stage_rename", target=target_triple).read_bytes()
+    reviewer = build_cargo_example(cargo_target, "review_publication", target=target_triple).read_bytes()
     archive = files / "organizer.cpio"
     archive.write_bytes(newc_archive(((b"external.elf", reviewer), (b"external2.elf", stager))))
     digests = sha256(stager).hexdigest(), sha256(reviewer).hexdigest()
@@ -2821,7 +2821,7 @@ def check_native_checkpoint_write_failure(image, directory, args, *, credentials
 def check_native_checkpoints(image, directory, args, *, credentials, profile, different_peer_image=None):
     check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile,
                             different_peer_image=different_peer_image)
-    worker = build_cargo_example(directory / "external", "read_grant")
+    worker = build_cargo_example(directory / "external", "read_grant", target=target_triple)
     for options in ({"worker": worker}, {"case": "tool-error"}, {"case": "short-budget"}):
         check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile, **options)
     check_native_checkpoint_interruption(image, directory, args, credentials=credentials, profile=profile)
@@ -3189,7 +3189,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                      verify=partial(check_native_organizer, credentials=valid, profile=profile))
                 print("Host verified the native organizer requires both searches before review", flush=True)
                 cargo_target = files / "external"
-                worker = build_cargo_example(cargo_target, "read_grant")
+                worker = build_cargo_example(cargo_target, "read_grant", target=target_triple)
                 digest = sha256(worker.read_bytes()).hexdigest()
 
                 def verify_external(host, guest, log):
