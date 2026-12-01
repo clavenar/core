@@ -102,6 +102,9 @@ python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles
 In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
+Successful `main` runs attach a bundle under **Artifacts** after booting its
+ELF and reading RamFS in QEMU.
+[RV64 acceptance runs](https://github.com/clavenar/core/actions/workflows/riscv64.yml)
 
 ### Test the guest-only shell in QEMU
 
