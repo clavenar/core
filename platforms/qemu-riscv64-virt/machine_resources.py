@@ -67,7 +67,7 @@ def node_id(path):
 
 def recover_group(machine):
     domain = machine.get("cgroup", {})
-    if domain.get("state") != "active":
+    if domain.get("state") not in ("allocating", "active"):
         return False
     parent = Path(domain["parent"])
     group = parent / ("clavenar-" + machine["machine_id"])
@@ -75,11 +75,16 @@ def recover_group(machine):
         domain["state"] = "parent-changed"
         return True
     if group.exists():
-        if node_id(group) != domain["id"]:
+        if domain["state"] == "allocating":
+            if counters(group / "cgroup.events")["populated"]:
+                domain["state"] = "identity-changed"
+                return True
+        elif node_id(group) != domain["id"]:
             domain["state"] = "identity-changed"
             return True
-        drain(group)
-        machine["resource_usage"] = final_usage(group)
+        if domain["state"] == "active":
+            drain(group)
+            machine["resource_usage"] = final_usage(group)
         group.rmdir()
     domain["state"] = "released"
     return True
@@ -94,7 +99,16 @@ def worker_group(parent, record, limits):
     check_cgroup_parent(parent)
     identity = record.data["machine_id"] if record else uuid4().hex
     group = parent / f"clavenar-{identity}"
-    group.mkdir()
+    if record:
+        domain = {"state": "allocating", "parent": str(parent), "parent_id": node_id(parent)}
+        record.update(record.data["state"], cgroup=domain)
+    try:
+        group.mkdir()
+    except FileExistsError:
+        if record:
+            domain["state"] = "identity-changed"
+            record.update(record.data["state"])
+        raise
     try:
         # Configure the empty domain before the broker can execute or fork QEMU.
         (group / "pids.max").write_text(str(limits.tasks))
@@ -106,8 +120,7 @@ def worker_group(parent, record, limits):
         (group / "memory.swap.max").write_text("0")
         (group / "memory.oom.group").write_text("1")
         if record:
-            record.data["cgroup"] = {"state": "active", "parent": str(parent),
-                                     "parent_id": node_id(parent), "id": node_id(group)}
+            domain.update(state="active", id=node_id(group))
             record.update(record.data["state"], resources={"pids_max": limits.tasks, "memory_bytes": memory_bytes,
                                                           "swap_bytes": 0, "cpu_percent": limits.cpu_percent})
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:

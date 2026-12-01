@@ -91,7 +91,7 @@ def read_status(directory):
     data = load_state(directory)
     lock = directory / "lease.lock"
     leftovers = (directory / "runtime").exists() or (directory / "control.sock").exists()
-    active_group = data.get("cgroup", {}).get("state") == "active"
+    active_group = data.get("cgroup", {}).get("state") in ("allocating", "active")
     if not lock.exists() or (data["state"] not in ACTIVE and not leftovers and not active_group):
         return data
     with lock.open("rb") as owner:
