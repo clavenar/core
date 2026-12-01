@@ -44,6 +44,21 @@ def verify_managed_goal(bundle, directory):
     run([sys.executable, host, "--export-artifact", record, "--artifact-sha256", digest,
          "--output", output], check=True, capture_output=True)
     assert output.read_bytes() == b"approved"
+    consumer = directory / "managed-consumer"
+    second = [sys.executable, host, *pins, "--machine-dir", consumer, "--lease-ms", "15000",
+              "--input-from-machine", record, "--input-sha256", digest, "--run-goal", "rename-input"]
+    if ARCH == "amd64":
+        second.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
+    run(second, check=True, timeout=20)
+    child = json.loads((consumer / "machine.json").read_bytes())
+    assert child["state"] == "finished" and child["machine_id"] != machine["machine_id"], child
+    assert child["input_artifact"]["machine_id"] == machine["machine_id"], child
+    assert child["input_artifact"]["source_batch_sha256"] == machine["storage"]["batch_sha256"], child
+    assert child["goal"]["batch_sha256"] == child["storage"]["batch_sha256"], child
+    assert child["storage"]["generation"] == 2 and child["artifact"]["state"] == "pending", child
+    assert child["artifact"]["guest_path"] == "/work/final.txt" and child["artifact"]["sha256"] == digest
+    assert (consumer / "candidate.bin").read_bytes() == output.read_bytes()
+    assert not (consumer / "approved.bin").exists() and (record / "approved.bin").is_file()
     verify_revoked_machine(pins, directory, host)
     print("Verified a pinned disposable machine, owner review, artifact export and teardown.")
 
