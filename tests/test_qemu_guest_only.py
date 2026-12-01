@@ -208,16 +208,18 @@ def ollama_plan_fixture(actions):
 
 
 class QemuShell:
-    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL,
-                 qemu_args=(), pass_fds=(), env=None):
+    def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
+                 qemu_args=(), pass_fds=(), env=None, arch=ARCH):
+        accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
+        kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
         self.pending = bytearray()
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
         if self.with_broker:
-            args = [sys.executable, "-B", HOST_BRIDGE, "--arch", ARCH, "--accel", ACCEL, *broker_args]
+            args = [sys.executable, "-B", HOST_BRIDGE, "--arch", arch, "--accel", accel, *broker_args]
         else:
             args = [
-                *machine(ARCH, ACCEL), "-smp", "1", "-m", "128M",
+                *machine(arch, accel), "-smp", "1", "-m", "128M",
                 "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-nic", "none", "-kernel", kernel,
                 *qemu_args,
@@ -227,7 +229,7 @@ class QemuShell:
                 mode = "on" if read_only else "off"
                 args.extend([
                     "-drive", f"file={filename},format=raw,if=none,id=journal,cache=writeback,readonly={mode}",
-                    "-device", virtio(ARCH, "blk", "drive=journal"),
+                    "-device", virtio(arch, "blk", "drive=journal"),
                 ])
         self.guest = Popen(
             args,
