@@ -512,6 +512,7 @@ def main() -> int:
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     lease_options.add_argument("--cgroup-parent", type=Path, help="delegated Linux cgroup v2 parent for the worker")
+    lease_options.add_argument("--cpu-percent", type=int, help="aggregate worker CPU quota (100 is one logical CPU)")
     lease_options.add_argument("--memory-mib", type=int, help="host memory limit for the VM and broker (default 512 MiB)")
     lease_options.add_argument("--max-tasks", type=int, help="maximum broker and VM threads (default 64 with cgroups)")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
@@ -625,6 +626,8 @@ def main() -> int:
         parser.error("--machine-dir requires --lease-ms")
     if args.cgroup_parent is not None and (sys.platform != "linux" or args.lease_ms is None):
         parser.error("--cgroup-parent requires a Linux machine lease")
+    if args.cpu_percent is not None and (args.cgroup_parent is None or not 1 <= args.cpu_percent <= (2**63-1)//1000):
+        parser.error("--cpu-percent requires a cgroup parent and a positive CPU quota")
     if args.memory_mib is not None and (args.cgroup_parent is None or not 1 <= args.memory_mib < 2**43):
         parser.error("--memory-mib requires a cgroup parent and a positive memory limit")
     if args.max_tasks is not None and (args.cgroup_parent is None or not 1 <= args.max_tasks < 2**31):
@@ -651,7 +654,8 @@ def main() -> int:
         try:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal, journal=journal,
-                             cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512))
+                             cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
+                                                                         args.cpu_percent or 100))
         finally:
             if record:
                 record.close()

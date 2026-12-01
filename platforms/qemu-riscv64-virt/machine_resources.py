@@ -13,6 +13,7 @@ CGROUP2_SUPER_MAGIC = 0x63677270
 class Limits(NamedTuple):
     tasks: int = 64
     memory_mib: int = 512
+    cpu_percent: int = 100
 
 
 def check_cgroup_parent(path):
@@ -42,13 +43,16 @@ def worker_group(parent, record, limits):
     try:
         # Configure the empty domain before the broker can execute or fork QEMU.
         (group / "pids.max").write_text(str(limits.tasks))
+        # One CPU at 100%, with quota shared across all broker and VMM threads.
+        period_us = 100_000
+        (group / "cpu.max").write_text(f"{limits.cpu_percent * (period_us // 100)} {period_us}")
         memory_bytes = limits.memory_mib * 1024**2
         (group / "memory.max").write_text(str(memory_bytes))
         (group / "memory.swap.max").write_text("0")
         (group / "memory.oom.group").write_text("1")
         if record:
             record.update(record.data["state"], resources={"pids_max": limits.tasks, "memory_bytes": memory_bytes,
-                                                          "swap_bytes": 0})
+                                                          "swap_bytes": 0, "cpu_percent": limits.cpu_percent})
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:
             yield procs.fileno()
     finally:
