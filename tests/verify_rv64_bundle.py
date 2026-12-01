@@ -9,7 +9,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 import tomllib
 
-from test_qemu_guest_only import HELLO_TEXT, ROOT, TARGET, QemuShell, build_external_probe
+from test_qemu_guest_only import HELLO_TEXT, ROOT, TARGET, QemuShell, build_external_probe, newc_archive
 
 
 def verify(bundle, revision):
@@ -46,7 +46,10 @@ def verify(bundle, revision):
                 assert b"external exited 0x000000000000002a" in result, result
 
         target_dir = Path(directory) / "cargo"
-        verify_external_grants(kernel, build_cargo_example(target_dir, "read_grant"))
+        grant_example = build_cargo_example(target_dir, "read_grant")
+        archive = Path(directory) / "programs.cpio"
+        archive.write_bytes(newc_archive(((b"external.elf", grant_example.read_bytes()),)))
+        verify_external_grants(kernel, archive)
         verify_external_publication(
             kernel, build_cargo_example(target_dir, "stage_rename"), Path(directory) / "publication.img",
         )

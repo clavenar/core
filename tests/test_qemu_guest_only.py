@@ -86,6 +86,25 @@ def build_external_probe(path, *, writable=False, read_file=False, source="tests
     run([*args, source, "-o", str(path)], cwd=ROOT, check=True)
 
 
+def newc_archive(files):
+    archive = bytearray()
+
+    def append(name, contents, mode, inode):
+        fields = (inode, mode, 0, 0, 1, 0, len(contents), 0, 0, 0, 0, len(name) + 1, 0)
+        archive.extend(b"070701")
+        archive.extend("".join(f"{word:08x}" for word in fields).encode("ascii"))
+        archive.extend(name + b"\0")
+        archive.extend(b"\0" * (-len(archive) % 4))
+        archive.extend(contents)
+        archive.extend(b"\0" * (-len(archive) % 4))
+
+    for inode, (name, contents) in enumerate(files, 1):
+        append(name, contents, 0o100755, inode)
+    append(b"TRAILER!!!", b"", 0, 0)
+    archive.extend(b"\0" * (-len(archive) % 512))
+    return bytes(archive)
+
+
 @contextmanager
 def mcp_search_fixture(*, drop_reply=False, before_tool_reply=None):
     calls = []
@@ -401,6 +420,36 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"User ELF load failed for external", boot.splitlines())
                 self.expect_line("run external", b"external could not start")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+    def test_external_elf_loads_from_a_valid_newc_archive(self):
+        with TemporaryDirectory(prefix="clavenar-initramfs-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, writable=True)
+            elf = path.read_bytes()
+            archive = path.with_suffix(".cpio")
+            valid = newc_archive(((b"notes.txt", b"ignored"), (b"./external.elf", elf)))
+            archive.write_bytes(valid)
+            args = ("-initrd", str(archive))
+            with self.boot_shell(qemu_args=args) as boot:
+                self.assertIn(b" program=external", boot)
+                self.shell.command("run external")
+                self.expect_line("wait external", b"external exited 0x000000000000002a")
+
+            symlink = bytearray(newc_archive(((b"external.elf", b"other.elf"),)))
+            symlink[14:22] = b"0000a1ff"
+            cases = {
+                "duplicate": newc_archive(((b"external.elf", elf), (b"./external.elf", elf))),
+                "short-body": valid[:len(elf) // 2],
+                "symlink": symlink,
+                "trailing-record": valid + b"unexpected",
+            }
+            for name, payload in cases.items():
+                with self.subTest(case=name):
+                    archive.write_bytes(payload)
+                    with self.boot_shell(qemu_args=args) as boot:
+                        self.assertIn(b"User initramfs archive invalid", boot.splitlines())
+                        self.expect_line("run external", b"external could not start")
+                        self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def test_external_reviewer_timeout_releases_the_waiting_shell(self):
         with TemporaryDirectory(prefix="clavenar-review-timeout-") as directory:

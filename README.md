@@ -81,6 +81,7 @@ the Cargo command with `--profile dev`. Pass
 
 To launch a separately compiled program on the same kernel, pass its raw
 ELF with QEMU's `-initrd` option and type `run external` at the guest prompt.
+You can also pass a `newc` archive containing the file `external.elf`.
 [Independent ELF walkthrough](docs/qemu-walkthroughs.md#launch-an-independently-compiled-elf) · [Rust Cargo example](docs/qemu-walkthroughs.md#build-a-rust-program-with-libclv)
 
 ### Build a distributable RV64 ELF

@@ -193,6 +193,19 @@ Expect `external ELF`, `external exited 0x000000000000002a` and
 `Hello from RamFS`. A malformed ELF reports a load failure for
 `external` while the shell still starts. [Kernel quickstart](../README.md#build-and-run-the-rv64-kernel)
 
+To package the ELF with CPIO, run this in the directory containing
+`external.elf`.
+
+```sh
+printf '%s\n' external.elf | cpio --quiet -o -H newc > programs.cpio
+```
+
+Pass `programs.cpio` to QEMU's `-initrd` option. The kernel reads a single
+uncompressed `newc` archive of up to 132 KiB and loads its regular
+`external.elf` entry. The 128 KiB ELF file limit and 64 KiB mapped image
+limit apply in both boot forms. A malformed archive or duplicate entry
+leaves the external task unavailable. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
+
 To try private writable data, add `--cfg external_data` to the compile
 command and use `userspace/external.ld` as its linker script. Start QEMU with
 that ELF and run `run external` and `wait external` twice. The fixture

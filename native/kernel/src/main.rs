@@ -14,6 +14,7 @@ mod scheduler;
 mod syscall;
 
 use arch::riscv64::{boot_payload, idle, initialize_timer, trap};
+use clavenar_kernel_portable::cpio;
 use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::net::NO_UNIX_TIME_OFFSET;
 use console::write_hex;
@@ -29,6 +30,8 @@ use scheduler::Scheduler;
 
 // Make Cargo rebuild the kernel when the linker script changes.
 const _: &str = include_str!("../../linker/riscv64.ld");
+const MAX_EXTERNAL_ELF_BYTES: usize = USER_IMAGE_MAX_BYTES * 2;
+const MAX_BOOT_PAYLOAD_BYTES: usize = MAX_EXTERNAL_ELF_BYTES + 4096;
 
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
@@ -66,7 +69,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     // SAFETY: The single boot hart claims the frame pool here once.
     let mut frames = unsafe { boot_pool() };
     // SAFETY: QEMU places the supplied payload and DTB in contiguous RAM.
-    let external = unsafe { boot_payload(dtb, USER_IMAGE_MAX_BYTES * 2) };
+    let external = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }.and_then(external_elf);
     let images = programs::BOOT_IMAGES.map(|image| load_user_program(&mut frames, image, external));
     let pages = images
         .each_ref()
@@ -119,6 +122,23 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
             after_paging,
         )
     }
+}
+
+fn external_elf(payload: &[u8]) -> Option<&[u8]> {
+    let image = if cpio::is_newc(payload) {
+        let Some([image]) = cpio::regular_files(payload, [b"external.elf"]) else {
+            uart::write(b"User initramfs archive invalid\r\n");
+            return None;
+        };
+        image?
+    } else {
+        payload
+    };
+    if image.len() > MAX_EXTERNAL_ELF_BYTES {
+        uart::write(b"User ELF exceeds boot payload limit for external\r\n");
+        return None;
+    }
+    Some(image)
 }
 
 fn probe_bridge(bridge: Console) -> Option<Port> {
