@@ -184,7 +184,9 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
                     RenameJournalFormat::Snapshot => {
                         b"durable rename journal needs seven sectors\r\n"
                     }
-                    RenameJournalFormat::Tree | RenameJournalFormat::TreeWithDigest => {
+                    RenameJournalFormat::Tree
+                    | RenameJournalFormat::TreeWithDigest
+                    | RenameJournalFormat::TreeWithRevision => {
                         b"durable rename journal needs nine sectors\r\n"
                     }
                 },

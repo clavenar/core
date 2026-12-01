@@ -4299,6 +4299,66 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
             self.assertEqual(journal.read_bytes(), image)
 
+    def test_versioned_tree_recovers_the_committed_ramfs_revision(self):
+        source = "/work/report.txt"
+
+        def finish():
+            self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+            output = self.shell.command("goal diff --digest")
+            match = re.search(rb"(?m)^file batch base=(\d+) entries=1 sha256=([0-9a-f]{64})\r?$", output)
+            self.assertIsNotNone(match, output)
+            return int(match[1]), match[2]
+
+        def status(receipt, digest, revision, writable):
+            writes = b"available" if writable else b"unavailable"
+            self.expect_line(
+                "goal status --durable",
+                b"durable_format=tree-revision journal_writes=%s %s batch_sha256=%s revision=%d"
+                % (writes, receipt, digest, revision),
+            )
+
+        with TemporaryDirectory(prefix="clavenar-durable-revision-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM06".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.expect_durable_receipt(b"tree-revision", b"generation=none", writable=True)
+                self.shell.command("mkdir /work")
+                self.shell.command("write /volatile.txt scratch")
+                goal = self.create_goal("--durable --publish-under /work")
+                self.expect_line("goal stage-create report.txt approved", b"creation staged")
+                base, digest = finish()
+                revision = base + 1
+                self.assertGreater(revision, 1)
+                initial = self.expect_durable_commit(b"creation committed", digest=digest)
+                rows = self.expect_transaction_audit(goal, "publication-digest", 1)
+                self.assertIn(b" base=%d revision=%d outcome=published " % (base, revision), rows[0])
+                self.expect_line("goal close", b"goal closed")
+                status(initial, digest, revision, True)
+                self.shell.command("write /volatile.txt changed")
+                status(initial, digest, revision, True)
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename recovered " + initial, boot.splitlines())
+                status(initial, digest, revision, True)
+                self.expect_line(f"cat {source}", b"approved")
+                self.expect_line("cat /volatile.txt", b"cannot open path")
+                self.create_goal("--durable --publish-under /work")
+                self.expect_line(f"goal stage-delete {source}", b"deletion staged")
+                base, deletion_digest = finish()
+                self.assertEqual(base, revision)
+                self.assertNotEqual(deletion_digest, digest)
+                final = self.expect_durable_commit(b"deletion committed", digest=deletion_digest)
+                status(final, deletion_digest, revision + 1, True)
+
+            image = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + final, boot.splitlines())
+                status(final, deletion_digest, revision + 1, False)
+                self.expect_line("ls /work", b"cannot open path")
+            self.assertEqual(journal.read_bytes(), image)
+
     def test_goal_replacement_budget_applies_to_the_whole_staged_batch(self):
         def balance(staged, limit, command="goal budget"):
             self.expect_line(

@@ -711,12 +711,16 @@ pub(crate) fn dispatch(
             if a0 == 0 {
                 scheduler
                     .durable_rename_status()
-                    .and_then(|status| status.receipt)
-                    .filter(|_| {
-                        fs.durable_batch_digest()
-                            .is_some_and(|digest| memory.copy_to_user(digest, a2, a3))
+                    .and_then(|status| {
+                        let receipt = status.receipt?;
+                        let (digest, revision) = fs.durable_batch()?;
+                        memory
+                            .copy_to_user(digest, a2, a3)
+                            .then_some((receipt, revision))
                     })
-                    .map_or(SYSCALL_ERROR, |receipt| {
+                    .map_or(SYSCALL_ERROR, |(receipt, revision)| {
+                        frame.registers[REG_A3] =
+                            revision.map_or(0, |revision| revision.get() as usize);
                         write_status(
                             frame,
                             (

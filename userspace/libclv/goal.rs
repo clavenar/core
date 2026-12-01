@@ -1348,8 +1348,13 @@ pub fn durable_rename_status() -> Option<RenameJournalStatus> {
 
 /// Reads the latest confirmed journal receipt and the digest stored with it.
 pub fn durable_batch_digest() -> Option<(CommitReceipt, [u8; SHA256_BYTES])> {
+    durable_batch_with_revision().map(|(receipt, digest, _)| (receipt, digest))
+}
+
+/// Reads the confirmed receipt, digest and optional committed RamFS revision.
+pub fn durable_batch_with_revision() -> Option<(CommitReceipt, [u8; SHA256_BYTES], Option<u64>)> {
     let mut digest = [0; SHA256_BYTES];
-    let (length, generation, checksum, _) = ecall(
+    let (length, generation, checksum, revision) = ecall(
         SYS_GOAL_STATUS,
         0,
         GOAL_STATUS_DURABLE_DIGEST,
@@ -1364,7 +1369,7 @@ pub fn durable_batch_digest() -> Option<(CommitReceipt, [u8; SHA256_BYTES])> {
         generation: core::num::NonZeroU64::new(generation as u64)?,
         checksum: checksum.try_into().ok()?,
     };
-    Some((receipt, digest))
+    Some((receipt, digest, (revision != 0).then_some(revision as u64)))
 }
 
 pub fn close(goal: usize) -> Option<CloseResult> {

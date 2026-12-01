@@ -5986,6 +5986,22 @@ It checks the previous files and receipt, then retries the same batch
 and reboots to read the new tree. A read-only boot recovers the empty
 snapshot after the final saved file is deleted.
 
+#### Recover the committed RamFS revision
+
+Initialize a fresh tree journal with `CLVRNM06`. It uses the same nine
+sectors as the other tree formats. Each slot stores the 32-byte batch
+digest followed by the committed revision as a little-endian 64-bit word,
+then the directory and file state. `goal status --durable` reports
+`durable_format=tree-revision` and the confirmed `revision`.
+
+The test commits a file, makes a volatile edit and reboots. The next
+staged change uses the recovered revision as its base. The test publishes
+the deletion and confirms the advanced revision in a read-only boot.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k versioned_tree
+```
+
 ### Trace a rename commit to its reviewer
 
 At a fresh `clsh>` prompt, require supervisor review and compare the review

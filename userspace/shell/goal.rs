@@ -852,6 +852,7 @@ fn show_durable_status() {
         RenameJournalFormat::Snapshot => b"snapshot",
         RenameJournalFormat::Tree => b"tree",
         RenameJournalFormat::TreeWithDigest => b"tree-digest",
+        RenameJournalFormat::TreeWithRevision => b"tree-revision",
     };
     let writes: &[u8] = if status.writable {
         b"available"
@@ -869,10 +870,15 @@ fn show_durable_status() {
         line.write(b" checksum=");
         line.write(&hex(receipt.checksum as usize));
         if status.format.records_batch_digest()
-            && let Some((_, digest)) = goal::durable_batch_digest().filter(|(saved, _)| *saved == receipt)
+            && let Some((_, digest, revision)) =
+                goal::durable_batch_with_revision().filter(|(saved, _, _)| *saved == receipt)
         {
             line.write(b" batch_sha256=");
             line.write(&hex_digest(&digest));
+            if let Some(revision) = revision {
+                line.write(b" revision=");
+                line.write(decimal(revision as usize, &mut [0; DIGITS]));
+            }
         }
         line.finish(&[]);
     } else {

@@ -9,9 +9,10 @@ use clv_abi::goal::{
     FileChangeCounts, FileChangeDiff, FileChangeKind, MAX_GOAL_RENAMES, PublicationError,
     RENAME_DIFF_MAX_BYTES, RenameOptions, RenameText,
 };
+use core::num::NonZeroU64;
 use sha2::{Digest, Sha256};
 
-use super::durable::{EncodedFiles, FileEntry, RenameJournalFormat};
+use super::durable::{DurablePublication, EncodedFiles, FileEntry, RenameJournalFormat};
 use super::{
     CWD_PATH_CAPACITY, DirectoryId, GrantReplacement, NAME_LIMIT, Name, Node, RamFs, Revision,
     TaskFs, WRITABLE_FILE_CAPACITY, WritableFile,
@@ -344,7 +345,7 @@ pub(crate) struct PreparedFileChanges {
     files: [Option<PreparedFile>; MAX_GOAL_RENAMES],
     revision: Revision,
     durable_format: Option<RenameJournalFormat>,
-    batch_digest: Option<[u8; SHA256_BYTES]>,
+    publication: Option<DurablePublication>,
 }
 
 impl PreparedFileChanges {
@@ -364,14 +365,24 @@ impl PreparedFileChanges {
                         saved.as_ref().map(|file| file.entry())
                     }
                 });
-            return Some(EncodedFiles::new(fs, files, format, self.batch_digest));
+            return Some(EncodedFiles::new(
+                fs,
+                files,
+                format,
+                self.publication.as_ref(),
+            ));
         }
         let files = self
             .files
             .iter()
             .flatten()
             .filter_map(|file| file.journal_entry(fs));
-        Some(EncodedFiles::new(fs, files, format, self.batch_digest))
+        Some(EncodedFiles::new(
+            fs,
+            files,
+            format,
+            self.publication.as_ref(),
+        ))
     }
 
     pub(crate) fn publish(self, fs: &mut RamFs) {
@@ -401,7 +412,7 @@ impl PreparedFileChanges {
         }
         fs.revision = self.revision;
         if self.durable_format.is_some() {
-            fs.durable_batch_digest = self.batch_digest;
+            fs.durable_publication = self.publication;
         }
     }
 }
@@ -576,9 +587,14 @@ impl StagedFileChanges {
             files,
             revision,
             durable_format,
-            batch_digest: durable_format
+            publication: durable_format
                 .filter(|format| format.records_batch_digest())
-                .map(|_| self.digest()),
+                .map(|format| DurablePublication {
+                    batch_digest: self.digest(),
+                    revision: format.records_revision().then(|| {
+                        NonZeroU64::new(revision.0).expect("a committed revision is positive")
+                    }),
+                }),
         })
     }
 
@@ -618,9 +634,9 @@ impl RamFs {
             }
             FileChange::Create(_) => return Err(RenameDenial::InvalidSource),
             FileChange::Delete
-                if policy.durable.is_some_and(|durable| {
-                    durable.format != RenameJournalFormat::TreeWithDigest
-                }) =>
+                if policy
+                    .durable
+                    .is_some_and(|durable| !durable.format.records_batch_digest()) =>
             {
                 return Err(RenameDenial::DeletionJournalUnsupported);
             }
