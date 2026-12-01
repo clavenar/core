@@ -59,11 +59,13 @@ struct HttpsExchange {
     address: usize,
     deadline: u64,
     phase: Phase,
+    token: Option<McpToken>,
     result: [u8; MESSAGE_MAX_BYTES],
 }
 
 impl HttpsExchange {
     fn finish(&mut self, tasks: &mut [Task], status: HttpsStatus, length: usize) {
+        self.token = None;
         self.phase = Phase::Finished { status, length };
         if let Some(owner) = tasks.iter_mut().find(|task| task.has_launch(self.launch)) {
             owner.state.wake_from(TaskState::WaitingForHttpsResult);
@@ -122,7 +124,7 @@ impl Scheduler {
                 id
             }
         };
-        self.https.exchange = Some(HttpsExchange {
+        let exchange = self.https.exchange.insert(HttpsExchange {
             goal: goal.handle,
             launch,
             id,
@@ -130,8 +132,16 @@ impl Scheduler {
             address,
             deadline,
             phase: Phase::Queued,
+            token: None,
             result: [0; MESSAGE_MAX_BYTES],
         });
+        if kind != HttpsRequest::Probe
+            && let Some(token) = goal.mcp_token.as_ref()
+        {
+            let bytes = token.as_bytes();
+            exchange.token.insert(McpToken::empty()).buffer()[..bytes.len()].copy_from_slice(bytes);
+            goal.mcp_token = None;
+        }
         *grant = false;
         self.wake_netd(true, false);
         Ok(id)
@@ -221,17 +231,11 @@ impl Scheduler {
             // Leave the expired request queued for the timer to resolve and recover netd.
             return None;
         }
-        if exchange.kind != HttpsRequest::Probe {
-            let goal = self
-                .goal
-                .as_mut()
-                .filter(|goal| goal.handle == exchange.goal)?;
-            if let Some(token) = goal.mcp_token.as_ref() {
-                if !copy_token(token.as_bytes()) {
-                    return None;
-                }
-                goal.mcp_token = None;
+        if let Some(token) = exchange.token.as_ref() {
+            if !copy_token(token.as_bytes()) {
+                return None;
             }
+            exchange.token = None;
         }
         exchange.phase = Phase::Running;
         Some((

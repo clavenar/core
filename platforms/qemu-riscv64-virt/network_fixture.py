@@ -1580,30 +1580,34 @@ def check_netd_claim_timeout(host, guest, log, *, credentials):
     timed_out = b"netd HTTPS claim timed out\r\n"
     restarted = b"netd restarted\r\n"
     tx_limit = 32768
+    bearer = MCP_FIXTURE_BEARERS["bearer"]
+    options = dict(operation="mcp-call", bearer=bearer, tx_limit=tx_limit)
     if stalled not in log:
         log.extend(wait_for_serial(guest, stalled))
 
-    start_https_goal(guest, log, timeout_ms=600, tx_limit=tx_limit)
-    budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline", log=log)
+    allowance = start_https_goal(guest, log, timeout_ms=600, **options)
+    budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline",
+                               allowance=allowance, log=log)
     require_transmit_balance(budget, 0, tx_limit)
 
-    start_https_goal(guest, log, tx_limit=tx_limit)
+    allowance = start_https_goal(guest, log, **options)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError("An unclaimed HTTPS goal sent a frame")
     cancel_https_goal(guest, log)
-    budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="requested", log=log)
+    budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="requested",
+                               allowance=allowance, log=log)
     require_transmit_balance(budget, 0, tx_limit)
     if timed_out in log or b"netd restart pending\r\n" in log:
         raise RuntimeError("A cancelled queued request used the restart allowance")
 
-    start_https_goal(guest, log, tx_limit=tx_limit)
+    allowance = start_https_goal(guest, log, **options)
     log.extend(check_shell(guest))
     if timed_out in log:
         raise RuntimeError("The shell read completed only after the claim timeout")
     log.extend(wait_for_serial(guest, restarted, timeout=7))
     if log.count(timed_out) != 1:
         raise RuntimeError("Expected recovery after the unclaimed HTTPS request timed out")
-    budget = finish_https_goal(guest, b"HTTPS probe timed out", log=log)
+    budget = finish_https_goal(guest, b"MCP call timed out", allowance=allowance, log=log)
     require_transmit_balance(budget, 0, tx_limit)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError("The queued HTTPS request sent traffic during recovery")
@@ -1611,6 +1615,8 @@ def check_netd_claim_timeout(host, guest, log, *, credentials):
     check_tls_peer(host, guest, log, credentials=credentials, case="complete")
     check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-offline", cached=True)
     check_netd_offline(host, guest, log, restarts=1)
+    if bearer.encode() in log:
+        raise RuntimeError("The guest console displayed the queued MCP credential")
 
 
 def check_netd_device_reset(host, guest, log, *, credentials):

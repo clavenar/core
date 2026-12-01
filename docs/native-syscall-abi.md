@@ -501,11 +501,12 @@ and the goal deadline.
 | 8 set MCP token | Boot shell, ready goal handle in `a1`, stack source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
 
 Operation 8 requires an MCP grant and an egress-enabled goal. The token can
-contain up to 128 ASCII bearer-token bytes. For an MCP operation, claim
-copies the token into the service's empty stack buffer and consumes it
-from the goal. The GET probe leaves it in the goal. A claim with an
-invalid token destination stays unclaimed. Goal cancellation and close
-discard an unused token.
+contain up to 128 ASCII bearer-token bytes. A successful MCP submission
+consumes the goal's token and binds it to the queued exchange. Claim
+copies it into the service's empty stack buffer. A claim with an invalid
+token destination stays unclaimed. Cancellation or timeout clears a
+queued token. The GET probe leaves it in the goal until an MCP submission,
+goal cancellation or close.
 
 HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
