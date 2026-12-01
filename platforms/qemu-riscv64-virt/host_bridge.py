@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_artifact import artifact_path, decide_artifact, export_artifact, owner_status
 from machine_record import MachineRecord, cancel_machine
-from machine_resources import Limits
+from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
@@ -511,7 +511,9 @@ def run_qemu(
 def main() -> int:
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
-    lease_options.add_argument("--cgroup-parent", type=Path, help="delegated Linux cgroup v2 parent for the worker")
+    delegation = lease_options.add_mutually_exclusive_group()
+    delegation.add_argument("--systemd-resources", action="store_true", help="use this systemd service's delegated controllers")
+    delegation.add_argument("--cgroup-parent", type=Path, help="delegated Linux cgroup v2 parent for the worker")
     lease_options.add_argument("--cpu-percent", type=int, help="aggregate worker CPU quota (100 is one logical CPU)")
     lease_options.add_argument("--memory-mib", type=int, help="host memory limit for the VM and broker (default 512 MiB)")
     lease_options.add_argument("--max-tasks", type=int, help="maximum broker and VM threads (default 64 with cgroups)")
@@ -624,6 +626,13 @@ def main() -> int:
         parser.error("--scratch-tree requires a lease and its own durable disk slot")
     if args.machine_dir is not None and args.lease_ms is None:
         parser.error("--machine-dir requires --lease-ms")
+    if args.systemd_resources:
+        if args.lease_ms is None or sys.platform != "linux":
+            parser.error("--systemd-resources requires a Linux machine lease")
+        try:
+            args.cgroup_parent = systemd_parent()
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     if args.cgroup_parent is not None and (sys.platform != "linux" or args.lease_ms is None):
         parser.error("--cgroup-parent requires a Linux machine lease")
     if args.cpu_percent is not None and (args.cgroup_parent is None or not 1 <= args.cpu_percent <= (2**63-1)//1000):

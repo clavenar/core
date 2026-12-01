@@ -31,6 +31,22 @@ def check_cgroup_parent(path):
         os.close(fd)
 
 
+def systemd_parent():
+    membership = Path("/proc/self/cgroup").read_text().splitlines()
+    relative = next((line[3:] for line in membership if line.startswith("0::/")), None)
+    if relative is None or ".." in Path(relative).parts:
+        raise ValueError("the current service has no unified cgroup membership")
+    current = Path("/sys/fs/cgroup") / relative.lstrip("/")
+    parent = current.parent
+    if (current.name != "manager" or not parent.name.endswith(".service")
+            or parent.stat().st_uid != os.geteuid() or (parent / "cgroup.procs").read_text().strip()):
+        raise ValueError("use a delegated service with DelegateSubgroup=manager")
+    check_cgroup_parent(parent)
+    with (parent / "cgroup.subtree_control").open("w") as subtree:
+        subtree.write("+cpu +memory +pids")
+    return parent
+
+
 def counters(path):
     return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
 
