@@ -2609,6 +2609,39 @@ class GuestOnlyShellTest(unittest.TestCase):
                 for target, text in zip(targets, texts):
                     self.expect_line(f"cat /{target}", text.encode())
 
+    def test_durable_snapshot_recovers_read_only_after_slot_read_error(self):
+        with TemporaryDirectory(prefix="clavenar-snapshot-read-error-") as directory:
+            journal = Path(directory) / "snapshot.img"
+            journal.write_bytes(b"CLVRNM03".ljust(7 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                self.expect_line("goal close", b"goal closed")
+                self.review_durable_pair(("/final-a.txt", "/final-b.txt"), ("next-a.txt", "next-b.txt"))
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            original = journal.read_bytes()
+
+            config = journal.with_suffix(".blkdebug")
+            for unreadable, generation, visible, missing in ((4, 1, "final", "next"), (1, 2, "next", "final")):
+                with self.subTest(unreadable_sector=unreadable):
+                    config.write_text(f'[inject-error]\nevent = "read_aio"\nsector = "{unreadable}"\nerrno = "5"\n')
+                    with self.boot_shell(f"blkdebug:{config}:{journal}") as boot:
+                        self.assertRegex(
+                            boot, rb"durable rename recovered generation=0x0+%d checksum=0x[0-9a-f]+" % generation,
+                        )
+                        self.assertIn(b"durable rename journal degraded after read error", boot.splitlines())
+                        self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
+                        self.expect_line(f"cat /{visible}-a.txt", b"alpha")
+                        self.expect_line(f"cat /{visible}-b.txt", b"beta")
+                        self.expect_line(f"cat /{missing}-a.txt", b"cannot open path")
+                        self.expect_line("goal create --durable --rename-limit 2", b"cannot create durable goal")
+                    self.assertEqual(journal.read_bytes(), original)
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.expect_line("cat /next-a.txt", b"alpha")
+                self.expect_line("cat /next-b.txt", b"beta")
+
     def test_durable_commit_waits_for_disk_and_recovers(self):
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"
@@ -3477,6 +3510,18 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.open_guest_only_checkpoint_goal()
                 self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
             self.assertEqual(journal.read_bytes(), completed)
+
+    def test_checkpoint_slot_read_error_blocks_recovery(self):
+        with self.local_checkpoint_journal() as journal:
+            self.prepare_paused_checkpoint(journal)
+            paused = journal.read_bytes()
+            config = journal.with_suffix(".blkdebug")
+            config.write_text('[inject-error]\nevent = "read_aio"\nsector = "2"\nerrno = "5"\n')
+            with self.boot_shell(f"blkdebug:{config}:{journal}") as boot:
+                self.assertIn(b"agent checkpoint journal read failed", boot.splitlines())
+                self.assertNotIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.expect_checkpoint_unavailable()
+            self.assertEqual(journal.read_bytes(), paused)
 
     def test_reuse_cancelled_local_checkpoint_write_error(self):
         with self.local_checkpoint_journal() as journal:

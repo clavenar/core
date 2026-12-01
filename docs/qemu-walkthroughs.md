@@ -5405,8 +5405,15 @@ names unpublished and reports an unknown storage outcome. A healthy
 boot recovers generation 1 and can retry the same commit at generation 2.
 [QEMU block error injection](https://www.qemu.org/docs/master/devel/testing/blkdebug.html#rules)
 
+When a slot read returns an I/O error, a valid rename record in the
+other slot can still restore the root files. The boot reports
+`durable rename journal degraded after read error` and disables journal
+writes. Attach a healthy image to use durable commits again. The
+checkpoint journal requires both slots to be readable before recovering
+agent state.
+
 ```sh
-python3 -B -m unittest discover -s tests -v -k durable_snapshot
+python3 -B -m unittest discover -s tests -v -k durable_snapshot -k checkpoint_slot_read_error
 ```
 
 ### Trace a rename commit to its reviewer

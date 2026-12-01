@@ -169,9 +169,17 @@ pub(crate) enum JournalLoadError {
     Io(ProbeError),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecoveryMode {
+    Scratch,
+    Rename,
+    Checkpoint,
+}
+
 pub(super) struct Journal {
     pub(super) format: Format,
     pub(super) latest: Option<JournalRecord>,
+    pub(super) had_read_error: bool,
 }
 
 pub(super) struct Append {
@@ -186,24 +194,33 @@ impl Journal {
     pub(super) fn load<T>(
         block: &mut Block,
         format: Format,
-        require_intact_slots: bool,
+        mode: RecoveryMode,
         decode: impl Fn(&[u8]) -> Option<T>,
     ) -> Result<(Self, Option<T>, Option<T>), JournalLoadError> {
         if block.sectors < 1 + 2 * format.slot_sectors() as u64 {
             return Err(JournalLoadError::TooSmall);
         }
-        let slots = [format.read_slot(block, 0)?, format.read_slot(block, 1)?];
+        let mut had_read_error = false;
+        let mut read_slot = |slot| match format.read_slot(block, slot) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(JournalLoadError::Io(ProbeError::Read)) if mode == RecoveryMode::Rename => {
+                // A failed read completed and released the queue, so try the other slot.
+                had_read_error = true;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        };
+        let slots = [read_slot(0)?, read_slot(1)?];
         let mut records = [0, 1].map(|slot| {
-            let (record, checksum) = Record::decode(&slots[slot], format)?;
+            let (record, checksum) = Record::decode(slots[slot].as_ref()?, format)?;
             let value = decode(record.payload)?;
             Some((record.report(format.slot_start(slot), checksum), value))
         });
         // A damaged checkpoint slot may have contained a consumption record.
-        if require_intact_slots
-            && slots
-                .iter()
-                .zip(&records)
-                .any(|(slot, record)| record.is_none() && *slot != [0; MAX_SLOT_BYTES])
+        if mode == RecoveryMode::Checkpoint
+            && slots.iter().zip(&records).any(|(slot, record)| {
+                record.is_none() && slot.as_ref() != Some(&[0; MAX_SLOT_BYTES])
+            })
         {
             return Err(JournalLoadError::InvalidSlots);
         }
@@ -227,15 +244,22 @@ impl Journal {
                 Self {
                     format,
                     latest: Some(record),
+                    had_read_error,
                 },
                 Some(value),
                 previous.map(|(_, value)| value),
             ))
-        } else if slots == [[0; MAX_SLOT_BYTES]; 2] {
+        } else if had_read_error {
+            Err(JournalLoadError::Io(ProbeError::Read))
+        } else if slots
+            .iter()
+            .all(|slot| slot.as_ref() == Some(&[0; MAX_SLOT_BYTES]))
+        {
             Ok((
                 Self {
                     format,
                     latest: None,
+                    had_read_error: false,
                 },
                 None,
                 None,
@@ -246,8 +270,10 @@ impl Journal {
     }
 
     pub(super) fn can_append(&self) -> bool {
-        self.latest
-            .is_none_or(|record| record.generation < u64::MAX)
+        !self.had_read_error
+            && self
+                .latest
+                .is_none_or(|record| record.generation < u64::MAX)
     }
 
     fn next_slot(&self) -> usize {
@@ -331,7 +357,10 @@ impl Journal {
 }
 
 pub(super) fn run(block: &mut Block) -> Result<JournalProbe, JournalLoadError> {
-    let (mut journal, _, _) = Journal::load(block, Format::SingleSector, false, |_| Some(()))?;
+    let (mut journal, _, _) =
+        Journal::load(block, Format::SingleSector, RecoveryMode::Scratch, |_| {
+            Some(())
+        })?;
     let recovered = journal.latest;
     let payload = DEMO_PAYLOADS[journal.next_slot()];
     let update = match journal.begin_append(block, payload) {

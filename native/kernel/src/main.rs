@@ -162,6 +162,9 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
         write_hex(record.checksum as usize);
         uart::write(b"\r\n");
     }
+    if journal.had_read_error() {
+        uart::write(b"durable rename journal degraded after read error\r\n");
+    }
     uart::write(if journal.is_writable() {
         b"durable rename journal ready\r\n"
     } else {

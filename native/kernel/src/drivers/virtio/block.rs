@@ -8,7 +8,7 @@ use crate::fs::ramfs::RenameJournalFormat;
 use clv_abi::bridge::CheckpointId;
 use core::task::Poll;
 
-use journal::{Append, Format, Journal};
+use journal::{Append, Format, Journal, RecoveryMode};
 pub(crate) use journal::{JournalLoadError, JournalProbe, JournalRecord, JournalUpdate};
 
 const BLOCK_DEVICE: u32 = 2;
@@ -210,19 +210,19 @@ impl JournalDevice {
         decode: impl Fn(&[u8]) -> Option<T>,
     ) -> Result<(JournalDisk, Option<T>, Option<T>), JournalLoadError> {
         self.block.deadline = io_deadline();
-        let require_intact_slots = self.is_checkpoint();
-        let (journal, recovered, previous) = match Journal::load(
-            &mut self.block,
-            self.kind.format(),
-            require_intact_slots,
-            decode,
-        ) {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                self.block.device.reset(self.block.deadline);
-                return Err(error);
-            }
+        let mode = if self.is_checkpoint() {
+            RecoveryMode::Checkpoint
+        } else {
+            RecoveryMode::Rename
         };
+        let (journal, recovered, previous) =
+            match Journal::load(&mut self.block, self.kind.format(), mode, decode) {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    self.block.device.reset(self.block.deadline);
+                    return Err(error);
+                }
+            };
         Ok((
             JournalDisk {
                 block: self.block,
@@ -257,6 +257,10 @@ impl JournalDisk {
 
     pub(crate) fn is_writable(&self) -> bool {
         !self.failed && self.block.write_restriction().is_none() && self.journal.can_append()
+    }
+
+    pub(crate) fn had_read_error(&self) -> bool {
+        self.journal.had_read_error
     }
 
     pub(crate) fn interrupt_source(&self) -> u32 {
