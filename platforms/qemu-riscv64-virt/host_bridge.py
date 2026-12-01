@@ -548,8 +548,7 @@ def main() -> int:
     parser.add_argument(
         "--mode",
         choices=(*MOCK_ACTIONS, "ollama", "mcp", "combined", "replay", "recover", *PROBE_REPLIES),
-        default="search",
-        help="host response to exercise",
+        help="host response to exercise (interactive default: search)",
     )
     args = parser.parse_args()
     if args.export_artifact is not None:
@@ -574,6 +573,7 @@ def main() -> int:
     if args.machine_status is not None:
         print(json.dumps(owner_status(args.machine_status), sort_keys=True))
         return 0
+    explicit_mode = args.mode
     goal = None
     if args.goal_sha256 and not (args.run_goal or args.goal_spec):
         parser.error("--goal-sha256 requires a goal")
@@ -584,8 +584,9 @@ def main() -> int:
             goal = read_goal(args.goal_spec) if args.goal_spec else default_goal(args.run_goal)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
-        required_mode = SERVICE_MODES.get(goal.receipt["definition"])
-        if required_mode and args.mode != required_mode:
+        required_mode = SERVICE_MODES.get(goal.receipt["definition"], "probe-only")
+        args.mode = args.mode or required_mode
+        if args.mode != required_mode:
             parser.error(f"this goal requires --mode {required_mode}")
         if args.goal_sha256 and goal.receipt["spec_sha256"] != args.goal_sha256:
             parser.error("goal specification SHA-256 mismatch")
@@ -593,6 +594,7 @@ def main() -> int:
             parser.error("artifact path differs from the declared goal output")
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
+    args.mode = args.mode or "search"
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
         parser.error("--artifact-path requires --scratch-tree and --machine-dir")
     if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):
@@ -603,6 +605,8 @@ def main() -> int:
         if not 0 < args.lease_ms < 2**63:
             parser.error("--lease-ms requires a positive 63-bit duration")
         _, worker_args = lease_options.parse_known_args()
+        if goal and explicit_mode is None:
+            worker_args.extend(["--mode", args.mode])
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
         journal = None
         if record and args.mode not in (*PROBE_REPLIES, "recover", "replay"):
