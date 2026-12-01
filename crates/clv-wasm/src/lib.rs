@@ -237,26 +237,38 @@ fn parse_sequence(
                 if nesting == MAX_NESTING {
                     return Err(Error::LimitExceeded);
                 }
-                if body.byte()? != 0x7f {
-                    return Err(Error::UnsupportedModule);
-                }
+                let results = match body.byte()? {
+                    0x40 => 0,
+                    0x7f => 1,
+                    _ => return Err(Error::UnsupportedModule),
+                };
                 let base = depth
                     .checked_sub(1)
                     .filter(|&depth| depth >= floor)
                     .ok_or(Error::InvalidModule)?;
                 let condition = module.push_instruction(Instruction::If(0))?;
-                let consequent = parse_sequence(body, module, locals, base, nesting + 1)?;
-                if consequent != (Terminator::Else, base + 1) {
+                let (terminator, consequent_depth) =
+                    parse_sequence(body, module, locals, base, nesting + 1)?;
+                let expected_depth = base + results;
+                if consequent_depth != expected_depth {
                     return Err(Error::InvalidModule);
                 }
-                let jump = module.push_instruction(Instruction::Jump(0))?;
-                module.instructions[condition] = Instruction::If(module.length as u8);
-                let alternative = parse_sequence(body, module, locals, base, nesting + 1)?;
-                if alternative != (Terminator::End, base + 1) {
-                    return Err(Error::InvalidModule);
+                match terminator {
+                    Terminator::End if results == 0 => {
+                        module.instructions[condition] = Instruction::If(module.length as u8);
+                    }
+                    Terminator::Else => {
+                        let jump = module.push_instruction(Instruction::Jump(0))?;
+                        module.instructions[condition] = Instruction::If(module.length as u8);
+                        let alternative = parse_sequence(body, module, locals, base, nesting + 1)?;
+                        if alternative != (Terminator::End, expected_depth) {
+                            return Err(Error::InvalidModule);
+                        }
+                        module.instructions[jump] = Instruction::Jump(module.length as u8);
+                    }
+                    Terminator::End => return Err(Error::InvalidModule),
                 }
-                module.instructions[jump] = Instruction::Jump(module.length as u8);
-                depth = base + 1;
+                depth = expected_depth;
                 continue;
             }
             _ => {}
@@ -670,6 +682,30 @@ mod tests {
             instructions.push(0x0b);
             assert_eq!(eval_i32(&module(&instructions)), expected);
         }
+    }
+
+    #[test]
+    fn runs_empty_result_conditionals_with_or_without_else() {
+        let locals = [1, 1, 0x7f];
+        let then_only = module_with_locals(
+            &locals,
+            &[0x20, 0, 0x04, 0x40, 0x41, 42, 0x21, 1, 0x0b, 0x20, 1, 0x0b],
+        );
+        let then_only = with_parameters(then_only, &[0x7f]);
+        assert_eq!(eval_i32_with_args(&then_only, &[0]), Ok(0));
+        assert_eq!(eval_i32_with_args(&then_only, &[1]), Ok(42));
+        let either = module_with_locals(
+            &locals,
+            &[
+                0x20, 0, 0x04, 0x40, 0x41, 42, 0x21, 1, 0x05, 0x41, 7, 0x21, 1, 0x0b, 0x20, 1, 0x0b,
+            ],
+        );
+        let either = with_parameters(either, &[0x7f]);
+        assert_eq!(eval_i32_with_args(&either, &[0]), Ok(7));
+        assert_eq!(eval_i32_with_args(&either, &[1]), Ok(42));
+
+        let excess = module(&[0x41, 0, 0x04, 0x40, 0x41, 42, 0x0b, 0x41, 7, 0x0b]);
+        assert_eq!(eval_i32(&excess), Err(Error::InvalidModule));
     }
 
     #[test]

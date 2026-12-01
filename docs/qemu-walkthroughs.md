@@ -312,7 +312,8 @@ An evaluation can execute up to 64 instructions and hold up to eight
 operands. It can declare up to eight `i32` locals, initialized to zero on
 each run, and access them with `local.get`, `local.set` and `local.tee`.
 An `if` with an `i32` result needs an `else` branch that returns the same
-type. The interpreter checks both branches and supports four nested `if`
+type. An empty-result `if` can update locals and permits an omitted `else`.
+The interpreter checks both branches and supports four nested `if`
 expressions.
 `clv-wasm` validates the complete function and its operand depths before
 execution. SDK callers can reuse the validated `Module` for another run.
