@@ -167,8 +167,9 @@ pub(crate) fn dispatch(
                 })
                 .unwrap_or_else(|error| error as usize)
         }
-        SYS_READDIR => {
-            let show_protected = scheduler.can_access_protected_names();
+        SYS_READDIR if a3 == 0 || (a3 == READ_SHOW_PROTECTED && scheduler.is_shell()) => {
+            let show_protected =
+                a3 == READ_SHOW_PROTECTED || scheduler.current_guest_only_launch().is_some();
             scheduler
                 .task_fs()
                 .readdir(fs, a0, show_protected, |name| {

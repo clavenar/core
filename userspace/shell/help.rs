@@ -23,7 +23,7 @@ entries! {
 
     FileList {
         "pwd" => "Show the current directory",
-        "ls [path]" => "List directory entries",
+        "ls [--show-protected] [path]" => "List directory entries",
     },
     Cd { "cd <path>" => "Change directory" },
     Mkdir { "mkdir <path>" => "Create a directory" },

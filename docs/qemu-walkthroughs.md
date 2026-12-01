@@ -4456,8 +4456,9 @@ An older durable journal can restore a writable file at this path.
 That file keeps the name until it is moved or unlinked, when the fixture
 appears. [RamFS access rules](native-syscall-abi.md#ramfs)
 
-An ordinary child listing a granted directory sees its ordinary files
-and directories. The QEMU check uses an external ELF to confirm that
+Use `ls --show-protected [path]` to include protected filenames in a
+shell listing. An ordinary child listing a granted directory sees its
+ordinary files and directories. The QEMU check uses an external ELF to confirm that
 protected filenames are omitted before any name is copied. It checks that
 opening either protected name returns the same error as an absent file.
 

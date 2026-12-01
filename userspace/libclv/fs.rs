@@ -3,7 +3,7 @@ use clv_abi::{
     SYS_MKDIR, SYS_OPEN, SYS_OPEN_AT, SYS_READ, SYS_READDIR, SYS_RMDIR, SYS_UNLINK, SYS_WRITE,
 };
 
-use super::{ecall, read_into, syscall, with_stack_bytes, write_from};
+use super::{ecall, syscall, with_stack_bytes, write_from};
 
 pub(super) fn submit_rename(name: &[u8], call: impl FnOnce(usize, usize) -> usize) -> bool {
     // The resource handler audits an overlong name before reading its address.
@@ -90,7 +90,29 @@ pub fn read_with_options(
 }
 
 pub fn readdir(handle: usize, buffer: &mut [u8]) -> Option<&[u8]> {
-    read_into(SYS_READDIR, handle, buffer)
+    readdir_with_options(handle, buffer, false)
+}
+
+/// Lists one entry, with a shell-only option to include protected names.
+pub fn readdir_with_options(
+    handle: usize,
+    buffer: &mut [u8],
+    show_protected: bool,
+) -> Option<&[u8]> {
+    let flags = if show_protected {
+        READ_SHOW_PROTECTED
+    } else {
+        0
+    };
+    let (length, ..) = ecall(
+        SYS_READDIR,
+        handle,
+        buffer.as_mut_ptr().expose_provenance(),
+        buffer.len(),
+        flags,
+        0,
+    );
+    buffer.get(..length)
 }
 
 /// Writes from a caller-owned stack buffer.

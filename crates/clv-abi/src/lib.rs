@@ -435,7 +435,7 @@ pub enum ChildEvent {
 pub const OPEN_READ: usize = 0;
 pub const OPEN_WRITE_TRUNCATE: usize = 1;
 pub const OPEN_WRITE_GUEST_ONLY: usize = 2;
-/// The boot shell opts in to a protected file read with this flag in a3.
+/// The boot shell opts in to a protected file read or directory listing in a3.
 pub const READ_SHOW_PROTECTED: usize = 1;
 pub const SYSCALL_ERROR: usize = usize::MAX;
 pub const PROBE_VALUE: usize = 42;

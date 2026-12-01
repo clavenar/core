@@ -107,7 +107,7 @@ handle closes or the task stops.
 | --- | --- | --- |
 | 5 `open` | `a0` path address, `a1` path length up to 64 bytes, `a2` mode | Handle |
 | 6 `read` | `a0` file handle, `a1` destination address, `a2` capacity, `a3` flags (0 for default, 1 for shell opt-in) | Bytes copied, 0 at EOF, or -2 when the shell must opt in |
-| 7 `readdir` | `a0` directory handle, `a1` destination address, `a2` capacity | One entry name's byte count, or 0 at end |
+| 7 `readdir` | `a0` directory handle, `a1` destination address, `a2` capacity, `a3` flags | One entry name's byte count, or 0 at end |
 | 8 `close` | `a0` handle | 0 |
 | 9 `write` | `a0` writable handle, `a1` source address, `a2` byte count | Bytes written |
 | 10 `unlink` | `a0` path address, `a1` path length up to 64 bytes | 0 |
@@ -125,9 +125,10 @@ returns -1 before truncating it. `write --guest-only <path> <text>` uses
 mode 2. The shell echoes the command and path and accepts the text silently.
 [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
-Call 7 lists protected filenames for the boot shell and live guest-only
-goal members. Ordinary directory grants let a task enumerate ordinary
-entries while omitting protected files. Calls 5 and 17 also check the
+Call 7 includes protected filenames for live guest-only goal members.
+Use `a3=0` for the standard listing. The boot shell can use `a3=1` to
+include protected filenames, as in `ls --show-protected`. Ordinary
+directory grants expose ordinary entries. Calls 5 and 17 also check the
 policy before allocating a handle for a protected name. A refused lookup
 returns the same error as an absent path.
 

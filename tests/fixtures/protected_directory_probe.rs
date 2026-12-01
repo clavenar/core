@@ -8,9 +8,10 @@ const EXIT: usize = 1;
 const READDIR: usize = 7;
 const OPEN_AT: usize = 17;
 const DIRECTORY_GRANT: usize = 1;
+const SHOW_PROTECTED: usize = 1;
 const SYSCALL_ERROR: usize = usize::MAX;
 
-fn read_entry(directory: usize, buffer: &mut [u8]) -> Option<&[u8]> {
+fn read_entry(directory: usize, buffer: &mut [u8], flags: usize) -> Option<&[u8]> {
     let length: usize;
     // SAFETY: The buffer is writable for the supplied capacity during the syscall.
     unsafe {
@@ -20,6 +21,7 @@ fn read_entry(directory: usize, buffer: &mut [u8]) -> Option<&[u8]> {
             inlateout("a0") directory => length,
             in("a1") buffer.as_mut_ptr(),
             in("a2") buffer.len(),
+            in("a3") flags,
         );
     }
     buffer.get(..length)
@@ -46,10 +48,11 @@ extern "C" fn _start(_task: usize, directory: usize, grant: usize) -> ! {
     let mut buffer = [0; 64];
     let expected: [&[u8]; 4] = [b"hello.txt", b"about.txt", b"visible.txt", b"work"];
     let visible = grant == DIRECTORY_GRANT
+        && read_entry(directory, &mut buffer, SHOW_PROTECTED).is_none()
         && expected
             .into_iter()
-            .all(|name| read_entry(directory, &mut buffer) == Some(name))
-        && read_entry(directory, &mut buffer) == Some(&[]);
+            .all(|name| read_entry(directory, &mut buffer, 0) == Some(name))
+        && read_entry(directory, &mut buffer, 0) == Some(&[]);
     let opens = open_at(directory, b"visible.txt") != SYSCALL_ERROR
         && open_at(directory, b"guest-only.txt") == SYSCALL_ERROR
         && open_at(directory, b"notes.txt") == SYSCALL_ERROR

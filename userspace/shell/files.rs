@@ -67,10 +67,11 @@ pub(super) fn pwd() {
     }
 }
 
-pub(super) fn ls(path: &[u8]) {
+pub(super) fn ls(arguments: &[u8]) {
+    let (show_protected, path) = split_show_protected(arguments);
     show(
         if path.is_empty() { b"." } else { path },
-        DisplayMode::Directory,
+        DisplayMode::Directory { show_protected },
     );
 }
 
@@ -84,7 +85,7 @@ pub(super) fn cat(arguments: &[u8]) {
 }
 
 enum DisplayMode {
-    Directory,
+    Directory { show_protected: bool },
     File { show_protected: bool },
 }
 
@@ -95,8 +96,9 @@ fn show(path: &[u8], mode: DisplayMode) {
     let mut buffer = [0; 64];
     loop {
         let read = match mode {
-            DisplayMode::Directory => {
-                fs::readdir(handle.id(), &mut buffer).ok_or(FileReadError::Unavailable)
+            DisplayMode::Directory { show_protected } => {
+                fs::readdir_with_options(handle.id(), &mut buffer, show_protected)
+                    .ok_or(FileReadError::Unavailable)
             }
             DisplayMode::File { show_protected } => {
                 fs::read_with_options(handle.id(), &mut buffer, show_protected)
@@ -106,7 +108,7 @@ fn show(path: &[u8], mode: DisplayMode) {
             Ok([]) => break,
             Ok(bytes) => {
                 clv::write_console(bytes);
-                if matches!(mode, DisplayMode::Directory) {
+                if matches!(mode, DisplayMode::Directory { .. }) {
                     print(b"\r\n");
                 }
             }

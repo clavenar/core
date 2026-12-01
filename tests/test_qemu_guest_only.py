@@ -654,10 +654,18 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.shell.command("write /visible.txt ordinary")
                 self.shell.command("mkdir /work")
                 listing = self.shell.command("ls /").splitlines()
-                for name in (b"guest-only.txt", b"notes.txt", b"visible.txt", b"work"):
+                for name in (b"visible.txt", b"work"):
                     self.assertIn(name, listing)
+                shown = self.shell.command("ls --show-protected /").splitlines()
+                for name in (b"guest-only.txt", b"notes.txt"):
+                    self.assertNotIn(name, listing)
+                    self.assertIn(name, shown)
                 self.shell.command("askat external / unused")
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
+                self.shell.command("write --guest-only /work/private.txt protected")
+                self.assertNotIn(b"private.txt", self.shell.command("ls /work").splitlines())
+                self.expect_line("ls --show-protected /work", b"private.txt")
+                self.expect_line("rmdir /work", b"cannot remove directory")
 
     def test_guest_only_file_grant_revocation(self):
         file_bytes = BOOT_PROTECTED_TEXT + b"\r\n"
