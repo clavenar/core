@@ -58,7 +58,8 @@ Run the independently linked user ABI probe with `python3 tests/test_amd64.py`.
 On a Linux host with access to `/dev/kvm`, use
 `CLV_AMD64_ACCEL=kvm python3 tests/test_amd64.py` for hardware acceleration.
 
-From a clean checkout, build a versioned AMD64 boot bundle with its portable
+The AMD64 native checks workflow uploads the tested boot bundle for a main-branch push
+or a manual run. From a clean checkout, build a versioned AMD64 boot bundle with its portable
 workloads, blank journal, SHA-256 manifest and launch instructions.
 
 ```sh
