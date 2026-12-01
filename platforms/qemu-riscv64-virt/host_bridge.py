@@ -25,7 +25,7 @@ from bridge_protocol import (
 )
 from machine_artifact import artifact_path, decide_artifact, export_artifact
 from machine_record import MachineRecord, cancel_machine, read_status
-from machine_goal import DEFINITIONS, default_goal, read_goal
+from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -584,6 +584,9 @@ def main() -> int:
             goal = read_goal(args.goal_spec) if args.goal_spec else default_goal(args.run_goal)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
+        required_mode = SERVICE_MODES.get(goal.receipt["definition"])
+        if required_mode and args.mode != required_mode:
+            parser.error(f"this goal requires --mode {required_mode}")
         if args.goal_sha256 and goal.receipt["spec_sha256"] != args.goal_sha256:
             parser.error("goal specification SHA-256 mismatch")
         if args.artifact_path and args.artifact_path != goal.output_path:

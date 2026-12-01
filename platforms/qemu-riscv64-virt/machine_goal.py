@@ -60,7 +60,18 @@ PRIVATE_SEARCH = (
     ("recv hello", b"protected reply pending"),
 )
 
-DEFINITIONS = ("publish-note", "private-search")
+HOST_SEARCH = (
+    (None, b"host bridge ready"),
+    ("goal create --children 1 --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20", CREATED),
+    ("agent run hello --plan find-greeting@7", LAUNCHED),
+    ("wait hello", b"hello exited 0x0000000000000000"),
+    ("goal audit --reads", b"read_bytes=0"),
+    ("goal close", b"goal closed"),
+)
+
+SEARCHES = {"private-search": PRIVATE_SEARCH, "host-search": HOST_SEARCH}
+DEFINITIONS = ("publish-note", *SEARCHES)
+SERVICE_MODES = {"host-search": "mcp"}
 
 
 def default_goal(name):
@@ -79,7 +90,7 @@ class MachineGoal:
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_sha256 = publication(spec)
         elif set(spec) == {"schema", "definition"}:
-            self.steps = PRIVATE_SEARCH
+            self.steps = SEARCHES[spec["definition"]]
         else:
             raise ValueError("unexpected fields for a search goal")
         self.index = 0
