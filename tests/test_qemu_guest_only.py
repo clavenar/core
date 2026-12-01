@@ -214,7 +214,7 @@ class QemuShell:
         else:
             args = [
                 *machine(ARCH, ACCEL), "-smp", "1", "-m", "128M",
-                 "-display", "none", "-monitor", "none",
+                "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-nic", "none", "-kernel", kernel,
                 *qemu_args,
             ]
