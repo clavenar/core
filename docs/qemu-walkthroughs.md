@@ -299,7 +299,9 @@ The exit status is `0x000000000000002a`, the module's result of 42.
 The example links the allocation-free `clv-wasm` library into the worker.
 The profile accepts an import-free module of up to 256 bytes with one
 `run` export of type `() -> i32`. It supports constants, addition,
-subtraction, multiplication, signed and unsigned comparisons, and `nop`.
+subtraction, multiplication, signed and unsigned comparisons, `nop`, and
+bitwise and bit-counting operations. Shift and rotation counts use the low
+five bits of their operand.
 An evaluation can execute up to 64 instructions and hold up to eight
 operands.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)

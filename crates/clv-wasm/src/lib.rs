@@ -89,11 +89,18 @@ fn eval_body(mut body: Reader<'_>) -> Result<i32, Error> {
                 *next = body.leb32(true)? as i32;
                 depth += 1;
             }
-            0x45 => {
+            0x45 | 0x67..=0x69 => {
                 let top = depth.checked_sub(1).ok_or(Error::InvalidModule)?;
-                operands[top] = i32::from(operands[top] == 0);
+                let value = operands[top];
+                operands[top] = match opcode {
+                    0x45 => i32::from(value == 0),
+                    0x67 => value.leading_zeros() as i32,
+                    0x68 => value.trailing_zeros() as i32,
+                    0x69 => value.count_ones() as i32,
+                    _ => unreachable!("matched above"),
+                };
             }
-            0x46..=0x4f | 0x6a..=0x6c => {
+            0x46..=0x4f | 0x6a..=0x6c | 0x71..=0x78 => {
                 let left = depth.checked_sub(2).ok_or(Error::InvalidModule)?;
                 let (lhs, rhs) = (operands[left], operands[left + 1]);
                 operands[left] = match opcode {
@@ -110,6 +117,14 @@ fn eval_body(mut body: Reader<'_>) -> Result<i32, Error> {
                     0x6a => lhs.wrapping_add(rhs),
                     0x6b => lhs.wrapping_sub(rhs),
                     0x6c => lhs.wrapping_mul(rhs),
+                    0x71 => lhs & rhs,
+                    0x72 => lhs | rhs,
+                    0x73 => lhs ^ rhs,
+                    0x74 => lhs.wrapping_shl(rhs as u32),
+                    0x75 => lhs.wrapping_shr(rhs as u32),
+                    0x76 => (lhs as u32).wrapping_shr(rhs as u32) as i32,
+                    0x77 => lhs.rotate_left(rhs as u32),
+                    0x78 => lhs.rotate_right(rhs as u32),
                     _ => unreachable!("matched above"),
                 };
                 depth -= 1;
@@ -278,6 +293,26 @@ mod tests {
         assert_eq!(eval_i32(&module(&[0x41, 0, 0x45, 0x0b])), Ok(1));
         assert_eq!(eval_i32(&module(&[0x41, 0x7f, 0x45, 0x0b])), Ok(0));
         assert_eq!(eval_i32(&module(&[0x45, 0x0b])), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn evaluates_bitwise_operations_with_masked_shift_counts() {
+        for (opcode, lhs, rhs, expected) in [
+            (0x71, 10, 12, 8),
+            (0x72, 10, 12, 14),
+            (0x73, 10, 12, 6),
+            (0x74, 1, 33, 2),
+            (0x75, 0x7f, 33, -1),
+            (0x76, 0x7f, 33, i32::MAX),
+            (0x77, 1, 33, 2),
+            (0x78, 1, 33, i32::MIN),
+        ] {
+            let bytes = module(&[0x41, lhs, 0x41, rhs, opcode, 0x0b]);
+            assert_eq!(eval_i32(&bytes), Ok(expected), "opcode {opcode:#x}");
+        }
+        assert_eq!(eval_i32(&module(&[0x41, 0, 0x67, 0x0b])), Ok(32));
+        assert_eq!(eval_i32(&module(&[0x41, 8, 0x68, 0x0b])), Ok(3));
+        assert_eq!(eval_i32(&module(&[0x41, 0x7f, 0x69, 0x0b])), Ok(32));
     }
 
     #[test]
