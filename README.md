@@ -121,6 +121,9 @@ boot with a writable copy for reviewed publication and recovery.
 Add `--verify-reproducible` to compare the kernel, native worker and Wasm modules with
 independent builds. CI requires the hashes to match before
 uploading its default RV64 bundle.
+The portable workload check prints two per-goal user-mode CPU samples for
+each module using QEMU's instruction-count clock at shift 0. The samples
+include the worker's request handling and Wasm evaluation. [QEMU invocation reference](https://www.qemu.org/docs/master/system/invocation.html)
 Successful `main` runs attach a bundle under **Artifacts** after QEMU boots
 its ELF and checks independently compiled programs for relaunch and typed
 file and directory grants. The check also commits a reviewed batch by digest

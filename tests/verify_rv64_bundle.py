@@ -14,7 +14,7 @@ import tomllib
 
 from test_qemu_guest_only import (
     HELLO_TEXT, HOST_SEARCH_TEXT, ROOT, TARGET, QemuShell, bridge, build_external_probe, host_bridge,
-    mcp_search_fixture, ollama_plan_fixture,
+    mcp_search_fixture, ollama_plan_fixture, shell_instruction_clock,
 )
 from qemu_artifacts import build_cargo_example, newc_archive
 
@@ -140,7 +140,8 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
     stdin = (bundle / stdin_name).read_bytes()
     stdin_pin = metadata.get("wasi_stream_input_sha256")
     assert stdin == b"AB\n" and sha256(stdin).hexdigest() == stdin_pin
-    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(initrd)))) as guest:
+    boot_args = ("-initrd", str(initrd), *shell_instruction_clock(0))
+    with closing(QemuShell(kernel=kernel, qemu_args=boot_args)) as guest:
         boot = guest.read_prompt("external Wasm worker boot")
         assert b"User ELF measured program=external sha256=" + digest.encode() in boot, boot
         listing = guest.command("ls /initrd").splitlines()
@@ -167,6 +168,7 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
                 f"goal create --agent-sha256 {digest} --read-under /initrd "
                 f"--read-bytes {read_bytes} --reply-bytes {reply_bytes}"
             )
+            samples = []
             for _ in range(2):
                 assert b"goal created 0x" in guest.command(goal)
                 assert b"file granted" in guest.command("goal grant-file --directory /initrd").splitlines()
@@ -184,10 +186,17 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
                 assert f"read_bytes={read_bytes}".encode() in guest.command("goal audit --reads")
                 budget = f"available=0 reserved=0 spent={reply_bytes}".encode()
                 assert budget in guest.command("goal budget").splitlines()
+                cpu = guest.command("goal budget --cpu-ns")
+                measured = re.search(rb"(?m)^(cpu_ns=([0-9]+) .+)\r?$", cpu)
+                assert measured and int(measured[2]) > 0, cpu
+                samples.append(int(measured[2]))
                 assert b"goal closed" in guest.command("goal close").splitlines()
+                closed_cpu = guest.command("goal budget --last-closed --cpu-ns").splitlines()
+                assert measured[1].rstrip(b"\r") in closed_cpu, closed_cpu
                 saved = guest.command("goal audit --last-closed --wasm")
                 assert b"queued=yes collected=yes completion=exited" in saved, saved
                 assert result_fingerprint in saved, saved
+            print(f"QEMU virtual CPU for {name} with icount shift=0 (ns) {samples}")
 
 
 def verify_external_grants(kernel, program, program_digest):
