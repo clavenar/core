@@ -447,6 +447,7 @@ pub enum CheckpointState {
     HostCompleted = 5,
     HostCancelled = 6,
     NativePending = 7,
+    NativeCompleted = 8,
 }
 
 /// Metadata for a validated checkpoint journal record.
@@ -501,6 +502,7 @@ impl CheckpointStatus {
             5 => CheckpointState::HostCompleted,
             6 => CheckpointState::HostCancelled,
             7 => CheckpointState::NativePending,
+            8 => CheckpointState::NativeCompleted,
             _ => return None,
         };
         let guest_only = match policy {

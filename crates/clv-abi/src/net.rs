@@ -188,6 +188,7 @@ pub enum HttpsStatus {
     ForbiddenByPeer = 20,
     LocalSearchRequired = 21,
     FileGrantRevoked = 22,
+    CheckpointUnconfirmed = 23,
 }
 
 impl HttpsStatus {
@@ -215,9 +216,21 @@ impl HttpsStatus {
             20 => Some(Self::ForbiddenByPeer),
             21 => Some(Self::LocalSearchRequired),
             22 => Some(Self::FileGrantRevoked),
+            23 => Some(Self::CheckpointUnconfirmed),
             _ => None,
         }
     }
+}
+
+/// A native search reply contains one UTF-8 line and may end in a newline.
+pub fn valid_mcp_result_text(bytes: &[u8]) -> bool {
+    core::str::from_utf8(bytes).is_ok_and(|text| {
+        !text
+            .strip_suffix('\n')
+            .unwrap_or(text)
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
+    })
 }
 
 pub type EncodedHttpsDenial = [[u8; 8]; 4];

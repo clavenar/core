@@ -893,8 +893,11 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py mcp-routed
 The fixture runs `goal create --reply-bytes 64 --allow-mcp-call` and
 `agent run --checkpoint hello --mcp-call`. It checks that a read-only
 journal blocks launch, a writable journal flushes the pending record before
-the call, and a reboot reports an unknown outcome without sending a second
-request. [Native MCP checkpoint ABI](native-syscall-abi.md#native-mcp-pending-checkpoint)
+the call, and the completed result survives reboot. At the second boot,
+`agent status` reports `native-completed` and `recv --checkpoint hello`
+prints the saved reply without another network request. A boot with only
+the pending record reports an unknown outcome on `agent resume`.
+[Native MCP checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
 
 The fixture also runs the independently compiled `read_grant` ELF through
 the native transport. For an interactive run, supply that ELF with

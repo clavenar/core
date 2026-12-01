@@ -1,7 +1,9 @@
 //! MCP initialization, tool discovery and search over HTTPS.
 
 use clv::mcp::{self, FRAME_BYTES, Frame, Value};
-use clv::net::{MAX_MCP_CATALOG_PAGES, MCP_TOKEN_BYTES, MESSAGE_MAX_BYTES, erase_secret};
+use clv::net::{
+    MAX_MCP_CATALOG_PAGES, MCP_TOKEN_BYTES, MESSAGE_MAX_BYTES, erase_secret, valid_mcp_result_text,
+};
 use core::fmt::{self, Write};
 
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
@@ -331,14 +333,7 @@ pub(super) fn call_search(
     {
         return Err(Failure::InvalidResponse);
     }
-    let text = core::str::from_utf8(&output[..length]).map_err(|_| Failure::InvalidResponse)?;
-    // Keep console output to one line, with an optional final newline.
-    if text
-        .strip_suffix('\n')
-        .unwrap_or(text)
-        .chars()
-        .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
-    {
+    if !valid_mcp_result_text(&output[..length]) {
         return Err(Failure::InvalidResponse);
     }
     Ok(length)

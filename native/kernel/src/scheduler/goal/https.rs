@@ -8,10 +8,11 @@ use clv_abi::net::{
     HttpsResultDigest, HttpsStatus, McpToken, valid_mcp_token,
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
+use core::task::Poll;
 use sha2::{Digest, Sha256};
 
 use super::super::{Scheduler, Task, TaskState, TrapFrame, definition::ORGANIZE_FILE_V5_ACTION};
-use super::Goal;
+use super::{Goal, checkpoint::NativeReceipt};
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{RamFs, RenameSourceVersion};
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
@@ -282,10 +283,20 @@ impl Scheduler {
         {
             return None;
         }
-        let (status, length) = match exchange.phase {
+        let (network_status, length) = match exchange.phase {
             Phase::Finished { status, length } => (status, length),
             _ => return Some((0, None)),
         };
+        let status =
+            if network_status == HttpsStatus::Complete && exchange.kind == HttpsRequest::McpCall {
+                match self.poll_native_checkpoint_result(exchange.launch) {
+                    Some(Poll::Pending) => return Some((0, None)),
+                    Some(Poll::Ready(status)) => status,
+                    None => network_status,
+                }
+            } else {
+                network_status
+            };
         let copied = if status == HttpsStatus::Complete
             && (exchange.kind == HttpsRequest::McpCall
                 || include_probe_body && exchange.kind == HttpsRequest::Probe)
@@ -297,7 +308,9 @@ impl Scheduler {
         } else {
             None
         };
-        if let Some(goal) = self.goal.as_mut() {
+        if status == network_status
+            && let Some(goal) = self.goal.as_mut()
+        {
             goal.audit.record_https_collection(request);
             if copied.is_some_and(|length| length != 0)
                 && let Some(source) = exchange.search_source
@@ -525,7 +538,26 @@ impl Scheduler {
         } else {
             0
         };
+        let launch = exchange.launch;
+        let receipt = if status == HttpsStatus::Complete
+            && exchange.kind == HttpsRequest::McpCall
+            && let Some(goal) = self
+                .goal
+                .as_ref()
+                .filter(|goal| goal.checkpoint_child == Some(launch))
+        {
+            NativeReceipt::capture(
+                &exchange.result[..length],
+                goal.https_tx.sent.saturating_sub(exchange.tx_start),
+                goal.https_rx.received.saturating_sub(exchange.rx_start),
+            )
+        } else {
+            None
+        };
         exchange.finish(self.tasks, self.goal.as_mut(), status, length);
+        if let Some(receipt) = receipt {
+            self.write_native_checkpoint_result(launch, receipt);
+        }
         Some(status)
     }
 

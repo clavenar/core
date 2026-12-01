@@ -1967,7 +1967,7 @@ lookup. The original call retains its accounting in the broker journal,
 including its reservation when the outcome is unknown.
 [Host checkpoint walkthrough](qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint)
 
-### Native MCP pending checkpoint
+### Native MCP checkpoint
 
 Call 56 accepts `RUN_CHECKPOINT` with `RUN_MCP_CALL` for the built-in
 `hello` agent. The ready, untimed goal needs one child slot, only the HTTPS
@@ -1984,8 +1984,20 @@ After reboot, `agent status` reports `checkpoint=native-pending`. Call 41
 returns -1 with reason 4 in `a3`, and the shell prints
 `native MCP checkpoint outcome unknown`. Recovery leaves the journal
 and network untouched. `goal cancel --checkpoint` can retire a pending
-record after the live goal is closed. This version retains the pending
-record after the live agent collects its result.
+record after the live goal is closed.
+
+A successful native exchange appends tag 10 with the same peer binding,
+two little-endian 64-bit frame byte totals (transmit and receive), and the
+verified reply as one UTF-8 line of up to 64 bytes. The kernel waits for the
+flush before allowing the agent to collect the result. A failed flush
+returns HTTPS status 23 to the live agent. A transport failure leaves the
+pending record to preserve the unknown outcome.
+
+After reboot, `checkpoint=native-completed` reports the terminal record.
+`recv --checkpoint hello` inspects its saved reply and byte count with no
+network operation. The boot configuration must match the saved peer policy.
+The saved reply counts its own bytes even if the original agent stopped
+before it could send them to the live shell.
 
 ## Audit records
 

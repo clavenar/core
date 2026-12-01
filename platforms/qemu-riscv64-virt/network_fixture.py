@@ -2498,7 +2498,7 @@ def check_https_with_journals(image, directory, args, *, credentials, profile):
           flush=True)
 
 
-def check_native_checkpoint_start(image, directory, args, *, credentials, profile):
+def check_native_checkpoint(image, directory, args, *, credentials, profile):
     journal = directory / "native-mcp.img"
     blank = b"CLVCHK01".ljust(1024 * 1024, b"\0")
     journal.write_bytes(blank)
@@ -2523,27 +2523,31 @@ def check_native_checkpoint_start(image, directory, args, *, credentials, profil
                        case="complete", operation="mcp-call", checkpoint=True)
 
     def recover(host, guest, log):
-        if b"agent native MCP checkpoint recovered (pending)" not in log.splitlines():
-            raise RuntimeError("QEMU did not recover the native pending record")
+        if b"agent native MCP checkpoint completed" not in log.splitlines():
+            raise RuntimeError("QEMU did not recover the completed native record")
         status = guest_command(guest, "agent status").splitlines()
-        if (b"checkpoint=native-pending journal_writes=unavailable" not in status or
-                b"checkpoint_generation=0x0000000000000001" not in status):
+        if (b"checkpoint=native-completed journal_writes=unavailable" not in status or
+                b"checkpoint_generation=0x0000000000000002" not in status):
             raise RuntimeError(f"Unexpected native checkpoint state {status!r}")
-        resumed = guest_command(guest, "agent resume").splitlines()
-        if b"native MCP checkpoint outcome unknown" not in resumed or select([host], [], [], 0.1)[0]:
-            raise RuntimeError("A pending native checkpoint attempted to contact the peer on recovery")
+        expected = (profile.result_text or "Hello from MCP").encode()
+        for _ in range(2):
+            reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+            if expected not in reply or b"read_bytes=0 reply_bytes=%d" % len(expected) not in reply:
+                raise RuntimeError(f"The native checkpoint did not recover its result: {reply!r}")
+        if select([host], [], [], 0.1)[0]:
+            raise RuntimeError("Reading the completed checkpoint contacted the peer")
 
     boot(image, extra_args=journal_args(True), verify=no_dispatch)
     if journal.read_bytes() != blank:
         raise RuntimeError("The denied MCP launch changed the journal")
     boot(image, extra_args=journal_args(False), verify=dispatch)
-    pending = journal.read_bytes()
-    if pending == blank:
-        raise RuntimeError("The completed test call left no pending record")
+    completed = journal.read_bytes()
+    if completed == blank:
+        raise RuntimeError("The completed test call left no record")
     boot(image, extra_args=journal_args(True), verify=recover)
-    if journal.read_bytes() != pending:
-        raise RuntimeError("Read-only recovery changed the native pending record")
-    print("Host verified native MCP requires a writable checkpoint and never retries a pending call", flush=True)
+    if journal.read_bytes() != completed:
+        raise RuntimeError("Read-only recovery changed the native checkpoint")
+    print("Host verified native MCP result recovery without a peer request", flush=True)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
@@ -2874,7 +2878,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             boot(image, extra_args=args,
                  verify=partial(check_mcp_certificate_denial, credentials=untrusted, profile=profile))
             print("Host verified routed MCP rejects the untrusted CA before any POST", flush=True)
-            check_native_checkpoint_start(image, files, args, credentials=valid, profile=profile)
+            check_native_checkpoint(image, files, args, credentials=valid, profile=profile)
             return
 
         if mcp_operation:
