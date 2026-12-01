@@ -18,6 +18,11 @@ amd64_spurious:
 
 exception_common:
     cld
+    // Interrupt gates preserve AC. Clear the live flag before Rust runs,
+    // preserving the interrupted flags on the hardware return frame.
+    pushfq
+    and qword ptr [rsp], ~(1 << 18)
+    popfq
 .irp register,rbx,rcx,rdi,rbp,r8,r9,r11,r12,r13,r14,r15,r10,rdx,rsi,rax
     push \register
 .endr
