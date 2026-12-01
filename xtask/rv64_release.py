@@ -109,6 +109,9 @@ def bundle(image, directory, revision, network, rebuild_verified):
         elf = output / f"{name}.elf"
         copyfile(image, elf)
         modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout")}
+        module_pins = {name: sha256(module.read_bytes()).hexdigest() for name, module in modules.items()}
+        metadata["wasm_fixture_sha256"] = module_pins["lookup"]
+        metadata["wasi_stdout_fixture_sha256"] = module_pins["stdout"]
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
                 for fixture, module in modules.items():
@@ -129,7 +132,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "\nAt clsh>, run mkdir /wasm and paste the printed line. Then run these commands.\n"
             f"goal create --read-under /wasm --read-bytes {modules['lookup'].stat().st_size} --reply-bytes 4\n"
             "goal grant-file --directory /wasm\n"
-            "agent run hello --wasm-file lookup.wasm --fuel 16 0\n"
+            f"agent run hello --wasm-file lookup.wasm --module-sha256 {module_pins['lookup']} --fuel 16 0\n"
             "wait hello\n"
             "recv hello\n"
             "goal close\n"
@@ -139,7 +142,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "Path('stdout.wasm').read_bytes().hex())\"\n"
             f"\ngoal create --read-under /wasm --read-bytes {modules['stdout'].stat().st_size} --reply-bytes 8\n"
             "goal grant-file --directory /wasm\n"
-            "agent run hello --wasm-file stdout.wasm --wasi-stdout --fuel 64 1\n"
+            f"agent run hello --wasm-file stdout.wasm --module-sha256 {module_pins['stdout']} --wasi-stdout --fuel 64 1\n"
             "wait hello\n"
             "recv hello\n"
             "goal close\n"

@@ -56,7 +56,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
 
         target_dir = Path(directory) / "cargo"
         wasm_worker = build_cargo_example(target_dir, "wasm_const")
-        verify_packaged_wasm(kernel, wasm_worker, bundle)
+        verify_packaged_wasm(kernel, wasm_worker, bundle, metadata)
         grant_example = build_cargo_example(target_dir, "read_grant")
         grant_elf = grant_example.read_bytes()
         archive = Path(directory) / "programs.cpio"
@@ -86,17 +86,20 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
     print(f"RV64 bundle {version} booted and ran independently compiled ELFs and both portable fixtures.")
 
 
-def verify_packaged_wasm(kernel, worker, bundle):
+def verify_packaged_wasm(kernel, worker, bundle, metadata):
     digest = sha256(worker.read_bytes()).hexdigest()
     with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(worker)))) as guest:
         assert b" program=external" in guest.read_prompt("external Wasm worker boot")
         guest.command("mkdir /wasm")
         cases = (
-            ("lookup.wasm", "--fuel 16 0", 4, (b"Wasm result 42",)),
-            ("stdout.wasm", "--wasi-stdout --fuel 64 1", 8, (b"Wasm result 4", b'Wasm stdout "Hi\\x1b\\n"')),
+            ("wasm_fixture", "--fuel 16 0", 4, (b"Wasm result 42",)),
+            ("wasi_stdout_fixture", "--wasi-stdout --fuel 64 1", 8, (b"Wasm result 4", b'Wasm stdout "Hi\\x1b\\n"')),
         )
-        for name, options, reply_bytes, expected in cases:
+        for fixture, options, reply_bytes, expected in cases:
+            name = metadata[fixture]
             module = (bundle / name).read_bytes()
+            pin = metadata.get(f"{fixture}_sha256")
+            assert sha256(module).hexdigest() == pin, f"build.json digest differs for {name}"
             guest.command(f"write --hex /wasm/{name} {module.hex()}")
             goal = (
                 f"goal create --agent-sha256 {digest} --read-under /wasm "
@@ -104,7 +107,7 @@ def verify_packaged_wasm(kernel, worker, bundle):
             )
             assert b"goal created 0x" in guest.command(goal)
             assert b"file granted" in guest.command("goal grant-file --directory /wasm").splitlines()
-            assert b"agent=0x" in guest.command(f"agent run external --wasm-file {name} {options}")
+            assert b"agent=0x" in guest.command(f"agent run external --wasm-file {name} --module-sha256 {pin} {options}")
             assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
             output = guest.command("recv external").splitlines()
             assert all(line in output for line in expected), output
