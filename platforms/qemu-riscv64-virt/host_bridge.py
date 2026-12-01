@@ -639,6 +639,11 @@ def main() -> int:
             goal = read_goal(args.goal_spec, provenance, release) if args.goal_spec else default_goal(args.run_goal, provenance, release)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
+        if args.standalone:
+            try:
+                goal.use_standalone()
+            except ValueError as error:
+                parser.error(str(error))
         required_mode = SERVICE_MODES.get(goal.receipt["definition"], "probe-only")
         args.mode = args.mode or required_mode
         if args.mode != required_mode:

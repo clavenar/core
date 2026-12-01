@@ -195,6 +195,13 @@ class MachineGoal:
             self.receipt["module_bytes"] = release["local_rank"]["bytes"]
             self.receipt["fuel_limit"] = spec.get("fuel", 32)
 
+    def use_standalone(self):
+        if self.receipt["definition"] in SERVICE_MODES:
+            raise ValueError("the selected goal requires a service transport")
+        if self.steps[0][1] == b"host bridge ready":
+            self.steps = ((None, b"Clavenar kernel booted"), *self.steps[1:])
+
+
     def advance(self, worker, timeout):
         if self.receipt["state"] != "running" or not select([worker.stdout], [], [], timeout)[0]:
             return
