@@ -90,11 +90,14 @@ def confirm_terminal(image, original, phase):
         raise ValueError("the checkpoint lost its original pause")
     slot = image[2 * SECTOR:]
     version, length, generation = unpack_from("<IIQ", slot)
-    original_length = unpack_from("<I", original, SECTOR + 4)[0]
-    expected = bytearray(original[SECTOR + 16:SECTOR + 16 + original_length])
-    expected[0] = 0x83  # Guest-only completed record.
-    # After the tag and 34-byte definition pin come five little-endian budget words.
-    pack_into("<QQ", expected, 35 + 3 * 8, 36, 0)
+    if phase == "cancelled":
+        expected = b"\x04"  # Durable cancellation tombstone.
+    else:
+        original_length = unpack_from("<I", original, SECTOR + 4)[0]
+        expected = bytearray(original[SECTOR + 16:SECTOR + 16 + original_length])
+        expected[0] = 0x83  # Guest-only completed record.
+        # After the tag and 34-byte definition pin come five little-endian budget words.
+        pack_into("<QQ", expected, 35 + 3 * 8, 36, 0)
     if (version != 1 or generation != 2 or length != len(expected) or slot[16:16 + length] != expected
             or any(slot[16 + length:-4]) or crc32(slot[:-4]) != unpack_from("<I", slot, SECTOR - 4)[0]):
         raise ValueError("unconfirmed local checkpoint transition")

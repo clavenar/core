@@ -137,7 +137,15 @@ RESUME_SEARCH = (
     ("goal close", b"goal closed"),
 )
 
-RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH}
+CANCEL_SEARCH = (
+    (None, rb"agent checkpoint recovered \(paused\)"),
+    ("goal cancel --checkpoint", b"agent checkpoint cancelled"),
+    ("agent status", b"checkpoint=cancelled"),
+    ("agent resume", b"no current agent"),
+    ("recv --checkpoint hello", b"no completed checkpoint reply"),
+)
+
+RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 DEFINITIONS = ("publish-note", "rename-input", "local-rank", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
