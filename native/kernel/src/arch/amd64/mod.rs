@@ -36,8 +36,13 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
             device.slot,
             device.function
         );
-        if device.capabilities().is_some() {
-            serial::write(b"PCI modern transport capabilities present\r\n");
+        if let Some(transport) = device.transport(&map) {
+            let _ = write!(
+                serial::Writer,
+                "PCI modern transport capabilities present common={:#x} notify={:#x}\r\n",
+                transport.common.base,
+                transport.notify.base
+            );
         }
     }
     // SAFETY: Only this CPU enters here, before any tasks start.

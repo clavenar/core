@@ -89,6 +89,15 @@ impl BootInfo {
             .ok_or(())
     }
 
+    pub(super) fn overlaps_ram(&self, start: usize, end: usize) -> bool {
+        self.regions.iter().any(|r| {
+            r.kind == 1
+                && r.length != 0
+                && r.start < end as u64
+                && (start as u64) < r.start + r.length
+        })
+    }
+
     pub(super) fn contains_ram(&self, start: usize, end: usize) -> bool {
         let (start, end) = (start as u64, end as u64);
         start < end

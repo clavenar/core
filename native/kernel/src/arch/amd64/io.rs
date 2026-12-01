@@ -28,3 +28,9 @@ pub(super) fn read_u32(port: u16) -> u32 {
     };
     value
 }
+
+pub(super) fn write_u16(port: u16, value: u16) {
+    unsafe {
+        asm!("out dx, ax", in("dx") port, in("ax") value, options(nomem, nostack, preserves_flags))
+    }
+}
