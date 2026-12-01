@@ -180,6 +180,7 @@ pub(super) struct Journal {
     pub(super) format: Format,
     pub(super) latest: Option<JournalRecord>,
     pub(super) had_read_error: bool,
+    pub(super) invalid_slot_sector: Option<u64>,
 }
 
 pub(super) struct Append {
@@ -216,12 +217,18 @@ impl Journal {
             let value = decode(record.payload)?;
             Some((record.report(format.slot_start(slot), checksum), value))
         });
-        // A damaged checkpoint slot may have contained a consumption record.
-        if mode == RecoveryMode::Checkpoint
-            && slots.iter().zip(&records).any(|(slot, record)| {
-                record.is_none() && slot.as_ref() != Some(&[0; MAX_SLOT_BYTES])
+        let invalid_slot_sector = slots
+            .iter()
+            .zip(&records)
+            .position(|(slot, record)| {
+                record.is_none()
+                    && slot
+                        .as_ref()
+                        .is_some_and(|bytes| bytes != &[0; MAX_SLOT_BYTES])
             })
-        {
+            .map(|slot| format.slot_start(slot));
+        // A damaged checkpoint slot may have contained a consumption record.
+        if mode == RecoveryMode::Checkpoint && invalid_slot_sector.is_some() {
             return Err(JournalLoadError::InvalidSlots);
         }
         // Appends alternate between an odd generation in slot zero and an even one in slot one.
@@ -245,21 +252,20 @@ impl Journal {
                     format,
                     latest: Some(record),
                     had_read_error,
+                    invalid_slot_sector,
                 },
                 Some(value),
                 previous.map(|(_, value)| value),
             ))
         } else if had_read_error {
             Err(JournalLoadError::Io(ProbeError::Read))
-        } else if slots
-            .iter()
-            .all(|slot| slot.as_ref() == Some(&[0; MAX_SLOT_BYTES]))
-        {
+        } else if invalid_slot_sector.is_none() {
             Ok((
                 Self {
                     format,
                     latest: None,
                     had_read_error: false,
+                    invalid_slot_sector: None,
                 },
                 None,
                 None,

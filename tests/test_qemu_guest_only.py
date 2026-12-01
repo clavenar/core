@@ -2594,8 +2594,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertNotEqual(partial[span], original[span])
             self.assertEqual(partial[6 * 512:], original[6 * 512:])
 
+            invalid_slot = b"durable rename journal ignored invalid slot sector="
             with self.boot_shell(journal) as boot:
                 self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.assertIn(invalid_slot + b"0x0000000000000004", boot.splitlines())
                 self.expect_line("cat /final-a.txt", b"alpha")
                 self.expect_line("cat /final-b.txt", b"beta")
                 for target in targets:
@@ -2605,6 +2607,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertRegex(boot, rb"durable rename recovered generation=0x0+2 checksum=0x[0-9a-f]+")
+                self.assertNotIn(invalid_slot, boot)
                 self.expect_line("cat /final-a.txt", b"alpha")
                 self.expect_line("cat /final-b.txt", b"beta")
                 for target, text in zip(targets, texts):
@@ -2631,6 +2634,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                             boot, rb"durable rename recovered generation=0x0+%d checksum=0x[0-9a-f]+" % generation,
                         )
                         self.assertIn(b"durable rename journal degraded after read error", boot.splitlines())
+                        self.assertNotIn(b"durable rename journal ignored invalid slot", boot)
                         self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
                         self.expect_line(f"cat /{visible}-a.txt", b"alpha")
                         self.expect_line(f"cat /{visible}-b.txt", b"beta")

@@ -263,6 +263,10 @@ impl JournalDisk {
         self.journal.had_read_error
     }
 
+    pub(crate) fn invalid_slot_sector(&self) -> Option<u64> {
+        self.journal.invalid_slot_sector
+    }
+
     pub(crate) fn interrupt_source(&self) -> u32 {
         self.block.device.interrupt_source()
     }
