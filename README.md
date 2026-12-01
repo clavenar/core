@@ -81,7 +81,7 @@ the Cargo command with `--profile dev`. Pass
 
 To launch a separately compiled program on the same kernel, pass its raw
 ELF with QEMU's `-initrd` option and type `run external` at the guest prompt.
-[Independent ELF walkthrough](docs/qemu-walkthroughs.md#launch-an-independently-compiled-elf)
+[Independent ELF walkthrough](docs/qemu-walkthroughs.md#launch-an-independently-compiled-elf) · [Rust Cargo example](docs/qemu-walkthroughs.md#build-a-rust-program-with-libclv)
 
 ### Build a distributable RV64 ELF
 
@@ -107,7 +107,8 @@ In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
 Successful `main` runs attach a bundle under **Artifacts** after QEMU boots
-its ELF, reads RamFS and runs a separately compiled program twice.
+its ELF, reads RamFS, relaunches an independently compiled program, and
+verifies a second independent program's typed reply from a granted file.
 [RV64 acceptance runs](https://github.com/clavenar/core/actions/workflows/riscv64.yml)
 
 ### Test the guest-only shell in QEMU

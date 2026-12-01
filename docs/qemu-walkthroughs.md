@@ -216,6 +216,37 @@ The fixture tries the read with a read-only destination first and checks that
 the kernel rejects it. It then reads the same file into writable data and prints
 `Hello from RamFS`. Expect status 42 and `read_bytes=18` after the two attempts.
 
+#### Build a Rust program with libclv
+
+Build the example from `core` with Cargo and the shared `clv` and `clv-abi`
+crates. [Example source](../userspace/libclv/examples/read_grant.rs)
+
+```sh
+cargo rustc --locked -p clv --example read_grant \
+  --target riscv64gc-unknown-none-elf --release -- \
+  -C "link-arg=-T$PWD/userspace/user.ld" \
+  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536 \
+  -C link-arg=--no-relax -C link-arg=--strip-all
+```
+
+In the QEMU command above, pass
+`target/riscv64gc-unknown-none-elf/release/examples/read_grant` to `-initrd`.
+Start the program in a goal with a file grant.
+
+```text
+goal create --read-bytes 18 --reply-bytes 18
+goal grant-file /hello.txt
+goal run external
+recv external
+wait external
+goal budget
+```
+
+The startup registers supply the file handle and grant kind. The program
+sends up to 64 bytes in one typed file reply. Expect `Hello from RamFS`, exit
+status zero and 18 bytes charged to each budget. For a plain `run external`,
+the program exits with status 2 because it received no file handle.
+
 ### Wait for UART input at the shell
 
 At `clsh>`, the shell parks on an empty UART input queue. On single-hart
