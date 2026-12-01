@@ -751,13 +751,20 @@ version, kind and request ID.
 
 #### Host plan requests
 
-Plan replies are 12 bytes. Revisions 5 and 6 send 12-byte requests with
-selectors 1 and 2 respectively.
+Plan replies are 12 bytes. `find-greeting@5` and `find-greeting@6` send
+12-byte requests with selectors 1 and 2 respectively.
 The host broker handles the selector for its configured planner.
 In a reply, status 1 chooses the pinned search, 0 reports host budget
 exhaustion, 2 reports an invalid decision, 3 skips the search and 4
-reports an unavailable model. The guest client must accept the action
-before it asks the kernel to invoke the registered file tool.
+reports an unavailable model.
+
+`organize-file@2` sends a 28-byte plan request with selector 8 and
+little-endian 64-bit goal and launch IDs at offsets 12 and 20. The kernel
+assigns a fresh request ID and verifies that the agent has an exact rename
+destination grant before dispatch. The broker journals the three IDs and
+uses the fixed organizer task. Status 1 allows the local read and literal
+check before requesting staging. The guest reads the file and resolves the
+destination through its grant.
 
 Failure codes in `a1` are 1 for unavailable or denied, 2 for timeout and 3
 for an invalid reply. The agent uses the same codes in a `HostPlanFailed`
@@ -1372,7 +1379,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | --- | --- | --- |
 | All clear | `DelegateWithFile` (tag 4) | Two little-endian RV64 words for the helper selector and its reply allowance, followed by 0–64 literal argument bytes |
 | Bit 2 only | `PlanIntent` (tag 5) | One intent byte. Intent 1 for `hello` pins `find-greeting@1`. Other legacy intents retain their original delivery behavior. |
-| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1 selects `organize-file@1` for `hello`. |
+| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1 or 2 selects the corresponding `organize-file` definition for `hello`. |
 | Bit 4 only | `StageRename` (tag 7) | 1–64 bytes for a proposed basename, or zero bytes to use the exact basename bound to the grant. The agent calls 64 with its startup file descriptor. |
 | Bit 5 only | `StageRenamePair` (tag 11) | One byte with the first basename's length, followed by both basenames in grant order. Each basename is 1–64 bytes. The request length determines the second length. |
 | Bit 7 only | `HttpsProbe` (tag 16) | Empty request for `hello`. It asks call 77 to admit the [goal's HTTPS operation](#goal-authorized-https). |
@@ -1385,8 +1392,9 @@ length fail before admission. For tag 6 the kernel also verifies that the
 definition exists for the selected executable before consuming handles,
 reserving bytes or launching the child. The kernel supplies the digest
 from its boot image. The agent interprets the workflow and the kernel
-checks the live grant at each effect. `organize-file@1` reads its startup
+checks the live grant at each effect. The organizer reads its startup
 file and requests call 64, mode 1 when the pinned literal matches.
+Revision 2 first requires a `search` decision from the host planner.
 [File organizer walkthrough](qemu-walkthroughs.md#run-a-pinned-file-organizer)
 
 Tag 11 requires two rename grants and two basenames of valid lengths.

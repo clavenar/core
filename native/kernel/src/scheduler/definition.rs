@@ -2,7 +2,7 @@ use clv_abi::RequestKind;
 use clv_abi::agent::{
     DefinitionId, EncodedDefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3,
     FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    ORGANIZE_FILE_V1,
+    ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
 };
 
 use crate::ipc::{Message, MessageKind};
@@ -60,6 +60,10 @@ impl AgentBinding {
                 Some(ORGANIZE_FILE_V1) => Some(include_bytes!(concat!(
                     env!("OUT_DIR"),
                     "/organize-file-v1.pin"
+                ))),
+                Some(ORGANIZE_FILE_V2) => Some(include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/organize-file-v2.pin"
                 ))),
                 _ => None,
             };

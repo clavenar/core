@@ -1,0 +1,5 @@
+name = "organize-file"
+revision = 2
+agent = "hello"
+host_model = true
+rename_when_contains = "Hello"

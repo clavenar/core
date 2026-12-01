@@ -200,12 +200,26 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
                 Err(reason) => host_failure(ReplyKind::HostToolFailed, reason),
             }
         }
-        Some(agent::ORGANIZE_FILE_V1) => organize_file(file, grant),
+        Some(agent::ORGANIZE_FILE_V1) => organize_file(
+            file,
+            grant,
+            include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v1.action")),
+        ),
+        Some(agent::ORGANIZE_FILE_V2) => {
+            if let Err(reason) = plan_search() {
+                return host_failure(ReplyKind::HostPlanFailed, reason);
+            }
+            organize_file(
+                file,
+                grant,
+                include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v2.action")),
+            )
+        }
         _ => delegation_failed(),
     }
 }
 
-fn organize_file(file: usize, grant: usize) -> usize {
+fn organize_file(file: usize, grant: usize, literal: &[u8]) -> usize {
     if grant != GrantKind::File as usize {
         return 1;
     }
@@ -213,7 +227,6 @@ fn organize_file(file: usize, grant: usize) -> usize {
     let Some(contents) = fs::read(file, &mut buffer) else {
         return 1;
     };
-    let literal = include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v1.action"));
     if contents.windows(literal.len()).any(|window| window == literal) {
         return usize::from(!agent::stage_granted_rename(file));
     }

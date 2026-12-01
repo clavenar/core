@@ -19,7 +19,7 @@ use self::rename::PendingRenames;
 use clv_abi::agent::{
     AgentStatus, CURRENT_AGENT, CheckpointResumeError, ControlResult, DefinitionPin,
     EncodedDefinitionPin, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    ResumeReceipt,
+    ORGANIZE_FILE_V2, ResumeReceipt,
 };
 use clv_abi::audit::{
     DenialDetail, DenialEvent, DenialReason, EgressOperation, PublicationObservation,
@@ -36,7 +36,7 @@ use clv_abi::goal::{
 };
 use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
-use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
+use clv_abi::{ChildCancelReason, GrantKind, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
 
 use super::{
@@ -676,10 +676,27 @@ impl Scheduler {
             .and_then(DefinitionPin::decode)
             .ok_or(BridgeFailure::Unavailable)?;
         let combined = pin.id == FIND_GREETING_V8;
+        let owned_request = combined || pin.id == ORGANIZE_FILE_V2;
         let host_granted = goal.allowed_tools.contains(&Some(HOST_TEXT_SEARCH_V1));
         let (request, timeout_ns) = match (pin.id, tool) {
             (FIND_GREETING_V5, false) => (HostRequest::MockGreeting, 2_000_000_000),
             (FIND_GREETING_V6, false) => (HostRequest::ModelGreeting, 30_000_000_000),
+            (ORGANIZE_FILE_V2, false) if host_step == HostStep::Ready => {
+                let task_fs = &self.tasks[self.current].fs;
+                let Some((file, GrantKind::File, _)) = task_fs.startup_grant() else {
+                    return Err(BridgeFailure::Unavailable);
+                };
+                task_fs
+                    .granted_rename_destination(file, goal.handle)
+                    .map_err(|_| BridgeFailure::Unavailable)?;
+                (
+                    HostRequest::OrganizeFile {
+                        goal: goal.handle as u64,
+                        launch: launch as u64,
+                    },
+                    30_000_000_000,
+                )
+            }
             (FIND_GREETING_V7, _) if host_granted => (
                 HostRequest::SearchFixture {
                     goal: goal.handle as u64,
@@ -716,8 +733,8 @@ impl Scheduler {
             GoalDeadline::At(at) => limit.min(at),
             GoalDeadline::Expired => return Err(BridgeFailure::TimedOut),
         };
-        // A separate handle for each combined request lets the bridge reject stale replies.
-        let (request_id, next_handle) = if combined {
+        // A request with explicit owner fields gets its own ID for the broker journal.
+        let (request_id, next_handle) = if owned_request {
             (
                 self.next_handle,
                 self.next_handle
@@ -732,7 +749,7 @@ impl Scheduler {
             .ok_or(BridgeFailure::Unavailable)?
             .submit(LaunchParent::Agent(launch), request_id, request, deadline)?;
         self.next_handle = next_handle;
-        if combined {
+        if owned_request {
             *self.host_step_mut(launch) = if tool {
                 HostStep::ToolSubmitted
             } else {

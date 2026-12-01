@@ -17,7 +17,7 @@ pub type CheckpointId = [u8; 16];
 pub const HEADER_BYTES: usize = 11;
 const PLAN_FRAME_BYTES: usize = HEADER_BYTES + 1;
 const TOOL_REQUEST_BYTES: usize = PLAN_FRAME_BYTES + 8;
-const COMBINED_REQUEST_BYTES: usize = TOOL_REQUEST_BYTES + 8;
+const OWNED_REQUEST_BYTES: usize = TOOL_REQUEST_BYTES + 8;
 const LOOKUP_BYTES: usize = PLAN_FRAME_BYTES + size_of::<CheckpointId>();
 const CHECKPOINT_SEARCH_BYTES: usize = LOOKUP_BYTES + 8;
 const VERSION: u8 = 1;
@@ -31,6 +31,7 @@ const COMBINED_PLAN: u8 = 4;
 const COMBINED_TOOL: u8 = 5;
 const CHECKPOINT_SEARCH: u8 = 6;
 const CHECKPOINT_LOOKUP: u8 = 7;
+const ORGANIZER_PLAN: u8 = 8;
 const TOOL_OK: u8 = 1;
 const TOOL_INVALID_REPLY: u8 = 2;
 const TOOL_UNAVAILABLE: u8 = 4;
@@ -45,6 +46,7 @@ pub enum HostRequest {
     ModelGreeting,
     SearchFixture { goal: u64 },
     Combined { goal: u64, launch: u64, tool: bool },
+    OrganizeFile { goal: u64, launch: u64 },
     CheckpointSearch { operation: CheckpointId, goal: u64 },
     CheckpointLookup { operation: CheckpointId },
 }
@@ -58,16 +60,16 @@ impl HostRequest {
                 buffer[PLAN_FRAME_BYTES..TOOL_REQUEST_BYTES].copy_from_slice(&goal.to_le_bytes());
                 (TOOL_REQUEST, SEARCH_FIXTURE, TOOL_REQUEST_BYTES)
             }
-            Self::Combined { goal, launch, tool } => {
+            Self::Combined { goal, launch, .. } | Self::OrganizeFile { goal, launch } => {
                 buffer[PLAN_FRAME_BYTES..TOOL_REQUEST_BYTES].copy_from_slice(&goal.to_le_bytes());
-                buffer[TOOL_REQUEST_BYTES..COMBINED_REQUEST_BYTES]
+                buffer[TOOL_REQUEST_BYTES..OWNED_REQUEST_BYTES]
                     .copy_from_slice(&launch.to_le_bytes());
-                let (kind, selector) = if tool {
-                    (TOOL_REQUEST, COMBINED_TOOL)
-                } else {
-                    (PLAN_REQUEST, COMBINED_PLAN)
+                let (kind, selector) = match self {
+                    Self::OrganizeFile { .. } => (PLAN_REQUEST, ORGANIZER_PLAN),
+                    Self::Combined { tool: true, .. } => (TOOL_REQUEST, COMBINED_TOOL),
+                    _ => (PLAN_REQUEST, COMBINED_PLAN),
                 };
-                (kind, selector, COMBINED_REQUEST_BYTES)
+                (kind, selector, OWNED_REQUEST_BYTES)
             }
             Self::CheckpointSearch { operation, goal } => {
                 buffer[PLAN_FRAME_BYTES..LOOKUP_BYTES].copy_from_slice(&operation);

@@ -3314,6 +3314,23 @@ contents at `/work/final.txt` after commit. A file without `Hello` completes
 with status zero and an empty diff. Exhausting the read budget before the
 scan returns status 1 and leaves the original name and contents visible.
 
+#### Run the organizer with a host model
+
+Start the local Ollama broker in `ollama` mode and use its guest prompt.
+Run the same workspace and grant commands above, then launch
+`agent run hello --plan organize-file@2`. [Broker setup](#run-a-model-backed-plan) · [Revision 2 definition](../userspace/hello/definitions/organize-file-v2.toml)
+
+The broker submits a fixed organizer task with `search` and `skip` choices.
+The guest's file and destination stay in RamFS and its grant. A `search`
+decision runs the same local check, staging and review sequence. A `skip`
+decision spends zero read bytes and leaves an empty diff. Use `recv hello` after
+the child's exit to see a skipped or refused plan. The SQLite rows for
+selector 8 identify the request, goal and launch and record token spending.
+
+The loopback QEMU regression exercises both decisions, a missing exact
+destination grant and exhausted host tokens. These cases distinguish a
+broker refusal from a dispatch that reports an ordinary skip.
+
 ### Inspect a pinned agent definition
 
 The build compiles the helper request from the TOML definition and records

@@ -16,12 +16,14 @@ from uuid import uuid4
 
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
-    HostRequest, INVALID_REPLY, MCP_SEARCH, MOCK_GREETING, MODEL_GREETING, OUTCOME_UNKNOWN,
-    REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK, TOOL_RESULT_BYTES,
-    decode_request, encode_reply, valid_tool_text,
+    HostRequest, INVALID_REPLY, MCP_SEARCH, MOCK_GREETING, MODEL_GREETING, ORGANIZER_PLAN,
+    OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
+    TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
 from mcp_backend import search_fixture
-from ollama_backend import MAX_TOKENS, TokenUsage, choose_action
+from ollama_backend import (
+    COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MESSAGES, TokenUsage, choose_action,
+)
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
 KERNEL = Path("target/riscv64gc-unknown-none-elf/release/clavenar-kernel")
@@ -266,9 +268,9 @@ class Journal:
 
 
 def run_ollama_plan(
-    model: str, port: int, _operation_id: str, *, combined: bool = False
+    model: str, port: int, _operation_id: str, *, messages: list[dict[str, str]]
 ) -> RequestResult | None:
-    result = choose_action(model, port, combined=combined)
+    result = choose_action(model, port, messages)
     if result is None:
         return None
     decision, usage = result
@@ -560,12 +562,16 @@ def main() -> int:
         budget = args.budget_tokens
         budget_info = f"budget_tokens={budget} model={model}"
         selector = COMBINED_PLAN if combined else MODEL_GREETING
-        run_model = partial(run_ollama_plan, model, args.ollama_port, combined=combined)
+        messages = COMBINED_MESSAGES if combined else GREETING_MESSAGES
+        run_model = partial(run_ollama_plan, model, args.ollama_port, messages=messages)
         services = {selector: Service(run_model, MAX_TOKENS)}
         if combined:
             call_budget = args.budget_calls
             budget_info += f" budget_calls={call_budget} mcp_port={args.mcp_port}"
             services[COMBINED_TOOL] = Service(partial(run_mcp_search, args.mcp_port), 1)
+        else:
+            organize = partial(run_ollama_plan, model, args.ollama_port, messages=ORGANIZER_MESSAGES)
+            services[ORGANIZER_PLAN] = Service(organize, MAX_TOKENS)
     elif args.mode == "mcp":
         budget = args.budget_calls
         budget_info = f"budget_calls={budget} mcp_port={args.mcp_port}"

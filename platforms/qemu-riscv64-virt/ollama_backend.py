@@ -1,4 +1,4 @@
-"""Ask a locally running model to choose one action for the greeting plan."""
+"""Ask a locally running model to choose one action from a pinned workflow."""
 
 from contextlib import closing
 from http.client import HTTPConnection
@@ -20,7 +20,7 @@ DECISION_SCHEMA = {
     "required": ["action"],
     "additionalProperties": False,
 }
-MESSAGES = [
+GREETING_MESSAGES = [
     {
         "role": "system",
         "content": (
@@ -51,6 +51,20 @@ COMBINED_MESSAGES = [
         ),
     },
 ]
+ORGANIZER_MESSAGES = [
+    {
+        "role": "system",
+        "content": "Choose the action that can satisfy the task. Return a JSON action.",
+    },
+    {
+        "role": "user",
+        "content": (
+            "Goal: check whether a granted file contains Hello before staging its approved filename. "
+            "The action search runs the local check. The action skip leaves the file as it is. "
+            "Which action completes this goal?"
+        ),
+    },
+]
 
 
 class TokenUsage(NamedTuple):
@@ -59,7 +73,7 @@ class TokenUsage(NamedTuple):
 
 
 def choose_action(
-    model: str, port: int, *, combined: bool = False
+    model: str, port: int, messages: list[dict[str, str]]
 ) -> tuple[str | None, TokenUsage] | None:
     """Return a known decision and usage, or preserve an unknown outcome."""
     try:
@@ -73,7 +87,7 @@ def choose_action(
     try:
         reply = request_json(port, "/api/chat", HTTP_TIMEOUT_SECONDS, {
             "model": model,
-            "messages": COMBINED_MESSAGES if combined else MESSAGES,
+            "messages": messages,
             "format": DECISION_SCHEMA,
             "stream": False,
             "think": False,

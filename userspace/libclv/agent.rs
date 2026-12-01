@@ -9,7 +9,7 @@ pub use clv_abi::agent::{
     CheckpointResumeError, CheckpointState, CheckpointStatus, ControlResult, DefinitionId,
     DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4,
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation,
-    FileToolInvocation, ORGANIZE_FILE_V1, PlanIntent, ResumeReceipt,
+    FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::STAGE_GRANTED_RENAME;
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};

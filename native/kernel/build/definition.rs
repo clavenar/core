@@ -1,7 +1,7 @@
 use clv_abi::agent::{
     DELEGATION_REQUEST_MAX_BYTES, DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2,
     FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7,
-    FIND_GREETING_V8, FileDelegation, FileToolInvocation, ORGANIZE_FILE_V1,
+    FIND_GREETING_V8, FileDelegation, FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
 };
 use clv_abi::tool::{FileTool, HOST_TEXT_SEARCH_NAME};
 use clv_abi::{MESSAGE_MAX_BYTES, Program};
@@ -50,7 +50,7 @@ pub(super) fn build(directory: &Path, output: &Path, id: DefinitionId) {
         (definition.host_mock, definition.host_model),
         (
             id == FIND_GREETING_V5,
-            matches!(id, FIND_GREETING_V6 | FIND_GREETING_V8)
+            matches!(id, FIND_GREETING_V6 | FIND_GREETING_V8 | ORGANIZE_FILE_V2)
         ),
         "wrong planner for {stem}"
     );
@@ -66,7 +66,7 @@ pub(super) fn build(directory: &Path, output: &Path, id: DefinitionId) {
         definition.rename_when_contains,
     ) {
         (FIND_GREETING_V7, None, None) => {}
-        (ORGANIZE_FILE_V1, None, Some(literal)) => {
+        (ORGANIZE_FILE_V1 | ORGANIZE_FILE_V2, None, Some(literal)) => {
             assert!(
                 (1..=MESSAGE_MAX_BYTES).contains(&literal.len()),
                 "invalid rename literal for {stem}"

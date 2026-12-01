@@ -7,7 +7,8 @@ mod network_profile;
 
 use clv_abi::agent::{
     FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5,
-    FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ORGANIZE_FILE_V1, SHA256_BYTES,
+    FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
+    SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{Program, USER_IMAGE_MAX_BYTES};
@@ -38,6 +39,7 @@ fn main() {
         FIND_GREETING_V7,
         FIND_GREETING_V8,
         ORGANIZE_FILE_V1,
+        ORGANIZE_FILE_V2,
     ] {
         definition::build(&userspace.join("hello/definitions"), &output, id);
     }

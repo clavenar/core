@@ -148,6 +148,51 @@ def mcp_search_fixture(*, drop_reply=False, before_tool_reply=None):
             thread.join()
 
 
+@contextmanager
+def ollama_plan_fixture(actions):
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/api/status":
+                self.send_error(404)
+                return
+            self.reply({"cloud": {"disabled": True}})
+
+        def do_POST(self):
+            if self.path != "/api/chat" or len(calls) >= len(actions):
+                self.send_error(400)
+                return
+            choice = actions[len(calls)]
+            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.reply({
+                "done": True,
+                "done_reason": "stop",
+                "message": {"content": json.dumps({"action": choice})},
+                "prompt_eval_count": 7,
+                "eval_count": 2,
+            })
+
+        def reply(self, body):
+            payload = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, calls
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL,
                  qemu_args=(), pass_fds=()):
@@ -4010,6 +4055,71 @@ class GuestOnlyShellTest(unittest.TestCase):
         request = bridge.decode_request(length + wire.read(length[0] - 1))
         self.assertEqual(request.selector, selector)
         return request
+
+    def test_host_model_can_choose_the_scoped_file_organizer(self):
+        failures = {
+            "unbound": b"host bridge unavailable",
+            "skip": b"host plan skipped the search",
+            "budget": b"host plan budget exhausted",
+        }
+        source = "/work/source.txt"
+        contents = "Hello inside this workspace"
+        length = len(contents) + 2
+        max_tokens = host_bridge.MAX_TOKENS
+        with TemporaryDirectory(prefix="clavenar-organizer-model-") as directory, \
+                ollama_plan_fixture(("skip", "search")) as (port, calls):
+            journal = Path(directory) / "broker.sqlite3"
+            args = ("--mode", "ollama", "--journal", str(journal), "--ollama-model", "clavenar-fixture",
+                    "--ollama-port", str(port), "--budget-tokens", str(max_tokens + 9))
+            owners = []
+            with self.boot_shell(broker_args=args) as boot:
+                self.assertIn(b"host bridge ready", boot.splitlines())
+                self.shell.command("mkdir /work")
+                for case in ("unbound", "skip", "stage", "budget"):
+                    with self.subTest(case=case):
+                        self.shell.command(f"write {source} {contents}")
+                        goal = self.create_goal(
+                            f"--read-bytes {length} --read-under /work --rename-under /work "
+                            f"--preserve-file {source} --require-rename-review echo"
+                        )
+                        bound = "--destination final.txt " if case != "unbound" else ""
+                        self.expect_line(f"goal grant-file --stage-rename {bound}{source}", b"file granted")
+                        child = self.launch_agent("--plan organize-file@2")
+                        if case != "unbound":
+                            owners.append((goal[2:].decode(), child[2:].decode()))
+                        if case == "stage":
+                            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                            self.expect_line("cat /work/final.txt", b"cannot open path")
+                            self.expect_line("goal diff --via echo", b"rename /work/source.txt -> final.txt")
+                            self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                            self.expect_line("cat /work/final.txt", contents.encode())
+                        else:
+                            self.expect_line("recv hello", failures[case])
+                            self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+                            self.expect_line("goal diff", b"no staged changes")
+                            self.expect_line(f"cat {source}", contents.encode())
+                        spent = length if case == "stage" else 0
+                        self.expect_line("goal budget", b"read_bytes=%d read_limit_bytes=%d read_remaining_bytes=%d"
+                                         % (spent, length, length - spent))
+                        self.expect_line("goal close", b"goal closed")
+
+            self.assertEqual(len(calls), 2)
+            for prompt in calls:
+                self.assertEqual(prompt["model"], "clavenar-fixture")
+                self.assertEqual(prompt["messages"], host_bridge.ORGANIZER_MESSAGES)
+                payload = json.dumps(prompt)
+                for private_input in (contents, source, "final.txt"):
+                    self.assertNotIn(private_input, payload)
+            with closing(sqlite3.connect(journal)) as db:
+                rows = db.execute(
+                    "SELECT goal_id, launch_id, selector, state, max_units, used_units "
+                    "FROM requests JOIN request_owners USING (session_id, request_id) ORDER BY request_id"
+                ).fetchall()
+                self.assertEqual(rows, [
+                    (*owner, bridge.ORGANIZER_PLAN, state, max_tokens, used)
+                    for owner, state, used in zip(owners, ("settled", "settled", "denied"), (9, 9, 0), strict=True)
+                ])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM requests").fetchone(), (3,))
 
     def test_host_bridge_wait_delayed_plan(self):
         with TemporaryDirectory(prefix="clavenar-host-wait-") as directory:

@@ -22,6 +22,7 @@ COMBINED_PLAN = 4
 COMBINED_TOOL = 5
 CHECKPOINT_SEARCH = 6
 CHECKPOINT_LOOKUP = 7
+ORGANIZER_PLAN = 8
 BUDGET_EXHAUSTED = 0
 SEARCH_GREETING = 1
 TOOL_OK = 1
@@ -61,11 +62,11 @@ def decode_request(frame: bytes) -> HostRequest:
             raise ValueError("invalid host tool goal ID")
         return HostRequest(request_id, selector, goal)
     if length == COMBINED.size and (kind, selector) in (
-        (PLAN_REQUEST, COMBINED_PLAN), (TOOL_REQUEST, COMBINED_TOOL)
+        (PLAN_REQUEST, COMBINED_PLAN), (TOOL_REQUEST, COMBINED_TOOL), (PLAN_REQUEST, ORGANIZER_PLAN)
     ):
         goal, launch = COMBINED.unpack(frame)[5:]
         if not 0 < goal < launch < request_id:
-            raise ValueError("invalid combined request owner")
+            raise ValueError("invalid host request owner")
         return HostRequest(request_id, selector, goal, launch)
     if kind == TOOL_REQUEST and selector == CHECKPOINT_SEARCH and length == CHECKPOINT.size:
         operation, goal = CHECKPOINT.unpack(frame)[5:]
