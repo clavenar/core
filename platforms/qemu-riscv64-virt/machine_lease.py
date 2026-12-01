@@ -83,6 +83,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             descriptors = (worker_events.fileno(),) if record else ()
             if record:
                 env["CLV_MACHINE_EVENT_FD"] = str(worker_events.fileno())
+                env["CLV_MACHINE_OWNER_ID"] = record.data["machine_id"]
             streams = {"stdin": PIPE, "stdout": PIPE} if goal else {}
             with Popen(owned_command(command), start_new_session=True, env=env,
                        pass_fds=descriptors, **streams) as worker:

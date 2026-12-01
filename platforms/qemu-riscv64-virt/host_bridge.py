@@ -89,6 +89,10 @@ class Journal:
                 kernel_sha256 TEXT NOT NULL CHECK (length(kernel_sha256) = 64),
                 initrd_sha256 TEXT CHECK (length(initrd_sha256) = 64)
             );
+            CREATE TABLE IF NOT EXISTS machine_leases (
+                session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id),
+                machine_id TEXT NOT NULL UNIQUE CHECK (length(machine_id) = 32)
+            );
             CREATE TABLE IF NOT EXISTS requests (
                 session_id TEXT NOT NULL REFERENCES sessions(id),
                 request_id TEXT NOT NULL,
@@ -166,6 +170,9 @@ class Journal:
                 self.db.execute(
                     "INSERT INTO machine_boots VALUES (?, ?, ?, ?, ?)", (session, *boot_identity)
                 )
+            machine_id = os.environ.get("CLV_MACHINE_OWNER_ID") if os.getenv("CLV_LEASED_WORKER") == "1" else None
+            if machine_id is not None:
+                self.db.execute("INSERT INTO machine_leases VALUES (?, ?)", (session, machine_id))
             if model is not None:
                 self.db.execute(
                     "INSERT INTO model_sessions (session_id, model) VALUES (?, ?)",
