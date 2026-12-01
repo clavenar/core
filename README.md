@@ -205,8 +205,10 @@ the approved certificate with the command below.
 openssl x509 -in leaf.pem -outform DER | sha256sum
 ```
 
-Copy the first field into the peer's profile. A renewed certificate has
-its own fingerprint and requires rebuilding the image with that value.
+Copy the first field into the peer's profile. For rotation, set
+`leaf_sha256 = ["current fingerprint", "next fingerprint"]` with two
+distinct 64-digit values. Deploy the rebuilt guest image before switching
+certificates, then rebuild with only the new fingerprint after the switch.
 [OpenSSL certificate fingerprints](https://docs.openssl.org/3.5/man1/openssl-x509/#output-options)
 
 Each peer can set `mcp_path` to its Streamable HTTP endpoint. It defaults

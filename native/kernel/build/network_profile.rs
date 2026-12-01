@@ -28,12 +28,19 @@ struct Peer {
     ipv4: Ipv4Addr,
     port: u16,
     ca_der: PathBuf,
-    leaf_sha256: Option<String>,
+    leaf_sha256: Option<LeafFingerprints>,
     mcp_path: Option<String>,
     #[serde(default)]
     mcp_version: McpVersion,
     #[serde(default)]
     mcp_bearer_required: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LeafFingerprints {
+    Single(String),
+    Rotation(Vec<String>),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -137,17 +144,35 @@ impl Peer {
 
     fn source(&self, field: &str, ca_env: &str) -> String {
         let path = self.mcp_path.as_deref().unwrap_or("/mcp");
-        let pin: Option<[u8; 32]> = self.leaf_sha256.as_deref().map(|text| {
-            assert!(
-                text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                "network profile {field}.leaf_sha256 must contain exactly 64 hexadecimal digits"
-            );
-            core::array::from_fn(|index| {
-                u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("validated hex")
+        let fingerprints = match &self.leaf_sha256 {
+            None => &[],
+            Some(LeafFingerprints::Single(text)) => std::slice::from_ref(text),
+            Some(LeafFingerprints::Rotation(pair)) => {
+                assert!(
+                    pair.len() == 2,
+                    "network profile {field}.leaf_sha256 array must contain two fingerprints"
+                );
+                pair.as_slice()
+            }
+        };
+        let pins: Vec<[u8; 32]> = fingerprints
+            .iter()
+            .map(|text| {
+                assert!(
+                    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                    "network profile {field}.leaf_sha256 must contain exactly 64 hexadecimal digits"
+                );
+                core::array::from_fn(|index| {
+                    u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("validated hex")
+                })
             })
-        });
+            .collect();
+        assert!(
+            !matches!(pins.as_slice(), [first, second] if first == second),
+            "network profile {field}.leaf_sha256 fingerprints must differ"
+        );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {:?}, {pin:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {:?}, &{pins:?})",
             self.hostname, self.port, self.mcp_version,
         )
     }

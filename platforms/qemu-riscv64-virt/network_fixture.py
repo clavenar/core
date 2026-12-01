@@ -62,7 +62,7 @@ class HttpsFixture(NamedTuple):
     mcp_path: str = "/mcp"
     mcp_version: str = "2025-11-25"
     mcp_bearer_required: bool = False
-    leaf_sha256: str | None = None
+    leaf_sha256: str | tuple[str, str] | None = None
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -1828,7 +1828,7 @@ def profile_endpoint(section, profile, ca):
     path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
     version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
-    pin = "" if profile.leaf_sha256 is None else f'leaf_sha256 = "{profile.leaf_sha256}"\n'
+    pin = "" if profile.leaf_sha256 is None else f"leaf_sha256 = {json.dumps(profile.leaf_sha256)}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
         f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}{bearer}{pin}'
@@ -1902,8 +1902,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         if secondary is not None:
             secondary_leaf = leaf("secondary", secondary.hostname, "other", 1)
             if pin_secondary:
-                der = ssl.PEM_cert_to_DER_cert(secondary_leaf[0].read_text())
-                secondary = secondary._replace(leaf_sha256=sha256(der).hexdigest())
+                rotated_leaf = leaf("rotated-secondary", secondary.hostname, "other", 2)
+
+                def fingerprint(credentials):
+                    der = ssl.PEM_cert_to_DER_cert(credentials[0].read_text())
+                    return sha256(der).hexdigest()
+
+                profile = profile._replace(leaf_sha256=fingerprint(valid))
+                secondary = secondary._replace(
+                    leaf_sha256=(fingerprint(secondary_leaf), fingerprint(rotated_leaf)),
+                )
         profile_path = None
         if routed:
             profile_path = files / "network.toml"
@@ -2011,7 +2019,13 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                                     bearer=MCP_FIXTURE_BEARERS["bearer"]))
                 print("Host verified the credentialed MCP exchange stops at certificate rejection", flush=True)
                 if pin_secondary:
-                    replacement = leaf("different-secondary-leaf", secondary.hostname, "other", 2)
+                    boot(image, extra_args=args,
+                         verify=partial(check_tls_peer, credentials=valid, profile=profile, case="complete"))
+                    boot(image, extra_args=args,
+                         verify=partial(check_mcp_peer, credentials=rotated_leaf, profile=secondary,
+                                        operation="mcp-call", case="bearer"))
+                    print("Host verified a single pin and both certificates in a rotation pair", flush=True)
+                    replacement = leaf("different-secondary-leaf", secondary.hostname, "other", 3)
                     openssl("verify", "-CAfile", files / "other.pem", "-purpose", "sslserver",
                             "-verify_hostname", secondary.hostname, replacement[0])
                     boot(image, extra_args=args,

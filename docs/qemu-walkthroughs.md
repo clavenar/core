@@ -722,8 +722,8 @@ challenge. Request a fresh grant in a new goal for subsequent calls.
 Token-bearing exchanges clear their TLS record buffers when they finish
 or return an error. The fixture checks that a credentialed goal reaches
 certificate rejection before sending any MCP POST.
-When the profile pins the leaf fingerprint, QEMU also rejects a second
-certificate with the correct CA and DNS name before sending a POST.
+QEMU tests a single leaf fingerprint and a two-fingerprint rotation pair.
+A third certificate with the correct CA and DNS name fails before a POST.
 Set `mcp_bearer_required = true` in the peer's profile to require a
 token before DNS or TCP begins. The fixture checks that a missing token
 leaves the transmit balance untouched and that the next goal needs its

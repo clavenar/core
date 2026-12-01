@@ -590,11 +590,12 @@ impl TlsVerifier<Aes128GcmSha256> for PeerVerifier {
             .map_err(|_| TlsError::InvalidCertificate)?;
         leaf.verify_is_valid_for_subject_name(&name)
             .map_err(|_| TlsError::InvalidCertificate)?;
-        if self.endpoint.leaf_sha256.is_some_and(|pin| {
+        let pins = self.endpoint.leaf_sha256;
+        if !pins.is_empty() {
             let actual: [u8; 32] = Sha256::digest(leaf_der.as_ref()).into();
-            actual != pin
-        }) {
-            return Err(TlsError::InvalidCertificate);
+            if !pins.contains(&actual) {
+                return Err(TlsError::InvalidCertificate);
+            }
         }
         self.inner.verify_certificate(transcript, certificate)?;
         self.state = Verification::Signature;
