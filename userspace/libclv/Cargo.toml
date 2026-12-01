@@ -14,3 +14,7 @@ clv-wasm = { path = "../../crates/clv-wasm" }
 [[example]]
 name = "abi_probe"
 path = "../../tests/fixtures/abi_probe.rs"
+
+[[example]]
+name = "fault_probe"
+path = "../../tests/fixtures/fault_hello.rs"

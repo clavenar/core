@@ -96,6 +96,12 @@ class Amd64Boot(unittest.TestCase):
             (b"AMD64 user exited status=0", None), (b"clsh> ", b"cat /hello.txt\n"),
         ])
 
+    def test_user_fault_releases_cpu_to_shell(self):
+        image = build_cargo_example(BUILD, "fault_probe", target=TARGET)
+        boot_until(image, b"Hello from RamFS", interactions=[
+            (b"AMD64 user fault vector=6 ", None), (b"clsh> ", b"cat /hello.txt\n"),
+        ])
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

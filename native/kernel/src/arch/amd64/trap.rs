@@ -104,7 +104,7 @@ extern "C" fn amd64_trap(frame: &mut TrapFrame) {
             frame.ip,
             frame.error
         );
-        idle()
+        super::task::finish()
     }
     if frame.vector == 3 {
         serial::write(b"AMD64 breakpoint resumed\r\n");
