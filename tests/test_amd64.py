@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import os
+import re
 from pathlib import Path
 from select import select
 from subprocess import PIPE, STDOUT, Popen, run
@@ -139,6 +140,11 @@ class Amd64Boot(unittest.TestCase):
             version = tomllib.load(source)["package"]["version"]
         self.assertIn(f"Clavenar kernel booted (v{version})".encode(), output)
         self.assertIn(b"W^X enabled", output)
+        clock = re.search(rb"AMD64 TSC frequency=(\d+) Hz, uptime=(\d+) ns", output)
+        self.assertIsNotNone(clock, output)
+        frequency, uptime = map(int, clock.groups())
+        self.assertGreater(frequency, 1_000_000)
+        self.assertGreaterEqual(uptime, 9_000_000)
         self.assertIn(b"AMD64 user ELF sha256=" + sha256(image.read_bytes()).hexdigest().encode(), output)
 
 

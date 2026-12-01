@@ -63,6 +63,12 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     assert!(space.activate());
     syscall::initialize();
     timer::initialize();
+    let hz = timer::calibrate().expect("could not calibrate TSC against PIT channel two");
+    let _ = write!(
+        serial::Writer,
+        "AMD64 TSC frequency={hz} Hz, uptime={} ns\r\n",
+        timer::monotonic_nanos()
+    );
     let root = space.root_address();
     let _ = write!(
         serial::Writer,
