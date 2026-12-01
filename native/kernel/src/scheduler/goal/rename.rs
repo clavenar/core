@@ -98,6 +98,12 @@ fn review_with_goal_deadline(
 }
 
 impl Goal {
+    pub(super) fn has_staged_replacement(&self) -> bool {
+        self.rename
+            .as_ref()
+            .is_some_and(|pending| pending.changes.change_counts().1 != 0)
+    }
+
     pub(in crate::scheduler) fn bind_rename_reviewer(
         &mut self,
         handle: usize,
@@ -146,6 +152,10 @@ impl Goal {
         let change =
             task_fs.stage_rename(fs, fd, name, self.handle, caller, &self.rename_policy)?;
         self.add_file_change(fs, change)
+    }
+
+    fn can_stage_replacement(&self) -> bool {
+        !self.guest_only && self.is_active() && self.rename.is_none()
     }
 
     fn add_file_change(
@@ -263,7 +273,7 @@ impl Scheduler {
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
         let goal = self.shell_goal(handle)?;
-        if goal.guest_only || !goal.is_active() || goal.rename.is_some() {
+        if !goal.can_stage_replacement() {
             return None;
         }
         let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
@@ -289,6 +299,22 @@ impl Scheduler {
     ) -> Option<usize> {
         let (_, member, _) = self.current_agent_member()?;
         self.stage_rename(fs, fd, LaunchParent::Agent(member.handle), length, copy)
+    }
+
+    pub(crate) fn stage_agent_replacement(&mut self, fs: &mut RamFs, fd: usize) -> Option<usize> {
+        let (goal, member, _) = self.current_agent_member()?;
+        if !goal.can_stage_replacement() {
+            return None;
+        }
+        let staged = self.tasks[self.current].fs.stage_granted_replacement(
+            fs,
+            fd,
+            goal.handle,
+            member.handle,
+            &goal.rename_policy,
+        )?;
+        self.goal.as_mut()?.add_file_change(fs, staged).ok()?;
+        Some(0)
     }
 
     pub(crate) fn agent_rename_preview(&self, fd: usize) -> Option<(&[u8], u64)> {
@@ -414,12 +440,13 @@ impl Scheduler {
         &mut self,
         handle: usize,
         fs: &mut RamFs,
-    ) -> Option<DiscardResult> {
+    ) -> Option<(DiscardResult, bool)> {
         self.shell_goal(handle)?;
         let goal = self.goal.as_mut()?;
+        let replacement = goal.has_staged_replacement();
         let result = goal.discard_rename(fs, Some(PublicationOutcome::Discarded));
         self.wake_goal_monitor();
-        Some(result)
+        Some((result, replacement))
     }
 
     pub(crate) fn commit_goal(

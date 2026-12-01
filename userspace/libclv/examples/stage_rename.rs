@@ -16,6 +16,13 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
     let mut buffer = [0; LAUNCH_REQUEST_MAX_BYTES];
     let result = match clv::receive_request(&mut buffer) {
         Some(LaunchRequest::Received {
+            kind: RequestKind::StageReplacement,
+            bytes: b"",
+            ..
+        }) => clv::agent::stage_granted_replacement(file)
+            .then_some(())
+            .ok_or(1),
+        Some(LaunchRequest::Received {
             kind: RequestKind::StageRename,
             bytes: name,
             ..

@@ -2,7 +2,8 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT,
     RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
     RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_REPLY_LIMIT,
-    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED, encode_rename_pair,
+    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
+    encode_rename_pair,
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
@@ -12,7 +13,7 @@ pub use clv_abi::agent::{
     FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4,
     PlanIntent, ResumeReceipt,
 };
-use clv_abi::goal::{PREVIEW_GRANTED_RENAME, STAGE_GRANTED_RENAME};
+use clv_abi::goal::{PREVIEW_GRANTED_RENAME, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT};
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
     MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PATH_MAX_BYTES, Program, SYS_AGENT_DELEGATE,
@@ -88,6 +89,7 @@ pub enum RunRequest<'a> {
     /// An empty name requests the destination bound to the file grant.
     StageRename(&'a [u8]),
     StageRenamePair([&'a [u8]; 2]),
+    StageReplacement,
     HttpsProbe,
     McpInit,
     McpList,
@@ -154,6 +156,10 @@ pub fn try_launch(
             flags |= RUN_STAGE_RENAME_PAIR;
             encode_rename_pair(names, &mut buffer).ok_or(Unavailable)?
         }
+        RunRequest::StageReplacement => {
+            flags |= RUN_STAGE_REPLACEMENT;
+            &[]
+        }
         RunRequest::HttpsProbe => {
             flags |= RUN_HTTPS_PROBE;
             &[]
@@ -196,6 +202,19 @@ pub fn stage_rename(fd: usize, new_name: &[u8]) -> bool {
 /// Stages the exact basename stored in the agent's file grant.
 pub fn stage_granted_rename(fd: usize) -> bool {
     ecall(SYS_AGENT_STAGE_RENAME, fd, 0, 0, STAGE_GRANTED_RENAME, 0).0 == 0
+}
+
+/// Stages the exact replacement contents stored in the agent's file grant.
+pub fn stage_granted_replacement(fd: usize) -> bool {
+    ecall(
+        SYS_AGENT_STAGE_RENAME,
+        fd,
+        0,
+        0,
+        STAGE_GRANTED_REPLACEMENT,
+        0,
+    )
+    .0 == 0
 }
 
 /// Copies the pending basename for this agent's live rename grant and returns its base revision.

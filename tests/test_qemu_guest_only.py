@@ -3408,6 +3408,60 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertIn(b"outcome=" + outcome, audit[-1])
                     self.expect_line("goal close", b"goal closed")
 
+    def test_agent_replacement_uses_live_exact_grant_and_review(self):
+        path = "/work/source.txt"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /outside.txt outside")
+            self.shell.command(f"write {path} original")
+            self.create_goal("--egress guest-only")
+            self.expect_line(f'goal grant-file --stage-write "proposed text" {path}', b"cannot grant file")
+            self.expect_line("goal close", b"goal closed")
+            for case in ("read", "rename", "outside", "revoked-before", "revoked-after", "cancel", "publish", "empty"):
+                with self.subTest(case=case):
+                    self.shell.command(f"write {path} original")
+                    goal = self.create_goal("--publish-under /work --require-rename-review echo")
+                    contents = "" if case == "empty" else "proposed text"
+                    if case == "read":
+                        grant = f"goal grant-file {path}"
+                    elif case == "rename":
+                        grant = f"goal grant-file --stage-rename --destination moved.txt {path}"
+                    else:
+                        source = "/outside.txt" if case == "outside" else path
+                        grant = f'goal grant-file --stage-write "{contents}" {source}'
+                    self.expect_line(grant, b"file granted")
+                    options = "--suspended hello --stage-write" if case == "revoked-before" else "hello --stage-write"
+                    launched = self.shell.command(f"agent run {options}")
+                    self.agent_child_handle(launched)
+                    if case == "revoked-before":
+                        self.expect_line("goal revoke-file", b"file revoked")
+                        self.expect_line("agent resume", b"agent resumed")
+                    admitted = case in ("revoked-after", "cancel", "publish", "empty")
+                    status = 0 if admitted else 1
+                    self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                    self.expect_line(f"cat {path}", b"original")
+                    self.expect_line("cat /outside.txt", b"outside")
+                    if not admitted:
+                        self.expect_line("goal diff", b"no staged changes")
+                    else:
+                        self.expect_line("goal diff --via echo", f'replace {path} with "{contents}"'.encode())
+                        if case in ("revoked-after", "cancel"):
+                            command = "goal revoke-file" if case == "revoked-after" else "goal cancel"
+                            self.expect_line(command, b"staged replacement discarded")
+                            self.expect_line("goal diff", b"no staged changes")
+                            self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                            self.expect_line(f"cat {path}", b"original")
+                            row, = self.expect_transaction_audit(goal, "publication", 1)
+                            reason = b"revoke" if case == "revoked-after" else b"cancel"
+                            self.assertIn(b"outcome=discarded-by-" + reason, row)
+                        else:
+                            self.expect_line("goal commit", b"\x1b[32mreplacement committed\x1b[0m")
+                            result = self.shell.command(f"cat {path}").splitlines()
+                            self.assertNotIn(b"original", result)
+                            if contents:
+                                self.assertIn(contents.encode(), result)
+                    self.expect_line("goal close", b"goal closed")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

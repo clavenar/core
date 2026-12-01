@@ -138,6 +138,22 @@ def verify_external_publication(kernel, program):
         closed = guest.command("goal close").splitlines()
         assert b"goal closed" in closed, closed
 
+        created = guest.command("goal create --publish-under /work --require-rename-review echo")
+        assert b"goal created 0x" in created, created
+        grant = guest.command('goal grant-file --stage-write "approved bytes" /work/source-a.txt')
+        assert b"file granted" in grant, grant
+        launch = guest.command("agent run external --stage-write")
+        assert b"agent=0x" in launch, launch
+        result = guest.command("wait external").splitlines()
+        assert b"external exited 0x0000000000000000" in result, result
+        reviewed = guest.command("goal diff --via echo").splitlines()
+        assert b'replace /work/source-a.txt with "approved bytes"' in reviewed, reviewed
+        discarded = guest.command("goal discard").splitlines()
+        assert b"replacement discarded" in discarded, discarded
+        original = guest.command("cat /work/source-a.txt").splitlines()
+        assert b"alpha" in original, original
+        assert b"goal closed" in guest.command("goal close").splitlines()
+
         created = guest.command(
             "goal create --rename-under /work --rename-limit 2 --require-rename-review echo "
             "--preserve-file /work/source-a.txt --preserve-file /work/source-b.txt"

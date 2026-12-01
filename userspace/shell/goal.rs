@@ -141,6 +141,7 @@ enum FileTarget<'a> {
     Recipient(Option<FileRecipient>),
     WithArgument(Program, &'a [u8]),
     StageRename(Option<&'a [u8]>),
+    StageReplacement(&'a [u8]),
     RenameAndDelegate(Program, goal::RenameDelegation<'a>),
 }
 
@@ -176,6 +177,11 @@ fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
             };
             (target, path)
         }
+        GoalFlag::StageWrite => {
+            let (contents, rest) = split_literal(rest)?;
+            let (path, b"") = split_literal(rest)? else { return None; };
+            (FileTarget::StageReplacement(contents), path)
+        }
         GoalFlag::Delegable => (FileTarget::Recipient(Some(FileRecipient::Any)), rest),
         GoalFlag::DelegateTo => {
             let (name, path) = split_word(rest);
@@ -207,6 +213,7 @@ fn grant_file(goal: Option<usize>, arguments: &[u8]) {
         FileTarget::StageRename(Some(destination)) => {
             goal::grant_file_for_rename_to(goal, fd, destination)
         }
+        FileTarget::StageReplacement(contents) => goal::grant_file_for_replacement(goal, fd, contents),
         FileTarget::RenameAndDelegate(program, request) => {
             goal::grant_file_for_rename_and_delegate(goal, fd, program, request)
         }
@@ -240,13 +247,13 @@ fn with_goal_file(
 }
 
 fn revoke_file(goal: &mut CurrentGoal) {
-    let Some(rename_discarded) = goal::revoke_file_with_outcome(goal.handle) else {
+    let Some((rename_discarded, replacement)) = goal::revoke_file_with_changes(goal.handle) else {
         return print(b"cannot revoke file\r\n");
     };
     print(b"file revoked\r\n");
     if rename_discarded {
         goal.review = None;
-        print(b"staged rename discarded\r\n");
+        print(if replacement { b"staged replacement discarded\r\n" } else { b"staged rename discarded\r\n" });
     }
 }
 
@@ -279,7 +286,6 @@ fn stage_replacement(current: &mut CurrentGoal, arguments: &[u8]) {
     }) {
         if staged {
             current.review = None;
-            current.replacement = true;
             print(b"replacement staged\r\n");
         } else {
             print(b"cannot stage replacement\r\n");
@@ -298,9 +304,9 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
     else {
         return print(b"cannot read goal diff\r\n");
     };
+    goal.replacement = changes.iter().flatten().any(|change| matches!(change.change, FileChange::Replace(_)));
     if changes[0].is_none() {
         goal.review = None;
-        goal.replacement = false;
         return print(b"no staged changes\r\n");
     }
     for change in changes.into_iter().flatten() {
@@ -375,7 +381,7 @@ fn commit(goal: &mut CurrentGoal) {
     let token = goal.review.take();
     let outcome = token.and_then(|token| goal::commit_with_receipt(goal.handle, token));
     match outcome.map(|outcome| outcome.result) {
-        Some(CommitResult::Committed) if core::mem::take(&mut goal.replacement) => {
+        Some(CommitResult::Committed) if goal.replacement => {
             color::print_line(color::GREEN, b"replacement committed");
         }
         Some(CommitResult::Committed) => color::print_line(color::GREEN, b"rename committed"),
@@ -414,11 +420,10 @@ fn commit(goal: &mut CurrentGoal) {
 }
 
 fn discard(goal: &mut CurrentGoal) {
-    let Some(result) = goal::discard(goal.handle) else {
+    let Some((result, replacement)) = goal::discard_with_changes(goal.handle) else {
         return print(b"cannot discard goal changes\r\n");
     };
     goal.review = None;
-    let replacement = core::mem::take(&mut goal.replacement);
     print(match result {
         DiscardResult::Discarded if replacement => b"replacement discarded\r\n",
         DiscardResult::Discarded => b"rename discarded\r\n",
@@ -437,7 +442,7 @@ fn cancel(goal: &mut CurrentGoal) {
         CancelResult::AlreadyFinished => b"goal already finished\r\n",
     });
     if outcome.rename_discarded {
-        print(if core::mem::take(&mut goal.replacement) {
+        print(if outcome.replacement_discarded {
             b"staged replacement discarded\r\n"
         } else {
             b"staged rename discarded\r\n"

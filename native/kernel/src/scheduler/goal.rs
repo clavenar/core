@@ -595,7 +595,7 @@ impl Scheduler {
         }
         let goal = self.goal.as_mut()?;
         let rename = mode.is_for_rename();
-        if goal.guest_only && rename {
+        if goal.guest_only && (rename || mode.is_for_replacement()) {
             return None;
         }
         let slot = match &goal.file_grants {
@@ -622,9 +622,14 @@ impl Scheduler {
         Some(())
     }
 
-    pub(crate) fn revoke_goal_file(&mut self, handle: usize, fs: &mut RamFs) -> Option<bool> {
-        self.shell_goal(handle)?;
-        Some(self.revoke_current_goal_files(fs).rename_discarded)
+    pub(crate) fn revoke_goal_file(
+        &mut self,
+        handle: usize,
+        fs: &mut RamFs,
+    ) -> Option<(bool, bool)> {
+        let replacement = self.shell_goal(handle)?.has_staged_replacement();
+        let discarded = self.revoke_current_goal_files(fs).rename_discarded;
+        Some((discarded, discarded && replacement))
     }
 
     fn preview_current_goal_file_revocation(&self) -> GoalFileRevocation {
@@ -1094,12 +1099,14 @@ impl Scheduler {
         };
         // Stopping the members closed their descriptors. A ready goal can still hold its pins.
         goal.release_files(fs);
+        let replacement_discarded = goal.has_staged_replacement();
         let discarded = goal.release_transaction(fs, Some(outcome));
         self.revoke_denial_watch(fs);
         self.wake_goal_monitor();
         Some(CancelOutcome {
             execution,
             rename_discarded: discarded == DiscardResult::Discarded,
+            replacement_discarded,
         })
     }
 

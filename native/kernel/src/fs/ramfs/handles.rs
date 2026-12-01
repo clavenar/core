@@ -1,5 +1,5 @@
 use clv_abi::audit::{DelegationDenial, RenameDenial};
-use clv_abi::goal::{FileChange, FileRecipient};
+use clv_abi::goal::{FILE_REPLACEMENT_MAX_BYTES, FileChange, FileRecipient};
 use clv_abi::{FileReadError, GrantKind, LaunchParent, MESSAGE_MAX_BYTES, Program};
 
 use super::{
@@ -33,11 +33,16 @@ pub(crate) enum FileGrantMode {
         recipient: Program,
         argument: GrantArgument,
     },
+    StageReplacement(GrantReplacement),
 }
 
 impl FileGrantMode {
     pub(crate) fn is_for_rename(&self) -> bool {
         self.rename_destination().is_ok()
+    }
+
+    pub(crate) fn is_for_replacement(&self) -> bool {
+        matches!(self, Self::StageReplacement(_))
     }
 
     fn rename_destination(&self) -> Result<Option<&GrantArgument>, RenameDenial> {
@@ -111,14 +116,17 @@ impl Handle {
 
 /// An owned byte literal supplied with a file grant.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GrantArgument {
-    bytes: [u8; MESSAGE_MAX_BYTES],
+pub(crate) struct GrantBytes<const N: usize> {
+    bytes: [u8; N],
     length: usize,
 }
 
-impl GrantArgument {
+pub(crate) type GrantArgument = GrantBytes<MESSAGE_MAX_BYTES>;
+pub(crate) type GrantReplacement = GrantBytes<FILE_REPLACEMENT_MAX_BYTES>;
+
+impl<const N: usize> GrantBytes<N> {
     pub(crate) fn copy_from(length: usize, copy: impl FnOnce(&mut [u8]) -> bool) -> Option<Self> {
-        let mut bytes = [0; MESSAGE_MAX_BYTES];
+        let mut bytes = [0; N];
         if !copy(bytes.get_mut(..length)?) {
             return None;
         }
@@ -285,6 +293,8 @@ impl TaskFs {
             if destination.is_some_and(|target| !Name::valid(target.as_bytes())) {
                 return None;
             }
+        }
+        if mode.is_for_rename() || mode.is_for_replacement() {
             fs.rename_source(node)?;
         }
         fs.retain(node);
@@ -333,6 +343,34 @@ impl TaskFs {
             policy,
             LaunchParent::Shell,
         )
+    }
+
+    pub(crate) fn stage_granted_replacement(
+        &self,
+        fs: &mut RamFs,
+        fd: usize,
+        goal: usize,
+        child: usize,
+        policy: &RenamePolicy,
+    ) -> Option<StagedFileChange> {
+        let handle = self.handle(fd)?;
+        let Access::GoalFile {
+            goal: owner,
+            mode: FileGrantMode::StageReplacement(contents),
+        } = &handle.access
+        else {
+            return None;
+        };
+        if *owner != goal {
+            return None;
+        }
+        fs.stage_file_change(
+            handle.node,
+            FileChange::Replace(contents.as_bytes()),
+            policy,
+            LaunchParent::Agent(child),
+        )
+        .ok()
     }
 
     pub(crate) fn staged_rename<'a>(

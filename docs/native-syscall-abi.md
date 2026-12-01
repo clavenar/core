@@ -673,7 +673,7 @@ agent's reply-byte allowance.
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for view 3 (rename journal). | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. The rename journal view returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
-| 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. On error, `a2` carries the cancellation reason. |
+| 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged proposal, and `a3` is 1 if it discarded a replacement. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1`, write availability in `a2` and the confirmed generation in `a3`. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
@@ -693,16 +693,16 @@ agent's reply-byte allowance.
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
 | 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) and `a4` selecting the read-denial total (0 or 2–5) | Retained read entry count (0–4), overwritten count in `a1`, lifetime bytes delivered in `a2` and selected denial total in `a3`, or -1 on failure |
 | 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic launch failure or 1 for a guest-only host checkpoint denial. |
-| 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, 0 otherwise. |
+| 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, and `a2` is 1 if it discarded a replacement. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
 | 61 `goal_stage_rename` | `a0` goal handle and `a1` owner's file handle. Mode 0 in `a4` takes the new basename at `a2` and its length (1–64) in `a3`. Mode 1 takes replacement bytes at `a2` and their length (0–256) in `a5`, with `a3=0`. | 0 when staged, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
-| 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. | 0 when the ready goal receives the grant, or -1 on rejection |
-| 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename with `a1=a2=0`. Mode 2 takes an output address and capacity in `a1` and `a2`. | 0 after staging. Mode 2 returns the copied basename length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
+| 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With all bits set in `a4`, input contains the exact replacement bytes (0–256). | 0 when the ready goal receives the grant, or -1 on rejection |
+| 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 2 takes an output address and capacity in `a1` and `a2`. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. | 0 after staging. Mode 2 returns the copied basename length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
-| 66 `goal_discard` | `a0` goal handle | 0 when a pending rename was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal |
+| 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending change was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal. `a1` is 1 if a replacement was discarded. |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
 | 68 `goal_observe` | `a0` observer's writable user destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
@@ -1338,6 +1338,12 @@ the original launch that staged it. The caller receives the basename and
 transaction's base revision. A missing stage, closed or revoked grant,
 proposal staged by another caller, or unusable output buffer returns -1.
 
+Mode 3 stages the exact replacement retained in its live file grant.
+Only the direct agent holding that grant can use the mode. Publication
+scope, postconditions and independent review apply as for the owner's
+replacement. Revoking the grant discards the agent's proposal and clears
+its approval. [Replacement grant walkthrough](qemu-walkthroughs.md#grant-an-agent-an-exact-replacement)
+
 Call 63 can also grant delegation to one helper. Set `a4` to one plus
 the helper selector. The input starts with a one-byte basename length,
 followed by the 1–64 basename bytes and 0–64 exact argument bytes. The
@@ -1409,7 +1415,7 @@ The kernel binds the child to the goal before its first instruction.
 The agent run calls also create and bind the agent in that operation.
 Call 56 queues a typed request before the agent starts. Bit 0 starts it
 suspended. Bit 1 selects the explicit agent reply allowance in `a3`.
-Otherwise the agent inherits the available balance. Bits 2–5 and 7–10 select
+Otherwise the agent inherits the available balance. Bits 2–5 and 7–11 select
 the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 `PlanDefinition` request.
 
@@ -1417,13 +1423,14 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | --- | --- | --- |
 | All clear | `DelegateWithFile` (tag 4) | Two little-endian RV64 words for the helper selector and its reply allowance, followed by 0–64 literal argument bytes |
 | Bit 2 only | `PlanIntent` (tag 5) | One intent byte. Intent 1 for `hello` pins `find-greeting@1`. Other legacy intents retain their original delivery behavior. |
-| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1 or 2 selects the corresponding `organize-file` definition for `hello`. |
+| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1–4 selects the corresponding `organize-file` definition for `hello`. |
 | Bit 4 only | `StageRename` (tag 7) | 1–64 bytes for a proposed basename, or zero bytes to use the exact basename bound to the grant. The agent calls 64 with its startup file descriptor. |
 | Bit 5 only | `StageRenamePair` (tag 11) | One byte with the first basename's length, followed by both basenames in grant order. Each basename is 1–64 bytes. The request length determines the second length. |
 | Bit 7 only | `HttpsProbe` (tag 16) | Empty request for `hello`. It asks call 77 to admit the [goal's HTTPS operation](#goal-authorized-https). |
 | Bit 8 only | `McpInit` (tag 17) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP initialization](#goal-authorized-https). |
 | Bit 9 only | `McpList` (tag 18) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool discovery](#goal-authorized-https). |
 | Bit 10 only | `McpCall` (tag 19) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool call](#goal-authorized-https). |
+| Bit 11 only | `StageReplacement` (tag 20) | Empty request for `hello` or `external`. The agent uses call 64 mode 3 to stage the replacement already bound to its file grant. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the

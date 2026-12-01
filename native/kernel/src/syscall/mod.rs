@@ -4,8 +4,8 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError,
     NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_SUSPENDED,
-    decode_rename_pair,
+    RUN_PLAN_INTENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
@@ -18,11 +18,11 @@ use clv_abi::budget::{
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
-    GOAL_STATUS_HTTPS, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
-    PREVIEW_GRANTED_RENAME, RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken,
-    STAGE_FILE_REPLACEMENT, STAGE_GRANTED_RENAME, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE,
+    GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT, GoalCreateRequest, GoalMonitorKind,
+    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, RENAME_DELEGATION_MAX_BYTES,
+    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
+    ReviewToken, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -56,8 +56,8 @@ use crate::console::write_task;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, NetError, Nic};
 use crate::fs::ramfs::{
-    FileGrantMode, GrantArgument, OpenMode, RamFs, StagedFileChange, StagedFileChanges, TaskFs,
-    WRITABLE_FILE_CAPACITY,
+    FileGrantMode, GrantArgument, GrantReplacement, OpenMode, RamFs, StagedFileChange,
+    StagedFileChanges, TaskFs, WRITABLE_FILE_CAPACITY,
 };
 use crate::ipc::pipe::PipeResult;
 use crate::ipc::{Message, MessageKind};
@@ -306,6 +306,11 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A1] = base as usize;
                 name.len()
             }),
+        SYS_AGENT_STAGE_RENAME if a3 == STAGE_GRANTED_REPLACEMENT && a1 == 0 && a2 == 0 => {
+            scheduler
+                .stage_agent_replacement(fs, a0)
+                .unwrap_or(SYSCALL_ERROR)
+        }
         SYS_AGENT_STAGE_RENAME if a3 == 0 || (a3 == STAGE_GRANTED_RENAME && a1 == 0 && a2 == 0) => {
             scheduler
                 .stage_agent_rename(fs, a0, (a3 == 0).then_some(a2), |name| {
@@ -334,9 +339,14 @@ pub(crate) fn dispatch(
                 result
             }
         },
-        SYS_GOAL_DISCARD => scheduler
-            .discard_goal_rename(a0, fs)
-            .map_or(SYSCALL_ERROR, |result| result as usize),
+        SYS_GOAL_DISCARD => {
+            scheduler
+                .discard_goal_rename(a0, fs)
+                .map_or(SYSCALL_ERROR, |(result, replacement)| {
+                    frame.registers[REG_A1] = usize::from(replacement);
+                    result as usize
+                })
+        }
         SYS_GOAL_BUDGET => GoalBudgetScope::from_register(a2)
             .and_then(|scope| scheduler.goal_budgets(a0, scope))
             .map_or(SYSCALL_ERROR, |budgets| match a1 {
@@ -443,6 +453,15 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A3] = denials;
                 count
             }),
+        SYS_GOAL_GRANT_FILE_FOR_RENAME if frame.registers[REG_A4] == GRANT_FILE_REPLACEMENT => {
+            GrantReplacement::copy_from(a3, |contents| {
+                contents.is_empty() || memory.copy_from_user(a2, contents)
+            })
+            .and_then(|contents| {
+                scheduler.grant_goal_file(a0, a1, FileGrantMode::StageReplacement(contents), fs)
+            })
+            .map_or(SYSCALL_ERROR, |()| 0)
+        }
         SYS_GOAL_GRANT_FILE_FOR_RENAME if frame.registers[REG_A4] != 0 => {
             rename_and_delegate_mode(memory, a2, a3, frame.registers[REG_A4])
                 .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
@@ -490,14 +509,14 @@ pub(crate) fn dispatch(
                 )
             })
             .map_or(SYSCALL_ERROR, |()| 0),
-        SYS_GOAL_REVOKE_FILE => {
-            scheduler
-                .revoke_goal_file(a0, fs)
-                .map_or(SYSCALL_ERROR, |rename_discarded| {
-                    frame.registers[REG_A1] = usize::from(rename_discarded);
-                    0
-                })
-        }
+        SYS_GOAL_REVOKE_FILE => scheduler.revoke_goal_file(a0, fs).map_or(
+            SYSCALL_ERROR,
+            |(rename_discarded, replacement)| {
+                frame.registers[REG_A1] = usize::from(rename_discarded);
+                frame.registers[REG_A2] = usize::from(replacement);
+                0
+            },
+        ),
         SYS_GOAL_STATUS if a1 == GOAL_STATUS_GUEST_ONLY => scheduler
             .goal_guest_only(a0)
             .map_or(SYSCALL_ERROR, usize::from),
@@ -551,6 +570,7 @@ pub(crate) fn dispatch(
         SYS_GOAL_CANCEL => match scheduler.cancel_goal(a0, fs) {
             Ok(Poll::Ready(outcome)) => {
                 frame.registers[REG_A1] = usize::from(outcome.rename_discarded);
+                frame.registers[REG_A3] = usize::from(outcome.replacement_discarded);
                 outcome.execution as usize
             }
             Ok(Poll::Pending) => {
@@ -960,6 +980,11 @@ fn run_requested_agent(
         RUN_PLAN_DEFINITION => RequestKind::PlanDefinition,
         RUN_STAGE_RENAME => RequestKind::StageRename,
         RUN_STAGE_RENAME_PAIR => RequestKind::StageRenamePair,
+        RUN_STAGE_REPLACEMENT
+            if length == 0 && (empty_hello || program == Program::External as usize) =>
+        {
+            RequestKind::StageReplacement
+        }
         RUN_HTTPS_PROBE if empty_hello => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_hello => RequestKind::McpInit,
         RUN_MCP_LIST if empty_hello => RequestKind::McpList,

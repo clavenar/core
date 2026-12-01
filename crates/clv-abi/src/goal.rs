@@ -32,6 +32,10 @@ pub const STAGE_GRANTED_RENAME: usize = 1;
 pub const PREVIEW_GRANTED_RENAME: usize = 2;
 /// Stages replacement contents through call 61.
 pub const STAGE_FILE_REPLACEMENT: usize = 1;
+/// Selects an exact replacement grant in call 63.
+pub const GRANT_FILE_REPLACEMENT: usize = usize::MAX;
+/// Stages the replacement bytes held in the agent's live grant through call 64.
+pub const STAGE_GRANTED_REPLACEMENT: usize = 3;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 
@@ -1463,10 +1467,11 @@ impl CheckpointCancelError {
     }
 }
 
-/// Execution can already be finished while a private rename still awaits publication.
+/// Execution can already be finished while a private change awaits publication.
 pub struct CancelOutcome {
     pub execution: CancelResult,
     pub rename_discarded: bool,
+    pub replacement_discarded: bool,
 }
 
 impl CancelOutcome {
@@ -1484,6 +1489,7 @@ impl CancelOutcome {
         Some(Self {
             execution,
             rename_discarded,
+            replacement_discarded: false,
         })
     }
 }

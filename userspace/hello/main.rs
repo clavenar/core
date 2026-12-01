@@ -54,6 +54,11 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             usize::from(!(staged_first && staged_second))
         }
         Some(LaunchRequest::Received {
+            kind: RequestKind::StageReplacement,
+            bytes: b"",
+            ..
+        }) => usize::from(!agent::stage_granted_replacement(handle)),
+        Some(LaunchRequest::Received {
             kind: RequestKind::DelegateWithFile,
             bytes,
             ..

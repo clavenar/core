@@ -48,6 +48,7 @@ impl MessageKind {
                 | RequestKind::ObservePublication
                 | RequestKind::ResumeAgent
                 | RequestKind::ReviewRename
+                | RequestKind::StageReplacement
                 | RequestKind::HttpsProbe
                 | RequestKind::McpInit
                 | RequestKind::McpList

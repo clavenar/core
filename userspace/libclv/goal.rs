@@ -23,8 +23,8 @@ pub use clv_abi::goal::{
 };
 use clv_abi::goal::{
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, GOAL_CANCEL_CHECKPOINT,
-    GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GoalCreateRequest,
-    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
+    GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
+    GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
     STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
     decode_file_changes, decode_rename_batch,
 };
@@ -272,9 +272,14 @@ pub fn revoke_file(goal: usize) -> bool {
 
 /// On success, reports whether this revocation discarded a grant-staged rename.
 pub fn revoke_file_with_outcome(goal: usize) -> Option<bool> {
+    revoke_file_with_changes(goal).map(|(discarded, _)| discarded)
+}
+
+/// Reports whether revocation discarded a proposal and whether it was a replacement.
+pub fn revoke_file_with_changes(goal: usize) -> Option<(bool, bool)> {
     match ecall(SYS_GOAL_REVOKE_FILE, goal, 0, 0, 0, 0) {
-        (0, 0, ..) => Some(false),
-        (0, 1, ..) => Some(true),
+        (0, 0, ..) => Some((false, false)),
+        (0, 1, replacement, _) => Some((true, replacement == 1)),
         _ => None,
     }
 }
@@ -296,6 +301,19 @@ pub fn stage_replacement(goal: usize, fd: usize, contents: &[u8]) -> bool {
         0,
         STAGE_FILE_REPLACEMENT,
         contents.len(),
+    )
+    .0 == 0
+}
+
+/// Gives the direct agent staging authority for these exact replacement bytes.
+pub fn grant_file_for_replacement(goal: usize, fd: usize, contents: &[u8]) -> bool {
+    ecall(
+        SYS_GOAL_GRANT_FILE_FOR_RENAME,
+        goal,
+        fd,
+        contents.as_ptr().expose_provenance(),
+        contents.len(),
+        GRANT_FILE_REPLACEMENT,
     )
     .0 == 0
 }
@@ -388,9 +406,17 @@ pub fn commit_with_receipt(goal: usize, token: ReviewToken) -> Option<CommitOutc
 
 /// Lets the owner discard the goal's pending rename and invalidate its review token.
 pub fn discard(goal: usize) -> Option<DiscardResult> {
-    match syscall(SYS_GOAL_DISCARD, goal, 0, 0) {
-        n if n == DiscardResult::Discarded as usize => Some(DiscardResult::Discarded),
-        n if n == DiscardResult::Empty as usize => Some(DiscardResult::Empty),
+    discard_with_changes(goal).map(|(result, _)| result)
+}
+
+/// Reports the discard result and whether the discarded proposal was a replacement.
+pub fn discard_with_changes(goal: usize) -> Option<(DiscardResult, bool)> {
+    let (result, replacement, ..) = ecall(SYS_GOAL_DISCARD, goal, 0, 0, 0, 0);
+    match result {
+        n if n == DiscardResult::Discarded as usize => {
+            Some((DiscardResult::Discarded, replacement == 1))
+        }
+        n if n == DiscardResult::Empty as usize => Some((DiscardResult::Empty, false)),
         _ => None,
     }
 }
@@ -1059,8 +1085,13 @@ pub fn cancel_with_outcome(goal: usize) -> Option<CancelOutcome> {
 
 /// Cancels the goal and reports journal errors for a live checkpoint.
 pub fn try_cancel_with_outcome(goal: usize) -> Result<CancelOutcome, CheckpointCancelError> {
-    let (execution, rename_discarded, reason, _) = ecall(SYS_GOAL_CANCEL, goal, 0, 0, 0, 0);
+    let (execution, rename_discarded, reason, replacement) =
+        ecall(SYS_GOAL_CANCEL, goal, 0, 0, 0, 0);
     CancelOutcome::from_registers(execution, rename_discarded)
+        .map(|mut outcome| {
+            outcome.replacement_discarded = outcome.rename_discarded && replacement == 1;
+            outcome
+        })
         .ok_or_else(|| CheckpointCancelError::from_raw(reason))
 }
 

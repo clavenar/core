@@ -178,6 +178,7 @@ pub enum RequestKind {
     McpInit = 17,
     McpList = 18,
     McpCall = 19,
+    StageReplacement = 20,
 }
 
 impl RequestKind {
@@ -205,6 +206,7 @@ impl RequestKind {
             value if value == Self::McpInit as usize => Some(Self::McpInit),
             value if value == Self::McpList as usize => Some(Self::McpList),
             value if value == Self::McpCall as usize => Some(Self::McpCall),
+            value if value == Self::StageReplacement as usize => Some(Self::StageReplacement),
             _ => None,
         }
     }

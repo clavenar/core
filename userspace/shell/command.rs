@@ -105,5 +105,6 @@ keywords!(GoalFlag {
     Mock => "--mock",
     Plan => "--plan",
     StageRename => "--stage-rename",
+    StageWrite => "--stage-write",
     Destination => "--destination",
 });

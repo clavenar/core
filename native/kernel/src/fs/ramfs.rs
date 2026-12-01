@@ -3,7 +3,7 @@ mod handles;
 mod rename;
 
 pub(crate) use durable::{RenameJournalFormat, SavedFiles};
-pub(crate) use handles::{FileGrant, FileGrantMode, GrantArgument, TaskFs};
+pub(crate) use handles::{FileGrant, FileGrantMode, GrantArgument, GrantReplacement, TaskFs};
 pub(crate) use rename::{
     DurableRename, PreparedFileChanges, RenamePolicy, StagedFileChange, StagedFileChanges,
 };

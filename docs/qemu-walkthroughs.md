@@ -6015,6 +6015,31 @@ replacement length and reviewer. Repeat with `goal discard` in place of
 `goal commit` to keep the original file. A replacement that omits `approved`
 fails review. An intervening write after review makes the commit conflict.
 
+#### Grant an agent an exact replacement
+
+The goal owner can give the agent staging authority for one file and one
+exact sequence of replacement bytes. Run this sequence in a fresh guest.
+
+```text
+mkdir /work
+write /work/source.txt original
+goal create --publish-under /work --require-rename-review echo
+goal grant-file --stage-write "approved replacement" /work/source.txt
+agent run hello --stage-write
+wait hello
+cat /work/source.txt
+goal diff --via echo
+goal commit
+cat /work/source.txt
+goal close
+```
+
+The agent exits 0 after staging. The owner sees the original contents
+until a reviewed commit. In a fresh run, `goal revoke-file` after the review
+discards the proposal and invalidates the review token. Read-only and
+rename grants cannot stage a replacement. The independent `stage_rename`
+example also handles `agent run external --stage-write`.
+
 ### Observe a reviewed publication
 
 At a fresh `clsh>` prompt, give `hello` a two-file rename goal confined to

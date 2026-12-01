@@ -23,6 +23,8 @@ pub const RUN_MCP_INIT: usize = 256;
 pub const RUN_MCP_LIST: usize = 512;
 /// Selects an empty request to invoke the native MCP search tool.
 pub const RUN_MCP_CALL: usize = 1024;
+/// Selects an empty request to stage the replacement authorized by the file grant.
+pub const RUN_STAGE_REPLACEMENT: usize = 2048;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

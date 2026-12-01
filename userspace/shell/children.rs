@@ -745,7 +745,7 @@ fn agent_run_args(
         let (name, args) = split_word(rest);
         let flag = GoalFlag::parse(name);
         if program != Program::Hello
-            && !(program == Program::External && matches!(flag, GoalFlag::StageRename))
+            && !(program == Program::External && matches!(flag, GoalFlag::StageRename | GoalFlag::StageWrite))
         {
             return None;
         }
@@ -766,6 +766,7 @@ fn agent_run_args(
                 agent::RunRequest::Definition(definition)
             }
             GoalFlag::StageRename if args.is_empty() => agent::RunRequest::StageRename(&[]),
+            GoalFlag::StageWrite if args.is_empty() => agent::RunRequest::StageReplacement,
             GoalFlag::StageRename => {
                 let (first, rest) = split_literal(args)?;
                 if first.is_empty() {
