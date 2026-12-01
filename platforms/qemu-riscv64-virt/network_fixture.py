@@ -25,10 +25,13 @@ from threading import Event
 from time import monotonic, sleep
 from typing import NamedTuple
 
+from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import build_cargo_example, newc_archive
 
 core_root = Path(__file__).resolve().parents[2]
-target_triple = "riscv64gc-unknown-none-elf"
+arch = os.getenv("CLV_TEST_ARCH", "rv64")
+accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
+target_triple = TARGETS[arch]
 
 guest_mac = bytes.fromhex("52 54 00 12 34 56")
 host_mac = bytes.fromhex("02 00 00 00 00 01")
@@ -457,8 +460,9 @@ def build_kernel(target, *, feature=None, ca=None, profile=None, netd_test_case=
                "--target", target_triple, "--target-dir", target, "--release"]
     if feature:
         command.extend(["--features", feature])
-    command.extend(["--", "-C", f"link-arg=-T{core_root / 'native/linker/riscv64.ld'}",
-                    "-C", "link-arg=--no-relax"])
+    if arch == "rv64":
+        command.extend(["--", "-C", f"link-arg=-T{core_root / 'native/linker/riscv64.ld'}",
+                        "-C", "link-arg=--no-relax"])
     env = os.environ.copy()
     env.pop("CLV_NET_PROFILE", None)
     env.pop("CLV_QEMU_NETD_TEST", None)
@@ -478,13 +482,12 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
     with host, nic:
         fd = nic.fileno()
         guest = Popen([
-            "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
-            "-bios", "default", "-display", "none", "-monitor", "none",
+            *machine(arch, accel), "-smp", "1", "-m", "128M",
+            "-display", "none", "-monitor", "none",
             "-serial", "stdio", "-nic", "none",
             "-kernel", image,
-            "-global", "virtio-mmio.force-legacy=off",
             "-netdev", f"dgram,id=net0,local.type=fd,local.str={fd}",
-            "-device", "virtio-net-device,netdev=net0,mac=52:54:00:12:34:56",
+            "-device", virtio(arch, "net", "netdev=net0,mac=52:54:00:12:34:56"),
             *extra_args,
         ], stdin=PIPE, stdout=PIPE, stderr=STDOUT, pass_fds=(fd, *extra_fds))
         nic.close()

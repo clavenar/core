@@ -1,18 +1,17 @@
+use crate::network::Network;
 use clv_abi::TaskCompletion;
 use core::arch::{asm, global_asm};
-use core::ops::ControlFlow;
-use core::task::Poll;
 
 use super::{idle, interrupt, timer};
 use crate::console::{write_hex, write_task};
-use crate::drivers::virtio::net::{self, Nic, NicStartup};
+use crate::drivers::virtio::net::{self, Nic};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::drivers::{plic, uart};
 use crate::fs::ramfs::RamFs;
 use crate::memory::address_space::AddressSpace;
 use crate::memory::usercopy::SSTATUS_SUM;
 use crate::programs::{INITIAL_TASK_INDEX, NETD_TASK_INDEX, TASK_COUNT};
-use crate::scheduler::{HttpsServiceTimeout, Scheduler};
+use crate::scheduler::Scheduler;
 use crate::syscall;
 
 #[cfg(feature = "qemu-supervisor-memory-test")]
@@ -85,162 +84,10 @@ struct KernelState {
     network: Network,
 }
 
-struct Network {
-    nic: Option<Nic>,
-    restart_entropy: Option<Rng>,
-    pending_restart: Option<NetdRestart>,
-}
-
-enum NetdRestart {
-    StartingNic { startup: NicStartup, entropy: Rng },
-    ReadingEntropy { nic: Nic, entropy: Rng },
-}
-
-impl NetdRestart {
-    fn deadline(&self) -> Option<u64> {
-        match self {
-            Self::StartingNic { startup, .. } => Some(startup.deadline()),
-            Self::ReadingEntropy { entropy, .. } => entropy.seed_deadline(),
-        }
-    }
-
-    fn needs_timer_poll(&self) -> bool {
-        // Reset acknowledgement and NIC configuration need explicit checks.
-        match self {
-            Self::StartingNic { .. } => true,
-            Self::ReadingEntropy { entropy, .. } => !entropy.waiting_for_seed(),
-        }
-    }
-}
-
-impl Network {
-    fn recover_netd(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
-        scheduler.stop_netd(fs);
-        self.begin_restart();
-    }
-
-    /// Advances recovery and checks deadlines on a timer wake.
-    fn poll_timer(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
-        if self.pending_restart.as_ref().is_some_and(|restart| {
-            restart.needs_timer_poll()
-                || restart
-                    .deadline()
-                    .is_some_and(|deadline| timer::monotonic_nanos() >= deadline)
-        }) {
-            self.poll_restart(scheduler);
-        }
-        let startup_expired = scheduler
-            .netd_startup_deadline()
-            .is_some_and(|deadline| timer::monotonic_nanos() >= deadline);
-        let service_timeout: Option<&[u8]> = if startup_expired {
-            Some(b"netd startup timed out\r\n")
-        } else {
-            match scheduler.poll_https_deadline() {
-                Some(HttpsServiceTimeout::Claim) => Some(b"netd HTTPS claim timed out\r\n"),
-                Some(HttpsServiceTimeout::Cleanup) => Some(b"netd HTTPS cleanup timed out\r\n"),
-                None => None,
-            }
-        };
-        if let Some(message) = service_timeout {
-            uart::write(message);
-            self.recover_netd(scheduler, fs);
-        } else if self
-            .nic
-            .as_ref()
-            .and_then(Nic::deadline)
-            .is_some_and(|at| timer::monotonic_nanos() >= at)
-        {
-            self.poll_nic(scheduler, fs);
-        } else {
-            scheduler.wake_netd(false, false);
-        }
-    }
-
-    fn poll_nic(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
-        let Some(nic) = &mut self.nic else { return };
-        match nic.poll() {
-            Ok(ready) => scheduler.wake_netd(ready.receive, ready.transmit),
-            Err(error) if error.requires_restart() => {
-                error.report();
-                self.recover_netd(scheduler, fs);
-            }
-            Err(error) => {
-                net::retire(&mut self.nic, error);
-                // Wake the service so its pending call can return an error.
-                scheduler.wake_netd(true, true);
-            }
-        }
-    }
-
-    fn begin_restart(&mut self) {
-        // Consume the restart allowance and remove the NIC from request admission.
-        if let Some(entropy) = self.restart_entropy.take()
-            && let Some(nic) = self.nic.take()
-        {
-            self.pending_restart = Some(NetdRestart::StartingNic {
-                startup: nic.begin_restart(),
-                entropy,
-            });
-            uart::write(b"netd restart pending\r\n");
-            return;
-        }
-        net::shutdown(&mut self.nic);
-        uart::write(b"netd restart unavailable\r\n");
-    }
-
-    fn restart_rng(&self) -> Option<&Rng> {
-        match self.pending_restart.as_ref()? {
-            NetdRestart::ReadingEntropy { entropy, .. } => Some(entropy),
-            NetdRestart::StartingNic { .. } => None,
-        }
-    }
-
-    fn poll_restart(&mut self, scheduler: &mut Scheduler) {
-        let Some(restart) = self.pending_restart.take() else {
-            return;
-        };
-        self.pending_restart = match restart {
-            NetdRestart::StartingNic {
-                startup,
-                mut entropy,
-            } => match startup.poll() {
-                ControlFlow::Continue(startup) => {
-                    Some(NetdRestart::StartingNic { startup, entropy })
-                }
-                ControlFlow::Break(Some(nic)) => {
-                    entropy.begin_net_seeds(true);
-                    Some(NetdRestart::ReadingEntropy { nic, entropy })
-                }
-                ControlFlow::Break(None) => None,
-            },
-            NetdRestart::ReadingEntropy { nic, mut entropy } => match entropy.poll_net_seeds() {
-                Poll::Pending => Some(NetdRestart::ReadingEntropy { nic, entropy }),
-                Poll::Ready(Some(seeds)) => {
-                    scheduler.start_netd(nic.mac(), seeds, true);
-                    nic.enable_interrupt();
-                    self.nic = Some(nic);
-                    return;
-                }
-                Poll::Ready(None) => {
-                    nic.shutdown();
-                    None
-                }
-            },
-        };
-        if self.pending_restart.is_none() {
-            uart::write(b"netd restart unavailable\r\n");
-        }
-    }
-}
-
 static mut KERNEL_STATE: KernelState = KernelState {
     scheduler: None,
     ramfs: RamFs::new(),
-    network: Network {
-        nic: None,
-        restart_entropy: None,
-        pending_restart: None,
-    },
+    network: Network::new(None, None),
 };
 
 unsafe extern "C" {
@@ -291,8 +138,7 @@ pub(crate) unsafe fn start(
     }
     #[cfg(feature = "qemu-supervisor-memory-test")]
     supervisor_memory_test::initialize();
-    state.network.nic = nic;
-    state.network.restart_entropy = entropy;
+    state.network = Network::new(nic, entropy);
     // SAFETY: Only the boot hart starts the scheduler, once per boot.
     let scheduler = unsafe { Scheduler::new(tasks, supervisor_status(), unix_time_offset) };
     let scheduler = state.scheduler.insert(scheduler);
@@ -305,10 +151,7 @@ pub(crate) unsafe fn start(
     for disk in scheduler.journal_disks() {
         disk.enable_interrupt();
     }
-    if let Some(nic) = &state.network.nic {
-        scheduler.start_netd(nic.mac(), net_seeds, false);
-        nic.enable_interrupt();
-    }
+    state.network.start(scheduler, net_seeds);
     interrupt::enable(interrupt::EXTERNAL);
     let first_frame = *scheduler.current_frame();
     arm_timer(scheduler, &state.network);
@@ -467,10 +310,7 @@ fn wait_for_runnable(
     frame: &mut TrapFrame,
 ) {
     while !scheduler.resume_runnable(frame) {
-        let poll_restart = network
-            .pending_restart
-            .as_ref()
-            .is_some_and(NetdRestart::needs_timer_poll);
+        let poll_restart = network.needs_timer_poll();
         let timer_armed = timer::arm_idle(next_deadline(scheduler, network), poll_restart);
         if !timer_armed && !scheduler.shell_waits_for_console() && network.nic.is_none() {
             uart::write(b"all tasks exited\r\n");
@@ -589,10 +429,7 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
 }
 
 fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<u64> {
-    let restart_deadline = network
-        .pending_restart
-        .as_ref()
-        .and_then(NetdRestart::deadline);
+    let restart_deadline = network.restart_deadline();
     scheduler
         .goal_deadline_ns()
         .into_iter()

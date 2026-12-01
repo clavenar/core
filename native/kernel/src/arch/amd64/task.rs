@@ -1,6 +1,10 @@
 use super::{paging::UserEntry, serial, timer, trap::TrapFrame};
-use crate::drivers::virtio::net::Nic;
+use crate::drivers::virtio::{
+    net::{self, Nic},
+    rng::Rng,
+};
 use crate::fs::ramfs::{InitrdAssets, RamFs};
+use crate::network::Network;
 use crate::programs::{EXTERNAL_IMAGE_COUNT, TASK_COUNT};
 use crate::scheduler::Scheduler;
 use crate::syscall::{self, Outcome};
@@ -11,13 +15,13 @@ use core::{arch::asm, fmt::Write};
 struct State {
     scheduler: Option<Scheduler>,
     ramfs: RamFs,
-    nic: Option<Nic>,
+    network: Network,
 }
 
 static mut STATE: State = State {
     scheduler: None,
     ramfs: RamFs::new(),
-    nic: None,
+    network: Network::new(None, None),
 };
 
 pub(super) fn start(
@@ -48,6 +52,14 @@ pub(super) fn start(
     if let Some(port) = scheduler.host_bridge_port() {
         port.enable_interrupt();
     }
+    let nic = unsafe { Nic::attach() };
+    let mut entropy = unsafe { Rng::discover() };
+    let seeds = entropy
+        .as_mut()
+        .and_then(Rng::net_seeds)
+        .unwrap_or_default();
+    state.network = Network::new(nic, entropy);
+    state.network.start(scheduler, seeds);
     if direct {
         scheduler.start_external_boot(digests.map(|digest| digest.is_some()));
     }
@@ -64,8 +76,21 @@ fn expire(scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
     goal || watch || review
 }
 
-fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs) {
+fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network) {
     for source in super::pic::take_pending() {
+        if network
+            .nic
+            .as_ref()
+            .is_some_and(|nic| nic.interrupt_source() == source)
+        {
+            network.poll_nic(scheduler, fs);
+        }
+        if network
+            .restart_rng()
+            .is_some_and(|rng| rng.interrupt_source() == source)
+        {
+            network.poll_restart(scheduler);
+        }
         scheduler.wake_journal_saves(Some(source), fs);
         if scheduler
             .host_bridge_port()
@@ -74,6 +99,7 @@ fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs) {
             scheduler.wake_host_reply(true);
         }
     }
+    network.poll_timer(scheduler, fs);
     scheduler.wake_journal_saves(None, fs);
     scheduler.wake_host_reply(false);
     if serial::take_receive_event() {
@@ -81,13 +107,13 @@ fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs) {
     }
 }
 
-fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, frame: &mut TrapFrame) {
+fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network, frame: &mut TrapFrame) {
     while !scheduler.resume_runnable(frame) {
         // Kernel-mode IRQ stubs only acknowledge hardware and set wake flags.
         unsafe {
             asm!("sti", "hlt", "cli", options(nomem, nostack));
         }
-        service_events(scheduler, fs);
+        service_events(scheduler, fs, network);
         expire(scheduler, fs);
     }
 }
@@ -97,18 +123,19 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
     let state = unsafe { &mut *(&raw mut STATE) };
     let scheduler = state.scheduler.as_mut().expect("user trap before startup");
     let fs = &mut state.ramfs;
+    let network = &mut state.network;
     let previous = scheduler.current_id();
-    service_events(scheduler, fs);
     let spent = scheduler.charge_goal_cpu_time(timer::ticks_to_nanos(user_ticks), fs);
-    if expire(scheduler, fs) || spent {
-        resume(scheduler, fs, frame);
+    service_events(scheduler, fs, network);
+    if expire(scheduler, fs) || spent || !scheduler.current_is_runnable() {
+        resume(scheduler, fs, network, frame);
     } else {
         match frame.vector {
             32 => {
                 scheduler.preempt(frame);
             }
             33..=47 => {}
-            256 => match syscall::dispatch(scheduler, fs, &mut state.nic, frame) {
+            256 => match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {
                 Outcome::Resume { .. } => {}
                 Outcome::Exit(status) => {
                     if !scheduler.has_active_pipe_reader()
@@ -117,17 +144,24 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                         let _ = write!(serial::Writer, "AMD64 user exited status={status}\r\n");
                     }
                     scheduler.stop_current(fs, TaskCompletion::Exited(status));
-                    resume(scheduler, fs, frame);
+                    if scheduler.is_netd() {
+                        if status != 0 && network.nic.is_some() {
+                            network.begin_restart();
+                        } else {
+                            net::shutdown(&mut network.nic);
+                        }
+                    }
+                    resume(scheduler, fs, network, frame);
                 }
                 Outcome::Wait => {
                     if !scheduler.current_is_runnable() {
-                        resume(scheduler, fs, frame);
+                        resume(scheduler, fs, network, frame);
                     }
                 }
                 Outcome::RestartNetd(error) => {
                     error.report();
-                    scheduler.stop_netd(fs);
-                    resume(scheduler, fs, frame);
+                    network.recover_netd(scheduler, fs);
+                    resume(scheduler, fs, network, frame);
                 }
             },
             vector => {
@@ -140,7 +174,10 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                     );
                 }
                 scheduler.stop_current(fs, TaskCompletion::Faulted(vector));
-                resume(scheduler, fs, frame);
+                if scheduler.is_netd() {
+                    network.begin_restart();
+                }
+                resume(scheduler, fs, network, frame);
             }
         }
     }

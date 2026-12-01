@@ -11,6 +11,7 @@ mod host_bridge;
 mod image_limits;
 mod ipc;
 mod memory;
+mod network;
 mod programs;
 #[cfg(target_arch = "riscv64")]
 mod rv64_boot;
