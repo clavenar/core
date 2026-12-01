@@ -551,7 +551,7 @@ def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), veri
         args = (
             "-chardev", f"socket,id=rng-source,fd={fd}",
             "-object", "rng-egd,id=rng0,chardev=rng-source",
-            "-device", f"virtio-rng-device,rng=rng0,max-bytes={quota},period={period_ms}",
+            "-device", virtio(arch, "rng", f"rng=rng0,max-bytes={quota},period={period_ms}"),
         )
         result = boot(image, http_case="complete" if verify is None else None,
                       extra_args=args + extra_args, extra_fds=(fd,), verify=verify, shell_exits=shell_exits)
@@ -562,7 +562,7 @@ def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), veri
 def check_rng(image):
     ready = b"netd crypto entropy ready"
     unavailable = b"netd crypto entropy unavailable"
-    device = ("-device", "virtio-rng-device,rng=rng0")
+    device = ("-device", virtio(arch, "rng", "rng=rng0"))
     system_rng = ("-object", "rng-random,id=rng0,filename=/dev/urandom")
     sequences = []
     for _ in range(2):
@@ -2915,7 +2915,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     metadata["kernel_features"] != ["tls-probe"] or metadata.get("rebuild_verified") is not True):
                 raise RuntimeError("The TLS bundle is missing verified build metadata")
             args = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
-                    "-device", "virtio-rng-device,rng=rng0")
+                    "-device", virtio(arch, "rng", "rng=rng0"))
             image = bundle / f"{bundle.name}.elf"
             check_independent_organizer(image, files, args, credentials=valid, profile=profile,
                                         version=metadata["kernel_version"], durable=True)
@@ -2958,7 +2958,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
 
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
         system_rng = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
-                      "-device", "virtio-rng-device,rng=rng0")
+                      "-device", virtio(arch, "rng", "rng=rng0"))
 
         def rtc(time):
             return "-rtc", f"base={time:%Y-%m-%dT%H:%M:%S},clock=vm"

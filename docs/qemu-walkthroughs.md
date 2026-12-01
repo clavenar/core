@@ -98,6 +98,25 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Run the organizer with native MCP](#run-the-organizer-with-native-mcp)
 - [Helper accounting and revocation](#helper-accounting-and-revocation)
 
+## Run the native AMD64 network service
+
+From the repository root, run these checks with QEMU's PC machine. Each check
+builds the kernel it needs and joins the guest NIC to a private socket pair.
+
+```sh
+export CLV_TEST_ARCH=amd64
+python3 platforms/qemu-riscv64-virt/network_fixture.py ethernet
+python3 platforms/qemu-riscv64-virt/network_fixture.py rng
+python3 platforms/qemu-riscv64-virt/network_fixture.py rtc
+unset CLV_TEST_ARCH
+```
+
+The packet check exchanges Ethernet, ARP, ICMP, UDP and TCP with the isolated
+`netd` process. The RNG check supplies complete, split and incomplete entropy
+reads and inspects the resulting TCP behavior. The RTC check repeats a
+timestamped HTTP exchange at two UTC dates. On an AMD64 host with access to
+`/dev/kvm`, set `CLV_AMD64_ACCEL=kvm` to run the same checks with KVM.
+
 ## Boot and shell
 
 In an ANSI terminal, the shell displays the `clsh>` prompt and help headings
