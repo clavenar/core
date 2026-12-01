@@ -111,6 +111,8 @@ checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
 The bundle includes `lookup.wasm` and `stdout.wasm` with instructions in `BOOT.txt`.
 Their SHA-256 values appear in `build.json` and in the guest launch commands.
+The bundle includes a blank `ramfs-tree.img` journal. Follow `BOOT.txt` to
+boot with a writable copy for reviewed publication and recovery.
 Add `--verify-reproducible` to compare the ELF and Wasm modules with
 independent builds. CI requires the hashes to match before
 uploading its default RV64 bundle.

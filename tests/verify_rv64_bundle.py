@@ -30,6 +30,8 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         raise SystemExit("The bundle differs from the checkout's native ABI version.")
     if metadata.get("wasm_fixture") != "lookup.wasm" or metadata.get("wasi_stdout_fixture") != "stdout.wasm":
         raise SystemExit("The bundle does not identify both portable fixtures.")
+    if metadata.get("ramfs_journal_template") != "ramfs-tree.img":
+        raise SystemExit("The bundle does not identify the RamFS journal template.")
 
     version = metadata["kernel_version"]
     banner = f"Clavenar kernel booted (v{version})".encode()
@@ -55,6 +57,8 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
                 assert b"external exited 0x000000000000002a" in result, result
 
         target_dir = Path(directory) / "cargo"
+        template = bundle / metadata["ramfs_journal_template"]
+        verify_packaged_ramfs_tree(kernel, template, Path(directory) / "ramfs-work.img")
         wasm_worker = build_cargo_example(target_dir, "wasm_const")
         verify_packaged_wasm(kernel, wasm_worker, bundle, metadata)
         grant_example = build_cargo_example(target_dir, "read_grant")
@@ -84,6 +88,38 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
                 mcp_port=tool_port, calls=calls,
             )
     print(f"RV64 bundle {version} booted and ran independently compiled ELFs and both portable fixtures.")
+
+
+def verify_packaged_ramfs_tree(kernel, template, journal):
+    blank = template.read_bytes()
+    assert blank == b"CLVRNM07".ljust(9 * 512, b"\0"), "The RamFS journal template must be blank."
+    journal.write_bytes(blank)
+    with closing(QemuShell(journal, kernel=kernel)) as guest:
+        boot = guest.read_prompt("RamFS journal template boot")
+        assert b"durable rename journal ready" in boot.splitlines(), boot
+        guest.command("mkdir /work")
+        guest.command("mkdir /work/inbox")
+        for operation, staged, committed in (
+            ("goal stage-create note.txt approved", b"creation staged", b"creation committed"),
+            ("goal stage-delete /work/inbox/note.txt", b"deletion staged", b"deletion committed"),
+        ):
+            assert b"goal created 0x" in guest.command("goal create --durable --publish-under /work/inbox")
+            assert staged in guest.command(operation).splitlines()
+            assert b"goal child=0x" in guest.command("goal run hello")
+            assert b"hello exited 0x0000000000000000" in guest.command("wait hello").splitlines()
+            assert b"ready to commit" in guest.command("goal diff --via echo")
+            result = guest.command("goal commit")
+            assert committed in result, result
+            assert b"goal closed" in guest.command("goal close").splitlines()
+    image = journal.read_bytes()
+    with closing(QemuShell(journal, read_only=True, kernel=kernel)) as guest:
+        boot = guest.read_prompt("read-only RamFS tree recovery")
+        assert b"durable rename recovered generation=0x0000000000000002" in boot, boot
+        assert b"inbox" in guest.command("ls /work").splitlines()
+        assert b"cannot open path" in guest.command("cat /work/inbox/note.txt").splitlines()
+        assert b"durable_format=full-tree journal_writes=unavailable" in guest.command("goal status --durable")
+    assert journal.read_bytes() == image
+    assert template.read_bytes() == blank
 
 
 def verify_packaged_wasm(kernel, worker, bundle, metadata):

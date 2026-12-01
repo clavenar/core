@@ -96,6 +96,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         "target": TARGET,
         "wasm_fixture": "lookup.wasm",
         "wasi_stdout_fixture": "stdout.wasm",
+        "ramfs_journal_template": "ramfs-tree.img",
     }
     if network is not None:
         metadata["kernel_features"] = ["tls-probe"]
@@ -108,6 +109,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
+        (output / metadata["ramfs_journal_template"]).write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
         modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout")}
         module_pins = {name: sha256(module.read_bytes()).hexdigest() for name, module in modules.items()}
         metadata["wasm_fixture_sha256"] = module_pins["lookup"]
@@ -147,6 +149,13 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "recv hello\n"
             "goal close\n"
             '\nExpect Wasm result 4 and Wasm stdout "Hi\\x1b\\n".\n'
+            "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
+            "cp ramfs-tree.img ramfs-work.img\n"
+            "qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \\\n"
+            f"  -nic none -kernel {elf.name} -global virtio-mmio.force-legacy=off \\\n"
+            "  -drive file=ramfs-work.img,format=raw,if=none,id=journal,cache=writeback \\\n"
+            "  -device virtio-blk-device,drive=journal\n"
+            "\nExpect durable rename journal ready. Keep ramfs-work.img for the next boot.\n"
         )
         if network is not None:
             instructions += (
