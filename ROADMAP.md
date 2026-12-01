@@ -6,6 +6,12 @@ architecture document defines the full exit criteria for each phase and the
 cumulative release gates. Kernel package versions identify individual builds.
 The planned AMD64 port targets KVM Goal Machines. [Development roadmap](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#23-development-roadmap)
 
+Kernel 0.3.99 verifies the standalone organizer from a reproducible TLS
+bundle. The pinned worker collects an approved native MCP result. An
+independently compiled reviewer approves the staged rename and a third
+task observes publication. The committed file, batch digest and revision
+survive reboot. [Packaged native acceptance](docs/qemu-walkthroughs.md#run-the-organizer-with-native-mcp)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |

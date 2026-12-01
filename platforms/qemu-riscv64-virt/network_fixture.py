@@ -1742,16 +1742,21 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
     )
     saved = None
     for case in cases:
+        published_row = None
         local = "ordinary note" if case == "local-miss" else "approved Hello from work"
         guest_command(guest, f"write /work/source.txt {local}")
         grant = "" if case == "missing-grant" else " --allow-mcp-call"
         persistence = " --durable" if durable else ""
-        require(
+        created = require(
             f"goal create --children 2 --allow-tool text.search@1{grant}{persistence} --reply-bytes 1042 "
             "--read-under /work --read-bytes 64 --rename-under /work "
             f"--preserve-file /work/source.txt --require-rename-review {reviewer}{pins}",
             b"goal created 0x",
         )
+        goal = re.search(rb"goal created (0x[0-9a-f]{16})", created)[1]
+        if durable:
+            armed = require("goal observe --on-publication echo", b"goal monitor=0x")
+            monitor = re.search(rb"goal monitor=(0x[0-9a-f]{16})", armed)[1]
         require(
             "goal grant-file --stage-rename --destination final.txt "
             "--delegate-to grep --argument Hello /work/source.txt",
@@ -1834,6 +1839,11 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
                 require("goal observe --collect", b"https-denial alert goal=", row, b"action=revoke-file")
         else:
             require("goal audit --https", b"entries=1", b" child=" + child + b" operation=mcp-call", b"status=complete")
+        if durable:
+            text = (profile.result_text or "Hello from MCP").encode()
+            result = f"collected=yes result_bytes={len(text)} result_sha256={sha256(text).hexdigest()}".encode()
+            require("goal audit --https-results", b"entries=1",
+                    b" child=" + child + b" operation=mcp-call", b"status=complete", result)
         if case == "source-changed":
             require("goal audit --renames", b"denied=base-changed caller=agent caller_child=" + child)
             local = "changed during the HTTPS exchange"
@@ -1851,12 +1861,24 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             staged = require("goal diff --digest", b"entries=1 sha256=")
             batch = re.search(rb"file batch base=(\d+) entries=1 sha256=([0-9a-f]{64})", staged)
             digest = batch[2].decode()
-            require(f"goal diff --via {reviewer}", b"rename /work/source.txt -> final.txt", b"ready to commit")
+            reviewed = require(f"goal diff --via {reviewer}", b"rename /work/source.txt -> final.txt",
+                               b"ready to commit")
             require("cat /work/source.txt", local.encode())
             require(f"goal commit --digest {digest}", b"rename committed")
             require("cat /work/final.txt", local.encode())
             require("cat /work/source.txt", b"cannot open path")
             if durable:
+                approval = re.search(rb"reviewed by supervisor=(0x[0-9a-f]{16}) goal=(0x[0-9a-f]{16})", reviewed)
+                if approval is None or approval[2] != goal or len({child, approval[1], monitor}) != 3:
+                    raise RuntimeError(f"The native publication lacks three distinct launches: {reviewed!r}")
+                require("goal observe --collect",
+                        b"outcome=published renames=1 reviewer=" + approval[1])
+                published_row = (
+                    b'source="/work/source.txt" new_name="final.txt" base=%d revision=%d outcome=published '
+                    b"goal=%s reviewer=%s staged_by=%s batch_sha256=%s"
+                    % (int(batch[1]), int(batch[1]) + 1, goal, approval[1], child, batch[2])
+                )
+                require("goal audit --publication-digest", b"entries=1 overwritten=0", published_row)
                 status = require("goal status --durable",
                                  b"durable_format=tree-revision journal_writes=available",
                                  b"generation=0x0000000000000001")
@@ -1867,6 +1889,8 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         else:
             require("goal diff", b"no staged changes")
         require("goal close", b"goal closed")
+        if published_row is not None:
+            require("goal audit --publication-digest --last-closed", b"entries=1 overwritten=0", published_row)
         if denial is not None:
             require("goal audit --https-denials --last-closed", counts, row)
         if early_attempts and not reflex_revocation:
