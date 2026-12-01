@@ -22,6 +22,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
+from machine_lease import supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
@@ -487,7 +488,9 @@ def run_qemu(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
+    parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
@@ -515,6 +518,11 @@ def main() -> int:
         help="host response to exercise",
     )
     args = parser.parse_args()
+    if args.lease_ms is not None:
+        if not 0 < args.lease_ms < 2**63:
+            parser.error("--lease-ms requires a positive 63-bit duration")
+        _, worker_args = lease_options.parse_known_args()
+        return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms)
     if args.accel == "kvm" and args.arch != "amd64":
         parser.error("--accel kvm requires --arch amd64")
     if args.kernel is None:

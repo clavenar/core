@@ -244,6 +244,21 @@ class Amd64Boot(unittest.TestCase):
                 self.assertEqual(list(rows), [("amd64", accel, kernel_pin, None),
                                               ("amd64", accel, kernel_pin, sha256(archive.read_bytes()).hexdigest())])
 
+    def test_host_lease_stops_guest_and_broker(self):
+        for cancel, expected in ((False, 124), (True, 143)):
+            with self.subTest(cancel=cancel), TemporaryDirectory() as directory:
+                journal = Path(directory) / "broker.sqlite3"
+                duration = "10000" if cancel else "1800"
+                args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
+                        "--lease-ms", duration, "--mode", "search", "--journal", journal]
+                with closing(QemuShell(broker_args=args)) as guest:
+                    self.assertIn(b"host bridge ready", guest.read_prompt("leased boot"))
+                    self.assertIn(b"Hello from RamFS", guest.command("cat /hello.txt"))
+                    if cancel:
+                        guest.guest.terminate()
+                    self.assertEqual(guest.guest.wait(timeout=4), expected)
+                    self.assertEqual(guest.guest.stdout.read(), b"")
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

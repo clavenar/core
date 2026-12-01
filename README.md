@@ -67,6 +67,16 @@ bundle=$(python3 xtask/native_release.py --arch amd64 --verify-reproducible --bu
 CLV_TEST_ARCH=amd64 python3 tests/verify_native_bundle.py "$bundle" --revision "$(git rev-parse HEAD)"
 ```
 
+To put a host wall-clock limit on a no-NIC VM and its broker, run the following command.
+
+```sh
+python3 platforms/qemu-riscv64-virt/host_bridge.py --arch amd64 --accel kvm --mode probe-only --lease-ms 30000
+```
+
+The supervisor returns status 124 at expiry. Sending it SIGTERM cancels the
+machine and returns 143. The supervisor removes its private boot inputs and
+sockets. An explicitly supplied journal or disk persists across runs.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
