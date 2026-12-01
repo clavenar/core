@@ -701,7 +701,7 @@ agent's reply-byte allowance.
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
-| 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
+| 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement, 2 combined denials) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending change was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal. `a1` is 1 if a replacement was discarded. |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
 | 68 `goal_observe` | `a0` observer's writable user destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
@@ -2048,6 +2048,20 @@ live grant of the required kind. Code 18 (`replacement-too-large`) means
 the proposed length exceeds the granted limit or maximum replacement size.
 `goal audit --replacements` reads the open goal's audit. After a successful
 close, `goal audit --last-closed --replacements` reads the retained snapshot.
+
+#### Replay file staging denials
+
+View 2 records each file staging denial in call order, including when a
+watch is absent. Each 32-byte row uses the same event format as the file
+staging watch. An aborted pair records only the operation that failed.
+The retained and overwritten counts sum to the total denials, saturating
+at the largest RV64 unsigned count. This view has its own four-row history
+and survives goal close in the saved snapshot.
+
+`goal observe --replay-file-stage [--last-closed] [--after-denials N]`
+evaluates the threshold for that snapshot and prints the oldest retained
+denial. It leaves live watches, queued alerts and the file batch intact.
+[File staging watch and replay](qemu-walkthroughs.md#watch-for-a-file-staging-denial)
 
 ### Publication audit
 

@@ -4125,6 +4125,12 @@ waits for the threshold, reports the first denial and counts additional
 ones as suppressed. An atomic pair failure counts once even when both
 file audit rows record its disposition.
 
+After the denial, run `goal observe --replay-file-stage --after-denials 2`.
+The result says `matches=1` and `result=below-threshold`. After `goal close`,
+add `--last-closed` to replay the same history. Replay counts denials that
+have rolled out of the four-row history and reports the oldest retained
+match. The monitor alert still describes the first denial after arming.
+
 ### Replay an egress denial rule
 
 At `clsh>`, record a blocked serial write and replay two thresholds before

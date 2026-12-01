@@ -59,6 +59,8 @@ impl RenameDenial {
 
 /// Selects replacement staging decisions in call 65.
 pub const GOAL_AUDIT_REPLACEMENTS: usize = 1;
+/// Selects rejected rename and replacement calls together in call 65.
+pub const GOAL_AUDIT_FILE_STAGE_DENIALS: usize = 2;
 
 /// Caller, decision and byte count. This record never holds replacement contents.
 pub type EncodedReplacementRecord = [[u8; 8]; 3];

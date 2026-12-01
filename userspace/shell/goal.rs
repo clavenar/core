@@ -840,6 +840,7 @@ pub(super) fn replay_denials(target: ReplayTarget, selector: GoalMonitorKind, th
         GoalMonitorKind::EgressDenial(operation) => {
             return replay_egress_denials(handle, operation, threshold);
         }
+        GoalMonitorKind::FileStageDenial => return replay_file_stage_denials(handle, threshold),
         _ => {}
     }
     let unavailable: &[u8] = if selector == GoalMonitorKind::ReadDenial {
@@ -937,6 +938,26 @@ fn replay_egress_denials(handle: usize, operation: Option<EgressOperation>, thre
     print_denial_replay(handle, selector, threshold, total, overwritten, first);
 }
 
+fn replay_file_stage_denials(handle: usize, threshold: usize) {
+    let unavailable = b"cannot read file staging audit for replay\r\n";
+    let selector = GoalMonitorKind::FileStageDenial;
+    let mut records = [Default::default(); AUDIT_CAPACITY];
+    let Some((rows, overwritten)) = goal::file_stage_denial_audit_rows(handle, &mut records) else {
+        return print(unavailable);
+    };
+    let first = if let Some(record) = rows.first() {
+        let Some(event) = DenialEvent::decode(record.as_flattened())
+            .filter(|event| event.goal == handle && selector.matches_event(*event))
+        else {
+            return print(unavailable);
+        };
+        Some(event.detail)
+    } else {
+        None
+    };
+    print_denial_replay(handle, selector, threshold, rows.len().saturating_add(overwritten), overwritten, first);
+}
+
 fn print_denial_replay(
     handle: usize,
     selector: GoalMonitorKind,
@@ -952,6 +973,7 @@ fn print_denial_replay(
         GoalMonitorKind::ReadDenial => b"read-scope replay goal=",
         GoalMonitorKind::ReplyBudgetDenial => b"reply-budget replay goal=",
         GoalMonitorKind::EgressDenial(_) => b"egress-denial replay goal=",
+        GoalMonitorKind::FileStageDenial => b"file-stage-denial replay goal=",
         _ => b"read-budget replay goal=",
     };
     let result: &[u8] = if matches >= threshold {

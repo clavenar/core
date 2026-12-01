@@ -187,7 +187,8 @@ impl Children {
                 | b"--replay-read-scope"
                 | b"--replay-read-budget"
                 | b"--replay-reply-budget"
-                | b"--replay-egress"),
+                | b"--replay-egress"
+                | b"--replay-file-stage"),
                 arguments,
             ) => {
                 let replay = matches!(
@@ -196,6 +197,7 @@ impl Children {
                         | b"--replay-read-budget"
                         | b"--replay-reply-budget"
                         | b"--replay-egress"
+                        | b"--replay-file-stage"
                 );
                 let mut options = if replay {
                     arguments
@@ -213,7 +215,7 @@ impl Children {
                     b"--on-egress-denial" | b"--replay-egress" => {
                         GoalMonitorKind::EgressDenial(None)
                     }
-                    b"--on-file-stage-denial" => GoalMonitorKind::FileStageDenial,
+                    b"--on-file-stage-denial" | b"--replay-file-stage" => GoalMonitorKind::FileStageDenial,
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;

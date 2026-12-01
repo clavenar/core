@@ -322,12 +322,7 @@ impl Scheduler {
                 .stage_replacement(fs, fd, length, &goal.rename_policy, copy)
         });
         let outcome = goal.record_replacement(fs, LaunchParent::Shell, Some(length), staged);
-        self.file_stage_result(
-            handle,
-            LaunchParent::Shell,
-            GrantedFileChange::Replace,
-            outcome,
-        )
+        self.file_stage_result(LaunchParent::Shell, GrantedFileChange::Replace, outcome)
     }
 
     pub(crate) fn stage_agent_rename(
@@ -348,8 +343,7 @@ impl Scheduler {
         length: Option<usize>,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
-        let (goal, member, _) = self.current_agent_member()?;
-        let handle = goal.handle;
+        let (_, member, _) = self.current_agent_member()?;
         let child = member.handle;
         let goal = self.goal.as_mut()?;
         let staged = goal.check_replacement_staging().and_then(|()| {
@@ -365,7 +359,7 @@ impl Scheduler {
         });
         let caller = LaunchParent::Agent(child);
         let outcome = goal.record_replacement(fs, caller, length, staged);
-        self.file_stage_result(handle, caller, GrantedFileChange::Replace, outcome)
+        self.file_stage_result(caller, GrantedFileChange::Replace, outcome)
     }
 
     pub(crate) fn agent_file_change_preview(&self, fd: usize) -> Option<(FileChange<'_>, u64)> {
@@ -402,7 +396,7 @@ impl Scheduler {
             Err(reason) => {
                 goal.audit
                     .record_exact_file_stage(caller, first.change, Err(reason));
-                return self.file_stage_result(handle, caller, operations[0], Err(reason));
+                return self.file_stage_result(caller, operations[0], Err(reason));
             }
         };
         let mut batch = StagedFileChanges::new(staged);
@@ -418,7 +412,7 @@ impl Scheduler {
             .record_exact_file_stage(caller, second.change, outcome);
         if outcome.is_err() {
             batch.discard(fs);
-            return self.file_stage_result(handle, caller, operations[1], outcome);
+            return self.file_stage_result(caller, operations[1], outcome);
         }
         goal.install_file_changes(batch);
         Some(0)
@@ -456,26 +450,27 @@ impl Scheduler {
             }
             .encode(),
         );
-        let handle = goal.handle;
-        self.file_stage_result(handle, caller, GrantedFileChange::Rename, outcome)
+        self.file_stage_result(caller, GrantedFileChange::Rename, outcome)
     }
 
     fn file_stage_result(
         &mut self,
-        goal: usize,
         caller: LaunchParent,
         operation: GrantedFileChange,
         outcome: Result<(), RenameDenial>,
     ) -> Option<usize> {
         if let Err(reason) = outcome {
-            self.record_denial(DenialEvent {
-                goal,
+            let goal = self.goal.as_mut()?;
+            let event = DenialEvent {
+                goal: goal.handle,
                 detail: DenialDetail::FileStage {
                     caller,
                     operation,
                     reason,
                 },
-            });
+            };
+            goal.audit.file_stage_denials.record(event.encode());
+            self.record_denial(event);
             return None;
         }
         Some(0)

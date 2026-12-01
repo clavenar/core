@@ -139,6 +139,8 @@ entries! {
             "Evaluate a threshold against retained reply-budget denials",
         "goal observe --replay-egress [--last-closed] [--operation NAME] [--after-denials N]" =>
             "Evaluate a threshold against the goal's guest-only egress denials",
+        "goal observe --replay-file-stage [--last-closed] [--after-denials N]" =>
+            "Evaluate a threshold against rejected file staging",
         "  --last-closed" => "Replay the most recently closed goal",
         "goal observe --status" => "Show the current denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending denial watch",

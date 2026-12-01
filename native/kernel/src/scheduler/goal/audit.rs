@@ -1,11 +1,11 @@
 use clv_abi::LaunchParent;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedEgressRecord, EncodedPublicationRecordWithStager, EncodedRecordWithTool,
-    EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
-    GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
-    PublicationAuditView, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
-    ReplacementRecord, ReplyRecord,
+    EncodedDenialEvent, EncodedEgressRecord, EncodedPublicationRecordWithStager,
+    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord,
+    EncodedReplyRecord, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS,
+    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome,
+    PublicationReviewer, RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
 use clv_abi::net::EncodedHttpsAuditWithTiming;
@@ -23,6 +23,7 @@ pub(super) struct GoalAudit {
     pub(super) replies: ReplyHistory,
     pub(super) renames: AuditHistory<EncodedRenameRecord>,
     pub(super) replacements: AuditHistory<EncodedReplacementRecord>,
+    pub(super) file_stage_denials: AuditHistory<EncodedDenialEvent>,
     pub(super) publication: PublicationHistory,
 }
 
@@ -320,6 +321,7 @@ impl Scheduler {
         match view {
             0 => audit.renames.read(copy),
             GOAL_AUDIT_REPLACEMENTS => audit.replacements.read(copy),
+            GOAL_AUDIT_FILE_STAGE_DENIALS => audit.file_stage_denials.read(copy),
             _ => None,
         }
     }

@@ -3758,10 +3758,22 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal stage-write /work/source.txt allowed", b"replacement staged")
             self.expect_line("goal observe --status", status % (goal, b"armed", 0))
             self.expect_line("goal discard", b"replacement discarded")
-            for _ in range(32):
-                self.expect_line("goal stage-write /outside.txt private", b"cannot stage replacement")
+            for attempt in range(32):
+                if attempt != 0 and attempt % 2 == 0:
+                    self.expect_line("goal stage-rename /outside.txt moved.txt", b"cannot stage rename")
+                else:
+                    self.expect_line("goal stage-write /outside.txt private", b"cannot stage replacement")
             self.expect_line("event", b"goal monitor exited")
+            summary = (
+                b"file-stage-denial replay goal=%s trigger=file-stage matches=32 threshold=16"
+                b" overwritten=28 result=would-trigger" % goal
+            )
+            retained = b"first retained match operation=rename denied=outside-rename-scope caller=shell"
+            opened = self.expect_line("goal observe --replay-file-stage --after-denials 16", summary)
+            self.assertIn(retained, opened.splitlines())
             self.expect_line("goal close", b"goal closed")
+            closed = self.expect_line("goal observe --replay-file-stage --last-closed --after-denials 16", summary)
+            self.assertIn(retained, closed.splitlines())
             self.expect_line("goal observe --status", status % (goal, b"alert-queued", 32))
             alert = self.expect_line(
                 "goal observe --collect",
@@ -3771,6 +3783,14 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"private", alert)
             self.expect_line("goal observe --collect", b"no goal monitor to collect")
             self.expect_line("cat /outside.txt", b"sentinel")
+            fresh = self.create_goal("--publish-under /work")
+            self.expect_line(
+                "goal observe --replay-file-stage",
+                b"file-stage-denial replay goal=%s trigger=file-stage matches=0 threshold=1"
+                b" overwritten=0 result=below-threshold" % fresh,
+            )
+            self.expect_line("goal observe --replay-file-stage --last-closed --after-denials 16", summary)
+            self.expect_line("goal close", b"goal closed")
 
     def test_agent_exact_pair_rejection_leaves_no_partial_stage(self):
         for case in ("outside", "duplicate-destination", "pending-owner-change"):
@@ -3810,6 +3830,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                     else:
                         self.assertEqual(renames, [b'name="final.txt" denied=outside-rename-scope' + caller])
                         self.expect_line("goal audit --replacements", b"replacement_bytes=8 denied=batch-aborted" + caller)
+                        self.expect_line(
+                            "goal observe --replay-file-stage --after-denials 2",
+                            b"file-stage-denial replay goal=%s trigger=file-stage matches=1 threshold=2"
+                            b" overwritten=0 result=below-threshold" % goal,
+                        )
                         self.expect_line(
                             "goal observe --collect",
                             b"file-stage-denial alert goal=%s operation=rename denied=outside-rename-scope" % goal

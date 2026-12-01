@@ -12,8 +12,8 @@ pub use publication::{
     PublicationOutcome, PublicationRecord, PublicationReviewer, PublishedFileChange,
 };
 pub use rename::{
-    EncodedRenameRecord, EncodedReplacementRecord, GOAL_AUDIT_REPLACEMENTS, RenameDenial,
-    RenameRecord, ReplacementRecord,
+    EncodedRenameRecord, EncodedReplacementRecord, GOAL_AUDIT_FILE_STAGE_DENIALS,
+    GOAL_AUDIT_REPLACEMENTS, RenameDenial, RenameRecord, ReplacementRecord,
 };
 
 use crate::agent::{GrantedFileChange, SHA256_BYTES};

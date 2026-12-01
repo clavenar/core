@@ -1,10 +1,11 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
-    DenialSnapshot, EgressOperation, EncodedDenialSnapshot, EncodedEgressRecord,
-    EncodedPublicationObservation, EncodedPublicationRecord, EncodedPublicationRecordWithStager,
-    EncodedReadDecision, EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord,
-    EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS,
-    GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
+    DenialSnapshot, EgressOperation, EncodedDenialEvent, EncodedDenialSnapshot,
+    EncodedEgressRecord, EncodedPublicationObservation, EncodedPublicationRecord,
+    EncodedPublicationRecordWithStager, EncodedReadDecision, EncodedReadRecordWithLimit,
+    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord,
+    EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_HTTPS,
+    GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
     HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView,
     PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
     ReadRecordWithLimit, ReplyRecord,
@@ -632,6 +633,20 @@ pub fn replacement_audit_rows(
         SYS_GOAL_RENAME_AUDIT,
         goal,
         GOAL_AUDIT_REPLACEMENTS,
+        records,
+    )?;
+    Some((rows, overwritten))
+}
+
+/// Reads rejected file staging calls in order for the open or most recently closed goal.
+pub fn file_stage_denial_audit_rows(
+    goal: usize,
+    records: &mut [EncodedDenialEvent; AUDIT_CAPACITY],
+) -> Option<(&[EncodedDenialEvent], usize)> {
+    let (rows, overwritten, _) = audit_rows(
+        SYS_GOAL_RENAME_AUDIT,
+        goal,
+        GOAL_AUDIT_FILE_STAGE_DENIALS,
         records,
     )?;
     Some((rows, overwritten))
