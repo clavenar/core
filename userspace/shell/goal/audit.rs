@@ -245,6 +245,7 @@ fn print_file_grant(decision: FileGrantDecision) {
         FileGrantAction::Replace => b"stage-write",
         FileGrantAction::ProposeReplacement => b"propose-write",
         FileGrantAction::Delete => b"stage-delete",
+        FileGrantAction::Directory => b"directory",
     };
     let outcome: &[u8] = match decision.outcome {
         Ok(()) => b" granted",

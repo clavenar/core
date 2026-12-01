@@ -101,6 +101,7 @@ entries! {
     McpToken { "goal mcp-token <token>" => "Silently enter a bearer token for one native MCP exchange" },
     GrantFile {
         "goal grant-file [mode] <path>" => "Grant a read-only file. Choose at most one mode",
+        "  --directory" => "Grant read-only access confined to this directory",
         "  --stage-rename" => "Grant staging access (repeat for a two-rename goal)",
         "  --stage-rename --destination <basename>" => "Limit staging to one exact basename",
         "  --stage-write <literal>" => "Grant staging of these exact replacement bytes",

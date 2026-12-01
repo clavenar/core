@@ -670,7 +670,11 @@ pub(crate) fn dispatch(
                         },
                     )
                 }
-                _ => Some(FileGrantMode::Read),
+                SYS_GOAL_GRANT_FILE if a2 == clv_abi::goal::GRANT_DIRECTORY => {
+                    Some(FileGrantMode::Directory)
+                }
+                SYS_GOAL_GRANT_FILE if a2 == 0 => Some(FileGrantMode::Read),
+                _ => None,
             };
             mode.and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
                 .map_or(SYSCALL_ERROR, |()| 0)

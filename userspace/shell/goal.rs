@@ -153,6 +153,7 @@ pub(super) fn has_mcp_token(line: &[u8]) -> bool {
 
 enum FileTarget<'a> {
     Recipient(Option<FileRecipient>),
+    Directory,
     WithArgument(Program, &'a [u8]),
     StageRename(Option<&'a [u8]>),
     StageReplacement(&'a [u8]),
@@ -164,6 +165,10 @@ enum FileTarget<'a> {
 fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
     let (word, rest) = split_word(arguments);
     let (target, path) = match GoalFlag::parse(word) {
+        GoalFlag::Directory => {
+            let (path, b"") = split_literal(rest)? else { return None; };
+            (FileTarget::Directory, path)
+        }
         GoalFlag::StageRename => {
             let (option, after_option) = split_word(rest);
             let (destination, rest) = if matches!(GoalFlag::parse(option), GoalFlag::Destination) {
@@ -234,6 +239,7 @@ fn grant_file(goal: Option<usize>, arguments: &[u8]) {
     };
     let granted = with_goal_file(goal, path, |goal, fd| match target {
         FileTarget::Recipient(recipient) => goal::grant_file_with_recipient(goal, fd, recipient),
+        FileTarget::Directory => goal::grant_directory(goal, fd),
         FileTarget::StageRename(None) => goal::grant_file_for_rename(goal, fd),
         FileTarget::StageRename(Some(destination)) => {
             goal::grant_file_for_rename_to(goal, fd, destination)

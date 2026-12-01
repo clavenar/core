@@ -240,7 +240,13 @@ impl Goal {
     }
 
     pub(super) fn pins_directory(&self, directory: DirectoryId) -> bool {
-        self.rename_policy.directory == directory || self.reads.pins_directory(directory)
+        self.rename_policy.directory == directory
+            || self.reads.pins_directory(directory)
+            || self
+                .file_grants
+                .iter()
+                .flatten()
+                .any(|grant| grant.pins_directory(directory))
     }
 
     fn members(&self) -> impl Iterator<Item = &Member> {
@@ -437,6 +443,14 @@ impl Goal {
             || (deletion && self.required_reviewer.is_none())
         {
             return Err(FileGrantDenial::OutsidePolicy);
+        }
+        if mode == FileGrantMode::Directory {
+            let directory = files
+                .directory_for_handle(fd)
+                .ok_or(FileGrantDenial::InvalidSource)?;
+            if !self.reads.permits_directory(fs, Some(directory)) {
+                return Err(FileGrantDenial::OutsidePolicy);
+            }
         }
         let slot = match &self.file_grants {
             [None, None] => 0,

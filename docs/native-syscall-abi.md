@@ -696,7 +696,7 @@ agent's reply-byte allowance.
 | 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive, 5 for staged replacement bytes), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. Each HTTPS view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent or received bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The [replacement view](#staged-replacement-balance) uses the same limit flag and returns staged bytes in `a2`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
-| 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
+| 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS handle owned by the shell, `a2=0` for a file or `a2=1` for a read-only directory | 0 when attached, -1 on rejection |
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
@@ -2011,9 +2011,9 @@ that denial as `unknown-tool`.
 
 Call 50 view 5, with `a4=0`, returns up to four file grant decisions from
 the open or most recently closed goal. Each decision contains two
-little-endian RV64 words for the grant mode and decision. Modes 0–6 select
+little-endian RV64 words for the grant mode and decision. Modes 0–7 select
 read, delegation, rename, rename and delegation, exact replacement,
-bounded replacement proposal, and deletion. Decision 0 means granted.
+bounded replacement proposal, deletion, and directory. Decision 0 means granted.
 Codes 1–7 report goal not ready, outside policy, no grant slot, invalid
 source, protected source, invalid destination, and duplicate source.
 

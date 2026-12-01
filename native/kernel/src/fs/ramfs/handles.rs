@@ -22,6 +22,7 @@ impl Node {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileGrantMode {
     Read,
+    Directory,
     Delegate {
         recipient: FileRecipient,
         argument: Option<GrantArgument>,
@@ -48,6 +49,7 @@ impl FileGrantMode {
     pub(crate) fn audit_action(&self) -> FileGrantAction {
         match self {
             Self::Read => FileGrantAction::Read,
+            Self::Directory => FileGrantAction::Directory,
             Self::Delegate { .. } => FileGrantAction::Delegate,
             Self::StageRename { .. } => FileGrantAction::Rename,
             Self::StageRenameAndDelegate { .. } => FileGrantAction::RenameAndDelegate,
@@ -275,6 +277,10 @@ pub(crate) struct FileGrant {
 }
 
 impl FileGrant {
+    pub(crate) fn pins_directory(&self, directory: DirectoryId) -> bool {
+        self.node == Node::Directory(directory)
+    }
+
     pub(crate) fn rename_source_version(&self, fs: &RamFs) -> Option<super::RenameSourceVersion> {
         fs.rename_source_version(self.node)
     }
@@ -418,8 +424,13 @@ impl TaskFs {
         mode: FileGrantMode,
         guest_only: bool,
     ) -> Result<FileGrant, FileGrantDenial> {
+        let kind = if mode == FileGrantMode::Directory {
+            GrantKind::Directory
+        } else {
+            GrantKind::File
+        };
         let node = self
-            .grant_node(fd, GrantKind::File)
+            .grant_node(fd, kind)
             .ok_or(FileGrantDenial::InvalidSource)?;
         if fs.requires_guest_only(node) && !guest_only {
             return Err(FileGrantDenial::ProtectedSource);
@@ -685,13 +696,12 @@ impl TaskFs {
         mode: OpenMode,
         allow_protected: bool,
     ) -> Option<usize> {
-        self.open_path(
-            fs,
-            PathBase::WorkingDirectory(self.cwd?),
-            path,
-            mode,
-            allow_protected,
-        )
+        let base = PathBase::WorkingDirectory(self.cwd?);
+        let access = match mode {
+            OpenMode::Read => Access::ReadOnly,
+            OpenMode::WriteTruncate { .. } => Access::ReadWrite,
+        };
+        self.open_with_access(fs, access, |fs| fs.open(base, path, mode, allow_protected))
     }
 
     pub(crate) fn open_at(
@@ -701,14 +711,21 @@ impl TaskFs {
         path: &[u8],
         allow_protected: bool,
     ) -> Option<usize> {
-        let directory = self.directory_for_handle(directory_fd)?;
-        self.open_path(
-            fs,
-            PathBase::Confined(directory),
-            path,
-            OpenMode::Read,
-            allow_protected,
-        )
+        let root = self.handle(directory_fd)?;
+        let Node::Directory(directory) = root.node else {
+            return None;
+        };
+        let access = match root.access {
+            Access::GoalFile { goal, .. } => Access::GoalFile {
+                goal,
+                mode: FileGrantMode::Read,
+            },
+            _ => Access::ReadOnly,
+        };
+        let base = PathBase::Confined(directory);
+        self.open_with_access(fs, access, |fs| {
+            fs.open(base, path, OpenMode::Read, allow_protected)
+        })
     }
 
     pub(crate) fn directory_for_handle(&self, fd: usize) -> Option<DirectoryId> {
@@ -733,20 +750,14 @@ impl TaskFs {
             .find(|handle| handle.id == fd)
     }
 
-    fn open_path(
+    fn open_with_access(
         &mut self,
         fs: &mut RamFs,
-        base: PathBase,
-        path: &[u8],
-        mode: OpenMode,
-        allow_protected: bool,
+        access: Access,
+        resolve: impl FnOnce(&mut RamFs) -> Option<Node>,
     ) -> Option<usize> {
         let slot = self.slots.iter().position(Option::is_none)?;
-        let access = match mode {
-            OpenMode::Read => Access::ReadOnly,
-            OpenMode::WriteTruncate { .. } => Access::ReadWrite,
-        };
-        let handle = Handle::allocate(fs, access, |fs| fs.open(base, path, mode, allow_protected))?;
+        let handle = Handle::allocate(fs, access, resolve)?;
         let id = handle.id;
         self.slots[slot] = Some(handle);
         Some(id)

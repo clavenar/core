@@ -5,41 +5,77 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 
 const EXIT: usize = 1;
+const WRITE_CONSOLE: usize = 2;
+const READ: usize = 6;
 const READDIR: usize = 7;
 const OPEN_AT: usize = 17;
 const DIRECTORY_GRANT: usize = 1;
 const SHOW_PROTECTED: usize = 1;
 const SYSCALL_ERROR: usize = usize::MAX;
 
-fn read_entry(directory: usize, buffer: &mut [u8], flags: usize) -> Option<&[u8]> {
-    let length: usize;
-    // SAFETY: The buffer is writable for the supplied capacity during the syscall.
+fn call(number: usize, a0: usize, a1: usize, a2: usize, a3: usize) -> usize {
+    let result: usize;
+    // SAFETY: Callers provide a live buffer or readable bytes when the call needs memory.
     unsafe {
         asm!(
             "ecall",
-            in("a7") READDIR,
-            inlateout("a0") directory => length,
-            in("a1") buffer.as_mut_ptr(),
-            in("a2") buffer.len(),
-            in("a3") flags,
+            in("a7") number,
+            inlateout("a0") a0 => result,
+            in("a1") a1,
+            in("a2") a2,
+            in("a3") a3,
         );
     }
+    result
+}
+
+fn read_entry(directory: usize, buffer: &mut [u8], flags: usize) -> Option<&[u8]> {
+    let length = call(
+        READDIR,
+        directory,
+        buffer.as_mut_ptr().expose_provenance(),
+        buffer.len(),
+        flags,
+    );
     buffer.get(..length)
 }
 
 fn open_at(directory: usize, name: &[u8]) -> usize {
-    let result: usize;
-    // SAFETY: The path is readable for the supplied length during the syscall.
-    unsafe {
-        asm!(
-            "ecall",
-            in("a7") OPEN_AT,
-            inlateout("a0") directory => result,
-            in("a1") name.as_ptr(),
-            in("a2") name.len(),
-        );
+    call(
+        OPEN_AT,
+        directory,
+        name.as_ptr().expose_provenance(),
+        name.len(),
+        0,
+    )
+}
+
+fn check_revocation(directory: usize, buffer: &mut [u8]) -> bool {
+    let nested = open_at(directory, b"work");
+    let file = open_at(nested, b"revocation.txt");
+    // The test creates this input only for the launch it will revoke.
+    if file == SYSCALL_ERROR {
+        return true;
     }
-    result
+    let ready = b"directory descendants ready\r\n";
+    call(
+        WRITE_CONSOLE,
+        ready.as_ptr().expose_provenance(),
+        ready.len(),
+        0,
+        0,
+    );
+    while read_entry(directory, buffer, 0).is_some() {
+        core::hint::spin_loop();
+    }
+    read_entry(nested, buffer, 0).is_none()
+        && call(
+            READ,
+            file,
+            buffer.as_mut_ptr().expose_provenance(),
+            buffer.len(),
+            0,
+        ) == SYSCALL_ERROR
 }
 
 #[unsafe(no_mangle)]
@@ -57,7 +93,9 @@ extern "C" fn _start(_task: usize, directory: usize, grant: usize) -> ! {
         && open_at(directory, b"guest-only.txt") == SYSCALL_ERROR
         && open_at(directory, b"notes.txt") == SYSCALL_ERROR
         && open_at(directory, b"absent.txt") == SYSCALL_ERROR;
-    exit(usize::from(!(visible && opens)));
+    exit(usize::from(
+        !(visible && opens && check_revocation(directory, &mut buffer)),
+    ));
 }
 
 fn exit(status: usize) -> ! {

@@ -213,6 +213,16 @@ pub fn grant_file(goal: usize, fd: usize) -> bool {
     grant_file_with_recipient(goal, fd, None)
 }
 
+/// Attaches a read-only directory to a ready goal.
+pub fn grant_directory(goal: usize, fd: usize) -> bool {
+    syscall(
+        SYS_GOAL_GRANT_FILE,
+        goal,
+        fd,
+        clv_abi::goal::GRANT_DIRECTORY,
+    ) == 0
+}
+
 /// Gives the direct agent permission to stage a rename of this writable RamFS file.
 /// On a two-rename goal, a second call adds another file in grant order.
 pub fn grant_file_for_rename(goal: usize, fd: usize) -> bool {

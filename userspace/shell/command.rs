@@ -105,6 +105,7 @@ keywords!(GoalFlag {
     Suspended => "--suspended",
     Checkpoint => "--checkpoint",
     WithFile => "--with-file",
+    Directory => "--directory",
     Delegable => "--delegable",
     DelegateTo => "--delegate-to",
     Argument => "--argument",

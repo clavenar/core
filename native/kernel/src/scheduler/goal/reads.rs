@@ -107,6 +107,11 @@ impl GoalReads {
         self.scope == Some(directory)
     }
 
+    pub(super) fn permits_directory(&self, fs: &RamFs, directory: Option<DirectoryId>) -> bool {
+        self.scope
+            .is_none_or(|scope| directory.is_some_and(|directory| scope.contains(fs, directory)))
+    }
+
     fn permits(
         &mut self,
         fs: &RamFs,
@@ -114,10 +119,7 @@ impl GoalReads {
         child: usize,
         requested: usize,
     ) -> bool {
-        let Some(directory) = self.scope else {
-            return true;
-        };
-        if parent.is_some_and(|dir| directory.contains(fs, dir)) {
+        if self.permits_directory(fs, parent) {
             return true;
         }
         self.history

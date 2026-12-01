@@ -4465,6 +4465,12 @@ Use `goal audit --file-grants` to see why the kernel refused a protected
 grant. The record identifies the shell and grant mode. Paths and contents
 stay out of the audit.
 
+Use `goal grant-file --directory /work` to give members a read-only
+directory handle. An existing `--read-under` policy must contain the
+granted directory. `goal revoke-file` closes the granted handle and
+any file or directory handles opened through it. The QEMU probe verifies
+revocation after opening a subdirectory and a file inside it.
+
 ### Create a guest-only RamFS file
 
 Start a fresh default QEMU boot and enter these commands at `clsh>`. During
