@@ -167,7 +167,7 @@ impl<'a> GoalOptions<'a> {
                 GoalFlag::RenameUnder | GoalFlag::PublishUnder if matches!(command, GoalCommand::Create) => {
                     parse_path(rest, &mut options.rename_under)?
                 }
-                GoalFlag::RenameLimit if matches!(command, GoalCommand::Create) => {
+                GoalFlag::RenameLimit | GoalFlag::PublishLimit if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.rename_limit)?
                 }
                 GoalFlag::RequireRenameReview

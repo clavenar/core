@@ -3462,6 +3462,74 @@ class GuestOnlyShellTest(unittest.TestCase):
                                 self.assertIn(contents.encode(), result)
                     self.expect_line("goal close", b"goal closed")
 
+    def test_mixed_file_changes_publish_as_one_revision(self):
+        edit = "/work/edit.txt"
+        source = "/work/source.txt"
+        final = "/work/final.txt"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            for conflict in (True, False):
+                with self.subTest(conflict=conflict):
+                    self.shell.command(f"write {edit} original")
+                    self.shell.command(f"write {source} approved source")
+                    goal = self.create_goal(
+                        "--publish-under /work --publish-limit 2 --require-text approved "
+                        f"--preserve-file {source} --require-rename-review echo"
+                    )
+                    self.expect_line(f'goal stage-write {edit} "approved edit"', b"replacement staged")
+                    self.expect_line(f'goal stage-write {edit} "approved duplicate"', b"cannot stage replacement")
+                    self.expect_line(f"goal grant-file --stage-rename --destination final.txt {source}", b"file granted")
+                    self.assertIn(b"goal monitor=0x", self.shell.command("goal observe --on-publication echo"))
+                    self.launch_agent("--stage-rename")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    review = self.shell.command("goal diff --via echo").splitlines()
+                    self.assertIn(b'replace /work/edit.txt with "approved edit"', review)
+                    self.assertIn(b"rename /work/source.txt -> final.txt", review)
+                    self.assertTrue(any(line.startswith(b"ready to commit") for line in review), review)
+                    self.expect_line(f"cat {edit}", b"original")
+                    self.expect_line(f"cat {source}", b"approved source")
+                    self.expect_line(f"cat {final}", b"cannot open path")
+                    if conflict:
+                        self.shell.command(f"write {source} changed after review")
+                        self.expect_line("goal commit", b"\x1b[31mcommit conflict\x1b[0m")
+                        self.expect_line(f"cat {edit}", b"original")
+                        self.expect_line(f"cat {source}", b"changed after review")
+                        self.expect_line(f"cat {final}", b"cannot open path")
+                    else:
+                        self.expect_line("goal commit", b"\x1b[32mfile changes committed\x1b[0m")
+                        self.expect_line(f"cat {edit}", b"approved edit")
+                        self.expect_line(f"cat {source}", b"cannot open path")
+                        self.expect_line(f"cat {final}", b"approved source")
+                        outcome = self.shell.command("goal observe --collect")
+                        self.assertIn(b"outcome=published renames=1 replacements=1", outcome)
+                    rows = self.expect_transaction_audit(goal, "publication", 2)
+                    self.assertIn(b'source="/work/edit.txt" replacement_bytes=13', rows[0])
+                    self.assertIn(b'source="/work/source.txt" new_name="final.txt"', rows[1])
+                    revisions = [re.search(rb"base=(\d+) revision=(\d+)", row) for row in rows]
+                    self.assertTrue(all(revisions), rows)
+                    self.assertEqual(revisions[0].groups(), revisions[1].groups())
+                    if conflict:
+                        self.expect_line("goal discard", b"replacement discarded")
+                        outcome = self.shell.command("goal observe --collect")
+                        self.assertIn(b"outcome=discarded renames=1 replacements=1", outcome)
+                    else:
+                        base, published = map(int, revisions[0].groups())
+                        self.assertEqual(published, base + 1)
+                    self.expect_line("goal close", b"goal closed")
+
+            self.create_goal("--publish-under /work --publish-limit 2 --require-rename-review echo")
+            self.expect_line(f'goal stage-write {edit} "first replacement"', b"replacement staged")
+            self.expect_line(f'goal stage-write {final} "second replacement"', b"replacement staged")
+            self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            review = self.shell.command("goal diff --via echo").splitlines()
+            self.assertIn(b'replace /work/edit.txt with "first replacement"', review)
+            self.assertIn(b'replace /work/final.txt with "second replacement"', review)
+            self.expect_line("goal discard", b"replacement discarded")
+            self.expect_line(f"cat {edit}", b"approved edit")
+            self.expect_line(f"cat {final}", b"approved source")
+            self.expect_line("goal close", b"goal closed")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

@@ -152,11 +152,10 @@ pub const RENAME_BATCH_DIFF_MAX_BYTES: usize =
     MAX_GOAL_RENAMES * (RENAME_DIFF_HEADER_BYTES + RENAME_DIFF_MAX_BYTES);
 
 pub const FILE_REPLACEMENT_MAX_BYTES: usize = 256;
-pub const FILE_CHANGE_DIFF_MAX_BYTES: usize = 640;
-pub const FILE_CHANGE_BATCH_MAX_BYTES: usize = RENAME_BATCH_DIFF_MAX_BYTES;
-// Replacements occupy a whole transaction and fit within the two-rename buffer.
-const _: () =
-    assert!(RENAME_DIFF_HEADER_BYTES + FILE_CHANGE_DIFF_MAX_BYTES <= FILE_CHANGE_BATCH_MAX_BYTES);
+// An absolute RamFS source path has up to four directories and one file name.
+pub const FILE_CHANGE_DIFF_MAX_BYTES: usize = 5 * (PATH_MAX_BYTES + 1) + FILE_REPLACEMENT_MAX_BYTES;
+pub const FILE_CHANGE_BATCH_MAX_BYTES: usize =
+    MAX_GOAL_RENAMES * (RENAME_DIFF_HEADER_BYTES + FILE_CHANGE_DIFF_MAX_BYTES);
 const REPLACEMENT_FLAG: u16 = 1 << 15;
 
 /// Goal lifetime, independent of member completion and the lifetime of a review token.
@@ -438,9 +437,7 @@ pub fn decode_file_changes(mut bytes: &[u8], count: usize) -> Option<FileChangeB
         let replacement = tagged_len & REPLACEMENT_FLAG != 0;
         let total = source_len + length;
         let in_range = if replacement {
-            count == 1
-                && length <= FILE_REPLACEMENT_MAX_BYTES
-                && total <= FILE_CHANGE_DIFF_MAX_BYTES
+            length <= FILE_REPLACEMENT_MAX_BYTES && total <= FILE_CHANGE_DIFF_MAX_BYTES
         } else {
             (1..=PATH_MAX_BYTES).contains(&length) && total <= RENAME_DIFF_MAX_BYTES
         };

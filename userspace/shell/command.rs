@@ -93,6 +93,7 @@ keywords!(GoalFlag {
     RenameUnder => "--rename-under",
     PublishUnder => "--publish-under",
     RenameLimit => "--rename-limit",
+    PublishLimit => "--publish-limit",
     RequireRenameReview => "--require-rename-review",
     Durable => "--durable",
     Suspended => "--suspended",

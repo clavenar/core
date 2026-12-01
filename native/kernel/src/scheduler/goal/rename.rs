@@ -155,7 +155,12 @@ impl Goal {
     }
 
     fn can_stage_replacement(&self) -> bool {
-        !self.guest_only && self.is_active() && self.rename.is_none()
+        !self.guest_only
+            && self.is_active()
+            && self
+                .rename
+                .as_ref()
+                .is_none_or(|pending| pending.changes.len() < self.rename_limit)
     }
 
     fn add_file_change(

@@ -32,7 +32,7 @@ pub(super) struct CurrentGoal {
     pub(super) handle: usize,
     agent: Option<usize>,
     review: Option<ReviewToken>,
-    replacement: bool,
+    reviewed_changes: (usize, usize),
     require_rename_review: bool,
     has_read_scope: bool,
 }
@@ -304,7 +304,8 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
     else {
         return print(b"cannot read goal diff\r\n");
     };
-    goal.replacement = changes.iter().flatten().any(|change| matches!(change.change, FileChange::Replace(_)));
+    let replacements = changes.iter().flatten().filter(|change| matches!(change.change, FileChange::Replace(_))).count();
+    goal.reviewed_changes = (changes.iter().flatten().count() - replacements, replacements);
     if changes[0].is_none() {
         goal.review = None;
         return print(b"no staged changes\r\n");
@@ -381,10 +382,11 @@ fn commit(goal: &mut CurrentGoal) {
     let token = goal.review.take();
     let outcome = token.and_then(|token| goal::commit_with_receipt(goal.handle, token));
     match outcome.map(|outcome| outcome.result) {
-        Some(CommitResult::Committed) if goal.replacement => {
-            color::print_line(color::GREEN, b"replacement committed");
-        }
-        Some(CommitResult::Committed) => color::print_line(color::GREEN, b"rename committed"),
+        Some(CommitResult::Committed) => color::print_line(color::GREEN, match goal.reviewed_changes {
+            (_, 0) => b"rename committed",
+            (0, 1) => b"replacement committed",
+            _ => b"file changes committed",
+        }),
         Some(CommitResult::Conflict) => color::print_line(color::RED, b"commit conflict"),
         Some(CommitResult::ReviewExpired) => color::print_line(color::YELLOW, b"review expired"),
         Some(CommitResult::PostconditionFailed) => print(b"postcondition failed\r\n"),
@@ -478,7 +480,7 @@ fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {
                 handle,
                 agent: None,
                 review: None,
-                replacement: false,
+                reviewed_changes: (0, 0),
                 require_rename_review: options.require_rename_review || options.durable,
                 has_read_scope: options.read_under.is_some(),
             });
@@ -1091,7 +1093,7 @@ pub(super) fn agent_command(
                 handle,
                 agent: Some(launch.agent),
                 review: None,
-                replacement: false,
+                reviewed_changes: (0, 0),
                 require_rename_review: false,
                 // Resumed checkpoints carry the read budget without a directory scope.
                 has_read_scope: false,

@@ -6040,6 +6040,37 @@ discards the proposal and invalidates the review token. Read-only and
 rename grants cannot stage a replacement. The independent `stage_rename`
 example also handles `agent run external --stage-write`.
 
+### Publish a mixed file batch
+
+Stage a replacement and a rename on two files in a single volatile goal.
+The supervisor reviews both against the same base revision.
+
+```text
+mkdir /work
+write /work/edit.txt original
+write /work/source.txt approved source
+goal create --publish-under /work --publish-limit 2 --require-text approved --preserve-file /work/source.txt --require-rename-review echo
+goal stage-write /work/edit.txt "approved edit"
+goal grant-file --stage-rename --destination final.txt /work/source.txt
+goal observe --on-publication echo
+agent run hello --stage-rename
+wait hello
+goal diff --via echo
+cat /work/edit.txt
+ls /work
+goal commit
+goal observe --collect
+cat /work/edit.txt
+cat /work/final.txt
+goal audit --publication
+goal close
+```
+
+The replacement and the final filename become visible together. The
+monitor reports `renames=1 replacements=1`, and both audit rows record the
+same new revision. Repeat with `goal discard` to preserve both files. A
+write to either source after review makes the whole commit conflict.
+
 ### Observe a reviewed publication
 
 At a fresh `clsh>` prompt, give `hello` a two-file rename goal confined to

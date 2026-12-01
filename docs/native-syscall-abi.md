@@ -857,8 +857,8 @@ Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
 distinct registered IDs. A host tool always requires an exact grant. Each
 byte budget applies when its flag is set, and zero then means a zero-byte
-budget. Bit 5 requires a supervisor rename review. Bit 6 allows two staged
-renames. Bit 7 makes the rename batch durable and requires supervisor review.
+budget. Bit 5 requires supervisor review. Bit 6 allows two staged file changes.
+Bit 7 makes the rename batch durable and requires supervisor review.
 A durable goal requires
 a writable journal with flush support. Use the single-file format
 (`CLVRNM01`) for bit 7 alone or the pair format (`CLVRNM02`) for bits 6 and 7.
@@ -1213,14 +1213,14 @@ check at review and commit. Guest-only writable files live for one boot.
 Call 61 requires a free staging slot in a ready or running goal. Each rename
 stays in the source directory. The kernel rejects an occupied name, `.`, `..`,
 and names containing a slash or NUL. Goals have one slot by default. Bit 6
-of the goal creation flags allows two slots. Both renames must share a base
-revision, with distinct sources and distinct destination paths. A rejected
+of the goal creation flags allows two slots. All staged changes share one
+base revision and use distinct sources. Rename destinations must be distinct. A rejected
 staging attempt preserves the existing diff.
 
-Call 61 mode 1 stages a single replacement under the goal's publication
+Call 61 mode 1 stages a replacement under the goal's publication
 directory. It uses the owner's existing file descriptor and retains the
-same file identity and name on commit. The goal must be volatile and its
-staging area must be empty. The replacement bytes stay private until
+same file identity and name on commit. A volatile goal can use its two
+slots for either kind of change. The replacement bytes stay private until
 publication. A zero length stages an empty file. The required text check
 applies to the proposed contents, and a preserved file must retain its
 captured bytes. [QEMU replacement walkthrough](qemu-walkthroughs.md#stage-a-reviewed-file-replacement)
