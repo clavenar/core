@@ -431,6 +431,27 @@ class Amd64Boot(unittest.TestCase):
                     self.assertFalse((record / "candidate.bin").exists())
                 self.assertFalse(list(record.rglob("*.img")))
 
+    def test_unattended_goal_stages_a_reviewable_file(self):
+        bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+        with TemporaryDirectory() as directory:
+            for lease, expected in (("10000", "finished"), ("1", "expired")):
+                record = Path(directory) / lease
+                result = run([sys.executable, bridge, "--arch", "amd64", "--accel",
+                              os.getenv("CLV_AMD64_ACCEL", "tcg"), "--mode", "probe-only",
+                              "--run-goal", "publish-note", "--machine-dir", record,
+                              "--lease-ms", lease], capture_output=True, timeout=15)
+                state = json.loads((record / "machine.json").read_bytes())
+                self.assertEqual(state["state"], expected)
+                if expected == "finished":
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(state["goal"]["state"], "completed")
+                    self.assertEqual(state["artifact"]["state"], "pending")
+                    self.assertEqual((record / "candidate.bin").read_bytes(), b"approved")
+                else:
+                    self.assertEqual(result.returncode, 124)
+                    self.assertFalse((record / "candidate.bin").exists())
+                self.assertFalse((record / "runtime").exists())
+
     def test_owner_decides_the_pinned_artifact(self):
         bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
         with TemporaryDirectory() as directory:

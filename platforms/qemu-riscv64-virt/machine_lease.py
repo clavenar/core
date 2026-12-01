@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import socket
 from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
-from subprocess import Popen, TimeoutExpired
+from subprocess import PIPE, Popen, TimeoutExpired
 from time import monotonic
 
 from machine_artifact import EMPTY_TREE, inspect_scratch
@@ -56,7 +56,7 @@ def record_readiness(events, record):
         record.update("running", **json.loads(message))
 
 
-def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None):
+def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -83,7 +83,9 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             descriptors = (worker_events.fileno(),) if record else ()
             if record:
                 env["CLV_MACHINE_EVENT_FD"] = str(worker_events.fileno())
-            with Popen(owned_command(command), start_new_session=True, env=env, pass_fds=descriptors) as worker:
+            streams = {"stdin": PIPE, "stdout": PIPE} if goal else {}
+            with Popen(owned_command(command), start_new_session=True, env=env,
+                       pass_fds=descriptors, **streams) as worker:
                 worker_events.close()
                 try:
                     if record:
@@ -97,6 +99,13 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         if remaining <= 0:
                             code, result = 124, "expired"
                             break
+                        if goal and goal.receipt["state"] == "running":
+                            try:
+                                goal.advance(worker, min(remaining, 0.05))
+                            except (OSError, ValueError):
+                                code, result = 1, "failed"
+                                break
+                            continue
                         try:
                             code = worker.wait(timeout=min(remaining, 0.1))
                         except TimeoutExpired:
@@ -119,6 +128,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                 os.waitpid(-worker.pid, 0)
                             except ChildProcessError:
                                 break
+            if goal and record:
+                if result != "finished":
+                    goal.receipt["state"] = result
+                record.data["goal"] = goal.receipt
             if scratch and record:
                 artifact = None
                 storage = {"state": "discarded"}
