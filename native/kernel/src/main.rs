@@ -246,6 +246,12 @@ fn write_journal_record(action: &[u8], record: &block::JournalRecord) {
 fn block_error_message(error: block::ProbeError) -> &'static [u8] {
     match error {
         block::ProbeError::Device => b"virtio block unavailable\r\n",
+        block::ProbeError::DuplicateJournal { checkpoint: false } => {
+            b"multiple durable rename journals\r\n"
+        }
+        block::ProbeError::DuplicateJournal { checkpoint: true } => {
+            b"multiple agent checkpoint journals\r\n"
+        }
         block::ProbeError::Empty => b"virtio block empty\r\n",
         block::ProbeError::Read => b"virtio block read failed\r\n",
         block::ProbeError::Write => b"virtio block write failed\r\n",

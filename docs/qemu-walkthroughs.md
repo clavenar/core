@@ -1005,6 +1005,10 @@ each with its own VirtIO queue and interrupt.
 If boot finds a supported durable journal header, it leaves marker and
 scratch journal disks untouched. With only a scratch disk attached, its
 normal flush and recovery walkthrough still applies.
+When several images have the same durable journal type, boot reports
+`multiple durable rename journals` or `multiple agent checkpoint journals`.
+It leaves those images untouched and still uses a unique journal of the
+other type when present.
 
 ```text
 virtio block sectors=0x0000000000000800 sector0=0x434c56424c4b3031

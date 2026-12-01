@@ -2459,6 +2459,46 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /final-b.txt", b"beta")
                 self.resume_guest_only_checkpoint()
 
+    def test_duplicate_journal_type_leaves_other_disk_available(self):
+        def attach(image, drive, index):
+            return (
+                "-drive", f"file={image},format=raw,if=none,id={drive},cache=writeback",
+                "-device", f"virtio-blk-device,drive={drive},bus=virtio-mmio-bus.{index}",
+            )
+
+        with self.local_checkpoint_journal() as checkpoint:
+            self.prepare_paused_checkpoint(checkpoint)
+            paused = checkpoint.read_bytes()
+            rename = checkpoint.with_name("rename.img")
+            other_rename = checkpoint.with_name("other-rename.img")
+            empty_rename = b"CLVRNM02".ljust(5 * 512, b"\0")
+            for image in (rename, other_rename):
+                image.write_bytes(empty_rename)
+            disks = (
+                "-global", "virtio-mmio.force-legacy=off",
+                *attach(rename, "rename", 0), *attach(checkpoint, "checkpoint", 1),
+            )
+            with self.boot_shell(qemu_args=disks + attach(other_rename, "duplicate", 2)) as boot:
+                self.assertIn(b"multiple durable rename journals", boot.splitlines())
+                self.assertNotIn(b"durable rename journal ready", boot.splitlines())
+                self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.resume_guest_only_checkpoint()
+            self.assertEqual(rename.read_bytes(), empty_rename)
+            self.assertEqual(other_rename.read_bytes(), empty_rename)
+
+            completed = checkpoint.read_bytes()
+            other_checkpoint = checkpoint.with_name("other-checkpoint.img")
+            other_checkpoint.write_bytes(paused)
+            with self.boot_shell(qemu_args=disks + attach(other_checkpoint, "duplicate", 2)) as boot:
+                self.assertIn(b"multiple agent checkpoint journals", boot.splitlines())
+                self.assertNotIn(b"agent checkpoint completed", boot.splitlines())
+                self.assertNotIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            self.assertEqual(checkpoint.read_bytes(), completed)
+            self.assertEqual(other_checkpoint.read_bytes(), paused)
+
     def test_durable_commit_waits_for_disk_and_recovers(self):
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"

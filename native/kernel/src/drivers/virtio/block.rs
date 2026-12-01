@@ -14,6 +14,7 @@ const BLOCK_DEVICE: u32 = 2;
 const BLOCK_READ_ONLY: u32 = 1 << 5;
 const BLOCK_FLUSH: u32 = 1 << 9;
 const JOURNAL_TYPES: usize = 2;
+const DMA_SLOTS: usize = JOURNAL_TYPES + 1;
 const REQUEST_QUEUE: u32 = 0;
 const IO_TIMEOUT_NS: u64 = 500_000_000;
 const SECTOR_BYTES: usize = 512;
@@ -83,7 +84,7 @@ struct BlockMemory {
 }
 
 // Keep this memory reserved even if a device does not acknowledge reset.
-static mut DMA: [BlockMemory; JOURNAL_TYPES] = [const {
+static mut DMA: [BlockMemory; DMA_SLOTS] = [const {
     BlockMemory {
         queue: RingMemory::empty(),
         request: RequestMemory {
@@ -92,7 +93,7 @@ static mut DMA: [BlockMemory; JOURNAL_TYPES] = [const {
             status: u8::MAX,
         },
     }
-}; JOURNAL_TYPES];
+}; DMA_SLOTS];
 
 pub(crate) struct Probe {
     pub(crate) sectors: u64,
@@ -122,6 +123,7 @@ pub(crate) enum WriteRestriction {
 #[derive(Clone, Copy)]
 pub(crate) enum ProbeError {
     Device,
+    DuplicateJournal { checkpoint: bool },
     Empty,
     Read,
     Write,
@@ -334,38 +336,45 @@ pub(crate) unsafe fn probe() -> [Option<Result<Probe, ProbeError>>; JOURNAL_TYPE
     let devices = unsafe { Device::matching(BLOCK_DEVICE) };
     let dma = (&raw mut DMA).cast::<BlockMemory>();
     let mut selected = [None, None];
-    let mut assigned = 0;
+    let mut slots_used = 0;
     let mut fallback = None;
     // Scratch diagnostics can write at boot. Defer them until the scan finds no durable journal.
     let mut scratch = None;
     for device in devices {
-        if assigned == JOURNAL_TYPES {
-            break;
-        }
         let deadline = io_deadline();
         if !device.reset(deadline) {
             fallback.get_or_insert(Err(ProbeError::Timeout));
             continue;
         }
-        // SAFETY: The slot is in bounds and past any retained queue. Any prior
-        // device using this slot acknowledged reset before the scan continued.
-        let mut block = unsafe { Block::new(device, dma.add(assigned), deadline) };
+        // SAFETY: One spare slot remains when both types have claimed a queue.
+        // Any prior device using this slot acknowledged reset before the scan continued.
+        let mut block = unsafe { Block::new(device, dma.add(slots_used), deadline) };
         let report = match block.start().and_then(|()| block.inspect()) {
             Ok((mut probe, DiskKind::Durable(kind))) => {
-                let slot = usize::from(matches!(kind, JournalKind::Checkpoint(_)));
+                let checkpoint = matches!(kind, JournalKind::Checkpoint(_));
+                let slot = usize::from(checkpoint);
                 if selected[slot].is_none() {
                     probe.journal = Some(JournalDevice { block, kind });
                     selected[slot] = Some(Ok(probe));
-                    assigned += 1;
+                    slots_used += 1;
                     continue;
                 }
+                if let Some(Ok(Probe {
+                    journal: Some(previous),
+                    ..
+                })) = selected[slot].take()
+                {
+                    // Its DMA slot stays reserved even if the device does not acknowledge reset.
+                    previous.block.device.reset(io_deadline());
+                }
+                selected[slot] = Some(Err(ProbeError::DuplicateJournal { checkpoint }));
                 Ok((probe, DiskKind::Durable(kind)))
             }
             report => report,
         };
         // An unacknowledged reset leaves the DMA storage reserved for that device.
         if !block.device.reset(deadline) {
-            if assigned == 0 {
+            if slots_used == 0 {
                 selected[0] = Some(Err(ProbeError::Timeout));
             }
             return selected;
@@ -378,7 +387,7 @@ pub(crate) unsafe fn probe() -> [Option<Result<Probe, ProbeError>>; JOURNAL_TYPE
         }
         fallback.get_or_insert(report.map(|(probe, _)| probe));
     }
-    if assigned == 0 {
+    if slots_used == 0 {
         selected[0] = match scratch {
             Some(device) => {
                 // SAFETY: The scan retained no queues and reset every device that used DMA.
