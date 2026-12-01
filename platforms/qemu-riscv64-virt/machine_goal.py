@@ -93,6 +93,15 @@ PRIVATE_SEARCH = (
     ("recv hello", b"protected reply pending"),
 )
 
+PAUSE_SEARCH = (
+    (None, b"agent checkpoint journal ready"),
+    *PRIVATE_SEARCH[1:3],
+    ("agent run --checkpoint hello --mock find-greeting@2", LAUNCHED),
+    ("goal audit --reads", b"read_bytes=18"),
+    ("goal budget", b"available=0 reserved=18 spent=18"),
+)
+
+
 HOST_SEARCH = (
     (None, b"host bridge ready"),
     ("goal create --children 1 --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20", CREATED),
@@ -112,7 +121,7 @@ MODEL_SEARCH = (
     ("goal close", b"goal closed"),
 )
 
-SEARCHES = {"private-search": PRIVATE_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
+SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 DEFINITIONS = ("publish-note", "rename-input", "local-rank", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
@@ -201,7 +210,6 @@ class MachineGoal:
         if self.steps[0][1] == b"host bridge ready":
             self.steps = ((None, b"Clavenar kernel booted"), *self.steps[1:])
 
-
     def advance(self, worker, timeout):
         if self.receipt["state"] != "running" or not select([worker.stdout], [], [], timeout)[0]:
             return
@@ -212,9 +220,14 @@ class MachineGoal:
         if PROMPT not in self.buffer:
             return
         response, _, remainder = self.buffer.partition(PROMPT)
-        match = re.search(self.steps[self.index][1], response)
+        pattern = self.steps[self.index][1]
+        match = re.search(pattern, response)
         if match is None:
             raise ValueError("guest did not confirm the requested goal step")
+        # Devices may finish the accepted save on either side of the prompt.
+        if (self.receipt["definition"] == "pause-search" and pattern == LAUNCHED
+                and b"agent checkpoint saved (paused)\r\n" not in self.buffer):
+            return
         fields = {key: value.decode("ascii") for key, value in match.groupdict().items()}
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):

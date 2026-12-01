@@ -644,6 +644,8 @@ def main() -> int:
             goal = read_goal(args.goal_spec, provenance, release) if args.goal_spec else default_goal(args.run_goal, provenance, release)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
+        if goal.receipt["definition"] == "pause-search" and not args.scratch_checkpoint:
+            parser.error("pause-search requires --scratch-checkpoint")
         if args.standalone:
             try:
                 goal.use_standalone()
