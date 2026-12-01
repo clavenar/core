@@ -15,6 +15,7 @@ const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
 const MAX_TYPES: usize = 4;
 const MAX_FUNCTIONS: usize = 4;
+const MAX_CALL_FRAMES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -42,6 +43,7 @@ pub struct Module {
     instructions: [Instruction; MAX_INSTRUCTIONS],
     length: usize,
     functions: [Function; MAX_FUNCTIONS],
+    function_count: usize,
     entry: usize,
 }
 
@@ -101,6 +103,7 @@ enum Instruction {
     LocalGet(u8),
     LocalSet(u8),
     LocalTee(u8),
+    Call(u8),
     Const(i32),
     Unary(u8),
     Binary(u8),
@@ -131,6 +134,7 @@ impl Module {
             instructions: [Instruction::Nop; MAX_INSTRUCTIONS],
             length: 0,
             functions: [Function::default(); MAX_FUNCTIONS],
+            function_count,
             entry: 0,
         };
         for function in &mut decoded.functions[..function_count] {
@@ -208,15 +212,26 @@ impl Module {
         if arguments.len() != usize::from(function.signature.parameters) {
             return Err(Error::ArgumentCount);
         }
+        let mut fuel = MAX_EXECUTION_STEPS;
+        self.run_function(function, arguments, &mut fuel, MAX_CALL_FRAMES)
+    }
+
+    fn run_function(
+        &self,
+        function: Function,
+        arguments: &[i32],
+        fuel: &mut usize,
+        frames: usize,
+    ) -> Result<i32, Error> {
+        let frames = frames.checked_sub(1).ok_or(Error::Trap)?;
         let mut operands = [0i32; MAX_OPERANDS];
         let mut locals = [0i32; MAX_PARAMETERS + MAX_LOCALS];
         locals[..arguments.len()].copy_from_slice(arguments);
         let mut depth = 0usize;
         // Parsing checked the stack height at every instruction.
         let mut pc = usize::from(function.start);
-        let mut fuel = MAX_EXECUTION_STEPS;
         while pc < usize::from(function.end) {
-            fuel = fuel.checked_sub(1).ok_or(Error::FuelExhausted)?;
+            *fuel = fuel.checked_sub(1).ok_or(Error::FuelExhausted)?;
             let instruction = self.instructions[pc];
             pc += 1;
             match instruction {
@@ -272,6 +287,16 @@ impl Module {
                 }
                 Instruction::LocalTee(index) => {
                     locals[usize::from(index)] = operands[depth - 1];
+                }
+                Instruction::Call(index) => {
+                    let callee = self.functions[usize::from(index)];
+                    let input = depth - usize::from(callee.signature.parameters);
+                    let value = self.run_function(callee, &operands[input..depth], fuel, frames)?;
+                    depth = input;
+                    if callee.signature.result {
+                        operands[depth] = value;
+                        depth += 1;
+                    }
                 }
                 Instruction::Const(value) => {
                     operands[depth] = value;
@@ -531,6 +556,17 @@ fn parse_sequence(
         }
         let (instruction, inputs, outputs) = match opcode {
             0x01 => (Instruction::Nop, 0, 0),
+            0x10 => {
+                let index = body.leb32(false)? as usize;
+                let callee = module.functions[..module.function_count]
+                    .get(index)
+                    .ok_or(Error::InvalidModule)?;
+                (
+                    Instruction::Call(index as u8),
+                    usize::from(callee.signature.parameters),
+                    usize::from(callee.signature.result),
+                )
+            }
             0x1a => (Instruction::Drop, 1, 0),
             0x1b | 0x1c => {
                 if opcode == 0x1c && (body.leb32(false)? != 1 || body.byte()? != 0x7f) {
@@ -771,7 +807,7 @@ mod tests {
         imports.splice(15..15, [2, 7, 1, 1, b'm', 1, b'f', 0, 0]);
         assert_eq!(eval_i32(&imports), Err(Error::UnsupportedModule));
         assert_eq!(
-            eval_i32(&module(&[0x10, 0, 0x0b])),
+            eval_i32(&module(&[0x11, 0, 0, 0x0b])),
             Err(Error::UnsupportedModule)
         );
     }
@@ -1145,6 +1181,50 @@ mod tests {
             eval_i32(&with_functions(&types, &[0, 1], 1, &bodies[..1])),
             Err(Error::InvalidModule)
         );
+    }
+
+    #[test]
+    fn calls_typed_functions_with_separate_locals() {
+        let types = [
+            3, 0x60, 2, 0x7f, 0x7f, 1, 0x7f, 0x60, 0, 0, 0x60, 0, 1, 0x7f,
+        ];
+        let bodies: &[&[u8]] = &[
+            &[0, 0x20, 0, 0x20, 1, 0x6a, 0x0b],
+            &[1, 1, 0x7f, 0x41, 5, 0x21, 0, 0x0f, 0x0b],
+            &[0, 0x10, 1, 0x41, 19, 0x41, 23, 0x10, 0, 0x0b],
+        ];
+        assert_eq!(
+            eval_i32(&with_functions(&types, &[0, 1, 2], 2, bodies)),
+            Ok(42)
+        );
+        for invalid in [&[0, 0x10, 3, 0x0b][..], &[0, 0x41, 42, 0x10, 0, 0x0b]] {
+            let bodies = &[bodies[0], bodies[1], invalid];
+            assert_eq!(
+                eval_i32(&with_functions(&types, &[0, 1, 2], 2, bodies)),
+                Err(Error::InvalidModule)
+            );
+        }
+    }
+
+    #[test]
+    fn bounds_recursive_calls_and_shares_fuel_across_calls() {
+        let body = [
+            0x20, 0, 0x04, 0x7f, 0x20, 0, 0x41, 1, 0x6b, 0x10, 0, 0x05, 0x41, 42, 0x0b, 0x0b,
+        ];
+        let bytes = with_parameters(module(&body), &[0x7f]);
+        let recursive = Module::parse(&bytes).unwrap();
+        assert_eq!(recursive.run_i32_with_args(&[3]), Ok(42));
+        assert_eq!(recursive.run_i32_with_args(&[4]), Err(Error::Trap));
+
+        let body = [
+            0, 0x03, 0x7f, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x41, 42, 0x0b, 0x0b,
+        ];
+        let caller = [
+            0, 0x41, 0x8c, 1, 0x10, 0, 0x1a, 0x41, 0x8c, 1, 0x10, 0, 0x0b,
+        ];
+        let types = [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 1, 0x7f];
+        let bytes = with_functions(&types, &[0, 1], 1, &[&body, &caller]);
+        assert_eq!(eval_i32(&bytes), Err(Error::FuelExhausted));
     }
 
     #[test]

@@ -302,6 +302,9 @@ The profile accepts an import-free module of up to 256 bytes with one
 `run` export with up to four `i32` arguments and one `i32` result.
 Up to four functions and four signatures can appear in the module.
 Every body is validated before `run` executes.
+Functions can call each other with `call`. Each call gets fresh locals.
+The evaluation shares one instruction allowance across the call stack
+and traps if it needs more than four active frames.
 It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and
 bitwise and bit-counting operations. Shift and rotation counts use the low
