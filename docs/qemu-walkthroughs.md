@@ -263,6 +263,37 @@ The program opens the relative name with `open_at`. An absolute path or a
 parent traversal out of `/work` returns `cannot read requested file` and exit
 status 1. The directory grant issues read-only handles.
 
+#### Stage a reviewed rename as an independent agent
+
+Build the `stage_rename` Cargo example using the same command with
+`--example stage_rename`. Pass
+`target/riscv64gc-unknown-none-elf/release/examples/stage_rename` to QEMU
+with `-initrd`. [Example source](../userspace/libclv/examples/stage_rename.rs)
+
+```text
+mkdir /work
+write /work/source.txt keep
+goal create --rename-under /work --preserve-file /work/source.txt --require-rename-review echo
+goal grant-file --stage-rename /work/source.txt
+agent run external --stage-rename final.txt
+wait external
+ls /work
+goal diff --via echo
+goal commit
+cat /work/final.txt
+goal audit --publication
+```
+
+The external agent stages the name using its startup file handle. The
+original name stays visible until the owner commits the supervisor-reviewed
+change. Expect `keep` in the published file and the reviewer handle in the
+audit. If you grant the file with plain `goal grant-file`, staging is denied
+and `goal audit --renames` records `denied=no-rename-grant`.
+
+The example also accepts a pair of renames in grant order. Use the same
+contract and sequence as the [two-file walkthrough](#publish-two-renames-in-one-commit)
+with `agent run external` and `wait external`.
+
 ### Wait for UART input at the shell
 
 At `clsh>`, the shell parks on an empty UART input queue. On single-hart

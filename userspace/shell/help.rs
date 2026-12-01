@@ -158,9 +158,9 @@ entries! {
 
     AgentRun {
         "agent run [--suspended] [--checkpoint] [--reply-bytes N] <program> [request]" =>
-            "Start an agent. Requests below apply to hello",
+            "Start an agent with an optional typed request",
         "  --checkpoint" => "Pause at a durable checkpoint for find-greeting@2 or @7",
-        "  --stage-rename <new-name>" => "Stage in grant order (repeat for two files)",
+        "  --stage-rename <new-name>" => "Request staging from hello or external (repeat for two files)",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
         "  --plan find-greeting@6" => "Use the host model to choose the pinned search",
         "  --plan find-greeting@7" => "Call host.text.search@1 with an explicit goal grant",

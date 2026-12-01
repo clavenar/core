@@ -742,11 +742,14 @@ fn agent_run_args(
     let mut request = if rest.is_empty() {
         None
     } else {
-        let (flag, args) = split_word(rest);
-        if program != Program::Hello {
+        let (name, args) = split_word(rest);
+        let flag = GoalFlag::parse(name);
+        if program != Program::Hello
+            && !(program == Program::External && matches!(flag, GoalFlag::StageRename))
+        {
             return None;
         }
-        Some(match GoalFlag::parse(flag) {
+        Some(match flag {
             GoalFlag::Delegate => {
                 agent::RunRequest::DelegateWithFile(Helper::parse(args)?.file_request()?)
             }

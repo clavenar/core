@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 import json
 from pathlib import Path
+import re
 from subprocess import run
 from tempfile import TemporaryDirectory
 import tomllib
@@ -43,16 +44,20 @@ def verify(bundle, revision):
                 assert b"external exited 0x000000000000002a" in result, result
 
         target_dir = Path(directory) / "cargo"
-        run([
-            "cargo", "rustc", "--locked", "-p", "clv", "--example", "read_grant",
-            "--target", TARGET, "--target-dir", target_dir, "--release", "--",
-            "-C", f"link-arg=-T{ROOT / 'userspace' / 'user.ld'}",
-            "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
-            "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
-        ], cwd=ROOT, check=True)
-        program = target_dir / TARGET / "release" / "examples" / "read_grant"
-        verify_external_grants(kernel, program)
-    print(f"RV64 bundle {version} booted and ran two separately compiled ELF programs.")
+        verify_external_grants(kernel, build_cargo_example(target_dir, "read_grant"))
+        verify_external_publication(kernel, build_cargo_example(target_dir, "stage_rename"))
+    print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
+
+
+def build_cargo_example(target_dir, example):
+    run([
+        "cargo", "rustc", "--locked", "-p", "clv", "--example", example,
+        "--target", TARGET, "--target-dir", target_dir, "--release", "--",
+        "-C", f"link-arg=-T{ROOT / 'userspace' / 'user.ld'}",
+        "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
+        "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
+    ], cwd=ROOT, check=True)
+    return target_dir / TARGET / "release" / "examples" / example
 
 
 def verify_external_grants(kernel, program):
@@ -94,6 +99,57 @@ def verify_external_grants(kernel, program):
             assert b"cannot read requested file" in result and b"outside the grant" not in result, result
             result = guest.command("wait external").splitlines()
             assert b"external exited 0x0000000000000001" in result, result
+
+
+def verify_external_publication(kernel, program):
+    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
+        boot = guest.read_prompt("external publication boot")
+        assert b" program=external" in boot, boot
+        guest.command("mkdir /work")
+        guest.command("write /work/source-a.txt alpha")
+        guest.command("write /work/source-b.txt beta")
+        created = guest.command("goal create --rename-under /work")
+        assert b"goal created 0x" in created, created
+        grant = guest.command("goal grant-file /work/source-a.txt").splitlines()
+        assert b"file granted" in grant, grant
+        launch = guest.command("agent run external --stage-rename final-a.txt")
+        child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
+        assert child, launch
+        result = guest.command("wait external").splitlines()
+        assert b"external exited 0x0000000000000001" in result, result
+        audit = guest.command("goal audit --renames")
+        assert b"denied=no-rename-grant caller=agent caller_child=" + child[1] in audit, audit
+        closed = guest.command("goal close").splitlines()
+        assert b"goal closed" in closed, closed
+
+        created = guest.command(
+            "goal create --rename-under /work --rename-limit 2 --require-rename-review echo "
+            "--preserve-file /work/source-a.txt --preserve-file /work/source-b.txt"
+        )
+        assert b"goal created 0x" in created, created
+        for path in ("source-a.txt", "source-b.txt"):
+            grant = guest.command(f"goal grant-file --stage-rename /work/{path}").splitlines()
+            assert b"file granted" in grant, grant
+        launch = guest.command("agent run external --stage-rename final-a.txt --stage-rename final-b.txt")
+        assert b"agent=0x" in launch and b" child=0x" in launch, launch
+        result = guest.command("wait external").splitlines()
+        assert b"external exited 0x0000000000000000" in result, result
+        named = guest.command("ls /work").splitlines()
+        assert b"source-a.txt" in named and b"source-b.txt" in named, named
+        assert b"final-a.txt" not in named and b"final-b.txt" not in named, named
+        denied = guest.command("goal commit")
+        assert b"supervisor review required" in denied, denied
+        reviewed = guest.command("goal diff --via echo")
+        reviewer = re.search(rb"(?m)^reviewed by supervisor=(0x[0-9a-f]{16}) ", reviewed)
+        assert reviewer and b"ready to commit" in reviewed, reviewed
+        result = guest.command("goal commit")
+        assert b"rename committed" in result, result
+        for name, contents in (("final-a.txt", b"alpha"), ("final-b.txt", b"beta")):
+            result = guest.command(f"cat /work/{name}").splitlines()
+            assert contents in result, result
+        audit = guest.command("goal audit --publication").splitlines()
+        published = [row for row in audit if b"outcome=published" in row]
+        assert len(published) == 2 and all(b"reviewer=" + reviewer[1] in row for row in published), audit
 
 
 def main():
