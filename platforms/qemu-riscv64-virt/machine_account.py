@@ -11,11 +11,16 @@ def accounting(path, machine_id, session):
             row = db.execute("SELECT session_id FROM machine_leases WHERE machine_id = ?", (machine_id,)).fetchone()
             if row != (session,):
                 raise ValueError("service journal does not belong to the recorded machine")
-            total, denied, pending, reserved = db.execute("""
+            total, denied, pending = db.execute("""
                 SELECT count(*), count(*) FILTER (WHERE state='denied'),
-                       count(*) FILTER (WHERE state='in_flight'),
-                       coalesce(sum(max_units) FILTER (WHERE state='in_flight'), 0)
+                       count(*) FILTER (WHERE state='in_flight')
                 FROM requests WHERE session_id=?
+            """, (session,)).fetchone()
+            reserved_units, reserved_calls = db.execute("""
+                SELECT coalesce(sum(max_units) FILTER (WHERE m.request_id IS NULL), 0),
+                       coalesce(sum(max_units) FILTER (WHERE m.request_id IS NOT NULL), 0)
+                FROM requests r LEFT JOIN mcp_calls m USING (session_id, request_id)
+                WHERE r.session_id=? AND state='in_flight'
             """, (session,)).fetchone()
             prompt, generated = db.execute("""
                 SELECT coalesce(sum(prompt_tokens), 0), coalesce(sum(generation_tokens), 0)
@@ -25,5 +30,6 @@ def accounting(path, machine_id, session):
                 SELECT coalesce(sum(used_units), 0) FROM mcp_calls JOIN requests USING (session_id, request_id)
                 WHERE session_id=?
             """, (session,)).fetchone()
-    return {"requests": total, "denied": denied, "in_flight": pending, "reserved_units": reserved,
+    return {"requests": total, "denied": denied, "in_flight": pending, "reserved_units": reserved_units,
+            "reserved_tool_calls": reserved_calls,
             "prompt_tokens": prompt, "generation_tokens": generated, "tool_calls": calls}
