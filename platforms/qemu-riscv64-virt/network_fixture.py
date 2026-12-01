@@ -1553,7 +1553,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     reply_limit = {"short-budget": 13, "max-result": 64,
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case)
     if checkpoint and reply_limit is None:
-        reply_limit = len((profile.result_text or "Hello from MCP").encode()) if case in ("complete", "bearer") else 1
+        reply_limit = 1 if case == "tool-error" else len((profile.result_text or "Hello from MCP").encode())
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
         allowance=reply_limit,
@@ -1660,6 +1660,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             cancel_reason = "requested"
         elif case == "short-budget":
             reply, spent = (label + b" checkpoint reply allowance exceeded", 1) if checkpoint else (b"no message", 0)
+        elif case == "checkpoint-write-error":
+            reply, spent = label + b" checkpoint write unconfirmed", 1
         elif case.startswith("session-expired-"):
             reply, spent = label + b" session expired", 1
         elif case in MCP_AUTHENTICATION_CHALLENGES:
@@ -2760,6 +2762,48 @@ def check_native_checkpoint_deadline(image, directory, args, *, profile):
     print("Host verified checkpointed MCP stops at the goal deadline", flush=True)
 
 
+def check_native_checkpoint_write_failure(image, directory, args, *, credentials, profile):
+    journal = directory / "native-mcp-write-error.img"
+    journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+    failure = journal.with_suffix(".blkdebug")
+    failure.write_text('[inject-error]\nevent = "write_aio"\nsector = "2"\nerrno = "5"\n')
+
+    def fail_result(host, guest, log):
+        check_mcp_peer(host, guest, log, credentials=credentials, profile=profile,
+                       case="checkpoint-write-error", operation="mcp-call", checkpoint=True)
+        if (b"virtio block write failed" not in log or
+                b"agent checkpoint storage outcome unknown generation=0x0000000000000002" not in log):
+            raise RuntimeError("The completed-result write did not hit the injected storage error")
+        status = guest_command(guest, "agent status").splitlines()
+        if b"checkpoint=native-pending journal_writes=unavailable" not in status:
+            raise RuntimeError(f"The failed result append changed checkpoint state: {status!r}")
+        audit = guest_command(guest, "goal audit --https-results --last-closed")
+        expected = (profile.result_text or "Hello from MCP").encode()
+        if (b"result_sha256=" + sha256(expected).hexdigest().encode() not in audit
+                or b"collected=no" not in audit or expected in log):
+            raise RuntimeError(f"The result was not verified or escaped before its write confirmed: {audit!r}")
+
+    def recover(host, guest, log):
+        status = guest_command(guest, "agent status").splitlines()
+        resumed = guest_command(guest, "agent resume").splitlines()
+        reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+        if (b"checkpoint=native-pending journal_writes=unavailable" not in status or
+                b"checkpoint_generation=0x0000000000000001" not in status or
+                b"native MCP checkpoint outcome unknown" not in resumed or
+                b"no completed checkpoint reply" not in reply or select([host], [], [], 0.1)[0]):
+            raise RuntimeError("Recovery after a checkpoint write failure delivered a result or retried the call")
+
+    boot(image, extra_args=args + checkpoint_journal_args(f"blkdebug:{failure}:{journal}"), verify=fail_result)
+    pending = journal.read_bytes()
+    if pending[512:1024] == bytes(512) or pending[1024:1536] != bytes(512):
+        raise RuntimeError("The injected write error did not preserve the pending journal slot")
+    boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover)
+    if journal.read_bytes() != pending:
+        raise RuntimeError("Recovery rewrote the journal after the failed result write")
+    print("Host verified an unconfirmed native checkpoint write withholds the reply and preserves pending recovery",
+          flush=True)
+
+
 def check_native_checkpoints(image, directory, args, *, credentials, profile, different_peer_image=None):
     check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile,
                             different_peer_image=different_peer_image)
@@ -2768,6 +2812,7 @@ def check_native_checkpoints(image, directory, args, *, credentials, profile, di
         check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile, **options)
     check_native_checkpoint_interruption(image, directory, args, credentials=credentials, profile=profile)
     check_native_checkpoint_deadline(image, directory, args, profile=profile)
+    check_native_checkpoint_write_failure(image, directory, args, credentials=credentials, profile=profile)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),

@@ -911,6 +911,12 @@ runs `goal cancel --checkpoint` and boots again to verify `native-cancelled`
 with the same peer fingerprint. Both recovery boots send zero network
 frames.
 
+The fixture also rejects the second journal sector write after the peer
+returns a valid result. The audit retains its fingerprint and reports
+`collected=no`. The shell receives `MCP call checkpoint write unconfirmed`.
+Read-only recovery finds the original pending generation and makes no
+second request.
+
 When the authenticated MCP peer returns a tool failure, the fixture
 reboots and verifies that `recv --checkpoint hello` prints
 `MCP call tool failed` with a one-byte reply count. It also checks the
