@@ -1026,7 +1026,8 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
 
 MCP_PAGE_IDS = (2, 4, 5)
 MCP_CURSORS = ('page "two" π \\', "page three", "page four")
-MCP_PAGE_COUNTS = {"paginated": 2, "cross-page-duplicate": 2, "page-limit": 3}
+MCP_PAGE_COUNTS = {"paginated": 2, "cross-page-duplicate": 2, "page-limit": 3, "annotated-pattern": 2}
+MCP_PATTERN_HEADERS = {"annotated-pattern": "Search-Pattern", "invalid-pattern-header": "Search Pattern"}
 MCP_UNICODE_RESULT = "Hello from Łódź 🌿"
 MCP_NOT_FOUND = {
     "session-expired-list": "tools/list",
@@ -1046,11 +1047,14 @@ def modern_mcp_reply(method, message_id, case):
         versions = ["2025-11-25"] if case == "unsupported-version" else ["2026-07-28"]
         result.update(supportedVersions=versions, capabilities={"tools": {}}, ttlMs=0, cacheScope="private")
     elif method == "tools/list":
-        result.update(tools=[{
+        tool = {
             "name": "text.search",
             "inputSchema": {"type": "object", "properties": {"pattern": {"type": "string"}},
                             "required": ["pattern"]},
-        }], ttlMs=0, cacheScope="private")
+        }
+        if case in MCP_PATTERN_HEADERS:
+            tool["inputSchema"]["properties"]["pattern"]["x-mcp-header"] = MCP_PATTERN_HEADERS[case]
+        result.update(tools=[tool], ttlMs=0, cacheScope="private")
     elif method == "tools/call":
         result["content"] = [{"type": "text", "text": "Hello from MCP"}]
         if case == "input-required":
@@ -1075,6 +1079,10 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     stateful = not modern and (case in ("stateful", "session-changed", "paginated", "chunked", "sse")
                                or case in MCP_SESSION_RESTARTS or case == "session-expired-call")
     expected_session = [session] if stateful and method != "initialize" else []
+    expected_params = (
+        [("mcp-param-search-pattern", "Hello")] if case == "annotated-pattern" and method == "tools/call" else []
+    )
+    params = [(name.lower(), value) for name, value in headers.items() if name.lower().startswith("mcp-param-")]
     if (line != f"POST {profile.mcp_path} HTTP/1.1".encode() or
             headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
@@ -1082,6 +1090,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             headers.get_all("MCP-Protocol-Version", []) != ([protocol_header] if protocol_header else []) or
             headers.get_all("Mcp-Method", []) != ([method] if modern else []) or
             headers.get_all("Mcp-Name", []) != (["text.search"] if modern and method == "tools/call" else []) or
+            params != expected_params or
             headers.get_all("MCP-Session-Id", []) != expected_session):
         raise RuntimeError(f"Unexpected MCP request headers {head!r}")
     length, = headers.get_all("Content-Length", [])
@@ -1150,6 +1159,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     elif method == "tools/list" and case in (
         "list-wrong-id", "wrong-schema", "wide-catalog", "duplicate-search", "missing-search",
         "paginated", "cross-page-duplicate", "page-limit", "invalid-cursor", "oversized-cursor",
+        "annotated-pattern",
     ):
         result = json.loads(reply)
         if case == "list-wrong-id":
@@ -1158,7 +1168,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             schema = result["result"]["tools"][0]["inputSchema"]
             schema["properties"]["pattern"]["type"] = "integer"
         elif case in MCP_PAGE_COUNTS:
-            if case == "page-limit" or (case == "paginated" and page == 1):
+            if (case == "page-limit" or (case == "paginated" and page == 1) or
+                    (case == "annotated-pattern" and page > 1)):
                 result["result"]["tools"].clear()
             if case == "page-limit" or page < MCP_PAGE_COUNTS[case]:
                 result["result"]["nextCursor"] = MCP_CURSORS[page - 1]
@@ -1198,7 +1209,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             }[case]
         reply = json.dumps(result).encode()
 
-    if method == "tools/call" and case == "complete" and profile.result_text is not None:
+    if method == "tools/call" and case in ("complete", "annotated-pattern") and profile.result_text is not None:
         result = json.loads(reply)
         result["result"]["content"][0]["text"] = profile.result_text
         reply = json.dumps(result).encode()
@@ -1281,6 +1292,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "duplicate-search": "tools/list",
             "cross-page-duplicate": "tools/list",
             "missing-search": "tools/list",
+            "invalid-pattern-header": "tools/list",
             "sse-duplicate": "tools/list",
             "sse-incomplete": "tools/list",
             "sse-request": "tools/list",
@@ -1344,7 +1356,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
-                     "session-restored-list", "session-restored-notification", "informational", "max-result"):
+                     "session-restored-list", "session-restored-notification", "informational", "max-result",
+                     "annotated-pattern"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1933,7 +1946,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                 for operation, case in (
                     ("mcp-init", "complete"), ("mcp-init", "unsupported-version"),
                     ("mcp-list", "paginated"), ("mcp-list", "unexpected-session"),
-                    ("mcp-call", "input-required"),
+                    ("mcp-call", "input-required"), ("mcp-call", "annotated-pattern"),
+                    ("mcp-call", "invalid-pattern-header"),
                 ):
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,

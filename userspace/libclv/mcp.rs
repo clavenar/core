@@ -331,11 +331,12 @@ pub fn search_tool_schema(list: Value<'_>) -> Option<Value<'_>> {
 
 pub struct SearchPage<'a> {
     pub contains_search: bool,
+    pub pattern_header: Option<Value<'a>>,
     pub next_cursor: Option<Value<'a>>,
 }
 
 /// Checks a page for the pinned HTTPS tool and preserves its opaque continuation.
-pub fn validate_search_page(list: Value<'_>) -> Option<SearchPage<'_>> {
+pub fn validate_search_page(list: Value<'_>, allow_pattern_header: bool) -> Option<SearchPage<'_>> {
     let [tools, next_cursor] = list.fields([b"tools", b"nextCursor"])?;
     if next_cursor.is_some_and(|cursor| !cursor.is_string()) {
         return None;
@@ -350,16 +351,21 @@ pub fn validate_search_page(list: Value<'_>) -> Option<SearchPage<'_>> {
         }
         Some(())
     })?;
-    if let Some(schema) = selected {
-        validate_search_schema(schema)?;
-    }
+    let pattern_header = match selected {
+        Some(schema) => validate_search_schema(schema, allow_pattern_header)?,
+        None => None,
+    };
     Some(SearchPage {
         contains_search: selected.is_some(),
+        pattern_header,
         next_cursor,
     })
 }
 
-fn validate_search_schema(schema: Value<'_>) -> Option<()> {
+fn validate_search_schema(
+    schema: Value<'_>,
+    allow_pattern_header: bool,
+) -> Option<Option<Value<'_>>> {
     let [kind, properties, required, additional, _] = schema.fields_only([
         b"type",
         b"properties",
@@ -367,14 +373,16 @@ fn validate_search_schema(schema: Value<'_>) -> Option<()> {
         b"additionalProperties",
         b"title",
     ])?;
-    let [pattern, _] = properties?
-        .sole_field(b"pattern")?
-        .fields_only([b"type", b"title"])?;
+    let [pattern, _, pattern_header] =
+        properties?
+            .sole_field(b"pattern")?
+            .fields_only([b"type", b"title", b"x-mcp-header"])?;
     (kind?.string_is(b"object")
         && pattern?.string_is(b"string")
         && required?.sole_item()?.string_is(b"pattern")
-        && additional.is_none_or(|value| value.boolean() == Some(false)))
-    .then_some(())
+        && additional.is_none_or(|value| value.boolean() == Some(false))
+        && pattern_header.is_none_or(|value| allow_pattern_header && value.is_string()))
+    .then_some(pattern_header)
 }
 
 /// Decodes a successful search reply containing one text item.

@@ -116,7 +116,7 @@ The loader accepts static, little-endian ELF64 executables with one
 read/execute segment at `0x00400000`. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
 The kernel build takes the 64 KiB limit
-from `clv-abi` and allows up to 200 KiB for `netd` with `tls-probe`. When
+from `clv-abi` and allows up to 204 KiB for `netd` with `tls-probe`. When
 linking a shell program directly with `userspace/user.ld`, pass
 `--defsym=USER_IMAGE_MAX_BYTES=65536` to the linker. The loader allocates
 all frames for the segment's memory size (`p_memsz`) together and zero-fills any
@@ -758,6 +758,13 @@ on both peers in one boot, then checks `server/discover` and a two-page
 tool catalog on the secondary. The secondary cases also reject a peer
 that omits the pinned version, an unsolicited session ID and a tool
 result that requests more input.
+
+When the pinned schema includes an `x-mcp-header` on `pattern`, the guest
+requires an HTTP field-name token of 1–64 bytes. It mirrors `Hello` from
+the JSON argument into the corresponding `Mcp-Param-*` header. The
+fixture serves the annotation on the first catalog page and checks the
+header on the later call. A name with a space stops discovery before
+the call.
 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
 ### Call MCP across a Linux route
