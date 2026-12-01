@@ -23,6 +23,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
+from machine_artifact import artifact_path
 from machine_record import MachineRecord, cancel_machine, read_status
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
@@ -501,6 +502,7 @@ def main() -> int:
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
+    lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
@@ -539,6 +541,8 @@ def main() -> int:
     if args.machine_status is not None:
         print(json.dumps(read_status(args.machine_status), sort_keys=True))
         return 0
+    if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
+        parser.error("--artifact-path requires --scratch-tree and --machine-dir")
     if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):
         parser.error("--scratch-tree requires a lease and its own durable disk slot")
     if args.machine_dir is not None and args.lease_ms is None:
@@ -549,7 +553,8 @@ def main() -> int:
         _, worker_args = lease_options.parse_known_args()
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
         try:
-            return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record, scratch=args.scratch_tree)
+            return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
+                             scratch=args.scratch_tree, artifact_path=args.artifact_path)
         finally:
             if record:
                 record.close()

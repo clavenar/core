@@ -410,6 +410,27 @@ class Amd64Boot(unittest.TestCase):
                     self.assertEqual(result["storage"], {"state": "empty"})
                 self.assertFalse((record / "runtime").exists())
 
+    def test_stage_only_the_named_machine_artifact(self):
+        with TemporaryDirectory() as directory:
+            for name in ("note.txt", "missing.txt"):
+                record = Path(directory) / name
+                args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "12000",
+                        "--machine-dir", record, "--scratch-tree", "--artifact-path", f"/work/{name}"]
+                with closing(QemuShell(broker_args=args)) as guest:
+                    guest.read_prompt("boot")
+                    self.commit_workspace_file(guest)
+                status = json.loads((record / "machine.json").read_text())
+                self.assertGreater(status["storage"]["revision"], 0)
+                if name == "note.txt":
+                    self.assertEqual(status["artifact"]["state"], "pending")
+                    self.assertEqual(status["artifact"]["sha256"], sha256(b"approved").hexdigest())
+                    self.assertEqual((record / "candidate.bin").read_bytes(), b"approved")
+                else:
+                    self.assertEqual(status["state"], "failed")
+                    self.assertEqual(status["artifact"]["state"], "unavailable")
+                    self.assertFalse((record / "candidate.bin").exists())
+                self.assertFalse(list(record.rglob("*.img")))
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

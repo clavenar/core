@@ -69,6 +69,10 @@ def load_state(directory):
 def clear_runtime(directory):
     path = directory / "runtime"
     if path.is_dir() and not path.is_symlink():
+        partial = directory / "candidate.bin"
+        staged = path / "candidate.data"
+        if partial.exists() and staged.exists() and partial.samefile(staged):
+            partial.unlink()
         rmtree(path)
     control = directory / "control.sock"
     if control.exists() and stat.S_ISSOCK(control.lstat().st_mode):

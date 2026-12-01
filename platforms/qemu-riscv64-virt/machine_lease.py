@@ -10,7 +10,7 @@ from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import Popen, TimeoutExpired
 from time import monotonic
 
-from machine_artifact import EMPTY_TREE, read_tree
+from machine_artifact import EMPTY_TREE, inspect_scratch
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 
 
@@ -56,7 +56,7 @@ def record_readiness(events, record):
         record.update("running", **json.loads(message))
 
 
-def supervise(command, milliseconds, record=None, *, scratch=False):
+def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -120,16 +120,18 @@ def supervise(command, milliseconds, record=None, *, scratch=False):
                             except ChildProcessError:
                                 break
             if scratch and record:
+                artifact = None
                 storage = {"state": "discarded"}
                 if result == "finished":
                     try:
-                        latest = read_tree(disk)
-                        storage = ({"state": "empty"} if latest is None else
-                                   {"state": "committed", "generation": latest.generation,
-                                    "checksum": f"{latest.checksum:08x}"})
+                        storage, artifact = inspect_scratch(disk, record.directory, artifact_path)
                     except ValueError:
                         storage = {"state": "unconfirmed"}
+                    if artifact_path and artifact is None:
+                        code, result = 1, "failed"
                 record.data["storage"] = storage
+                if artifact_path:
+                    record.data["artifact"] = artifact or {"state": "unavailable", "guest_path": artifact_path}
         if record:
             record.finish(result, code)
         return code

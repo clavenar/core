@@ -1,5 +1,7 @@
 """Host representation of the bounded native full-tree journal image."""
 
+from hashlib import sha256
+import os
 from struct import unpack_from
 from typing import NamedTuple
 from zlib import crc32
@@ -39,3 +41,93 @@ def latest_tree(image):
 def read_tree(path):
     with path.open("rb") as source:
         return latest_tree(source.read(len(EMPTY_TREE) + 1))
+
+def valid_name(name):
+    return 0 < len(name) <= 64 and name not in (b".", b"..") and b"/" not in name and b"\0" not in name
+
+
+def artifact_path(value):
+    parts = value.encode("utf-8").split(b"/")
+    if parts[0] or not 1 <= len(parts) - 1 <= 5 or not all(map(valid_name, parts[1:])):
+        raise ValueError("expected an absolute guest file path with canonical components")
+    return value
+
+
+class Payload:
+    def __init__(self, data):
+        self.rest = data
+
+    def take(self, count):
+        if count > len(self.rest):
+            raise ValueError("truncated full-tree publication")
+        data, self.rest = self.rest[:count], self.rest[count:]
+        return data
+
+    def number(self, width):
+        return int.from_bytes(self.take(width), "little")
+
+
+def published_files(payload):
+    reader = Payload(payload)
+    digest = reader.take(32).hex()
+    revision = reader.number(8)
+    count, directory_count = reader.number(2), reader.number(1)
+    if not revision or count > 4 or directory_count > 4:
+        raise ValueError("invalid full-tree publication limits")
+    directories = {}
+    for tag in range(1, directory_count + 1):
+        parent, length = reader.number(1), reader.number(1)
+        name = reader.take(length)
+        if name:
+            directories[tag] = (parent, name)
+        elif parent:
+            raise ValueError("invalid unused directory slot")
+
+    def absolute(parent, name):
+        parts = [name]
+        seen = set()
+        while parent:
+            if parent in seen or parent not in directories:
+                raise ValueError("invalid directory ancestry")
+            seen.add(parent)
+            parent, name = directories[parent]
+            parts.append(name)
+        if not all(map(valid_name, parts)) or parts[-1] in (b"hello.txt", b"about.txt", b"guest-only.txt"):
+            raise ValueError("invalid durable tree name")
+        return b"/" + b"/".join(reversed(parts))
+
+    occupied = {absolute(parent, name) for parent, name in directories.values()}
+    if len(occupied) != len(directories):
+        raise ValueError("duplicate durable directory")
+    files = {}
+    for _ in range(count):
+        parent, namesize, size = reader.number(1), reader.number(2), reader.number(2)
+        path = absolute(parent, reader.take(namesize))
+        if path in occupied or path in files or size > 256:
+            raise ValueError("invalid durable file")
+        files[path] = reader.take(size)
+    if reader.rest:
+        raise ValueError("trailing durable publication data")
+    return revision, digest, files
+
+
+def inspect_scratch(path, directory, requested):
+    latest = read_tree(path)
+    if latest is None:
+        return {"state": "empty"}, None
+    revision, digest, files = published_files(latest.payload)
+    receipt = {"state": "committed", "generation": latest.generation,
+               "checksum": f"{latest.checksum:08x}", "revision": revision, "batch_sha256": digest}
+    if requested is None or requested.encode() not in files:
+        return receipt, None
+    data = files[requested.encode()]
+    temporary = path.parent / "candidate.data"
+    with temporary.open("xb") as candidate:
+        candidate.write(data)
+        candidate.flush()
+        os.fsync(candidate.fileno())
+    temporary.chmod(0o400)
+    # Linking keeps an existing destination intact and publishes the completed file atomically.
+    os.link(temporary, directory / "candidate.bin")
+    return receipt, {"state": "pending", "guest_path": requested, "bytes": len(data),
+                     "sha256": sha256(data).hexdigest()}
