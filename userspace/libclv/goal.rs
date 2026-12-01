@@ -32,14 +32,15 @@ use clv_abi::net::{
 };
 use clv_abi::tool::ToolId;
 use clv_abi::{
-    MESSAGE_MAX_BYTES, Program, SYS_GOAL_AUDIT, SYS_GOAL_BUDGET, SYS_GOAL_CANCEL, SYS_GOAL_CLOSE,
-    SYS_GOAL_COMMIT, SYS_GOAL_CREATE, SYS_GOAL_DISCARD, SYS_GOAL_GRANT_DELEGABLE_FILE,
-    SYS_GOAL_GRANT_FILE, SYS_GOAL_GRANT_FILE_FOR_RENAME, SYS_GOAL_GRANT_FILE_TO,
-    SYS_GOAL_GRANT_FILE_TO_WITH_ARG, SYS_GOAL_LAUNCH_OBSERVER, SYS_GOAL_LAUNCH_RENAME_REVIEWER,
-    SYS_GOAL_MONITOR, SYS_GOAL_OBSERVE, SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER,
-    SYS_GOAL_READ_AUDIT, SYS_GOAL_RENAME_AUDIT, SYS_GOAL_RENAME_DIFF, SYS_GOAL_REPLY_AUDIT,
-    SYS_GOAL_REVIEW_BATCH_GRANTED, SYS_GOAL_REVOKE_FILE, SYS_GOAL_RUN,
-    SYS_GOAL_RUN_WITH_REPLY_BUDGET, SYS_GOAL_STAGE_RENAME, SYS_GOAL_STATUS,
+    MESSAGE_MAX_BYTES, PATH_MAX_BYTES, Program, SYS_GOAL_AUDIT, SYS_GOAL_BUDGET, SYS_GOAL_CANCEL,
+    SYS_GOAL_CLOSE, SYS_GOAL_COMMIT, SYS_GOAL_CREATE, SYS_GOAL_DISCARD,
+    SYS_GOAL_GRANT_DELEGABLE_FILE, SYS_GOAL_GRANT_FILE, SYS_GOAL_GRANT_FILE_FOR_RENAME,
+    SYS_GOAL_GRANT_FILE_TO, SYS_GOAL_GRANT_FILE_TO_WITH_ARG, SYS_GOAL_LAUNCH_OBSERVER,
+    SYS_GOAL_LAUNCH_RENAME_REVIEWER, SYS_GOAL_MONITOR, SYS_GOAL_OBSERVE,
+    SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER, SYS_GOAL_READ_AUDIT, SYS_GOAL_RENAME_AUDIT,
+    SYS_GOAL_RENAME_DIFF, SYS_GOAL_REPLY_AUDIT, SYS_GOAL_REVIEW_BATCH_GRANTED,
+    SYS_GOAL_REVOKE_FILE, SYS_GOAL_RUN, SYS_GOAL_RUN_WITH_REPLY_BUDGET, SYS_GOAL_STAGE_RENAME,
+    SYS_GOAL_STATUS,
 };
 
 use super::{ecall, ecall6, syscall, syscall_result, with_stack_bytes};
@@ -199,6 +200,14 @@ pub fn grant_file(goal: usize, fd: usize) -> bool {
 /// On a two-rename goal, a second call adds another file in grant order.
 pub fn grant_file_for_rename(goal: usize, fd: usize) -> bool {
     syscall(SYS_GOAL_GRANT_FILE_FOR_RENAME, goal, fd, 0) == 0
+}
+
+/// Gives the direct agent rename staging permission for one exact basename.
+pub fn grant_file_for_rename_to(goal: usize, fd: usize, destination: &[u8]) -> bool {
+    !destination.is_empty()
+        && with_stack_bytes::<PATH_MAX_BYTES>(destination, |address, length| {
+            ecall(SYS_GOAL_GRANT_FILE_FOR_RENAME, goal, fd, address, length, 0).0
+        }) == Some(0)
 }
 
 /// Also lets the goal's agent pass read access to its helper.

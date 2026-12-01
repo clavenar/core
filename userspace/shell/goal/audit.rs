@@ -320,6 +320,7 @@ fn print_rename(entry: RenameRecord<'_>) {
         Err(RenameDenial::SourceAlreadyStaged) => b" denied=source-already-staged",
         Err(RenameDenial::DestinationAlreadyStaged) => b" denied=destination-already-staged",
         Err(RenameDenial::GuestOnly) => b" denied=guest-only",
+        Err(RenameDenial::DestinationNotGranted) => b" denied=destination-not-granted",
     };
     let mut line = ConsoleLine::new();
     line.write(b"name=");

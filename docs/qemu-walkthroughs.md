@@ -151,7 +151,7 @@ pages for the external task. The standard build reserves 153 frames of 4 KiB
 each, `http-probe` alone reserves 155, and any build with `tls-probe` reserves 209.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
-The pool, kernel, 128 KiB supervisor stack and its 4 KiB guard
+The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
 fit within one aligned 2 MiB physical region. The stack accommodates the
 scheduler and task array during unoptimized boot. Once Sv39 is active, the
 shared supervisor page table leaves the page below the stack unmapped.
@@ -274,7 +274,7 @@ with `-initrd`. [Example source](../userspace/libclv/examples/stage_rename.rs)
 mkdir /work
 write /work/source.txt keep
 goal create --rename-under /work --preserve-file /work/source.txt --require-rename-review echo
-goal grant-file --stage-rename /work/source.txt
+goal grant-file --stage-rename --destination final.txt /work/source.txt
 agent run external --stage-rename final.txt
 wait external
 ls /work
@@ -287,7 +287,9 @@ goal audit --publication
 The external agent stages the name using its startup file handle. The
 original name stays visible until the owner commits the supervisor-reviewed
 change. Expect `keep` in the published file and the reviewer handle in the
-audit. If you grant the file with plain `goal grant-file`, staging is denied
+audit. If the agent proposes a different basename, staging is denied with
+`destination-not-granted` in the rename audit. If you grant the file with
+plain `goal grant-file`, staging is denied
 and `goal audit --renames` records `denied=no-rename-grant`.
 
 The example also accepts a pair of renames in grant order. Use the same

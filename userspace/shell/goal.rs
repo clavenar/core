@@ -138,17 +138,24 @@ pub(super) fn has_mcp_token(line: &[u8]) -> bool {
 enum FileTarget<'a> {
     Recipient(Option<FileRecipient>),
     WithArgument(Program, &'a [u8]),
-    StageRename,
+    StageRename(Option<&'a [u8]>),
 }
 
 fn grant_options(arguments: &[u8]) -> Option<(FileTarget<'_>, &[u8])> {
     let (word, rest) = split_word(arguments);
     let (target, path) = match GoalFlag::parse(word) {
         GoalFlag::StageRename => {
+            let (option, after_option) = split_word(rest);
+            let (destination, rest) = if matches!(GoalFlag::parse(option), GoalFlag::Destination) {
+                let (destination, rest) = split_literal(after_option)?;
+                (Some(destination), rest)
+            } else {
+                (None, rest)
+            };
             let (path, b"") = split_literal(rest)? else {
                 return None;
             };
-            (FileTarget::StageRename, path)
+            (FileTarget::StageRename(destination), path)
         }
         GoalFlag::Delegable => (FileTarget::Recipient(Some(FileRecipient::Any)), rest),
         GoalFlag::DelegateTo => {
@@ -177,7 +184,10 @@ fn grant_file(goal: Option<usize>, arguments: &[u8]) {
     };
     let granted = with_goal_file(goal, path, |goal, fd| match target {
         FileTarget::Recipient(recipient) => goal::grant_file_with_recipient(goal, fd, recipient),
-        FileTarget::StageRename => goal::grant_file_for_rename(goal, fd),
+        FileTarget::StageRename(None) => goal::grant_file_for_rename(goal, fd),
+        FileTarget::StageRename(Some(destination)) => {
+            goal::grant_file_for_rename_to(goal, fd, destination)
+        }
         FileTarget::WithArgument(program, literal) => {
             goal::grant_file_to_with_arg(goal, fd, program, literal)
         }

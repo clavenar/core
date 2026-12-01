@@ -20,6 +20,7 @@ pub enum RenameDenial {
     SourceAlreadyStaged = 10,
     DestinationAlreadyStaged = 11,
     GuestOnly = 12,
+    DestinationNotGranted = 13,
 }
 
 impl RenameDenial {
@@ -37,6 +38,7 @@ impl RenameDenial {
             10 => Self::SourceAlreadyStaged,
             11 => Self::DestinationAlreadyStaged,
             12 => Self::GuestOnly,
+            13 => Self::DestinationNotGranted,
             _ => return None,
         })
     }

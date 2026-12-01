@@ -127,8 +127,10 @@ def verify_external_publication(kernel, program):
             "--preserve-file /work/source-a.txt --preserve-file /work/source-b.txt"
         )
         assert b"goal created 0x" in created, created
-        for path in ("source-a.txt", "source-b.txt"):
-            grant = guest.command(f"goal grant-file --stage-rename /work/{path}").splitlines()
+        for suffix in ("a.txt", "b.txt"):
+            grant = guest.command(
+                f"goal grant-file --stage-rename --destination final-{suffix} /work/source-{suffix}"
+            ).splitlines()
             assert b"file granted" in grant, grant
         launch = guest.command("agent run external --stage-rename final-a.txt --stage-rename final-b.txt")
         assert b"agent=0x" in launch and b" child=0x" in launch, launch

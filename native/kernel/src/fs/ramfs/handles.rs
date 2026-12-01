@@ -3,7 +3,8 @@ use clv_abi::goal::FileRecipient;
 use clv_abi::{FileReadError, GrantKind, MESSAGE_MAX_BYTES, Program};
 
 use super::{
-    CWD_PATH_CAPACITY, DirectoryId, Node, OpenMode, PathBase, RamFs, RenamePolicy, StagedRename,
+    CWD_PATH_CAPACITY, DirectoryId, Name, Node, OpenMode, PathBase, RamFs, RenamePolicy,
+    StagedRename,
 };
 
 const HANDLE_COUNT: usize = 4;
@@ -20,8 +21,19 @@ impl Node {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileGrantMode {
     Read,
-    Delegate(FileRecipient),
-    StageRename,
+    Delegate {
+        recipient: FileRecipient,
+        argument: Option<GrantArgument>,
+    },
+    StageRename {
+        destination: Option<GrantArgument>,
+    },
+}
+
+impl FileGrantMode {
+    pub(crate) fn is_for_rename(self) -> bool {
+        matches!(self, Self::StageRename { .. })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +81,8 @@ impl Handle {
     }
 }
 
-/// An owned copy of the exact helper argument, which may be empty.
+/// An owned byte literal supplied with a file grant.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GrantArgument {
     bytes: [u8; MESSAGE_MAX_BYTES],
     length: usize,
@@ -94,12 +107,11 @@ pub(crate) struct FileGrant {
     node: Node,
     goal: usize,
     mode: FileGrantMode,
-    argument: Option<GrantArgument>,
 }
 
 impl FileGrant {
     pub(crate) fn is_for_rename(&self) -> bool {
-        self.mode == FileGrantMode::StageRename
+        self.mode.is_for_rename()
     }
 
     pub(crate) fn same_file(&self, other: &Self) -> bool {
@@ -112,12 +124,16 @@ impl FileGrant {
         helper: Program,
         argument: &[u8],
     ) -> bool {
-        matches!(self.node, Node::BootFile(index) if super::BOOT_FILES[index].name == name)
-            && self.mode == FileGrantMode::Delegate(FileRecipient::Program(helper))
-            && self
-                .argument
-                .as_ref()
-                .is_some_and(|pinned| pinned.as_bytes() == argument)
+        let FileGrantMode::Delegate {
+            recipient: FileRecipient::Program(allowed),
+            argument: Some(pinned),
+        } = self.mode
+        else {
+            return false;
+        };
+        allowed == helper
+            && pinned.as_bytes() == argument
+            && matches!(self.node, Node::BootFile(index) if super::BOOT_FILES[index].name == name)
     }
 
     pub(crate) fn open_for_child(
@@ -158,7 +174,11 @@ impl FileGrant {
         helper: Program,
         argument: Option<&[u8]>,
     ) -> Result<TaskFs, DelegationDenial> {
-        let FileGrantMode::Delegate(recipient) = self.mode else {
+        let FileGrantMode::Delegate {
+            recipient,
+            argument: pinned,
+        } = self.mode
+        else {
             return Err(DelegationDenial::NoDelegableFile);
         };
         let required = Access::GoalFile {
@@ -178,7 +198,7 @@ impl FileGrant {
         {
             return Err(DelegationDenial::FileRecipientNotAllowed);
         }
-        if let Some(expected) = &self.argument
+        if let Some(expected) = pinned
             && argument != Some(expected.as_bytes())
         {
             return Err(DelegationDenial::ArgumentNotAllowed);
@@ -227,23 +247,20 @@ impl TaskFs {
         goal: usize,
         fd: usize,
         mode: FileGrantMode,
-        argument: Option<GrantArgument>,
         guest_only: bool,
     ) -> Option<FileGrant> {
         let node = self.grant_node(fd, GrantKind::File)?;
         if fs.requires_guest_only(node) && !guest_only {
             return None;
         }
-        if mode == FileGrantMode::StageRename {
+        if let FileGrantMode::StageRename { destination } = mode {
+            if destination.is_some_and(|target| !Name::valid(target.as_bytes())) {
+                return None;
+            }
             fs.rename_source(node)?;
         }
         fs.retain(node);
-        Some(FileGrant {
-            node,
-            goal,
-            mode,
-            argument,
-        })
+        Some(FileGrant { node, goal, mode })
     }
 
     fn grant_node(&self, fd: usize, kind: GrantKind) -> Option<Node> {
@@ -259,19 +276,26 @@ impl TaskFs {
         granting_goal: Option<usize>,
         policy: &RenamePolicy,
     ) -> Result<StagedRename, RenameDenial> {
-        let handle = self.handle(fd);
-        let source = if let Some(goal) = granting_goal {
-            let required = Access::GoalFile {
+        let handle = if let Some(granting_goal) = granting_goal {
+            let handle = self.handle(fd).ok_or(RenameDenial::NoRenameGrant)?;
+            let Access::GoalFile {
                 goal,
-                mode: FileGrantMode::StageRename,
+                mode: FileGrantMode::StageRename { destination },
+            } = handle.access
+            else {
+                return Err(RenameDenial::NoRenameGrant);
             };
+            if goal != granting_goal {
+                return Err(RenameDenial::NoRenameGrant);
+            }
+            if destination.is_some_and(|target| target.as_bytes() != new_name) {
+                return Err(RenameDenial::DestinationNotGranted);
+            }
             handle
-                .filter(|handle| handle.access == required)
-                .ok_or(RenameDenial::NoRenameGrant)?
         } else {
-            handle.ok_or(RenameDenial::InvalidSource)?
+            self.handle(fd).ok_or(RenameDenial::InvalidSource)?
         };
-        fs.stage_rename(source.node, new_name, policy)
+        fs.stage_rename(handle.node, new_name, policy)
     }
 
     fn from_grant(fs: &mut RamFs, node: Node, access: Access) -> Option<Self> {

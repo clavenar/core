@@ -55,18 +55,19 @@ def shell_instruction_clock(shift):
     return "-icount", f"shift={shift},align=off,sleep=on"
 
 
-def build_kernel(target_dir, *, feature=None):
+def build_kernel(target_dir, *, feature=None, profile="release"):
     env = os.environ.copy()
     env.pop("CLV_NET_PROFILE", None)
     args = [
         "cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
-        "--target", TARGET, "--target-dir", target_dir, "--release",
+        "--target", TARGET, "--target-dir", target_dir, "--profile", profile,
     ]
     if feature is not None:
         args.extend(["--features", feature])
     args.extend(["--", "-C", f"link-arg=-T{ROOT / 'native/linker/riscv64.ld'}", "-C", "link-arg=--no-relax"])
     run(args, cwd=ROOT, env=env, check=True)
-    return target_dir / TARGET / "release" / "clavenar-kernel"
+    output = "debug" if profile == "dev" else profile
+    return target_dir / TARGET / output / "clavenar-kernel"
 
 
 def build_external_probe(path, *, writable=False, read_file=False):
@@ -332,6 +333,11 @@ class GuestOnlyShellTest(unittest.TestCase):
         output = self.shell.command(command)
         self.assertIn(line, output.splitlines(), f"{command!r} returned {output!r}")
         return output
+
+    def test_unoptimized_kernel_boots(self):
+        kernel = build_kernel(TARGET_DIR, profile="dev")
+        with self.boot_shell(kernel=kernel):
+            self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def test_boot_and_launch_external_elf(self):
         with TemporaryDirectory(prefix="clavenar-external-") as directory:
@@ -2924,6 +2930,37 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
                 self.expect_line("cat /final.txt", b"keep")
                 self.expect_line("cat /draft.txt", b"cannot open path")
+
+    def test_rename_grant_is_bound_to_destination(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/source.txt keep")
+            options = "--children 1 --rename-under /work --require-rename-review echo"
+            grant = 'goal grant-file --stage-rename --destination "final report.txt" /work/source.txt'
+            goal = self.create_goal(options)
+            self.expect_line(
+                "goal grant-file --stage-rename --destination ../elsewhere /work/source.txt",
+                b"cannot grant file",
+            )
+            self.expect_line(grant, b"file granted")
+            child = self.launch_agent("--stage-rename other.txt")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+            self.expect_line("goal diff", b"no staged changes")
+            self.expect_line("cat /work/source.txt", b"keep")
+            self.expect_line("cat /work/other.txt", b"cannot open path")
+            audit = self.expect_transaction_audit(goal, "renames", 1)
+            self.assertEqual(audit, [
+                b'name="other.txt" denied=destination-not-granted caller=agent caller_child=' + child,
+            ])
+            self.expect_line("goal close", b"goal closed")
+
+            self.create_goal(options)
+            self.expect_line(grant, b"file granted")
+            self.launch_agent('--stage-rename "final report.txt"')
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("goal diff --via echo", b"rename /work/source.txt -> final report.txt")
+            self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            self.expect_line("cat /work/final report.txt", b"keep")
 
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():

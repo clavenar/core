@@ -423,12 +423,23 @@ pub(crate) fn dispatch(
             }),
         SYS_GOAL_GRANT_FILE | SYS_GOAL_GRANT_DELEGABLE_FILE | SYS_GOAL_GRANT_FILE_FOR_RENAME => {
             let mode = match number {
-                SYS_GOAL_GRANT_DELEGABLE_FILE => FileGrantMode::Delegate(FileRecipient::Any),
-                SYS_GOAL_GRANT_FILE_FOR_RENAME => FileGrantMode::StageRename,
-                _ => FileGrantMode::Read,
+                SYS_GOAL_GRANT_DELEGABLE_FILE => Some(FileGrantMode::Delegate {
+                    recipient: FileRecipient::Any,
+                    argument: None,
+                }),
+                SYS_GOAL_GRANT_FILE_FOR_RENAME if a3 == 0 => {
+                    Some(FileGrantMode::StageRename { destination: None })
+                }
+                SYS_GOAL_GRANT_FILE_FOR_RENAME => {
+                    GrantArgument::copy_from(a3, |name| memory.copy_from_user(a2, name)).map(
+                        |name| FileGrantMode::StageRename {
+                            destination: Some(name),
+                        },
+                    )
+                }
+                _ => Some(FileGrantMode::Read),
             };
-            scheduler
-                .grant_goal_file(a0, a1, mode, None, fs)
+            mode.and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
                 .map_or(SYSCALL_ERROR, |()| 0)
         }
         SYS_GOAL_GRANT_FILE_TO | SYS_GOAL_GRANT_FILE_TO_WITH_ARG => Program::from_raw(a2)
@@ -444,8 +455,10 @@ pub(crate) fn dispatch(
                 scheduler.grant_goal_file(
                     a0,
                     a1,
-                    FileGrantMode::Delegate(FileRecipient::Program(program)),
-                    argument,
+                    FileGrantMode::Delegate {
+                        recipient: FileRecipient::Program(program),
+                        argument,
+                    },
                     fs,
                 )
             })

@@ -44,8 +44,7 @@ use super::{
 };
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{
-    DirectoryId, DurableRename, FileGrant, FileGrantMode, GrantArgument, RamFs, RenamePolicy,
-    TaskFs,
+    DirectoryId, DurableRename, FileGrant, FileGrantMode, RamFs, RenamePolicy, TaskFs,
 };
 use crate::ipc::{Message, MessageKind};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
@@ -562,35 +561,29 @@ impl Scheduler {
         handle: usize,
         fd: usize,
         mode: FileGrantMode,
-        argument: Option<GrantArgument>,
         fs: &mut RamFs,
     ) -> Option<()> {
         if self.shell_goal(handle)?.status() != GoalStatus::Ready {
             return None;
         }
         let goal = self.goal.as_mut()?;
-        if goal.guest_only && mode == FileGrantMode::StageRename {
+        let rename = mode.is_for_rename();
+        if goal.guest_only && rename {
             return None;
         }
         let slot = match &goal.file_grants {
             [None, None] => 0,
             [Some(first), None]
-                if goal.rename_limit == MAX_GOAL_RENAMES
-                    && first.is_for_rename()
-                    && mode == FileGrantMode::StageRename =>
+                if goal.rename_limit == MAX_GOAL_RENAMES && first.is_for_rename() && rename =>
             {
                 1
             }
             _ => return None,
         };
-        let grant = self.tasks[self.current].fs.retain_file(
-            fs,
-            handle,
-            fd,
-            mode,
-            argument,
-            goal.guest_only,
-        )?;
+        let grant =
+            self.tasks[self.current]
+                .fs
+                .retain_file(fs, handle, fd, mode, goal.guest_only)?;
         if goal.file_grants[0]
             .as_ref()
             .is_some_and(|first| first.same_file(&grant))

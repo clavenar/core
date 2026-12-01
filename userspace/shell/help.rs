@@ -96,6 +96,7 @@ entries! {
     GrantFile {
         "goal grant-file [mode] <path>" => "Grant a read-only file. Choose at most one mode",
         "  --stage-rename" => "Grant staging access (repeat for a two-rename goal)",
+        "  --stage-rename --destination <basename>" => "Limit staging to one exact basename",
         "  --delegable" => "Allow any helper to receive it",
         "  --delegate-to <program> [--argument <literal>]" =>
             "Choose the helper and optionally its argument",

@@ -697,7 +697,7 @@ agent's reply-byte allowance.
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
 | 61 `goal_stage_rename` | `a0` goal handle, `a1` owner's file handle, `a2` new basename address, `a3` length (1–64 bytes) | 0 when staged, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
-| 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle | 0 when the ready goal receives the grant, or -1 on rejection |
+| 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, optional destination basename at `a2` with byte length in `a3` (0 for any permitted name) | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle, `a1` new basename address, `a2` length (1–64 bytes) | 0 when the calling agent stages the rename, or -1 on rejection |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | 0 when a pending rename was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal |
@@ -1282,11 +1282,14 @@ A goal with two rename slots can use call 63 twice for distinct files. Both
 grants must come from call 63 to form a pair. The agent's issued handles
 carry read access and permission to stage a rename. Ordinary direct
 children receive read access to the first file. Delegating a file to a
-helper requires a delegable grant. Call 64 verifies that the caller is the
-goal's live agent and that its open descriptor carries this goal's rename
-permission. It uses the same staging limit, basename checks and publication
-rules as call 61. By default the owner can review it directly or delegate
-one review through call 72. Only the owner can commit it.
+helper requires a delegable grant. A nonzero destination length binds the
+agent's issued handle to one valid basename in the source directory. The
+kernel copies the name at grant time. Call 64 verifies that the caller is
+the goal's live agent, its descriptor carries this goal's rename permission,
+and any bound basename matches the proposed name. It uses the same staging
+limit, basename checks and publication rules as call 61. By default the owner
+can review it directly or delegate one review through call 72. Only the owner
+can commit it.
 
 Call 66 accepts the owner's open goal handle in any goal state. It releases
 the references held by the pending batch and invalidates its review token.
@@ -1905,6 +1908,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 10 | `source-already-staged` — the source file already has a staged rename |
 | 11 | `destination-already-staged` — another staged rename targets the same destination path |
 | 12 | `guest-only` — the goal's egress policy denies rename staging |
+| 13 | `destination-not-granted` — the agent proposed a basename different from the one granted for this file |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and
