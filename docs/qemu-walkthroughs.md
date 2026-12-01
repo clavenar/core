@@ -6113,6 +6113,35 @@ visible, and reboot recovers the prior generation. Retrying the same
 proposal confirms the generation and checksum reported by the failed
 attempt.
 
+#### Give one agent both file grants
+
+Run this in a fresh guest. Grant the edits in the order the agent should
+stage them. Each grant specifies the exact effect for its file.
+
+```text
+mkdir /work
+write /work/edit.txt original
+write /work/source.txt keep
+goal create --publish-under /work --publish-limit 2 --require-rename-review echo
+goal grant-file --stage-write "approved edit" /work/edit.txt
+goal grant-file --stage-rename --destination final.txt /work/source.txt
+agent run hello --stage-file-pair write rename
+wait hello
+goal diff --via echo
+goal commit
+goal audit --publication
+cat /work/edit.txt
+cat /work/final.txt
+goal close
+```
+
+The agent exits 0 after staging both effects. The audit identifies the same
+agent as the stager of each change. The two reads return `approved edit`
+and `keep`. Use `write write` for two exact replacements. A launch that
+names the operations in the wrong order leaves the goal ready. Revoking the
+grants before commit discards both staged effects. The independently built
+`stage_rename` example also accepts `agent run external --stage-file-pair`.
+
 ### Observe a reviewed publication
 
 At a fresh `clsh>` prompt, give `hello` a two-file rename goal confined to

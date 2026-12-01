@@ -2,16 +2,16 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT,
     RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
     RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
-    RUN_REPLY_LIMIT, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
-    encode_rename_pair,
+    RUN_REPLY_LIMIT, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, encode_granted_file_pair, encode_rename_pair,
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
     CheckpointResumeError, CheckpointState, CheckpointStatus, ControlResult, DefinitionId,
     DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4,
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation,
-    FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4,
-    PlanIntent, ResumeReceipt,
+    FileToolInvocation, GrantedFileChange, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3,
+    ORGANIZE_FILE_V4, PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::{
     PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, STAGE_GRANTED_RENAME,
@@ -19,7 +19,7 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
-    MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PATH_MAX_BYTES, Program, SYS_AGENT_DELEGATE,
+    GrantKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PATH_MAX_BYTES, Program, SYS_AGENT_DELEGATE,
     SYS_AGENT_DELEGATE_WITH_FILE, SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL,
     SYS_AGENT_LAUNCH_SUPERVISOR, SYS_AGENT_RESUME, SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN,
     SYS_AGENT_RUN_SUSPENDED, SYS_AGENT_RUN_WITH_REPLY_BUDGET, SYS_AGENT_RUN_WITH_REQUEST,
@@ -94,6 +94,7 @@ pub enum RunRequest<'a> {
     StageRenamePair([&'a [u8]; 2]),
     StageReplacement,
     ProposeReplacement(&'a [u8]),
+    StageGrantedFilePair([GrantedFileChange; 2]),
     HttpsProbe,
     McpInit,
     McpList,
@@ -168,6 +169,11 @@ pub fn try_launch(
             flags |= RUN_PROPOSE_REPLACEMENT;
             contents
         }
+        RunRequest::StageGrantedFilePair(changes) => {
+            flags |= RUN_STAGE_GRANTED_FILE_PAIR;
+            buffer[..1].copy_from_slice(&encode_granted_file_pair(changes));
+            &buffer[..1]
+        }
         RunRequest::HttpsProbe => {
             flags |= RUN_HTTPS_PROBE;
             &[]
@@ -236,6 +242,22 @@ pub fn stage_proposed_replacement(fd: usize, contents: &[u8]) -> bool {
         0,
     )
     .0 == 0
+}
+
+/// Stages exact file effects in startup grant order. The caller should report failure if either fails.
+pub fn stage_granted_file_pair(
+    grant: usize,
+    files: [usize; 2],
+    changes: [GrantedFileChange; 2],
+) -> bool {
+    (grant == GrantKind::RenamePair as usize || grant == GrantKind::FileChangePair as usize)
+        && files
+            .into_iter()
+            .zip(changes)
+            .all(|(file, change)| match change {
+                GrantedFileChange::Rename => stage_granted_rename(file),
+                GrantedFileChange::Replace => stage_granted_replacement(file),
+            })
 }
 
 /// Copies the pending basename for this agent's live rename grant and returns its base revision.

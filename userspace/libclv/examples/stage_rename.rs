@@ -2,7 +2,9 @@
 #![no_main]
 
 use clv::LaunchRequest;
-use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_rename_pair};
+use clv_abi::agent::{
+    GrantedFileChange, LAUNCH_REQUEST_MAX_BYTES, decode_granted_file_pair, decode_rename_pair,
+};
 use clv_abi::goal::FILE_REPLACEMENT_MAX_BYTES;
 use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
@@ -27,6 +29,11 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
             ..
         }) => stage_replacement_and_reply(file, Some(bytes)),
         Some(LaunchRequest::Received {
+            kind: RequestKind::StageGrantedFilePair,
+            bytes,
+            ..
+        }) => stage_file_pair(grant, [file, second], bytes),
+        Some(LaunchRequest::Received {
             kind: RequestKind::StageRename,
             bytes: name,
             ..
@@ -47,6 +54,24 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
         _ => Err(1),
     };
     clv::exit(result.err().unwrap_or(0));
+}
+
+fn stage_file_pair(grant: usize, files: [usize; 2], request: &[u8]) -> Result<(), usize> {
+    let changes = decode_granted_file_pair(request).ok_or(1usize)?;
+    if !clv::agent::stage_granted_file_pair(grant, files, changes) {
+        return Err(1);
+    }
+    let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+    let base = |file, change, buffer: &mut [u8]| match change {
+        GrantedFileChange::Rename => clv::agent::pending_rename(file, buffer).map(|(_, base)| base),
+        GrantedFileChange::Replace => {
+            clv::agent::pending_replacement(file, buffer).map(|(_, base)| base)
+        }
+    };
+    let first = base(files[0], changes[0], &mut buffer).ok_or(2usize)?;
+    (base(files[1], changes[1], &mut buffer) == Some(first))
+        .then_some(())
+        .ok_or(2)
 }
 
 fn stage_replacement_and_reply(file: usize, proposal: Option<&[u8]>) -> Result<(), usize> {

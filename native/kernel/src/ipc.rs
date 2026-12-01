@@ -40,7 +40,9 @@ impl MessageKind {
             Self::Request(RequestKind::DelegateWithFile) => {
                 (DELEGATION_HEADER_BYTES..=DELEGATION_REQUEST_MAX_BYTES).contains(&length)
             }
-            Self::Request(RequestKind::PlanIntent) => length == 1,
+            Self::Request(RequestKind::PlanIntent | RequestKind::StageGrantedFilePair) => {
+                length == 1
+            }
             Self::Request(RequestKind::PlanDefinition) => length == 2,
             Self::Request(RequestKind::StageRename) => length <= PATH_MAX_BYTES,
             Self::Request(RequestKind::StageRenamePair) => {

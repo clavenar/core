@@ -27,6 +27,8 @@ pub const RUN_MCP_CALL: usize = 1024;
 pub const RUN_STAGE_REPLACEMENT: usize = 2048;
 /// Selects replacement bytes for the agent to propose under a size-limited grant.
 pub const RUN_PROPOSE_REPLACEMENT: usize = 4096;
+/// Selects two operations that use the exact contents of file grants.
+pub const RUN_STAGE_GRANTED_FILE_PAIR: usize = 8192;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.
@@ -44,6 +46,26 @@ pub const DELEGATION_HEADER_BYTES: usize = 16;
 pub const DELEGATION_REQUEST_MAX_BYTES: usize = DELEGATION_HEADER_BYTES + MESSAGE_MAX_BYTES;
 /// The largest launch request carries a length byte and two basenames.
 pub const LAUNCH_REQUEST_MAX_BYTES: usize = 1 + 2 * PATH_MAX_BYTES;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GrantedFileChange {
+    Rename = 0,
+    Replace = 1,
+}
+
+pub fn encode_granted_file_pair(changes: [GrantedFileChange; 2]) -> [u8; 1] {
+    let [first, second] = changes.map(|change| change as u8);
+    [first | (second << 1)]
+}
+
+pub fn decode_granted_file_pair(bytes: &[u8]) -> Option<[GrantedFileChange; 2]> {
+    let &[mask @ 0..=3] = bytes else { return None };
+    Some([mask & 1, mask >> 1].map(|bit| match bit {
+        0 => GrantedFileChange::Rename,
+        _ => GrantedFileChange::Replace,
+    }))
+}
 
 pub fn encode_rename_pair<'a>(
     names: [&[u8]; 2],

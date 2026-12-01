@@ -171,6 +171,7 @@ entries! {
         "  --checkpoint" => "Pause at a durable checkpoint for find-greeting@2 or @7",
         "  --stage-rename [<new-name>]" => "Use the granted name or supply one (repeat with names for two files)",
         "  --stage-write [<literal>]" => "Use the exact grant or propose bytes within a size-limited grant",
+        "  --stage-file-pair <rename|write> <rename|write>" => "Use two exact grants in grant order",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
         "  --mock organize-file@1" => "Stage a granted name when the file contains Hello",
         "  --plan organize-file@2" => "Ask the host model whether to run the local file check",

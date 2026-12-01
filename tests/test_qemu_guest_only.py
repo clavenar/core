@@ -3697,6 +3697,55 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(f"cat {final}", b"approved source")
             self.expect_line("goal close", b"goal closed")
 
+    def test_agent_stages_two_exact_file_grants_in_order(self):
+        for pair in (("write", "rename"), ("rename", "write"), ("write", "write")):
+            with self.subTest(pair=pair), self.boot_shell():
+                self.shell.command("mkdir /work")
+                self.shell.command("write /work/left.txt original-left")
+                self.shell.command("write /work/right.txt original-right")
+                goal = self.create_goal("--publish-under /work --publish-limit 2 --require-rename-review echo")
+                first, second = [
+                    f'--stage-write "new {name}"' if kind == "write" else f'--stage-rename --destination {name}-final.txt'
+                    for kind, name in zip(pair, ("left", "right"))
+                ]
+                self.expect_line(f"goal grant-file {first} /work/left.txt", b"file granted")
+                self.expect_line(f"goal grant-file {second} /work/left.txt", b"cannot grant file")
+                self.expect_line("goal grant-file --stage-write-limit 16 /work/right.txt", b"cannot grant file")
+                self.expect_line("agent run hello --stage-file-pair write write", b"cannot start agent")
+                self.expect_line(f"goal grant-file {second} /work/right.txt", b"file granted")
+                wrong = "rename" if pair[0] == "write" else "write"
+                self.expect_line(f"agent run hello --stage-file-pair {wrong} {pair[1]}", b"cannot start agent")
+                self.expect_line("agent run hello --stage-rename a.txt --stage-rename b.txt", b"cannot start agent")
+                self.expect_line("goal status", b"Ready")
+
+                child = self.launch_agent(f"--stage-file-pair {' '.join(pair)}")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("cat /work/left.txt", b"original-left")
+                self.expect_line("cat /work/right.txt", b"original-right")
+                reviewed = self.shell.command("goal diff --via echo").splitlines()
+                expected = [
+                    (f'replace /work/{name}.txt with "new {name}"' if kind == "write"
+                     else f"rename /work/{name}.txt -> {name}-final.txt").encode()
+                    for kind, name in zip(pair, ("left", "right"))
+                ]
+                self.assertEqual([line for line in reviewed if line.startswith((b"replace ", b"rename "))], expected)
+                if pair == ("rename", "write"):
+                    self.expect_line("goal revoke-file", b"staged replacement discarded")
+                    self.expect_line("goal diff", b"no staged changes")
+                    self.expect_line("cat /work/left.txt", b"original-left")
+                    self.expect_line("cat /work/right.txt", b"original-right")
+                else:
+                    self.expect_line("goal commit", b"\x1b[32mfile changes committed\x1b[0m")
+                    self.expect_line("cat /work/left.txt", b"new left")
+                    if pair[1] == "write":
+                        self.expect_line("cat /work/right.txt", b"new right")
+                    else:
+                        self.expect_line("cat /work/right.txt", b"cannot open path")
+                        self.expect_line("cat /work/right-final.txt", b"original-right")
+                rows = self.expect_transaction_audit(goal, "publication", 2)
+                self.assertTrue(all(row.endswith(b" staged_by=" + child) for row in rows), rows)
+                self.expect_line("goal close", b"goal closed")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

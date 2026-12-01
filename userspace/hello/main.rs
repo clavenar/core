@@ -4,7 +4,7 @@
 mod mcp_client;
 
 use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, pipe};
-use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_rename_pair};
+use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_granted_file_pair, decode_rename_pair};
 use clv_abi::net::{HttpsRequest, MCP_INIT_REPLY, MCP_LIST_REPLY};
 use clv_abi::{
     GrantKind, MESSAGE_MAX_BYTES, PROBE_VALUE, ReplyKind, RequestKind, SYS_EXIT, SYS_PROBE,
@@ -63,6 +63,13 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             bytes,
             ..
         }) => usize::from(!agent::stage_proposed_replacement(handle, bytes)),
+        Some(LaunchRequest::Received {
+            kind: RequestKind::StageGrantedFilePair,
+            bytes,
+            ..
+        }) => decode_granted_file_pair(bytes).map_or(1, |changes| {
+            usize::from(!agent::stage_granted_file_pair(grant_kind, [handle, extra], changes))
+        }),
         Some(LaunchRequest::Received {
             kind: RequestKind::DelegateWithFile,
             bytes,

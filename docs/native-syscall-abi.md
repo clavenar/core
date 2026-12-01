@@ -1321,11 +1321,12 @@ Successful publication, cancellation, goal expiry, close or owner exit
 releases the preserved files.
 
 Call 63 retains an ordinary linked writable file while the goal is ready.
-A goal with two rename slots can use call 63 twice for distinct files. Both
-grants must come from call 63 to form a pair. The agent's issued handles
-carry read access and permission to stage a rename. Ordinary direct
-children receive read access to the first file. Delegating a file to a
-helper requires a delegable grant. A nonzero destination length binds the
+A goal with two publication slots can use call 63 twice for distinct files.
+The pair can be two rename grants or any two exact grants for renames and
+replacements. The agent's issued handles carry read access and the staging
+permission for each file. Ordinary direct children receive read access to
+the first file. Delegating a file to a helper requires a delegable grant.
+A nonzero destination length binds the
 agent's issued handle to one valid basename in the source directory. The
 kernel copies the name at grant time. Call 64 verifies that the caller is
 the goal's live agent, its descriptor carries this goal's rename permission,
@@ -1450,6 +1451,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | Bit 10 only | `McpCall` (tag 19) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool call](#goal-authorized-https). |
 | Bit 11 only | `StageReplacement` (tag 20) | Empty request for `hello` or `external`. The agent uses call 64 mode 3 to stage the replacement already bound to its file grant. |
 | Bit 12 only | `ProposeReplacement` (tag 21) | 0–64 proposed replacement bytes for `hello` or `external`. The agent uses call 64 mode 5 with a size-limited grant. |
+| Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello` or `external`. Bit 0 selects exact replacement for the first grant and bit 1 selects exact replacement for the second. A clear bit selects an exact rename. Bits 2–7 must be zero. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the
@@ -1469,6 +1471,14 @@ call 64 once per name and fails if either stage is rejected. The staging
 audit records both attempts under the agent's launch handle. Review and
 commit require successful goal completion.
 
+Tag 22 requires two exact grants of the requested kinds in grant order.
+The startup registers follow the same layout. `a2` is kind 3 for two
+renames or kind 4 if either grant is for a replacement. The SDK stages
+each file through call 64 mode 1 or 3. It reports failure if either call
+is rejected. An earlier stage stays private until the owner discards it
+or the goal is cleaned up. The supervisor reviews the resulting batch
+after successful completion. [Two exact file grants](qemu-walkthroughs.md#give-one-agent-both-file-grants)
+
 Call 59 returns lifecycle state and the original agent's definition pin in
 one snapshot. The first two bytes hold the intent and revision. The next
 32 hold the binary SHA-256 in digest order. An unpinned launch returns
@@ -1480,7 +1490,7 @@ The kernel retains each granted file independently of the shell's
 descriptor, cursor and pathname. Closing or cancelling a ready goal, or
 stopping its owner, releases these references. A direct launch uses the
 first granted file with a fresh handle at offset zero in `a1`, file kind 2
-in `a2` and 0 in `a3`. An agent with a tag 11 request receives both files.
+in `a2` and 0 in `a3`. An agent with a tag 11 or 22 request receives both files.
 Direct siblings get independent cursors, even after pathname reuse.
 The kernel releases the goal's grant references when all places have
 been used or the goal finishes. Exit, fault or cancellation closes any

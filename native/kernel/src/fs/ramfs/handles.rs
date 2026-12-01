@@ -1,3 +1,4 @@
+use clv_abi::agent::GrantedFileChange;
 use clv_abi::audit::{DelegationDenial, RenameDenial};
 use clv_abi::goal::{FILE_REPLACEMENT_MAX_BYTES, FileChange, FileRecipient};
 use clv_abi::{FileReadError, GrantKind, LaunchParent, MESSAGE_MAX_BYTES, Program};
@@ -50,6 +51,17 @@ impl FileGrantMode {
             self,
             Self::StageReplacement(_) | Self::StageReplacementLimit { .. }
         )
+    }
+
+    pub(crate) fn exact_file_change(&self) -> Option<GrantedFileChange> {
+        match self {
+            Self::StageRename {
+                destination: Some(_),
+            }
+            | Self::StageRenameAndDelegate { .. } => Some(GrantedFileChange::Rename),
+            Self::StageReplacement(_) => Some(GrantedFileChange::Replace),
+            _ => None,
+        }
     }
 
     fn rename_destination(&self) -> Result<Option<&GrantArgument>, RenameDenial> {
@@ -186,6 +198,10 @@ pub(crate) struct FileGrant {
 impl FileGrant {
     pub(crate) fn is_for_rename(&self) -> bool {
         self.mode.is_for_rename()
+    }
+
+    pub(crate) fn exact_file_change(&self) -> Option<GrantedFileChange> {
+        self.mode.exact_file_change()
     }
 
     pub(crate) fn same_file(&self, other: &Self) -> bool {
@@ -501,11 +517,19 @@ impl TaskFs {
         Some(child)
     }
 
-    /// Startup handles follow grant order. Only a rename pair fills both leading slots.
+    /// Startup handles follow grant order. A staging pair fills both leading slots.
     pub(crate) fn startup_grant(&self) -> Option<(usize, GrantKind, Option<usize>)> {
         let first = self.slots[0].as_ref()?;
         match &self.slots[1] {
-            Some(second) => Some((first.id, GrantKind::RenamePair, Some(second.id))),
+            Some(second) => {
+                let rename = |handle: &Handle| matches!(&handle.access, Access::GoalFile { mode, .. } if mode.is_for_rename());
+                let kind = if rename(first) && rename(second) {
+                    GrantKind::RenamePair
+                } else {
+                    GrantKind::FileChangePair
+                };
+                Some((first.id, kind, Some(second.id)))
+            }
             None => Some((first.id, first.node.grant_kind(), None)),
         }
     }

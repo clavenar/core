@@ -20,6 +20,7 @@ use clv_abi::agent::{
     AgentStatus, CURRENT_AGENT, CheckpointResumeError, ControlResult, DefinitionPin,
     EncodedDefinitionPin, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
     FileToolInvocation, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, ResumeReceipt,
+    decode_granted_file_pair,
 };
 use clv_abi::audit::{
     DenialDetail, DenialEvent, DenialReason, EgressOperation, PublicationObservation,
@@ -325,16 +326,35 @@ impl Goal {
         }
         let slot = self.free_slot()?;
         let replies = ReplyReservation::new(self.budget().available, reply_bytes)?;
-        let rename_pair = request.is_some_and(|message| {
-            message.kind == MessageKind::Request(RequestKind::StageRenamePair)
-        });
-        let child_fs = match (rename_pair, &self.file_grants) {
-            (true, [Some(first), Some(second)]) if agent.is_some() => {
+        let child_fs = match request {
+            Some(request)
+                if matches!(
+                    request.kind,
+                    MessageKind::Request(
+                        RequestKind::StageRenamePair | RequestKind::StageGrantedFilePair
+                    )
+                ) =>
+            {
+                let [Some(first), Some(second)] = &self.file_grants else {
+                    return None;
+                };
+                let matches_grants = match request.kind {
+                    MessageKind::Request(RequestKind::StageRenamePair) => {
+                        first.is_for_rename() && second.is_for_rename()
+                    }
+                    _ => decode_granted_file_pair(request.bytes(false)).is_some_and(|changes| {
+                        [first.exact_file_change(), second.exact_file_change()] == changes.map(Some)
+                    }),
+                };
+                if agent.is_none() || !matches_grants {
+                    return None;
+                }
                 first.open_for_child(fs, true, Some(second))?
             }
-            (true, _) => return None,
-            (false, [Some(file), _]) => file.open_for_child(fs, agent.is_some(), None)?,
-            (false, [None, _]) => TaskFs::empty(),
+            _ => match &self.file_grants[0] {
+                Some(file) => file.open_for_child(fs, agent.is_some(), None)?,
+                None => TaskFs::empty(),
+            },
         };
         let role = agent.map_or(MemberRole::Child, MemberRole::Agent);
         self.admit(slot, child, role, replies, fs);
@@ -601,7 +621,10 @@ impl Scheduler {
         let slot = match &goal.file_grants {
             [None, None] => 0,
             [Some(first), None]
-                if goal.rename_limit == MAX_GOAL_RENAMES && first.is_for_rename() && rename =>
+                if goal.rename_limit == MAX_GOAL_RENAMES
+                    && ((first.is_for_rename() && rename)
+                        || (first.exact_file_change().is_some()
+                            && mode.exact_file_change().is_some())) =>
             {
                 1
             }

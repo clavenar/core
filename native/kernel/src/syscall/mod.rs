@@ -4,8 +4,9 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError,
     NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_RENAME,
-    RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, decode_rename_pair,
+    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_GRANTED_FILE_PAIR,
+    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
+    decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
@@ -1007,15 +1008,16 @@ fn run_requested_agent(
 
     let length = frame.registers[REG_A5];
     let empty_hello = program == PROGRAM_HELLO && length == 0;
-    let replacement_agent = program == PROGRAM_HELLO || program == Program::External as usize;
+    let staging_agent = program == PROGRAM_HELLO || program == Program::External as usize;
     let kind = match flags & !(RUN_SUSPENDED | RUN_REPLY_LIMIT | RUN_CHECKPOINT) {
         0 => RequestKind::DelegateWithFile,
         RUN_PLAN_INTENT => RequestKind::PlanIntent,
         RUN_PLAN_DEFINITION => RequestKind::PlanDefinition,
         RUN_STAGE_RENAME => RequestKind::StageRename,
         RUN_STAGE_RENAME_PAIR => RequestKind::StageRenamePair,
-        RUN_STAGE_REPLACEMENT if replacement_agent && length == 0 => RequestKind::StageReplacement,
-        RUN_PROPOSE_REPLACEMENT if replacement_agent => RequestKind::ProposeReplacement,
+        RUN_STAGE_REPLACEMENT if staging_agent && length == 0 => RequestKind::StageReplacement,
+        RUN_PROPOSE_REPLACEMENT if staging_agent => RequestKind::ProposeReplacement,
+        RUN_STAGE_GRANTED_FILE_PAIR if staging_agent => RequestKind::StageGrantedFilePair,
         RUN_HTTPS_PROBE if empty_hello => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_hello => RequestKind::McpInit,
         RUN_MCP_LIST if empty_hello => RequestKind::McpList,

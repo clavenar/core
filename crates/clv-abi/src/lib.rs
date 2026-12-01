@@ -180,6 +180,7 @@ pub enum RequestKind {
     McpCall = 19,
     StageReplacement = 20,
     ProposeReplacement = 21,
+    StageGrantedFilePair = 22,
 }
 
 impl RequestKind {
@@ -209,6 +210,9 @@ impl RequestKind {
             value if value == Self::McpCall as usize => Some(Self::McpCall),
             value if value == Self::StageReplacement as usize => Some(Self::StageReplacement),
             value if value == Self::ProposeReplacement as usize => Some(Self::ProposeReplacement),
+            value if value == Self::StageGrantedFilePair as usize => {
+                Some(Self::StageGrantedFilePair)
+            }
             _ => None,
         }
     }
@@ -279,13 +283,14 @@ impl ReplyKind {
 /// A child receives its RamFS grant handle in `a1` and its kind in `a2`.
 /// A launch without a grant sets `a2` to 0.
 /// A file grant with a pipe also supplies the write endpoint in `a3`.
-/// A rename pair supplies its second file handle in `a3`.
+/// A file staging pair supplies its second file handle in `a3`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum GrantKind {
     Directory = 1,
     File = 2,
     RenamePair = 3,
+    FileChangePair = 4,
 }
 
 /// Maximum length of a single `SYS_WRITE_CONSOLE` call.
