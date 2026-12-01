@@ -63,13 +63,15 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
             (b"external.elf", reviewer_elf), (b"external2.elf", stager_elf),
         )))
         reviewer_digest = sha256(reviewer_elf).hexdigest()
-        verify_external_review(kernel, archive, reviewer_digest, sha256(stager_elf).hexdigest())
+        stager_digest = sha256(stager_elf).hexdigest()
+        verify_external_review(kernel, archive, reviewer_digest, stager_digest)
         model = ollama_plan_fixture(("search", "search")) if ollama_model is None else nullcontext((ollama_port, None))
         mcp = mcp_search_fixture() if mcp_port is None else nullcontext((mcp_port, None))
         with model as (model_port, _), mcp as (tool_port, calls):
             verify_brokered_review(
-                kernel, archive, reviewer_digest, Path(directory) / "broker.sqlite3",
-                ollama_model or "clavenar-fixture", model_port, tool_port, calls,
+                kernel, archive, reviewer_digest, stager_digest, Path(directory) / "broker.sqlite3",
+                model=ollama_model or "clavenar-fixture", model_port=model_port,
+                mcp_port=tool_port, calls=calls,
             )
     print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
 
@@ -425,7 +427,8 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
             assert b"goal closed" in guest.command("goal close").splitlines()
 
 
-def verify_brokered_review(kernel, archive, reviewer_digest, journal, model, model_port, mcp_port, calls):
+def verify_brokered_review(kernel, archive, reviewer_digest, stager_digest, journal, *,
+                          model, model_port, mcp_port, calls):
     max_tokens = host_bridge.MAX_TOKENS
     args = (
         "--mode", "combined", "--kernel", kernel, "--initrd", archive, "--journal", journal,
@@ -437,6 +440,11 @@ def verify_brokered_review(kernel, archive, reviewer_digest, journal, model, mod
         boot = guest.read_prompt("brokered review boot").splitlines()
         assert b"host bridge ready" in boot, boot
         assert b"User ELF measured program=external sha256=" + reviewer_digest.encode() in boot, boot
+        assert b"User ELF measured program=external2 sha256=" + stager_digest.encode() in boot, boot
+        assert b"goal created 0x" in guest.command("goal create")
+        denied = guest.command("agent run external2 --plan organize-file@4")
+        assert b"cannot start agent" in denied.splitlines(), denied
+        assert b"goal closed" in guest.command("goal close").splitlines()
         guest.command("mkdir /work")
         for publish in (True, False):
             contents = b"approved Hello from work"
@@ -445,7 +453,7 @@ def verify_brokered_review(kernel, archive, reviewer_digest, journal, model, mod
                 "goal create --children 2 --allow-tool text.search@1 --allow-tool host.text.search@1 "
                 "--reply-bytes 1042 --read-under /work --read-bytes 64 --publish-under /work "
                 "--preserve-file /work/source.txt --require-rename-review external "
-                f"--reviewer-sha256 {reviewer_digest}"
+                f"--reviewer-sha256 {reviewer_digest} --agent-sha256 {stager_digest}"
             )
             goal = re.search(rb"(?m)^goal created 0x([0-9a-f]{16})\r?$", created)
             assert goal, created
@@ -456,12 +464,16 @@ def verify_brokered_review(kernel, archive, reviewer_digest, journal, model, mod
                 "--delegate-to grep --argument Hello /work/source.txt"
             )
             assert b"file granted" in granted, granted
-            launched = guest.command("agent run hello --plan organize-file@4")
+            denied = guest.command("agent run external --plan organize-file@4")
+            assert b"agent program digest mismatch" in denied.splitlines(), denied
+            launched = guest.command("agent run external2 --plan organize-file@4")
             worker = re.search(rb"child=0x([0-9a-f]{16})", launched)
             assert worker, launched
             owners.append((goal[1].decode(), worker[1].decode()))
-            result = guest.command("wait hello")
-            assert b"hello exited 0x0000000000000000" in result.splitlines(), result
+            status = guest.command("agent status")
+            assert b"definition=organize-file@4 sha256=" in status, status
+            result = guest.command("wait external2")
+            assert b"external2 exited 0x0000000000000000" in result.splitlines(), result
             audit = guest.command("goal audit")
             assert b"caller_child=0x" + worker[1] + b" tool=text.search@1" in audit, audit
             assert contents in guest.command("cat /work/source.txt").splitlines()

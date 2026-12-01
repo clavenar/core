@@ -768,7 +768,7 @@ fn agent_run_args(
         let (name, args) = split_word(rest);
         let flag = GoalFlag::parse(name);
         if program != Program::Hello
-            && !(program.external_slot().is_some() && matches!(flag, GoalFlag::StageRename | GoalFlag::StageWrite | GoalFlag::StageCreate | GoalFlag::StageFilePair))
+            && !(program.external_slot().is_some() && matches!(flag, GoalFlag::Plan | GoalFlag::StageRename | GoalFlag::StageWrite | GoalFlag::StageCreate | GoalFlag::StageFilePair))
         {
             return None;
         }
@@ -778,6 +778,9 @@ fn agent_run_args(
             }
             option @ (GoalFlag::Mock | GoalFlag::Plan) => {
                 let definition = named_definition(args)?;
+                if program != Program::Hello && definition != agent::ORGANIZE_FILE_V4 {
+                    return None;
+                }
                 let live = matches!(
                     definition,
                     agent::FIND_GREETING_V6 | agent::FIND_GREETING_V7 | agent::FIND_GREETING_V8

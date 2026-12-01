@@ -1,10 +1,7 @@
 #![no_std]
 #![no_main]
 
-#[path = "../../userspace/hello/mcp_client.rs"]
-mod mcp_client;
-
-use clv::{LaunchRequest, agent, bridge};
+use clv::{LaunchRequest, agent, bridge, mcp};
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{GrantKind, MESSAGE_MAX_BYTES};
 use core::panic::PanicInfo;
@@ -37,7 +34,7 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize) -> ! {
             reply_bytes: 1024,
         };
         let mut matches = [0; MESSAGE_MAX_BYTES];
-        let Ok(length) = mcp_client::search(&invocation, &mut matches) else {
+        let Ok(length) = mcp::search_granted_file("hello", &invocation, &mut matches) else {
             clv::exit(6);
         };
         let tool = bridge::tool_text(&mut frame);

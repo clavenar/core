@@ -1,26 +1,35 @@
-use clv::mcp::{self, FRAME_BYTES, Frame, Stdio, Value};
-use clv::{ChildStatus, agent, pipe};
+use clv_abi::ReplyKind;
 use clv_abi::tool::FileSearchExit;
-use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 use core::fmt::{self, Write};
 
-pub(super) fn search(
+use super::{FRAME_BYTES, Frame, Stdio, Value};
+use crate::{ChildStatus, agent, mcp, pipe};
+
+/// Searches the current agent's granted file through a delegated stdio MCP tool.
+pub fn search_granted_file(
+    client_name: &str,
     invocation: &agent::FileToolInvocation<'_>,
-    matches: &mut [u8; MESSAGE_MAX_BYTES],
+    matches: &mut [u8],
 ) -> Result<usize, ReplyKind> {
     let Some(helper) = agent::invoke_file_tool_mcp(agent::CURRENT_AGENT, invocation) else {
         return Err(ReplyKind::DelegationFailed);
     };
     let mut stream = Stdio::new(helper);
     let mut frame = [0; FRAME_BYTES];
-    let length = exchange(&mut stream, &mut frame, invocation.argument, matches);
+    let length = exchange(
+        &mut stream,
+        &mut frame,
+        client_name,
+        invocation.argument,
+        matches,
+    );
 
     // Close both endpoints on failure so neither side can wait for more traffic.
     let stdin_closed = pipe::close_stdin(helper);
     let clean_eof =
         stdin_closed && length.is_some() && matches!(stream.receive(&mut frame), Some(None));
     pipe::close(helper);
-    let status = clv::wait(helper);
+    let status = crate::wait(helper);
     if let (Some(length), true, Some(ChildStatus::Exited(code))) = (length, clean_eof, status)
         && code == FileSearchExit::from_result_len(length) as usize
     {
@@ -33,12 +42,13 @@ pub(super) fn search(
 fn exchange(
     stream: &mut Stdio,
     frame: &mut [u8; FRAME_BYTES],
+    client_name: &str,
     pattern: &[u8],
-    matches: &mut [u8; MESSAGE_MAX_BYTES],
+    matches: &mut [u8],
 ) -> Option<usize> {
     let pattern = core::str::from_utf8(pattern).ok()?;
     let initialize = request(stream, frame, "1", |frame| {
-        frame.initialize_request("hello")
+        frame.initialize_request(client_name)
     })?;
     if !mcp::accepts_initialize(initialize) {
         return None;

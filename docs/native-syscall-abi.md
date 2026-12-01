@@ -933,6 +933,12 @@ reserving reply bytes or issuing startup grants. A mismatch returns -1
 with reason 2 in `a1`. Other goal children use the existing capability
 rules.
 
+A matching external agent can run the exact `organize-file@4` definition
+through call 56 with the `PlanDefinition` request. The kernel uses the
+same definition pin, grants, authenticated MCP evidence and staging
+checks as for the embedded worker. An external agent without a matching
+goal pin cannot launch that definition.
+
 A missing or zero CPU word gives an unlimited allowance for its scope.
 A positive value must fit in a 64-bit unsigned nanosecond counter after
 conversion. [Goal CPU time](#goal-cpu-time)

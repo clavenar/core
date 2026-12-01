@@ -15,6 +15,17 @@ pub fn plan_action() -> Result<u8, BridgeFailure> {
     clv_abi::bridge::plan_action(bytes, id).ok_or(BridgeFailure::InvalidReply)
 }
 
+/// Waits for the host planner to authorize the pinned search.
+pub fn plan_search() -> Result<(), BridgeFailure> {
+    match plan_action()? {
+        SEARCH_GREETING => Ok(()),
+        BUDGET_EXHAUSTED => Err(BridgeFailure::BudgetExhausted),
+        SKIP => Err(BridgeFailure::Skipped),
+        MODEL_UNAVAILABLE => Err(BridgeFailure::ModelUnavailable),
+        _ => Err(BridgeFailure::InvalidReply),
+    }
+}
+
 /// Returns the bounded text of the active pinned host tool call.
 pub fn tool_text(frame: &mut [u8; MAX_FRAME_BYTES]) -> Result<&[u8], BridgeFailure> {
     let (bytes, id) = exchange(SUBMIT_TOOL, frame)?;

@@ -3446,21 +3446,22 @@ python3 -B tests/verify_rv64_bundle.py "$bundle" --revision "$(git rev-parse HEA
 ```
 
 Omit the service options to use local protocol fixtures. The verifier
-boots the packaged kernel with an independently compiled reviewer, pins
-its ELF digest, and runs the organizer in two fresh goals. It verifies
+boots the packaged kernel with an independently compiled organizer and
+reviewer, pins their ELF digests, and runs two fresh goals. It verifies
 both the published and discarded trees, the monitor's report, and the
 two settled broker requests for each organizer launch. The output shows
 the token usage for each run.
 
 For an interactive boot, pass the packaged ELF to the broker's
-`--kernel` option and the compiled reviewer ELF or `newc` archive to
+`--kernel` option and the `newc` archive with both programs to
 `--initrd`. Start with `write /work/source.txt approved Hello from work`
 in the [combined organizer](#run-the-organizer-with-both-mcp-searches).
-Set `--require-rename-review external` and add
-`--reviewer-sha256 SHA256` using the reviewer's ELF digest. Run
-`goal diff --via external` for the decision. For publication, supply
-the hash from `goal diff --digest` to `goal commit --digest SHA256`.
-[Build the reviewer](#require-an-independent-reviewer)
+Set `--require-rename-review external` and supply the two ELF digests
+with `--reviewer-sha256` and `--agent-sha256`.
+Run `agent run external2 --plan organize-file@4`, `wait external2`
+and `goal diff --via external`. For publication, supply the hash from
+`goal diff --digest` to `goal commit --digest SHA256`.
+[Build and package both programs](#require-an-independent-reviewer)
 
 #### Replay an organizer decision
 

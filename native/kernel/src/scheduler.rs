@@ -599,7 +599,8 @@ impl Scheduler {
     ) -> Result<Poll<AgentLaunch>, AgentLaunchError> {
         use AgentLaunchError::{ProgramDigestMismatch, Unavailable};
 
-        if let Some(expected) = self.shell_goal(goal).ok_or(Unavailable)?.agent_digest {
+        let expected = self.shell_goal(goal).ok_or(Unavailable)?.agent_digest;
+        if let Some(expected) = expected {
             let loaded = Program::from_raw(program)
                 .and_then(Program::external_slot)
                 .and_then(|slot| self.external_elf_digests[slot]);
@@ -609,7 +610,8 @@ impl Scheduler {
         }
         let agent = self.next_handle;
         let binding =
-            AgentBinding::resolve(agent, program, options.request.as_ref()).ok_or(Unavailable)?;
+            AgentBinding::resolve(agent, program, options.request.as_ref(), expected.is_some())
+                .ok_or(Unavailable)?;
         let checkpoint = if options.checkpoint {
             Some(self.check_checkpoint_launch(
                 goal,

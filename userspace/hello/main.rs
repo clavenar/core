@@ -1,9 +1,7 @@
 #![no_std]
 #![no_main]
 
-mod mcp_client;
-
-use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, pipe};
+use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, mcp, pipe};
 use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_granted_file_pair, decode_rename_pair};
 use clv_abi::net::{HttpsRequest, MCP_INIT_REPLY, MCP_LIST_REPLY};
 use clv_abi::{
@@ -209,7 +207,7 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
                 return delegation_failed();
             };
             if id != agent::FIND_GREETING_V4
-                && let Err(reason) = plan_search()
+                && let Err(reason) = bridge::plan_search()
             {
                 return host_failure(ReplyKind::HostPlanFailed, reason);
             }
@@ -228,7 +226,7 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
             include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v1.action")),
         ),
         Some(agent::ORGANIZE_FILE_V2) => {
-            if let Err(reason) = plan_search() {
+            if let Err(reason) = bridge::plan_search() {
                 return host_failure(ReplyKind::HostPlanFailed, reason);
             }
             organize_file(
@@ -247,7 +245,7 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
             let Some(request) = agent::FileToolInvocation::decode(action) else {
                 return delegation_failed();
             };
-            if use_host && let Err(reason) = plan_search() {
+            if use_host && let Err(reason) = bridge::plan_search() {
                 return host_failure(ReplyKind::HostPlanFailed, reason);
             }
             organize_with_mcp(file, grant, &request, use_host)
@@ -270,16 +268,6 @@ fn organize_file(file: usize, grant: usize, literal: &[u8]) -> usize {
     0
 }
 
-fn plan_search() -> Result<(), bridge::BridgeFailure> {
-    match bridge::plan_action()? {
-        bridge::SEARCH_GREETING => Ok(()),
-        bridge::BUDGET_EXHAUSTED => Err(bridge::BridgeFailure::BudgetExhausted),
-        bridge::SKIP => Err(bridge::BridgeFailure::Skipped),
-        bridge::MODEL_UNAVAILABLE => Err(bridge::BridgeFailure::ModelUnavailable),
-        _ => Err(bridge::BridgeFailure::InvalidReply),
-    }
-}
-
 fn organize_with_mcp(
     file: usize,
     grant: usize,
@@ -290,7 +278,7 @@ fn organize_with_mcp(
         return delegation_failed();
     }
     let mut matches = [0; MESSAGE_MAX_BYTES];
-    match mcp_client::search(invocation, &mut matches) {
+    match mcp::search_granted_file("hello", invocation, &mut matches) {
         Ok(0) => return 0,
         Ok(_) => {}
         Err(kind) => return report_mcp_failure(kind),
@@ -308,7 +296,7 @@ fn organize_with_mcp(
 
 fn run_mcp_search(invocation: &agent::FileToolInvocation<'_>, include_host: bool) -> usize {
     let mut matches = [0; MESSAGE_MAX_BYTES];
-    let length = match mcp_client::search(invocation, &mut matches) {
+    let length = match mcp::search_granted_file("hello", invocation, &mut matches) {
         Ok(length) => length,
         Err(kind) => return report_mcp_failure(kind),
     };

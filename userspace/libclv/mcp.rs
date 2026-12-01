@@ -1,10 +1,12 @@
 //! MCP JSON-RPC messages and local stdio framing.
 
+mod client;
 mod json;
 
 use clv_abi::PIPE_CAPACITY;
 use core::fmt::{self, Write};
 
+pub use client::search_granted_file;
 pub use json::Value;
 
 use crate::pipe;

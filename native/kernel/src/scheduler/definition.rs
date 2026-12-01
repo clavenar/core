@@ -25,13 +25,19 @@ impl AgentBinding {
         handle: usize,
         program: usize,
         request: Option<&Message>,
+        pinned_external: bool,
     ) -> Option<Self> {
         let mut definition = None;
         if let Some(message) = request
             && let MessageKind::Request(kind) = message.kind
         {
-            let id = DefinitionId::from_request(kind, message.bytes(false))
-                .filter(|id| program == id.intent.program() as usize);
+            let id = DefinitionId::from_request(kind, message.bytes(false)).filter(|id| {
+                // The owner must pin an external organizer's boot ELF before it can use this definition.
+                program == id.intent.program() as usize
+                    || (pinned_external
+                        && kind == RequestKind::PlanDefinition
+                        && *id == ORGANIZE_FILE_V4)
+            });
             definition = match id {
                 Some(FIND_GREETING_V1) => Some(include_bytes!(concat!(
                     env!("OUT_DIR"),
