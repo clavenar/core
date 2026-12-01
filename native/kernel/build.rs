@@ -11,7 +11,7 @@ use clv_abi::agent::{
     ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
-use image_limits::{NETD_IMAGE_MAX_BYTES, program_image_max_bytes, shell_image_max_bytes};
+use image_limits::{netd_image_max_bytes, program_image_max_bytes, shell_image_max_bytes};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fmt::Write;
@@ -235,7 +235,10 @@ fn build_netd(
         cargo.arg("-Crelocation-model=static");
     }
     let status = cargo
-        .args(user_linker_args(linker_script, NETD_IMAGE_MAX_BYTES))
+        .args(user_linker_args(
+            linker_script,
+            netd_image_max_bytes(target == "x86_64-unknown-none"),
+        ))
         .status()
         .expect("could not invoke Cargo for netd");
     assert!(status.success(), "could not build netd");

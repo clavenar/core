@@ -2819,7 +2819,7 @@ def check_native_checkpoints(image, directory, args, *, credentials, profile, di
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
-              restart=False, pin_secondary=False, packaged=False):
+              restart=False, pin_secondary=False, packaged=False, smoke=False):
     def openssl(*args):
         run(["openssl", *args], check=True)
 
@@ -2962,6 +2962,15 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
 
         def rtc(time):
             return "-rtc", f"base={time:%Y-%m-%dT%H:%M:%S},clock=vm"
+
+        if smoke:
+            wrong_name = leaf("wrong-name", "other.clavenar.test", "fixture", 2)
+            for identity, outcome in ((valid, "complete"), (wrong_name, "rejected")):
+                boot(image, extra_args=system_rng + rtc(now),
+                     verify=partial(check_tls_peer, credentials=identity, case=outcome))
+            print("Host verified native DNS, an authenticated HTTPS response and a rejected peer name",
+                  flush=True)
+            return
 
         if restart:
             # The entropy backend expects an independent transport and TLS sample for each start.
@@ -3360,7 +3369,7 @@ def main():
         epilog="For the MCP modes, start mcp_fixture.py on 127.0.0.1:8765 first.",
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
-                        choices=("ethernet", "http", "rng", "rtc", "tls", "mcp", "mcp-list", "mcp-call",
+                        choices=("ethernet", "http", "rng", "rtc", "tls", "tls-smoke", "mcp", "mcp-list", "mcp-call",
                                  "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
@@ -3375,6 +3384,8 @@ def main():
             boot(image, extra_args=("-d", "int", "-D", str(trace)),
                  verify=partial(check_parked_netd, trace=trace))
         print("Host verified netd echoes and parks while the shell waits for deadline cancellation", flush=True)
+    elif mode == "tls-smoke":
+        check_tls(smoke=True)
     elif mode == "netd-restart":
         check_tls(restart=True)
     elif mode == "mcp-routed":

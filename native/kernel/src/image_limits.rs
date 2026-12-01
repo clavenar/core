@@ -6,11 +6,14 @@ pub(crate) const fn shell_image_max_bytes(amd64: bool) -> usize {
 }
 pub(crate) const SHELL_IMAGE_MAX_BYTES: usize = shell_image_max_bytes(cfg!(target_arch = "x86_64"));
 
-pub(crate) const NETD_IMAGE_MAX_BYTES: usize = if cfg!(feature = "tls-probe") {
-    208 * 1024
-} else {
-    USER_IMAGE_MAX_BYTES
-};
+pub(crate) const fn netd_image_max_bytes(amd64: bool) -> usize {
+    if cfg!(feature = "tls-probe") {
+        if amd64 { 256 * 1024 } else { 208 * 1024 }
+    } else {
+        USER_IMAGE_MAX_BYTES
+    }
+}
+pub(crate) const NETD_IMAGE_MAX_BYTES: usize = netd_image_max_bytes(cfg!(target_arch = "x86_64"));
 
 pub(crate) const fn program_image_max_bytes(program: Program) -> usize {
     match program {
