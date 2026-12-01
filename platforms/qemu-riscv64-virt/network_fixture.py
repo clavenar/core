@@ -415,6 +415,13 @@ def check_shell(guest):
     return log
 
 
+def scheduler_trace(trace, *, legacy_timer=False):
+    if arch == "amd64":
+        return ("-debugcon", f"file:{trace}")
+    cpu = ("-cpu", "rv64,sstc=false") if legacy_timer else ()
+    return (*cpu, "-d", "int", "-D", str(trace))
+
+
 def check_parked_netd(host, guest, _log, *, trace):
     for command, expected in (
         ("goal create --timeout-ms 1000 --cpu-ms 1", b"goal created 0x"),
@@ -893,9 +900,10 @@ def check_https_result_idle(guest, trace):
     with trace.open("rb") as interrupts:
         interrupts.seek(0, os.SEEK_END)
         sleep(0.1)
-        calls = interrupts.read(trace.stat().st_size - interrupts.tell()).count(b"desc=user_ecall")
+        syscall = b"S" if arch == "amd64" else b"desc=user_ecall"
+        calls = interrupts.read(trace.stat().st_size - interrupts.tell()).count(syscall)
         after = goal_cpu_ms()
-        if b"desc=user_ecall" not in interrupts.read():
+        if syscall not in interrupts.read():
             raise RuntimeError("QEMU did not trace the shell's goal budget syscall")
     if calls or before != after:
         raise RuntimeError(f"Held DNS answer: {calls} user syscalls, goal CPU {before} -> {after} ms")
@@ -2327,9 +2335,10 @@ def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release)
             start = interrupts.seek(0, os.SEEK_END)
             sleep(0.1)
             sample = interrupts.read(trace.stat().st_size - start)
-        if b"desc=m_timer" in sample or b"desc=s_timer" in sample:
+        timers = (b"T",) if arch == "amd64" else (b"desc=m_timer", b"desc=s_timer")
+        if any(marker in sample for marker in timers):
             raise RuntimeError("The timer woke the idle hart while restart entropy was pending")
-        if b"desc=user_ecall" in sample:
+        if (b"S" if arch == "amd64" else b"desc=user_ecall") in sample:
             raise RuntimeError("A task ran before the entropy device completed")
         print("Host verified zero timer interrupts and user-mode syscalls over 100 ms of entropy wait",
               flush=True)
@@ -2979,6 +2988,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         with (target / ".fixture.lock").open("a") as lock:
             flock(lock, LOCK_EX)
             feature = "qemu-netd-restart-test" if restart else "tls-probe"
+            if arch == "amd64" and not smoke and not mcp_operation and not restart:
+                feature += ",qemu-scheduler-trace"
             copyfile(build_kernel(target, feature=feature, profile=profile_path,
                                   ca=ca if profile_path is None else None), image)
             if mcp_operation == "mcp-call" and not routed:
@@ -2992,7 +3003,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     test_image = files / f"clavenar-kernel-{case}"
                     copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case=case), test_image)
                     netd_test_images[case] = test_image
-                copyfile(build_kernel(target, feature=f"{feature},qemu-retained-handle-test",
+                idle_features = f"{feature},qemu-retained-handle-test"
+                if arch == "amd64":
+                    idle_features += ",qemu-scheduler-trace"
+                copyfile(build_kernel(target, feature=idle_features,
                                       ca=ca, netd_test_case="device-reset-syscall"), idle_restart_image)
 
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
@@ -3057,7 +3071,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             for completes in (True, False):
                 boot_with_held_restart_seed(
                     idle_restart_image, chunks, completes=completes, shell_exits=True,
-                    extra_args=("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace)),
+                    extra_args=scheduler_trace(trace, legacy_timer=True),
                     verify=partial(check_idle_netd_restart, trace=trace),
                 )
                 outcome = ("the entropy interrupt restarted netd and an Ethernet echo succeeded"
@@ -3336,7 +3350,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             require_receive_balance(saved, link.host_bytes)
             log.extend(saved)
 
-        interrupt_trace = ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
+        interrupt_trace = scheduler_trace(trace, legacy_timer=True)
         boot(image, extra_args=system_rng + rtc(now) + interrupt_trace, verify=check_guest_only_then_get)
         print("Host verified both HTTPS byte counts against link traffic after goal close", flush=True)
 
@@ -3424,10 +3438,7 @@ def main():
                 # KVM handles guest SYSCALL and the local APIC in the host kernel.
                 # A fixture-only debug port observes the same events under both accelerators.
                 image = build_kernel("target/pc-scheduler-trace", feature="qemu-scheduler-trace")
-                trace_args = ("-debugcon", f"file:{trace}")
-            else:
-                trace_args = ("-d", "int", "-D", str(trace))
-            boot(image, extra_args=trace_args, verify=partial(check_parked_netd, trace=trace))
+            boot(image, extra_args=scheduler_trace(trace), verify=partial(check_parked_netd, trace=trace))
         print("Host verified netd echoes and parks while the shell waits for deadline cancellation", flush=True)
     elif mode == "tls-smoke":
         check_tls(smoke=True)
