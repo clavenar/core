@@ -543,8 +543,8 @@ out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired, 12 authentication required, 13 receive budget
 exhausted, 14 rate limited, 15 redirect denied, 16 MCP tool failed,
-17 MCP RPC error, 18 MCP input required, 19 MCP catalog page limit and
-20 forbidden by peer.
+17 MCP RPC error, 18 MCP input required, 19 MCP catalog page limit,
+20 forbidden by peer and 21 local search required.
 Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
@@ -558,6 +558,10 @@ the operation's grant available and sends zero frames.
 An authenticated HTTP 403 returns status 20 and ends either the HTTPS GET
 or the MCP operation. The agent receives the status without the peer's
 response body.
+
+An `organize-file@5` MCP call returns status 21 before consuming its grant
+if the same agent launch has yet to complete a matching local MCP search
+on its exact rename-and-helper grant.
 
 An authenticated HTTP 429 response returns status 14 and ends the
 operation. A later request requires another grant.
@@ -819,6 +823,17 @@ same agent launch exited with a match. Call 64 requires a valid, nonempty host t
 reply collected by the same launch. Review and commit use the normal
 rename publication calls. File contents and the proposed basename stay
 in the guest. [Organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-with-both-mcp-searches)
+
+### Native organizer
+
+`organize-file@5` uses `text.search@1` on the granted file and a separate
+native MCP call through [call 77](#goal-authorized-https). The approved peer receives its configured
+search literal. The local file bytes and destination stay in RamFS. The
+kernel checks the bound local helper result before network admission.
+An authenticated, nonempty result collected by the same launch enables
+rename staging. A terminal tool error leaves staging disabled. The owner
+uses the standard review and commit calls to publish the proposed name.
+[Native organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-with-native-mcp)
 
 ### Goal creation
 
@@ -2194,6 +2209,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 23 | `deletion-review-required` — the goal has no required supervisor reviewer |
 | 24 | `deletion-journal-unsupported` — the durable publication cannot record a deletion |
 | 25 | `no-deletion-grant` — the calling agent has no matching live deletion grant |
+| 26 | `native-tool-required` — the native organizer has yet to collect a nonempty native MCP reply |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and

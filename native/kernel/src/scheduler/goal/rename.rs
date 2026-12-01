@@ -1,5 +1,6 @@
 use clv_abi::agent::{
-    DefinitionPin, GrantedFileChange, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, SHA256_BYTES,
+    DefinitionPin, GrantedFileChange, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5,
+    SHA256_BYTES,
 };
 use clv_abi::audit::{
     DenialDetail, DenialEvent, PublicationObservation, PublicationOutcome, PublicationReviewer,
@@ -194,6 +195,9 @@ impl Goal {
                 }
                 ORGANIZE_FILE_V4 if member.host_step != HostStep::ToolConfirmed => {
                     return Err(RenameDenial::HostToolRequired);
+                }
+                ORGANIZE_FILE_V5 if !member.native_search_confirmed => {
+                    return Err(RenameDenial::NativeToolRequired);
                 }
                 _ => {}
             }

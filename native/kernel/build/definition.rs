@@ -2,7 +2,7 @@ use clv_abi::agent::{
     DELEGATION_REQUEST_MAX_BYTES, DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2,
     FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7,
     FIND_GREETING_V8, FileDelegation, FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
-    ORGANIZE_FILE_V3, ORGANIZE_FILE_V4,
+    ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5,
 };
 use clv_abi::tool::{FileTool, HOST_TEXT_SEARCH_NAME};
 use clv_abi::{MESSAGE_MAX_BYTES, Program};
@@ -21,6 +21,8 @@ struct Definition {
     #[serde(default)]
     host_model: bool,
     host_tool: Option<String>,
+    #[serde(default)]
+    native_mcp: bool,
     delegate_with_file: Option<Delegation>,
     rename_when_contains: Option<String>,
     #[serde(default)]
@@ -69,8 +71,13 @@ pub(super) fn build(directory: &Path, output: &Path, id: DefinitionId) {
     );
     assert_eq!(
         definition.stage_on_local_match,
-        matches!(id, ORGANIZE_FILE_V3 | ORGANIZE_FILE_V4),
+        matches!(id, ORGANIZE_FILE_V3 | ORGANIZE_FILE_V4 | ORGANIZE_FILE_V5),
         "wrong publication action for {stem}"
+    );
+    assert_eq!(
+        definition.native_mcp,
+        id == ORGANIZE_FILE_V5,
+        "wrong native tool for {stem}"
     );
     match (
         id,
@@ -109,6 +116,7 @@ fn build_delegation(output: &Path, stem: &str, id: DefinitionId, step: Delegatio
                     | FIND_GREETING_V8
                     | ORGANIZE_FILE_V3
                     | ORGANIZE_FILE_V4
+                    | ORGANIZE_FILE_V5
             )
         ),
         "wrong transport for {stem}"
@@ -125,7 +133,8 @@ fn build_delegation(output: &Path, stem: &str, id: DefinitionId, step: Delegatio
         .encode(&mut buffer),
         (
             FIND_GREETING_V2 | FIND_GREETING_V3 | FIND_GREETING_V4 | FIND_GREETING_V5
-            | FIND_GREETING_V6 | FIND_GREETING_V8 | ORGANIZE_FILE_V3 | ORGANIZE_FILE_V4,
+            | FIND_GREETING_V6 | FIND_GREETING_V8 | ORGANIZE_FILE_V3 | ORGANIZE_FILE_V4
+            | ORGANIZE_FILE_V5,
             None,
             Some(name),
         ) => FileToolInvocation {

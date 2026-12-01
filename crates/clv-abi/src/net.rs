@@ -185,6 +185,7 @@ pub enum HttpsStatus {
     McpInputRequired = 18,
     McpCatalogLimit = 19,
     ForbiddenByPeer = 20,
+    LocalSearchRequired = 21,
 }
 
 impl HttpsStatus {
@@ -210,6 +211,7 @@ impl HttpsStatus {
             18 => Some(Self::McpInputRequired),
             19 => Some(Self::McpCatalogLimit),
             20 => Some(Self::ForbiddenByPeer),
+            21 => Some(Self::LocalSearchRequired),
             _ => None,
         }
     }

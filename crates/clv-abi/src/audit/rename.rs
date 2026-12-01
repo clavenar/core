@@ -34,6 +34,7 @@ pub enum RenameDenial {
     DeletionReviewRequired = 23,
     DeletionJournalUnsupported = 24,
     NoDeletionGrant = 25,
+    NativeToolRequired = 26,
 }
 
 impl RenameDenial {
@@ -64,6 +65,7 @@ impl RenameDenial {
             23 => Self::DeletionReviewRequired,
             24 => Self::DeletionJournalUnsupported,
             25 => Self::NoDeletionGrant,
+            26 => Self::NativeToolRequired,
             _ => return None,
         })
     }

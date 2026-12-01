@@ -207,20 +207,28 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
                 include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v2.action")),
             )
         }
-        Some(id @ (agent::ORGANIZE_FILE_V3 | agent::ORGANIZE_FILE_V4)) => {
-            let use_host = id == agent::ORGANIZE_FILE_V4;
-            let action: &[u8] = if use_host {
-                include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v4.action"))
-            } else {
-                include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v3.action"))
+        Some(id @ (agent::ORGANIZE_FILE_V3 | agent::ORGANIZE_FILE_V4 | agent::ORGANIZE_FILE_V5)) => {
+            let (action, peer): (&[u8], _) = match id {
+                agent::ORGANIZE_FILE_V4 => (
+                    include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v4.action")),
+                    OrganizerPeer::Broker,
+                ),
+                agent::ORGANIZE_FILE_V5 => (
+                    include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v5.action")),
+                    OrganizerPeer::Native,
+                ),
+                _ => (
+                    include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v3.action")),
+                    OrganizerPeer::None,
+                ),
             };
             let Some(request) = agent::FileToolInvocation::decode(action) else {
                 return delegation_failed();
             };
-            if use_host && let Err(reason) = bridge::plan_search() {
+            if matches!(peer, OrganizerPeer::Broker) && let Err(reason) = bridge::plan_search() {
                 return host_failure(ReplyKind::HostPlanFailed, reason);
             }
-            organize_with_mcp(file, grant, &request, use_host)
+            organize_with_mcp(file, grant, &request, peer)
         }
         _ => delegation_failed(),
     }
@@ -240,11 +248,17 @@ fn organize_file(file: usize, grant: usize, literal: &[u8]) -> usize {
     0
 }
 
+enum OrganizerPeer {
+    None,
+    Broker,
+    Native,
+}
+
 fn organize_with_mcp(
     file: usize,
     grant: usize,
     invocation: &agent::FileToolInvocation<'_>,
-    use_host: bool,
+    peer: OrganizerPeer,
 ) -> usize {
     if grant != GrantKind::File as usize {
         return delegation_failed();
@@ -255,12 +269,25 @@ fn organize_with_mcp(
         Ok(_) => {}
         Err(kind) => return report_mcp_failure(kind),
     }
-    if use_host {
-        let mut frame = [0; bridge::MAX_FRAME_BYTES];
-        match bridge::tool_text(&mut frame) {
-            Ok([]) => return 0,
-            Ok(_) => {}
-            Err(reason) => return host_failure(ReplyKind::HostToolFailed, reason),
+    match peer {
+        OrganizerPeer::None => {}
+        OrganizerPeer::Broker => {
+            let mut frame = [0; bridge::MAX_FRAME_BYTES];
+            match bridge::tool_text(&mut frame) {
+                Ok([]) => return 0,
+                Ok(_) => {}
+                Err(reason) => return host_failure(ReplyKind::HostToolFailed, reason),
+            }
+        }
+        OrganizerPeer::Native => {
+            match net::request_https(net::HttpsRequest::McpCall, &mut matches) {
+                Ok([]) => return 0,
+                Ok(_) => {}
+                Err(status) => {
+                    clv::send_reply(ReplyKind::McpCallFailed, &[status as u8]);
+                    return 2;
+                }
+            }
         }
     }
     usize::from(!agent::stage_granted_rename(file))

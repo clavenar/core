@@ -87,6 +87,7 @@ struct Member {
     replies: ReplyReservation,
     completion: Option<TaskCompletion>,
     host_step: HostStep,
+    native_search_confirmed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +262,19 @@ impl Goal {
         })
     }
 
+    fn permits_organizer_input(&self, files: &TaskFs, action: &[u8]) -> bool {
+        let Some((file, GrantKind::File, _)) = files.startup_grant() else {
+            return false;
+        };
+        let Some(invocation) = FileToolInvocation::decode(action) else {
+            return false;
+        };
+        let Some((helper, _)) = crate::programs::file_tool(invocation.tool) else {
+            return false;
+        };
+        files.permits_rename_and_helper(file, self.handle, helper, invocation.argument)
+    }
+
     fn status(&self) -> GoalStatus {
         // Ties report the first matching member in launch order.
         let representative = self.members().min_by_key(|member| match member.completion {
@@ -397,6 +411,7 @@ impl Goal {
             replies,
             completion: None,
             host_step: HostStep::Ready,
+            native_search_confirmed: false,
         });
         if slot + 1 == self.options.child_limit {
             // Launch slots are never reused. Issued handles keep their own file references.
@@ -818,19 +833,9 @@ impl Scheduler {
                     if tool && !goal.has_local_search_match(launch) {
                         return Err(BridgeFailure::Unavailable);
                     }
-                    let task_fs = &self.tasks[self.current].fs;
-                    let Some((file, GrantKind::File, _)) = task_fs.startup_grant() else {
-                        return Err(BridgeFailure::Unavailable);
-                    };
-                    let invocation = FileToolInvocation::decode(ORGANIZE_FILE_V4_ACTION)
-                        .ok_or(BridgeFailure::Unavailable)?;
-                    let (helper, _) = crate::programs::file_tool(invocation.tool)
-                        .ok_or(BridgeFailure::Unavailable)?;
-                    if !task_fs.permits_rename_and_helper(
-                        file,
-                        goal.handle,
-                        helper,
-                        invocation.argument,
+                    if !goal.permits_organizer_input(
+                        &self.tasks[self.current].fs,
+                        ORGANIZE_FILE_V4_ACTION,
                     ) {
                         return Err(BridgeFailure::Unavailable);
                     }

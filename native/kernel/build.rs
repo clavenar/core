@@ -9,7 +9,7 @@ use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::agent::{
     FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5,
     FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
-    ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, SHA256_BYTES,
+    ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
 use image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES};
@@ -42,6 +42,7 @@ fn main() {
         ORGANIZE_FILE_V2,
         ORGANIZE_FILE_V3,
         ORGANIZE_FILE_V4,
+        ORGANIZE_FILE_V5,
     ] {
         definition::build(&userspace.join("hello/definitions"), &output, id);
     }

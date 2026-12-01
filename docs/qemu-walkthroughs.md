@@ -95,6 +95,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Trace a rename commit to its reviewer](#trace-a-rename-commit-to-its-reviewer)
   - [Publish two renames in one commit](#publish-two-renames-in-one-commit)
   - [Observe a reviewed publication](#observe-a-reviewed-publication)
+  - [Run the organizer with native MCP](#run-the-organizer-with-native-mcp)
 - [Helper accounting and revocation](#helper-accounting-and-revocation)
 
 ## Boot and shell
@@ -3494,6 +3495,42 @@ Run `agent run external2 --plan organize-file@4`, `wait external2`
 and `goal diff --via external`. For publication, supply the hash from
 `goal diff --digest` to `goal commit --digest SHA256`.
 [Build and package both programs](#require-an-independent-reviewer)
+
+#### Run the organizer with native MCP
+
+Boot a [TLS-enabled kernel](#fetch-an-https-response-over-native-tcp)
+connected to an approved MCP peer. The organizer uses the peer configured
+for the goal. The primary peer is selected by default. The peer must
+support its configured `text.search` request.
+[Revision 5 definition](../userspace/hello/definitions/organize-file-v5.toml)
+
+```text
+mkdir /work
+write /work/source.txt Hello from work
+goal create --children 2 --allow-tool text.search@1 --allow-mcp-call --reply-bytes 1042 --read-under /work --read-bytes 64 --rename-under /work --preserve-file /work/source.txt --require-rename-review echo
+goal grant-file --stage-rename --destination final.txt --delegate-to grep --argument Hello /work/source.txt
+agent run hello --plan organize-file@5
+wait hello
+goal audit
+goal audit --https
+goal diff --via echo
+goal commit
+cat /work/final.txt
+goal close
+```
+
+The delegation audit identifies the local `text.search@1` helper. A
+successful native exchange adds an `operation=mcp-call` row for the organizer
+launch. The original path remains visible until commit. A local miss ends
+the run with an empty diff and sends zero Ethernet frames. A missing call
+grant or a tool error leaves the diff empty and gives an explanation in
+`recv hello`.
+
+Run the isolated QEMU check from the repository root.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-call
+```
 
 #### Replay an organizer decision
 

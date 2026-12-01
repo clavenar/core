@@ -1696,6 +1696,67 @@ def check_mcp_renewal(host, guest, log, *, credentials, operation):
     require_transmit_balance(budget, link.guest_bytes, limit)
 
 
+def check_native_organizer(host, guest, log, *, credentials, profile):
+    def require(command, *expected):
+        output = guest_command(guest, command)
+        if any(marker not in output for marker in expected):
+            raise RuntimeError(f"Expected {expected!r} after {command!r}, got {output!r}")
+        return output
+
+    if b"host bridge ready" in log:
+        raise RuntimeError("The native organizer fixture should boot without a host bridge")
+    guest_command(guest, "mkdir /work")
+    for case in ("local-miss", "missing-grant", "tool-error", "complete"):
+        local = "ordinary note" if case == "local-miss" else "Hello from work"
+        guest_command(guest, f"write /work/source.txt {local}")
+        grant = "" if case == "missing-grant" else " --allow-mcp-call"
+        require(
+            f"goal create --children 2 --allow-tool text.search@1{grant} --reply-bytes 1042 "
+            "--read-under /work --read-bytes 64 --rename-under /work "
+            "--preserve-file /work/source.txt --require-rename-review echo",
+            b"goal created 0x",
+        )
+        require(
+            "goal grant-file --stage-rename --destination final.txt "
+            "--delegate-to grep --argument Hello /work/source.txt",
+            b"file granted",
+        )
+        require("agent run hello --plan organize-file@5", b" child=0x")
+        status = 0 if case in ("local-miss", "complete") else 2
+        if case in ("tool-error", "complete"):
+            resolve_tls_peer(host, profile=profile, cached=case == "complete")
+            context = tls_context(credentials, profile)
+            for method in ("initialize", "notifications/initialized", "tools/list", "tools/call"):
+                peer = TlsPeer(host, context, profile)
+                peer.exchange(guest, log, partial(relay_mcp, method=method, case=case, profile=profile))
+                peer.require_shutdown()
+        require("wait hello", f"hello exited 0x{status:016x}".encode())
+        require("goal audit", b"tool=text.search@1")
+        if case in ("local-miss", "missing-grant"):
+            if select([host], [], [], 0.1)[0]:
+                raise RuntimeError(f"The native organizer used the network in the {case} case")
+            require("goal audit --https", b"entries=0")
+        elif case == "tool-error":
+            require("recv hello", b"MCP call tool failed")
+            require("goal audit --https", b"operation=mcp-call", b"status=tool failed")
+        else:
+            require("goal audit --https", b"operation=mcp-call", b"status=complete")
+        if case == "missing-grant":
+            require("recv hello", b"MCP call grant required")
+        require("cat /work/source.txt", local.encode())
+        require("cat /work/final.txt", b"cannot open path")
+        if case == "complete":
+            require("goal commit", b"supervisor review required")
+            require("goal diff --via echo", b"rename /work/source.txt -> final.txt")
+            require("cat /work/source.txt", local.encode())
+            require("goal commit", b"rename committed")
+            require("cat /work/final.txt", local.encode())
+            require("cat /work/source.txt", b"cannot open path")
+        else:
+            require("goal diff", b"no staged changes")
+        require("goal close", b"goal closed")
+
+
 class CountingLink:
     def __init__(self, host):
         self.host = host
@@ -2536,6 +2597,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if mcp_operation == "mcp-call":
                 boot(image, extra_args=system_rng + rtc(now), verify=check_unconfigured_peer)
                 print("Host verified goal creation rejects unconfigured peer slots", flush=True)
+                boot(image, extra_args=system_rng + rtc(now),
+                     verify=partial(check_native_organizer, credentials=valid, profile=profile))
+                print("Host verified the native organizer requires both searches before review", flush=True)
                 cargo_target = files / "external"
                 run([
                     "cargo", "rustc", "--locked", "-p", "clv", "--example", "read_grant",

@@ -1,3 +1,4 @@
+use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V5};
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
@@ -6,7 +7,7 @@ use clv_abi::net::{
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 
-use super::super::{Scheduler, Task, TaskState, TrapFrame};
+use super::super::{Scheduler, Task, TaskState, TrapFrame, definition::ORGANIZE_FILE_V5_ACTION};
 use super::Goal;
 use crate::arch::monotonic_nanos;
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
@@ -117,8 +118,12 @@ impl Scheduler {
         kind: HttpsRequest,
         network_available: bool,
     ) -> Result<usize, HttpsStatus> {
-        let (_, member, _) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
+        let (_, member, binding) = self.current_agent_member().ok_or(HttpsStatus::Denied)?;
         let launch = member.handle;
+        let native_organizer = binding
+            .definition
+            .and_then(DefinitionPin::decode)
+            .is_some_and(|pin| pin.id == ORGANIZE_FILE_V5);
         let service_ready = self.netd_ready();
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
         if goal.guest_only {
@@ -131,6 +136,14 @@ impl Scheduler {
         let grant = kind.grant_bit();
         if goal.https_grants & grant == 0 {
             return Err(HttpsStatus::Denied);
+        }
+        if kind == HttpsRequest::McpCall
+            && native_organizer
+            && (!goal.has_local_search_match(launch)
+                || !goal
+                    .permits_organizer_input(&self.tasks[self.current].fs, ORGANIZE_FILE_V5_ACTION))
+        {
+            return Err(HttpsStatus::LocalSearchRequired);
         }
         if kind != HttpsRequest::Probe && bearer_required && goal.mcp_token.is_none() {
             return Err(HttpsStatus::AuthenticationRequired);
@@ -215,6 +228,15 @@ impl Scheduler {
         } else {
             None
         };
+        if exchange.kind == HttpsRequest::McpCall
+            && copied.is_some_and(|length| length != 0)
+            && let Some(member) = self
+                .goal
+                .as_mut()
+                .and_then(|goal| goal.live_member_mut(exchange.launch))
+        {
+            member.native_search_confirmed = true;
+        }
         self.https.exchange = None;
         Some((status as usize, copied))
     }
