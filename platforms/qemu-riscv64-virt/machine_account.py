@@ -30,6 +30,6 @@ def accounting(path, machine_id, session):
                 SELECT coalesce(sum(used_units), 0) FROM mcp_calls JOIN requests USING (session_id, request_id)
                 WHERE session_id=?
             """, (session,)).fetchone()
-    return {"requests": total, "denied": denied, "in_flight": pending, "reserved_units": reserved_units,
+    return {"outcome": "pending-reconciliation" if pending else "settled", "requests": total, "denied": denied, "in_flight": pending, "reserved_units": reserved_units,
             "reserved_tool_calls": reserved_calls,
             "prompt_tokens": prompt, "generation_tokens": generated, "tool_calls": calls}

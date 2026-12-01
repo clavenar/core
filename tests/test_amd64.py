@@ -3,6 +3,7 @@
 from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 import re
 import sqlite3
@@ -11,6 +12,7 @@ from select import select
 from subprocess import PIPE, STDOUT, Popen, run
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from time import monotonic, sleep
 import tomllib
 import unittest
@@ -430,6 +432,51 @@ class Amd64Boot(unittest.TestCase):
                     self.assertEqual(status["artifact"]["state"], "unavailable")
                     self.assertFalse((record / "candidate.bin").exists())
                 self.assertFalse(list(record.rglob("*.img")))
+
+    def test_cancel_machine_after_model_dispatch(self):
+        accepted, release = Event(), Event()
+
+        class PendingModel(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"cloud":{"disabled":true}}')
+
+            def do_POST(self):
+                if self.path == "/api/chat":
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    accepted.set()
+                    release.wait(10)
+
+        bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+        with HTTPServer(("127.0.0.1", 0), PendingModel) as server, TemporaryDirectory() as directory:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            record = Path(directory) / "machine"
+            try:
+                with Popen([sys.executable, bridge, "--machine-dir", record, "--lease-ms", "12000",
+                            "--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
+                            "--run-goal", "model-search", "--mode", "ollama", "--ollama-model", "fixture",
+                            "--ollama-port", str(server.server_port)], stderr=PIPE) as owner:
+                    self.assertTrue(accepted.wait(8), "guest never reached the model")
+                    result = run([sys.executable, bridge, "--cancel-machine", record],
+                                 check=True, capture_output=True, timeout=6)
+                    self.assertEqual(owner.wait(timeout=3), 143)
+            finally:
+                release.set()
+                server.shutdown()
+                thread.join()
+            state = json.loads(result.stdout)
+            self.assertEqual(state["state"], "cancelled")
+            self.assertEqual(state["accounting"]["outcome"], "pending-reconciliation")
+            self.assertEqual(state["accounting"]["in_flight"], 1)
+            self.assertEqual(state["accounting"]["reserved_units"], 2080)
+            self.assertEqual(state["accounting"]["generation_tokens"], 0)
+            self.assertFalse((record / "candidate.bin").exists())
+            self.assertFalse((record / "runtime").exists())
 
     def test_unattended_goal_stages_a_reviewable_file(self):
         bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
