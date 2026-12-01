@@ -7,9 +7,9 @@ pub use egress::{
     EgressDenial, EgressOperation, EgressRecord, EncodedEgressRecord, GOAL_AUDIT_EGRESS,
 };
 pub use publication::{
-    EncodedPublicationObservation, EncodedPublicationRecord, PublicationAuditView,
-    PublicationObservation, PublicationOutcome, PublicationRecord, PublicationReviewer,
-    PublishedFileChange,
+    EncodedPublicationObservation, EncodedPublicationRecord, EncodedPublicationRecordWithStager,
+    PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView, PublicationObservation,
+    PublicationOutcome, PublicationRecord, PublicationReviewer, PublishedFileChange,
 };
 pub use rename::{
     EncodedRenameRecord, EncodedReplacementRecord, GOAL_AUDIT_REPLACEMENTS, RenameDenial,

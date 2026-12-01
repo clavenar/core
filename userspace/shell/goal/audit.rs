@@ -6,7 +6,7 @@ use crate::{
 use clv::goal;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
-    EgressDenial, EgressOperation, EgressRecord, PublicationOutcome, PublicationRecord,
+    EgressDenial, EgressOperation, EgressRecord, PublicationAuditView, PublicationOutcome, PublicationRecord,
     PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
     ReplacementRecord, ReplyRecord,
 };
@@ -65,10 +65,13 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         View::Publication => {
             // Expiry may append a terminal row between syscalls. Pick a stable view
             // for an open goal. A closed snapshot can include every terminal row.
-            let include_expiry =
-                last_closed || goal::status_with_deadline(handle)?.1 == goal::GoalDeadline::Expired;
+            let view = if last_closed || goal::status_with_deadline(handle)?.1 == goal::GoalDeadline::Expired {
+                PublicationAuditView::WithExpiry
+            } else {
+                PublicationAuditView::Decisions
+            };
             let read_row = |index, record: &mut _| {
-                goal::publication_decision_row_with_reviewer(handle, index, include_expiry, record)
+                goal::publication_decision_row_with_stager(handle, index, view, record)
             };
             let mut record = [[0; 8]; _];
             let (count, overwritten, mut reviewer) = read_row(0, &mut record)?;
@@ -77,7 +80,8 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 if index != 0 {
                     (_, _, reviewer) = read_row(index, &mut record)?;
                 }
-                print_publication(handle, PublicationRecord::decode(&record)?, reviewer);
+                let (entry, stager) = PublicationRecord::decode_with_stager(&record)?;
+                print_publication(handle, entry, reviewer, stager);
             }
             Some(())
         }
@@ -394,6 +398,7 @@ fn print_publication(
     goal: usize,
     entry: PublicationRecord<'_>,
     reviewer: Option<PublicationReviewer>,
+    stager: LaunchParent,
 ) {
     let mut line = ConsoleLine::new();
     line.write(b"source=");
@@ -426,7 +431,15 @@ fn print_publication(
         line.write(b" reviewer=");
         line.write(publication_reviewer_label(reviewer, &mut [0; 18]));
     }
-    line.finish(&[]);
+    let child;
+    let stager = match stager {
+        LaunchParent::Shell => b"shell",
+        LaunchParent::Agent(handle) => {
+            child = hex(handle);
+            &child[..]
+        }
+    };
+    line.finish(&[b" staged_by=", stager]);
 }
 
 fn print_reply(entry: ReplyRecord) {

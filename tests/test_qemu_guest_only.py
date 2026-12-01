@@ -939,7 +939,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertIn(b"available=12 reserved=0 spent=0", budget.splitlines())
             self.assertEqual(self.read_goal_cpu_time(), 3)
             self.expect_line("goal diff", b"no staged changes")
-            self.assertRegex(self.shell.command("goal audit --publication"), rb"(?m) outcome=discarded-by-cancel\r?$")
+            self.assertRegex(self.shell.command("goal audit --publication"), rb"(?m) outcome=discarded-by-cancel staged_by=shell\r?$")
             self.expect_line("cat /draft.txt", b"keep")
             self.expect_line("cat /final.txt", b"cannot open path")
             self.expect_line("goal close", b"goal closed")
@@ -2366,7 +2366,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertRegex(
             publication[0],
             rb'^source="/draft.txt" new_name="final.txt" base=\d+ revision=\d+'
-            rb' outcome=published goal=' + goal + b' reviewer=' + reviewer[1] + b'$',
+            rb' outcome=published goal=' + goal + b' reviewer=' + reviewer[1] + b' staged_by=' + child + b'$',
         )
         self.expect_line("goal close", b"goal closed")
         self.assertEqual(self.expect_transaction_audit(goal, "renames", 1, last_closed=True), renames)
@@ -3641,7 +3641,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line(f'goal stage-write {edit} "approved duplicate"', b"cannot stage replacement")
                     self.expect_line(f"goal grant-file --stage-rename --destination final.txt {source}", b"file granted")
                     self.assertIn(b"goal monitor=0x", self.shell.command("goal observe --on-publication echo"))
-                    self.launch_agent("--stage-rename")
+                    child = self.launch_agent("--stage-rename")
                     self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                     review = self.shell.command("goal diff --via echo").splitlines()
                     self.assertIn(b'replace /work/edit.txt with "approved edit"', review)
@@ -3666,6 +3666,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                     rows = self.expect_transaction_audit(goal, "publication", 2)
                     self.assertIn(b'source="/work/edit.txt" replacement_bytes=13', rows[0])
                     self.assertIn(b'source="/work/source.txt" new_name="final.txt"', rows[1])
+                    self.assertTrue(rows[0].endswith(b" staged_by=shell"), rows[0])
+                    self.assertTrue(rows[1].endswith(b" staged_by=" + child), rows[1])
+                    reviewer = re.search(rb"reviewed by supervisor=(0x[0-9a-f]{16})", b"\n".join(review))
+                    self.assertIsNotNone(reviewer, review)
+                    for row in rows:
+                        self.assertIn(b" reviewer=" + reviewer[1], row)
                     revisions = [re.search(rb"base=(\d+) revision=(\d+)", row) for row in rows]
                     self.assertTrue(all(revisions), rows)
                     self.assertEqual(revisions[0].groups(), revisions[1].groups())
@@ -3717,7 +3723,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertRegex(
                         publication[0],
                         rb'^source="/draft.txt" new_name="final.txt" base=\d+ revision=\d+'
-                        rb' outcome=' + outcome + b'$',
+                        rb' outcome=' + outcome + b' staged_by=shell$',
                     )
                     if expires:
                         self.assertEqual(publication, expired)

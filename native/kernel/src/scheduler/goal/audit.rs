@@ -1,9 +1,9 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedEgressRecord, EncodedPublicationRecord, EncodedRecordWithTool, EncodedReflexRecord,
-    EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_REPLACEMENTS,
-    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome,
-    PublicationReviewer, ReplyRecord,
+    EncodedEgressRecord, EncodedPublicationRecordWithStager, EncodedRecordWithTool,
+    EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
+    GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
+    PublicationAuditView, PublicationOutcome, PublicationReviewer, ReplyRecord,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
 use clv_abi::net::EncodedHttpsAuditWithTiming;
@@ -120,7 +120,7 @@ impl ReplyHistory {
 }
 
 // Keep the publication row prefix intact for callers of every audit view.
-type PublicationEntry = [[u8; 8]; size_of::<EncodedPublicationRecord>() / 8 + 1];
+type PublicationEntry = [[u8; 8]; size_of::<EncodedPublicationRecordWithStager>() / 8 + 1];
 
 #[derive(Default)]
 pub(super) struct PublicationHistory {
@@ -165,6 +165,7 @@ impl PublicationHistory {
         &self,
         index: usize,
         view: PublicationAuditView,
+        include_stager: bool,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
         let terminal = &self.terminal.entries[..self.terminal.len];
@@ -189,7 +190,8 @@ impl PublicationHistory {
                 .iter()
                 .chain(tail)
                 .nth(index)?;
-            (record.as_flattened(), usize::from_le_bytes(*approval))
+            let words = &record[..record.len() - usize::from(!include_stager)];
+            (words.as_flattened(), usize::from_le_bytes(*approval))
         };
         copy(bytes).then_some((count, history.overwritten.saturating_add(skipped), reviewer))
     }
@@ -297,10 +299,11 @@ impl Scheduler {
         handle: usize,
         index: usize,
         view: PublicationAuditView,
+        include_stager: bool,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
         self.shell_audit(handle)?
             .publication
-            .read_row(index, view, copy)
+            .read_row(index, view, include_stager, copy)
     }
 }

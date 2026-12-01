@@ -1,6 +1,6 @@
 use clv_abi::LaunchParent;
 use clv_abi::audit::{
-    EncodedPublicationRecord, PublicationOutcome, PublicationRecord, PublishedFileChange,
+    EncodedPublicationRecordWithStager, PublicationOutcome, PublicationRecord, PublishedFileChange,
     RenameDenial,
 };
 use clv_abi::goal::{
@@ -153,7 +153,7 @@ impl StagedFileChange {
         &self,
         fs: &RamFs,
         outcome: PublicationOutcome,
-    ) -> EncodedPublicationRecord {
+    ) -> EncodedPublicationRecordWithStager {
         let diff = self.diff();
         PublicationRecord {
             outcome,
@@ -167,7 +167,7 @@ impl StagedFileChange {
                 },
             },
         }
-        .encode()
+        .encode_with_stager(self.caller)
         .expect("a staged file change and its decision fit the audit record")
     }
 

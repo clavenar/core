@@ -1,12 +1,13 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
     DenialSnapshot, EgressOperation, EncodedDenialSnapshot, EncodedEgressRecord,
-    EncodedPublicationObservation, EncodedPublicationRecord, EncodedReadDecision,
-    EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
-    EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
-    GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
-    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationObservation, PublicationReviewer,
-    ReadAuditView, ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
+    EncodedPublicationObservation, EncodedPublicationRecord, EncodedPublicationRecordWithStager,
+    EncodedReadDecision, EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord,
+    EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS,
+    GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
+    HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView,
+    PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
+    ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 pub use clv_abi::budget::{
@@ -685,7 +686,22 @@ pub fn publication_decision_row_with_reviewer(
     } else {
         PublicationAuditView::Decisions
     };
-    read_publication_row(goal, index, view, record)
+    read_publication_row(goal, index, view as usize, record)
+}
+
+/// Reads a publication decision, its original stager and its reviewer when present.
+pub fn publication_decision_row_with_stager(
+    goal: usize,
+    index: usize,
+    view: PublicationAuditView,
+    record: &mut EncodedPublicationRecordWithStager,
+) -> Option<(usize, usize, Option<PublicationReviewer>)> {
+    read_publication_row(
+        goal,
+        index,
+        view as usize | PUBLICATION_AUDIT_WITH_STAGER,
+        record,
+    )
 }
 
 fn read_publication_counts(
@@ -694,15 +710,15 @@ fn read_publication_counts(
     view: PublicationAuditView,
     record: &mut EncodedPublicationRecord,
 ) -> Option<(usize, usize)> {
-    let (count, overwritten, _) = read_publication_row(goal, index, view, record)?;
+    let (count, overwritten, _) = read_publication_row(goal, index, view as usize, record)?;
     Some((count, overwritten))
 }
 
 fn read_publication_row(
     goal: usize,
     index: usize,
-    view: PublicationAuditView,
-    record: &mut EncodedPublicationRecord,
+    selector: usize,
+    record: &mut [[u8; 8]],
 ) -> Option<(usize, usize, Option<PublicationReviewer>)> {
     let (count, overwritten, reviewer, audited_goal) = ecall(
         SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER,
@@ -710,7 +726,7 @@ fn read_publication_row(
         record.as_mut_ptr().expose_provenance(),
         size_of_val(record),
         index,
-        view as usize,
+        selector,
     );
     (count <= AUDIT_CAPACITY && audited_goal == goal).then(|| {
         (

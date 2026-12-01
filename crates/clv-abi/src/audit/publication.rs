@@ -1,13 +1,20 @@
 use core::num::NonZeroUsize;
 
-use crate::PATH_MAX_BYTES;
+use super::{decode_caller, encode_caller};
 use crate::budget::ReplyBudget;
 use crate::goal::{
     CommitResult, FILE_REPLACEMENT_MAX_BYTES, MAX_GOAL_RENAMES, RENAME_DIFF_MAX_BYTES,
 };
+use crate::{LaunchParent, PATH_MAX_BYTES};
 
 /// Decision, base and observed revisions, source and basename lengths, then the frozen diff.
 pub type EncodedPublicationRecord = [[u8; 8]; 5 + RENAME_DIFF_MAX_BYTES.div_ceil(8)];
+/// A publication record followed by the shell or original agent launch that staged it.
+pub type EncodedPublicationRecordWithStager =
+    [[u8; 8]; size_of::<EncodedPublicationRecord>() / 8 + 1];
+
+/// Set this bit with the call 73 view selector to request the extended row.
+pub const PUBLICATION_AUDIT_WITH_STAGER: usize = 1 << 2;
 
 /// Selects the `goal_publication_decisions_with_reviewer` history in `a4`.
 #[derive(Clone, Copy)]
@@ -183,6 +190,23 @@ pub struct PublicationRecord<'a> {
 }
 
 impl<'a> PublicationRecord<'a> {
+    pub fn encode_with_stager(
+        &self,
+        stager: LaunchParent,
+    ) -> Option<EncodedPublicationRecordWithStager> {
+        let mut output: EncodedPublicationRecordWithStager = [[0; 8]; _];
+        let [record @ .., caller] = &mut output;
+        *record = self.encode()?;
+        *caller = encode_caller(stager);
+        Some(output)
+    }
+
+    pub fn decode_with_stager(
+        [record @ .., caller]: &'a EncodedPublicationRecordWithStager,
+    ) -> Option<(Self, LaunchParent)> {
+        Some((Self::decode(record)?, decode_caller(*caller)?))
+    }
+
     fn valid(&self) -> bool {
         self.source.starts_with(b"/")
             && match self.change {

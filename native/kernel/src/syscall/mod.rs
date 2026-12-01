@@ -9,7 +9,8 @@ use clv_abi::agent::{
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
-    GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView, ReadLimitScope,
+    GOAL_AUDIT_REFLEXES, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView, ReadAuditView,
+    ReadLimitScope,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
 use clv_abi::budget::{
@@ -444,9 +445,11 @@ pub(crate) fn dispatch(
             scheduler.goal_staging_audit(a0, a3, |bytes| memory.copy_to_user(bytes, a1, a2)),
         ),
         SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER => {
-            PublicationAuditView::from_register(frame.registers[REG_A4])
+            let selector = frame.registers[REG_A4];
+            let include_stager = selector & PUBLICATION_AUDIT_WITH_STAGER != 0;
+            PublicationAuditView::from_register(selector & !PUBLICATION_AUDIT_WITH_STAGER)
                 .and_then(|view| {
-                    scheduler.goal_publication_audit(a0, a3, view, |bytes| {
+                    scheduler.goal_publication_audit(a0, a3, view, include_stager, |bytes| {
                         memory.copy_to_user(bytes, a1, a2)
                     })
                 })

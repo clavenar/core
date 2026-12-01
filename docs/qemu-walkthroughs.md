@@ -5888,7 +5888,8 @@ goal audit --last-closed --publication
 
 The saved staging row identifies the agent. The live and saved
 `outcome=published` rows contain the same goal and reviewer handles as the
-receipt printed by `goal diff --via echo`. Reading `/final.txt` prints `keep`.
+receipt printed by `goal diff --via echo`. The `staged_by` field matches
+the child handle printed by `agent run`. Reading `/final.txt` prints `keep`.
 
 For a conflict, start again on a fresh boot and insert
 `write /draft.txt revised` just before `goal commit`. The audit shows
