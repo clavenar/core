@@ -543,6 +543,7 @@ pub struct RenameOptions {
     pub directory: Option<usize>,
     pub preserve_files: [Option<usize>; MAX_GOAL_RENAMES],
     pub required_text: Option<RenameText>,
+    pub replacement_limit: Option<usize>,
 }
 
 /// Owner's descriptors for the independent RamFS policies of one goal.
@@ -862,9 +863,10 @@ impl CreatePolicy {
 const GOAL_CREATE_V1_WORDS: usize = 11;
 const GOAL_CREATE_V7_WORDS: usize = GOAL_CREATE_V1_WORDS + 6;
 const GOAL_CREATE_V8_WORDS: usize = GOAL_CREATE_V7_WORDS + 1 + MESSAGE_MAX_BYTES.div_ceil(8);
+const GOAL_CREATE_V9_WORDS: usize = GOAL_CREATE_V8_WORDS + 1;
 
-/// Maximum request storage. Version 8 adds the rename text postcondition.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V8_WORDS];
+/// Maximum request storage. Version 9 adds a replacement-byte limit.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V9_WORDS];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -897,7 +899,12 @@ impl GoalCreateRequest {
         let [children, flags, replies, selector, reads, helper_reads] =
             self.policy.registers()?.map(|word| word as u64);
         let required_text = self.files.rename.required_text.as_ref();
-        let version: u64 = if required_text.is_some() { 8 } else { 7 };
+        let replacement_limit = self.files.rename.replacement_limit;
+        let version: u64 = match (replacement_limit, required_text) {
+            (Some(_), _) => 9,
+            (None, Some(_)) => 8,
+            (None, None) => 7,
+        };
         output[..GOAL_CREATE_V7_WORDS].copy_from_slice(
             &[
                 version,
@@ -920,16 +927,22 @@ impl GoalCreateRequest {
             ]
             .map(u64::to_le_bytes),
         );
-        let Some(required_text) = required_text else {
+        if version == 7 {
             return Some(&output[..GOAL_CREATE_V7_WORDS]);
-        };
-        let text = required_text.as_bytes();
-        let (length, words) = output[GOAL_CREATE_V7_WORDS..].split_first_mut()?;
+        }
+        let text = required_text.map_or(&[][..], RenameText::as_bytes);
+        let (length, words) =
+            output[GOAL_CREATE_V7_WORDS..GOAL_CREATE_V8_WORDS].split_first_mut()?;
         *length = (text.len() as u64).to_le_bytes();
         let (literal, padding) = words.as_flattened_mut().split_at_mut(text.len());
         literal.copy_from_slice(text);
         padding.fill(0);
-        Some(output)
+        if let Some(limit) = replacement_limit {
+            output[GOAL_CREATE_V8_WORDS] = (limit as u64).to_le_bytes();
+            Some(output)
+        } else {
+            Some(&output[..GOAL_CREATE_V8_WORDS])
+        }
     }
 
     pub fn decode(encoded: &[[u8; 8]]) -> Option<Self> {
@@ -945,19 +958,31 @@ impl GoalCreateRequest {
         let word_count = match version {
             1..=7 => GOAL_CREATE_V1_WORDS + version as usize - 1,
             8 => GOAL_CREATE_V8_WORDS,
+            9 => GOAL_CREATE_V9_WORDS,
             _ => return None,
         };
         if encoded.len() != word_count {
             return None;
         }
-        let required_text = if version == 8 {
-            let (length, words) = encoded.get(GOAL_CREATE_V7_WORDS..)?.split_first()?;
+        let required_text = if version >= 8 {
+            let (length, words) = encoded
+                .get(GOAL_CREATE_V7_WORDS..GOAL_CREATE_V8_WORDS)?
+                .split_first()?;
             let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
             let (literal, padding) = words.as_flattened().split_at_checked(length)?;
             if padding.iter().any(|&byte| byte != 0) {
                 return None;
             }
-            Some(RenameText::new(literal)?)
+            if version == 9 && literal.is_empty() {
+                None
+            } else {
+                Some(RenameText::new(literal)?)
+            }
+        } else {
+            None
+        };
+        let replacement_limit = if version == 9 {
+            Some(usize::try_from(u64::from_le_bytes(encoded[GOAL_CREATE_V8_WORDS])).ok()?)
         } else {
             None
         };
@@ -990,6 +1015,7 @@ impl GoalCreateRequest {
                     directory: handle(rename_directory),
                     preserve_files: [handle(first_file), second_file.and_then(handle)],
                     required_text,
+                    replacement_limit,
                 },
             },
             timeout_ms: (timeout_ms != 0).then_some(timeout_ms as usize),

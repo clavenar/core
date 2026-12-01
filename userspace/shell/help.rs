@@ -82,6 +82,7 @@ entries! {
         "  --publish-under <dir>" => "Limit staged file changes to this directory tree",
         "  --rename-under <dir>" => "Alias for --publish-under",
         "  --publish-limit 1|2" => "Limit staged file changes in one commit (default 1)",
+        "  --replacement-bytes N" => "Limit total replacement bytes in the staged batch",
         "  --rename-limit 1|2" => "Alias for --publish-limit",
         "  --require-rename-review echo" => "Require echo to review staged file changes before commit",
         "  --durable" => "Save one or two reviewed files to a matching journal",

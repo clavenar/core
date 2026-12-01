@@ -34,6 +34,7 @@ pub(crate) struct RenamePolicy {
     pub(crate) directory: DirectoryId,
     preserved_files: [Option<PreservedFile>; MAX_GOAL_RENAMES],
     required_text: Option<RenameText>,
+    replacement_limit: Option<usize>,
     durable: Option<DurableRename>,
 }
 
@@ -72,6 +73,7 @@ impl RenamePolicy {
             directory,
             preserved_files,
             required_text: options.required_text,
+            replacement_limit: options.replacement_limit,
             durable,
         })
     }
@@ -81,6 +83,13 @@ impl RenamePolicy {
             && self
                 .durable
                 .is_none_or(|durable| fs.can_save_file(index, parent, durable.format))
+    }
+
+    fn check_replacement_bytes(&self, bytes: usize) -> Result<(), RenameDenial> {
+        if self.replacement_limit.is_some_and(|limit| bytes > limit) {
+            return Err(RenameDenial::ReplacementBudgetExceeded);
+        }
+        Ok(())
     }
 
     pub(crate) fn release_inputs(&mut self, fs: &mut RamFs) {
@@ -139,6 +148,14 @@ impl StagedFileChange {
 
     pub(crate) fn is_replacement(&self) -> bool {
         self.replacement
+    }
+
+    fn replacement_bytes(&self) -> usize {
+        if self.replacement {
+            self.payload_len
+        } else {
+            0
+        }
     }
 
     pub(crate) fn diff(&self) -> FileChangeDiff<'_> {
@@ -327,6 +344,10 @@ impl StagedFileChanges {
         (self.len() - replacements, replacements)
     }
 
+    fn replacement_bytes(&self) -> usize {
+        self.iter().map(StagedFileChange::replacement_bytes).sum()
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &StagedFileChange> {
         core::iter::once(&self.first).chain(self.second.as_ref())
     }
@@ -352,33 +373,38 @@ impl StagedFileChanges {
     pub(crate) fn append(
         &mut self,
         fs: &mut RamFs,
-        rename: StagedFileChange,
+        change: StagedFileChange,
+        policy: &RenamePolicy,
     ) -> Result<(), RenameDenial> {
-        if let Err(reason) = self.check_append(&rename) {
-            rename.discard(fs);
+        if let Err(reason) = self.check_append(&change, policy) {
+            change.discard(fs);
             return Err(reason);
         }
-        self.second = Some(rename);
+        self.second = Some(change);
         Ok(())
     }
 
-    fn check_append(&self, rename: &StagedFileChange) -> Result<(), RenameDenial> {
+    fn check_append(
+        &self,
+        change: &StagedFileChange,
+        policy: &RenamePolicy,
+    ) -> Result<(), RenameDenial> {
         if self.second.is_some() {
             return Err(RenameDenial::AlreadyStaged);
         }
-        if self.first.base != rename.base {
+        if self.first.base != change.base {
             return Err(RenameDenial::BaseChanged);
         }
-        if self.first.file_index == rename.file_index {
+        if self.first.file_index == change.file_index {
             return Err(RenameDenial::SourceAlreadyStaged);
         }
-        if self.first.parent == rename.parent
+        if self.first.parent == change.parent
             && let Some(destination) = self.first.destination()
-            && rename.destination() == Some(destination)
+            && change.destination() == Some(destination)
         {
             return Err(RenameDenial::DestinationAlreadyStaged);
         }
-        Ok(())
+        policy.check_replacement_bytes(self.replacement_bytes() + change.replacement_bytes())
     }
 
     pub(crate) fn discard(self, fs: &mut RamFs) {
@@ -504,6 +530,7 @@ impl RamFs {
                 if contents.len() > FILE_REPLACEMENT_MAX_BYTES {
                     return Err(RenameDenial::InvalidBuffer);
                 }
+                policy.check_replacement_bytes(contents.len())?;
                 (contents, true)
             }
         };

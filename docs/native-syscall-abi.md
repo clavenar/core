@@ -825,10 +825,11 @@ in the guest. [Organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-wit
 Call 33 copies a single request from the owner's memory. Version 1 uses the
 first eleven little-endian 64-bit words. Versions 2 through 7 each append one
 word to the preceding version. Version 8 adds nine words to version 7.
+Version 9 appends one word to version 8.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1–8) |
+| 0 | Request version (1–9) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -845,13 +846,19 @@ word to the preceding version. Version 8 adds nine words to version 7.
 | 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (version 5 onward) |
 | 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (version 6 onward) |
 | 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7 onward) |
-| 17 | Required rename-source text length, 1–64 bytes (version 8) |
-| 18–25 | Required text bytes followed by zero padding (version 8) |
+| 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in version 9 |
+| 18–25 | Required text bytes followed by zero padding (version 8 onward) |
+| 26 | Total replacement bytes allowed in one staged batch (version 9) |
 
-The kernel retains the version 8 literal with the goal. RamFS checks for
+The kernel retains the optional literal with the goal. RamFS checks for
 the exact byte sequence in the contents that would be published for each
-staged file. A missing match blocks the whole batch. Earlier request
-versions omit this postcondition.
+staged file. A missing match blocks the whole batch. Version 9 uses a zero
+length and zero padding to omit this postcondition.
+
+Version 9 limits the sum of replacement payload lengths in the staged
+batch. Rename entries contribute zero bytes. A zero limit permits empty
+replacements. Earlier versions use the per-file size limit alone.
+`goal create --replacement-bytes N` selects version 9.
 
 Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
@@ -2063,6 +2070,9 @@ Replacement staging uses the applicable shared decision codes above.
 has changed. Code 17 (`no-replacement-grant`) means the agent lacks a
 live grant of the required kind. Code 18 (`replacement-too-large`) means
 the proposed length exceeds the granted limit or maximum replacement size.
+Code 20 (`replacement-budget-exceeded`) means adding the replacement would
+exceed the goal's batch byte limit. An atomic pair with this result leaves
+the pending batch empty.
 `goal audit --replacements` reads the open goal's audit. After a successful
 close, `goal audit --last-closed --replacements` reads the retained snapshot.
 

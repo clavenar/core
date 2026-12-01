@@ -33,6 +33,7 @@ pub(crate) struct GoalOptions<'a> {
     pub allow_mcp_call: bool,
     pub preserve_files: [Option<&'a [u8]>; MAX_GOAL_RENAMES],
     pub required_text: Option<RenameText>,
+    pub replacement_bytes: Option<usize>,
     pub rename_under: Option<&'a [u8]>,
     pub rename_limit: Option<usize>,
     pub require_rename_review: bool,
@@ -169,6 +170,9 @@ impl<'a> GoalOptions<'a> {
                 }
                 GoalFlag::RenameLimit | GoalFlag::PublishLimit if matches!(command, GoalCommand::Create) => {
                     parse_count(rest, &mut options.rename_limit)?
+                }
+                GoalFlag::ReplacementBytes if matches!(command, GoalCommand::Create) => {
+                    parse_count(rest, &mut options.replacement_bytes)?
                 }
                 GoalFlag::RequireRenameReview
                     if matches!(command, GoalCommand::Create) && !options.require_rename_review =>

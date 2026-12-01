@@ -6160,6 +6160,12 @@ with the 64 hexadecimal digits printed by `goal diff --digest`. If the
 digest differs, the shell reports `batch digest mismatch` and the owner
 can retry with the same live review.
 
+Add `--replacement-bytes 13` to the goal creation command to cap the total
+replacement data at 13 bytes. `approved edit` uses that allowance, and the
+rename contributes zero bytes. A replacement that would exceed the limit
+is rejected at staging. `goal audit --replacements` reports
+`replacement-budget-exceeded` for that attempt.
+
 For durable publication, attach a [tree journal](#persist-a-reviewed-workspace-rename)
 and add `--durable` to the mixed goal. The successful commit reports a
 generation and checksum. Reboot with the same disk and check both the

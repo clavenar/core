@@ -204,7 +204,7 @@ impl Goal {
         change: StagedFileChange,
     ) -> Result<(), RenameDenial> {
         if let Some(pending) = &mut self.rename {
-            pending.changes.append(fs, change)?;
+            pending.changes.append(fs, change, &self.rename_policy)?;
             return Ok(());
         }
         self.install_file_changes(StagedFileChanges::new(change));
@@ -404,7 +404,7 @@ impl Scheduler {
         let mut batch = StagedFileChanges::new(staged);
         let outcome = second
             .stage(fs, &goal.rename_policy, caller)
-            .and_then(|staged| batch.append(fs, staged));
+            .and_then(|staged| batch.append(fs, staged, &goal.rename_policy));
         goal.audit.record_exact_file_stage(
             caller,
             first.change,

@@ -94,6 +94,7 @@ keywords!(GoalFlag {
     PublishUnder => "--publish-under",
     RenameLimit => "--rename-limit",
     PublishLimit => "--publish-limit",
+    ReplacementBytes => "--replacement-bytes",
     RequireRenameReview => "--require-rename-review",
     Durable => "--durable",
     Suspended => "--suspended",
