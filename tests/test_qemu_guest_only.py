@@ -2350,6 +2350,13 @@ class GuestOnlyShellTest(unittest.TestCase):
         line = b"durable_format=%s journal_writes=%s %s" % (journal_format, writes, receipt)
         self.expect_line("goal status --durable", line)
 
+    def review_durable_rename(self, scope, source, destination):
+        self.create_goal(f"--durable --rename-under {scope} --preserve-file {source}")
+        self.expect_line(f"goal grant-file --stage-rename {source}", b"file granted")
+        self.launch_agent(f"--stage-rename {destination}")
+        self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+        self.expect_line("goal diff --via echo", f"rename {source} -> {destination}".encode())
+
     @contextmanager
     def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False,
                                   kernel=KERNEL):
@@ -2610,11 +2617,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
                 for scope, parent in (("/work", "/work/inbox"), ("/other", "/other")):
                     source = f"{parent}/draft.txt"
-                    self.create_goal(f"--durable --rename-under {scope} --preserve-file {source}")
-                    self.expect_line(f"goal grant-file --stage-rename {source}", b"file granted")
-                    self.launch_agent("--stage-rename final.txt")
-                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
-                    self.expect_line("goal diff --via echo", f"rename {source} -> final.txt".encode())
+                    self.review_durable_rename(scope, source, "final.txt")
                     receipt = self.expect_durable_commit()
                     self.expect_durable_receipt(b"tree", receipt, writable=True)
                     self.expect_line("goal close", b"goal closed")
@@ -2633,6 +2636,54 @@ class GuestOnlyShellTest(unittest.TestCase):
                 for path in ("/work/inbox/draft.txt", "/work/inbox/volatile.txt", "/other/draft.txt", "/extra"):
                     self.expect_line(f"ls {path}", b"cannot open path")
             self.assertEqual(journal.read_bytes(), contents)
+
+    def test_durable_tree_recovers_after_final_sector_write_fails(self):
+        with TemporaryDirectory(prefix="clavenar-durable-tree-write-error-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM04".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.shell.command("mkdir /work")
+                self.shell.command("mkdir /work/inbox")
+                self.shell.command("write /work/inbox/draft.txt keep")
+                self.review_durable_rename("/work", "/work/inbox/draft.txt", "final.txt")
+                previous = self.expect_durable_commit()
+            original = journal.read_bytes()
+
+            config = journal.with_suffix(".blkdebug")
+            config.write_text('[inject-error]\nevent = "write_aio"\nsector = "8"\nerrno = "5"\n')
+            with self.boot_shell(f"blkdebug:{config}:{journal}"):
+                self.review_durable_rename("/work", "/work/inbox/final.txt", "next.txt")
+                failed = self.shell.command("goal commit")
+                self.assertIn(b"virtio block write failed", failed.splitlines())
+                self.assertIn(b"durable commit outcome unknown", failed)
+                pending = re.search(
+                    rb"(?m)^durable commit (generation=0x0+2 checksum=0x[0-9a-f]{16})\r?$", failed,
+                )
+                self.assertIsNotNone(pending, failed)
+                self.expect_durable_receipt(b"tree", previous, writable=False)
+                self.expect_line("cat /work/inbox/final.txt", b"keep")
+                self.expect_line("cat /work/inbox/next.txt", b"cannot open path")
+            partial = journal.read_bytes()
+            self.assertEqual(partial[:5 * 512], original[:5 * 512])
+            self.assertEqual(unpack_from("<IIQ", partial, 5 * 512)[2], 2)
+            self.assertEqual(partial[8 * 512:], original[8 * 512:])
+
+            warning = b"durable rename journal ignored invalid slot sector=0x0000000000000005"
+            with self.boot_shell(journal) as boot:
+                self.assertIn(warning, boot.splitlines())
+                self.assertIn(b"durable rename recovered " + previous, boot.splitlines())
+                self.expect_line("cat /work/inbox/final.txt", b"keep")
+                self.expect_line("cat /work/inbox/next.txt", b"cannot open path")
+                self.review_durable_rename("/work", "/work/inbox/final.txt", "next.txt")
+                confirmed = self.expect_durable_commit()
+                self.assertEqual(confirmed, pending[1])
+
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertNotIn(warning, boot.splitlines())
+                self.assertIn(b"durable rename recovered " + confirmed, boot.splitlines())
+                self.expect_durable_receipt(b"tree", confirmed, writable=False)
+                self.expect_line("cat /work/inbox/final.txt", b"cannot open path")
+                self.expect_line("cat /work/inbox/next.txt", b"keep")
 
     def test_durable_tree_recovers_previous_generation_after_invalid_directory(self):
         sector_bytes = 512

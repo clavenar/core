@@ -5709,6 +5709,12 @@ parent chain must reach the root. The QEMU check supplies a newer slot with
 a valid checksum and an unrelated, missing or cyclic directory reference.
 Boot recovers the previous generation and reports the skipped slot.
 
+The write-error check refuses sector 8 of generation 2 after the alternate
+slot's header was written. The live tree and validated receipt remain at
+generation 1. A boot with the healthy disk recovers generation 1 and
+permits retry. The retry confirms the same generation 2 checksum, and the
+next boot recovers the new filename in its original directory.
+
 ```sh
 python3 -B -m unittest discover -s tests -v -k durable_tree
 ```
