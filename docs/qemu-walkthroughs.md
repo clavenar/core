@@ -6287,6 +6287,12 @@ The kernel requires a passing decision from that external launch before
 commit. The audit identifies the reviewer and the distinct agent launch
 that staged the file.
 
+For replacements, the sample reviewer requires the original file to start
+with `draft ` and the replacement to start with `approved `. For a rename,
+it requires the original to start with `approved ` and both names to end
+with `.txt`. The reviewer reads each original by its position in the
+previewed batch. A RamFS change after staging makes the original unavailable.
+
 To require the exact reviewer image, add `--reviewer-sha256 SHA256` to
 the goal creation command and replace `SHA256` with the 64 hexadecimal
 digits from `sha256sum` on the reviewer ELF. Goal creation succeeds only

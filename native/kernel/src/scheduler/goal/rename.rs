@@ -703,6 +703,21 @@ impl Scheduler {
         Some((count, entries, pending.changes.base_revision()))
     }
 
+    pub(crate) fn read_granted_original(
+        &self,
+        fs: &RamFs,
+        entry: usize,
+        deliver: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, u64)> {
+        let preview = self.bound_rename_reviewer()?.preview_digest?;
+        let changes = &self.goal.as_ref()?.rename.as_ref()?.changes;
+        if changes.digest() != preview {
+            return None;
+        }
+        let bytes = changes.original_contents(fs, entry)?;
+        deliver(bytes).then(|| (bytes.len(), changes.base_revision()))
+    }
+
     pub(crate) fn review_granted_rename(
         &mut self,
         fs: &RamFs,

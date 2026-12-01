@@ -372,6 +372,46 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
             assert b"goal closed" in guest.command("goal close").splitlines()
             assert rows[0] in guest.command("goal audit --last-closed --publication-digest").splitlines()
 
+        guest.command("write /work/source.txt approved source")
+        for original, changed, approved in (
+            ("final result", None, False),
+            ("draft result", "draft newer", False),
+            ("draft result", None, True),
+        ):
+            guest.command(f"write /work/edit.txt {original}")
+            options = " --agent-sha256 " + stager_digest + " --publish-limit 2"
+            assert b"goal created 0x" in guest.command(create + reviewer_digest + options)
+            grant = guest.command("goal grant-file --stage-rename --destination final.txt /work/source.txt")
+            assert b"file granted" in grant, grant
+            grant = guest.command('goal grant-file --stage-write "approved edit" /work/edit.txt')
+            assert b"file granted" in grant, grant
+            launch = guest.command("agent run external2 --stage-file-pair rename write")
+            assert b"agent=0x" in launch, launch
+            assert b"external2 exited 0x0000000000000000" in guest.command("wait external2").splitlines()
+            staged = guest.command("goal diff --digest")
+            digest = re.search(rb"(?m)^file batch base=\d+ entries=2 sha256=([0-9a-f]{64})\r?$", staged)
+            assert digest, staged
+            if changed:
+                guest.command(f"write /work/edit.txt {changed}")
+            review = guest.command("goal diff --via external")
+            before = (changed or original).encode()
+            assert before in guest.command("cat /work/edit.txt").splitlines()
+            assert b"cannot open path" in guest.command("cat /work/final.txt").splitlines()
+            if approved:
+                assert b"ready to commit" in review, review
+                result = guest.command(f"goal commit --digest {digest[1].decode()}")
+                assert b"file changes committed" in result, result
+                assert b"approved edit" in guest.command("cat /work/edit.txt").splitlines()
+                assert b"approved source" in guest.command("cat /work/final.txt").splitlines()
+                assert b"cannot open path" in guest.command("cat /work/source.txt").splitlines()
+            else:
+                assert b"review rejected by supervisor" in review.splitlines(), review
+                assert required in guest.command("goal commit").splitlines()
+                assert b"replacement discarded" in guest.command("goal discard").splitlines()
+                assert before in guest.command("cat /work/edit.txt").splitlines()
+                assert b"approved source" in guest.command("cat /work/source.txt").splitlines()
+            assert b"goal closed" in guest.command("goal close").splitlines()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

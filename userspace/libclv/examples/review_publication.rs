@@ -2,11 +2,14 @@
 #![no_main]
 
 use clv::goal::{
-    approve_granted_file_changes, preview_granted_file_changes, reject_granted_file_changes,
+    approve_granted_file_changes, preview_granted_file_changes, read_granted_original,
+    reject_granted_file_changes,
 };
 use clv::{LaunchRequest, receive_request};
 use clv_abi::agent::SHA256_BYTES;
-use clv_abi::goal::{FILE_CHANGE_BATCH_MAX_BYTES, FileChange, FileChangeDiff};
+use clv_abi::goal::{
+    FILE_CHANGE_BATCH_MAX_BYTES, FILE_REPLACEMENT_MAX_BYTES, FileChange, FileChangeDiff,
+};
 use clv_abi::{ABI_VERSION, RequestKind};
 use core::panic::PanicInfo;
 
@@ -33,7 +36,13 @@ extern "C" fn _start() -> ! {
     let Some((changes, batch)) = preview_granted_file_changes(&mut buffer) else {
         clv::exit(1);
     };
-    let reported = if changes.iter().flatten().all(allowed) {
+    let mut original = [0; FILE_REPLACEMENT_MAX_BYTES];
+    let allowed = changes
+        .iter()
+        .flatten()
+        .enumerate()
+        .all(|(index, entry)| allowed(entry, index, batch.base_revision, &mut original));
+    let reported = if allowed {
         approve_granted_file_changes(&batch.hash).is_some()
     } else {
         reject_granted_file_changes(&batch.hash)
@@ -41,10 +50,22 @@ extern "C" fn _start() -> ! {
     clv::exit(usize::from(!reported));
 }
 
-fn allowed(entry: &FileChangeDiff<'_>) -> bool {
-    matches!(entry.change, FileChange::Create(bytes) if bytes.starts_with(b"approved "))
-        && entry.source.starts_with(b"/work/")
-        && entry.source.ends_with(b".txt")
+fn allowed(entry: &FileChangeDiff<'_>, index: usize, base: u64, buffer: &mut [u8]) -> bool {
+    if !entry.source.starts_with(b"/work/") || !entry.source.ends_with(b".txt") {
+        return false;
+    }
+    let mut original_starts_with = |prefix: &[u8]| {
+        read_granted_original(index, buffer).is_some_and(|(contents, original_base)| {
+            original_base == base && contents.starts_with(prefix)
+        })
+    };
+    match entry.change {
+        FileChange::Create(bytes) => bytes.starts_with(b"approved "),
+        FileChange::Replace(bytes) => {
+            bytes.starts_with(b"approved ") && original_starts_with(b"draft ")
+        }
+        FileChange::Rename(name) => name.ends_with(b".txt") && original_starts_with(b"approved "),
+    }
 }
 
 #[panic_handler]

@@ -41,6 +41,8 @@ pub const PREVIEW_GRANTED_BATCH: usize = 1;
 pub const APPROVE_GRANTED_BATCH: usize = 2;
 /// Declines the previewed publication batch through call 75.
 pub const REJECT_GRANTED_BATCH: usize = 3;
+/// Copies the original contents of one previewed batch entry through call 75.
+pub const READ_GRANTED_ORIGINAL: usize = 4;
 /// Selects the basename stored in the agent's file grant for call 64.
 pub const STAGE_GRANTED_RENAME: usize = 1;
 /// Reads the calling agent's pending basename through its live file grant in call 64.

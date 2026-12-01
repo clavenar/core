@@ -425,6 +425,15 @@ impl StagedFileChanges {
         self.first.base_revision()
     }
 
+    pub(crate) fn original_contents<'a>(&self, fs: &'a RamFs, entry: usize) -> Option<&'a [u8]> {
+        let staged = self.iter().nth(entry)?;
+        if staged.kind == FileChangeKind::Create {
+            return None;
+        }
+        let file = staged.checked_file(fs).ok()?;
+        Some(&file.contents[..file.length])
+    }
+
     pub(crate) fn digest(&self) -> [u8; SHA256_BYTES] {
         let mut digest = Sha256::new();
         digest.update(FILE_BATCH_DIGEST_DOMAIN);

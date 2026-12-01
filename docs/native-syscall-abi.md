@@ -711,7 +711,7 @@ agent's reply-byte allowance.
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle, `a1` reviewer program selector (zero selects `echo`) | Fresh shell-owned launch handle bound to the pending batch, or -1 if the reviewer differs from the goal's policy or cannot start |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3). Set bit 2 in `a4` to include the original stager or bit 3 to include the stager and batch digest. | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview, 1 for a review or 2 for the batch digest | Modes 0–1 return total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, and deadline or verdict in `a3`. Mode 2 returns 32 bytes in `a0`, entry count in `a1` and base revision in `a2`. Failure returns -1 in `a0`. |
-| 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Modes 2 (approval) and 3 (rejection) take a SHA-256 digest address and length of 32 in `a0` and `a1`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. After queuing a receipt, mode 2 returns zero in `a0` and verdict 1–4 in `a2`. Mode 3 returns zero in `a0` and rejection verdict 6 in `a2`. Mode 0 returns bytes copied, entry count and verdict. Invalid inputs or failed delivery return -1 in `a0`. |
+| 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Modes 2 (approval) and 3 (rejection) take a SHA-256 digest address and length of 32 in `a0` and `a1`. Mode 4 (read original) takes the zero-based entry in `a0`, output address in `a1` and capacity in `a3`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. After queuing a receipt, mode 2 returns zero in `a0` and verdict 1–4 in `a2`. Mode 3 returns zero in `a0` and rejection verdict 6 in `a2`. Mode 0 returns bytes copied, entry count and verdict. Mode 4 returns the original length in `a0` and base revision in `a1`. Invalid inputs or failed delivery return -1 in `a0`. |
 | 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
 ### Host bridge requests
@@ -1482,10 +1482,15 @@ deadline expires too, normal goal expiry discards the batch.
 
 Call 75 mode 1 copies the batch's 32-byte SHA-256 digest followed by the
 complete diff in call 74's format. The preview leaves the review grant
-available. In mode 2, the same launch supplies the matching digest from
-its preview. RamFS then checks the revision, sources, destinations and
-goal postconditions. A passing review returns 1 in `a2`. A blocked review
-returns 2–4. The kernel queues a `RenameReviewed` reply for the owner
+available. Mode 4 lets that same live launch read the complete original bytes
+of a rename or replacement at the previewed revision. The index follows the
+preview order. The original source must still be linked at the captured base.
+An empty original returns zero bytes. A creation, an out-of-range entry, a
+stale base, or a call without a matching preview returns -1. Reading leaves the
+review grant available for a verdict. In mode 2, the same launch supplies the
+matching digest from its preview. RamFS then checks the revision, sources,
+destinations and goal postconditions. A passing review returns 1 in `a2`.
+A blocked review returns 2–4. The kernel queues a `RenameReviewed` reply for the owner
 under the reviewer's launch handle. Call 27 returns the reviewer's task ID
 (task 5 for `echo`) and five little-endian RV64 words in the payload.
 
