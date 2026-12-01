@@ -3,6 +3,9 @@ use crate::MESSAGE_MAX_BYTES;
 pub const MAX_ARGUMENTS: usize = 4;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
+pub const MAX_FUEL: u16 = 1_024;
+pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
+pub const MAX_METERED_BYTES: usize = 2 + MAX_REQUEST_BYTES;
 
 #[derive(Clone, Copy)]
 pub struct Arguments {
@@ -29,7 +32,14 @@ impl Arguments {
 
     /// Encodes the argument count, little-endian i32 values, and module or path bytes.
     pub fn encode<'a>(&self, input: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
-        if self.length == 0 || !(1..=MESSAGE_MAX_BYTES).contains(&input.len()) {
+        if self.length == 0 {
+            return None;
+        }
+        self.encode_body(input, output)
+    }
+
+    fn encode_body<'a>(&self, input: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
+        if !(1..=MESSAGE_MAX_BYTES).contains(&input.len()) {
             return None;
         }
         let offset = 1 + self.length * size_of::<i32>();
@@ -47,9 +57,13 @@ impl Arguments {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<(Self, &[u8])> {
+        Self::decode_body(bytes).filter(|(arguments, _)| arguments.length != 0)
+    }
+
+    fn decode_body(bytes: &[u8]) -> Option<(Self, &[u8])> {
         let (&length, body) = bytes.split_first()?;
         let length = usize::from(length);
-        if !(1..=MAX_ARGUMENTS).contains(&length) {
+        if length > MAX_ARGUMENTS {
             return None;
         }
         let (encoded, input) = body.split_at_checked(length * size_of::<i32>())?;
@@ -61,6 +75,34 @@ impl Arguments {
             *value = i32::from_le_bytes(*word);
         }
         Some((Self { values, length }, input))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Metered {
+    pub fuel: u16,
+    pub arguments: Arguments,
+}
+
+impl Metered {
+    pub fn encode<'a>(&self, input: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
+        if self.fuel > MAX_FUEL {
+            return None;
+        }
+        let (prefix, body) = output.split_at_mut_checked(2)?;
+        let length = self.arguments.encode_body(input, body)?.len();
+        prefix.copy_from_slice(&self.fuel.to_le_bytes());
+        Some(&output[..2 + length])
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<(Self, &[u8])> {
+        let (prefix, body) = bytes.split_first_chunk::<2>()?;
+        let fuel = u16::from_le_bytes(*prefix);
+        if fuel > MAX_FUEL {
+            return None;
+        }
+        let (arguments, input) = Arguments::decode_body(body)?;
+        Some((Self { fuel, arguments }, input))
     }
 }
 
@@ -82,5 +124,24 @@ mod tests {
         assert!(Arguments::new(&[0; MAX_ARGUMENTS + 1]).is_none());
         assert!(Arguments::decode(&[0, b'x']).is_none());
         assert!(Arguments::decode(&[1, 0, 0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn encodes_metered_requests_with_and_without_arguments() {
+        let mut buffer = [0; MAX_METERED_BYTES];
+        for values in [&[][..], &[1, -2, 3, 4]] {
+            let request = Metered {
+                fuel: 42,
+                arguments: Arguments::new(values).unwrap(),
+            };
+            let bytes = request.encode(b"module", &mut buffer).unwrap();
+            let (decoded, input) = Metered::decode(bytes).unwrap();
+            assert_eq!(decoded.fuel, 42);
+            assert_eq!(decoded.arguments.values(), values);
+            assert_eq!(input, b"module");
+        }
+        let above_limit = (MAX_FUEL + 1).to_le_bytes();
+        assert!(Metered::decode(&[above_limit[0], above_limit[1], 0, b'x']).is_none());
+        assert!(Metered::decode(&[0, 0, 0]).is_none());
     }
 }

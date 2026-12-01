@@ -92,7 +92,8 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             ..
         }) => net::reply_to_https_request(kind).unwrap_or(1),
         Some(LaunchRequest::Received {
-            kind: kind @ (RequestKind::Wasm | RequestKind::WasmFile | RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs),
+            kind: kind @ (RequestKind::Wasm | RequestKind::WasmFile | RequestKind::WasmWithArgs
+                | RequestKind::WasmFileWithArgs | RequestKind::WasmMetered | RequestKind::WasmFileMetered),
             bytes,
             ..
         }) =>

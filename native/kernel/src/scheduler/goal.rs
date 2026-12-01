@@ -360,7 +360,10 @@ impl Goal {
             matches!(
                 request.kind,
                 MessageKind::Request(
-                    RequestKind::ReadFile | RequestKind::WasmFile | RequestKind::WasmFileWithArgs
+                    RequestKind::ReadFile
+                        | RequestKind::WasmFile
+                        | RequestKind::WasmFileWithArgs
+                        | RequestKind::WasmFileMetered
                 )
             )
         }) && self.file_grants[0]

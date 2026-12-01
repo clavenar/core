@@ -337,6 +337,8 @@ part of its control construct.
 execution. SDK callers can reuse a validated `Module` and give successive
 evaluations one `Fuel` allowance with `run_i32_metered`. The external example
 uses an allowance of three instructions.
+For an agent launch, supply `--fuel N` between the module or path and the
+optional `i32` arguments. The accepted range is 0–1024.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
 Run a constant module with the built-in agent at `clsh>`.

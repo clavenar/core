@@ -188,6 +188,8 @@ pub enum RequestKind {
     WasmFile = 26,
     WasmWithArgs = 27,
     WasmFileWithArgs = 28,
+    WasmMetered = 29,
+    WasmFileMetered = 30,
 }
 
 impl RequestKind {
@@ -226,6 +228,8 @@ impl RequestKind {
             value if value == Self::WasmFile as usize => Some(Self::WasmFile),
             value if value == Self::WasmWithArgs as usize => Some(Self::WasmWithArgs),
             value if value == Self::WasmFileWithArgs as usize => Some(Self::WasmFileWithArgs),
+            value if value == Self::WasmMetered as usize => Some(Self::WasmMetered),
+            value if value == Self::WasmFileMetered as usize => Some(Self::WasmFileMetered),
             _ => None,
         }
     }

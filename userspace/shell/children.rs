@@ -880,23 +880,39 @@ fn agent_run_args<'a>(
             GoalFlag::McpInit if args.is_empty() => agent::RunRequest::McpInit,
             GoalFlag::McpList if args.is_empty() => agent::RunRequest::McpList,
             GoalFlag::McpCall if args.is_empty() => agent::RunRequest::McpCall,
-            GoalFlag::Wasm => {
-                let (hex, rest) = split_word(args);
-                let input = decode_hex(hex, module)?;
+            GoalFlag::Wasm | GoalFlag::WasmFile => {
+                let file = matches!(flag, GoalFlag::WasmFile);
+                let (input, rest) = if file {
+                    split_literal(args)?
+                } else {
+                    let (hex, rest) = split_word(args);
+                    (decode_hex(hex, module)?, rest)
+                };
+                let (option, tail) = split_word(rest);
+                let (fuel, rest) = if option == b"--fuel" {
+                    let (value, rest) = split_word(tail);
+                    let fuel = u16::try_from(super::number(value)?).ok()?;
+                    if fuel > clv_abi::wasm::MAX_FUEL {
+                        return None;
+                    }
+                    (Some(fuel), rest)
+                } else {
+                    (None, rest)
+                };
                 let arguments = wasm_arguments(rest)?;
-                if arguments.values().is_empty() {
-                    agent::RunRequest::Wasm(input)
+                if let Some(fuel) = fuel {
+                    let request = agent::MeteredWasm { fuel, arguments };
+                    if file {
+                        agent::RunRequest::WasmFileMetered(input, request)
+                    } else {
+                        agent::RunRequest::WasmMetered(input, request)
+                    }
+                } else if arguments.values().is_empty() {
+                    if file { agent::RunRequest::WasmFile(input) } else { agent::RunRequest::Wasm(input) }
+                } else if file {
+                    agent::RunRequest::WasmFileWithArgs(input, arguments)
                 } else {
                     agent::RunRequest::WasmWithArgs(input, arguments)
-                }
-            }
-            GoalFlag::WasmFile => {
-                let (path, rest) = split_literal(args)?;
-                let arguments = wasm_arguments(rest)?;
-                if arguments.values().is_empty() {
-                    agent::RunRequest::WasmFile(path)
-                } else {
-                    agent::RunRequest::WasmFileWithArgs(path, arguments)
                 }
             }
             _ => return None,

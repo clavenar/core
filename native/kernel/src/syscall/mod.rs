@@ -7,8 +7,9 @@ use clv_abi::agent::{
     RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
     RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
     RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_WITH_ARGS,
-    RUN_WASM_WITH_ARGS, SHA256_BYTES, decode_granted_file_pair, decode_rename_pair,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_METERED,
+    RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS, SHA256_BYTES,
+    decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
@@ -1247,6 +1248,8 @@ fn run_requested_agent(
         RUN_WASM_FILE if hello_or_external => RequestKind::WasmFile,
         RUN_WASM_WITH_ARGS if hello_or_external => RequestKind::WasmWithArgs,
         RUN_WASM_FILE_WITH_ARGS if hello_or_external => RequestKind::WasmFileWithArgs,
+        RUN_WASM_METERED if hello_or_external => RequestKind::WasmMetered,
+        RUN_WASM_FILE_METERED if hello_or_external => RequestKind::WasmFileMetered,
         RUN_HTTPS_PROBE if empty_agent_request => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_agent_request => RequestKind::McpInit,
         RUN_MCP_LIST if empty_agent_request => RequestKind::McpList,
@@ -1277,6 +1280,9 @@ fn run_requested_agent(
             RequestKind::StageRenamePair => decode_rename_pair(request.bytes(false)).is_some(),
             RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs => {
                 clv_abi::wasm::Arguments::decode(request.bytes(false)).is_some()
+            }
+            RequestKind::WasmMetered | RequestKind::WasmFileMetered => {
+                clv_abi::wasm::Metered::decode(request.bytes(false)).is_some()
             }
             _ => true,
         })

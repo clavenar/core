@@ -423,7 +423,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 length = len(WASM_SUBTRACT_MODULE) // 2
                 self.create_goal(f"--agent-sha256 {digest} --read-under /code --read-bytes {length} --reply-bytes 4")
                 self.expect_line("goal grant-file --directory /code", b"file granted")
-                self.agent_child_handle(self.shell.command("agent run external --wasm-file module.wasm 23 -19"))
+                self.agent_child_handle(self.shell.command("agent run external --wasm-file module.wasm --fuel 3 23 -19"))
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
                 self.expect_line("recv external", b"Wasm result 42")
                 self.expect_line("goal audit --reads", f"read_bytes={length}".encode())
@@ -541,6 +541,16 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("recv hello", b"Wasm module rejected")
             self.expect_line("goal budget", b"available=4 reserved=0 spent=0")
             self.expect_line("goal close", b"goal closed")
+
+            for fuel, result, spent in ((2, b"Wasm execution limit reached", 0), (3, b"Wasm result 42", 4)):
+                self.create_goal("--reply-bytes 4")
+                invalid = self.shell.command(f"agent run hello --wasm {module} --fuel 1025 23 -19")
+                self.assertIn(b"usage: agent run", invalid)
+                self.launch_agent(f"--wasm {module} --fuel {fuel} 23 -19")
+                self.expect_line("wait hello", f"hello exited 0x{int(spent == 0):016x}".encode())
+                self.expect_line("recv hello", result)
+                self.expect_line("goal budget", f"available={4 - spent} reserved=0 spent={spent}".encode())
+                self.expect_line("goal close", b"goal closed")
 
     def test_external_elf_loads_from_a_valid_newc_archive(self):
         with TemporaryDirectory(prefix="clavenar-initramfs-") as directory:
