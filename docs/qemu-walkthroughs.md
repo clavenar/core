@@ -354,6 +354,20 @@ as `hello`. With that ELF boot-loaded, add `--agent-sha256 SHA256` when
 creating the goal and use `agent run external --wasm-file constant.wasm`.
 `wait external` and `recv external` report the same outcome and byte counts.
 
+After the module hex or filename, pass up to four signed decimal arguments.
+The following module subtracts its second argument from its first.
+
+```text
+goal create --reply-bytes 4
+agent run hello --wasm 0061736d0100000001070160027f7f017f030201000707010372756e00000a09010700200020016b0b 23 -19
+wait hello
+recv hello
+goal close
+```
+
+The result is 42. An argument count that differs from the module signature
+produces `Wasm module rejected`.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256

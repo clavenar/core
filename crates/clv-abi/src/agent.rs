@@ -41,6 +41,8 @@ pub const RUN_READ_FILE: usize = 65536;
 pub const RUN_WASM: usize = 1 << 17;
 /// Run a module from a relative path under a startup directory grant.
 pub const RUN_WASM_FILE: usize = 1 << 18;
+pub const RUN_WASM_WITH_ARGS: usize = 1 << 19;
+pub const RUN_WASM_FILE_WITH_ARGS: usize = 1 << 20;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

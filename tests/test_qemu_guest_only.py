@@ -46,6 +46,7 @@ HELLO_TEXT = b"Hello from RamFS"
 HELLO_GREETING = b"Hello from user mode"
 HOST_SEARCH_TEXT = b"Hello from MCP"
 WASM_CONSTANT_MODULE = "0061736d010000000105016000017f030201000707010372756e00000a06010400412a0b"
+WASM_SUBTRACT_MODULE = "0061736d0100000001070160027f7f017f030201000707010372756e00000a09010700200020016b0b"
 LOCAL_CHECKPOINT_COMMAND = "agent run --checkpoint hello --mock find-greeting@2"
 HOST_CHECKPOINT_COMMAND = "agent run --checkpoint hello --plan find-greeting@7"
 LOCAL_CHECKPOINT_LEGACY_BYTES = 93
@@ -418,13 +419,14 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
                 self.shell.command("mkdir /code")
-                self.shell.command(f"write --hex /code/module.wasm {WASM_CONSTANT_MODULE}")
-                self.create_goal(f"--agent-sha256 {digest} --read-under /code --read-bytes 36 --reply-bytes 4")
+                self.shell.command(f"write --hex /code/module.wasm {WASM_SUBTRACT_MODULE}")
+                length = len(WASM_SUBTRACT_MODULE) // 2
+                self.create_goal(f"--agent-sha256 {digest} --read-under /code --read-bytes {length} --reply-bytes 4")
                 self.expect_line("goal grant-file --directory /code", b"file granted")
-                self.agent_child_handle(self.shell.command("agent run external --wasm-file module.wasm"))
+                self.agent_child_handle(self.shell.command("agent run external --wasm-file module.wasm 23 -19"))
                 self.expect_line("wait external", b"external exited 0x0000000000000000")
                 self.expect_line("recv external", b"Wasm result 42")
-                self.expect_line("goal audit --reads", b"read_bytes=36")
+                self.expect_line("goal audit --reads", f"read_bytes={length}".encode())
                 self.expect_line("goal budget", b"available=0 reserved=0 spent=4")
                 self.expect_line("goal close", b"goal closed")
 
@@ -490,6 +492,25 @@ class GuestOnlyShellTest(unittest.TestCase):
                                      b"Wasm result 42" if succeeds else b"cannot read requested file")
                     self.expect_line("goal audit --reads", f"read_bytes={length if succeeds else 0}".encode())
                     self.expect_line("goal close", b"goal closed")
+
+    def test_agent_passes_signed_wasm_arguments(self):
+        module = WASM_SUBTRACT_MODULE
+        with self.boot_shell():
+            self.create_goal("--reply-bytes 4")
+            invalid = self.shell.command(f"agent run hello --wasm {module} 2147483648")
+            self.assertIn(b"usage: agent run", invalid)
+            self.launch_agent(f"--wasm {module} 23 -19")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.expect_line("recv hello", b"Wasm result 42")
+            self.expect_line("goal budget", b"available=0 reserved=0 spent=4")
+            self.expect_line("goal close", b"goal closed")
+
+            self.create_goal("--reply-bytes 4")
+            self.launch_agent(f"--wasm {module} 23")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+            self.expect_line("recv hello", b"Wasm module rejected")
+            self.expect_line("goal budget", b"available=4 reserved=0 spent=0")
+            self.expect_line("goal close", b"goal closed")
 
     def test_external_elf_loads_from_a_valid_newc_archive(self):
         with TemporaryDirectory(prefix="clavenar-initramfs-") as directory:

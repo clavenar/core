@@ -5,8 +5,8 @@ use clv_abi::agent::{
     RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
     RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
     RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, SHA256_BYTES,
-    encode_granted_file_pair, encode_rename_pair,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, RUN_WASM, RUN_WASM_FILE, RUN_WASM_FILE_WITH_ARGS,
+    RUN_WASM_WITH_ARGS, SHA256_BYTES, encode_granted_file_pair, encode_rename_pair,
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointExecutableStatus,
@@ -23,6 +23,7 @@ use clv_abi::goal::{
     STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
+pub use clv_abi::wasm::Arguments as WasmArguments;
 use clv_abi::{
     GrantKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PATH_MAX_BYTES, Program, SYS_AGENT_DELEGATE,
     SYS_AGENT_DELEGATE_WITH_FILE, SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL,
@@ -121,6 +122,8 @@ pub enum RunRequest<'a> {
     ReplaceNativeCheckpoint(u64),
     Wasm(&'a [u8]),
     WasmFile(&'a [u8]),
+    WasmWithArgs(&'a [u8], WasmArguments),
+    WasmFileWithArgs(&'a [u8], WasmArguments),
 }
 
 /// Launches an agent with an optional typed request in its mailbox.
@@ -241,6 +244,15 @@ pub fn try_launch(
         RunRequest::WasmFile(path) => {
             flags |= RUN_WASM_FILE;
             path
+        }
+        RunRequest::WasmWithArgs(input, arguments)
+        | RunRequest::WasmFileWithArgs(input, arguments) => {
+            flags |= if matches!(request, RunRequest::WasmFileWithArgs(..)) {
+                RUN_WASM_FILE_WITH_ARGS
+            } else {
+                RUN_WASM_WITH_ARGS
+            };
+            arguments.encode(input, &mut buffer).ok_or(Unavailable)?
         }
     };
     let (agent, child_or_error, ..) = ecall6(

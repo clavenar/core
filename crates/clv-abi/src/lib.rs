@@ -13,6 +13,7 @@ pub mod goal;
 pub mod net;
 mod program;
 pub mod tool;
+pub mod wasm;
 pub use program::{PROGRAMS, Program};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +186,8 @@ pub enum RequestKind {
     StageDeletion = 24,
     Wasm = 25,
     WasmFile = 26,
+    WasmWithArgs = 27,
+    WasmFileWithArgs = 28,
 }
 
 impl RequestKind {
@@ -221,6 +224,8 @@ impl RequestKind {
             value if value == Self::StageDeletion as usize => Some(Self::StageDeletion),
             value if value == Self::Wasm as usize => Some(Self::Wasm),
             value if value == Self::WasmFile as usize => Some(Self::WasmFile),
+            value if value == Self::WasmWithArgs as usize => Some(Self::WasmWithArgs),
+            value if value == Self::WasmFileWithArgs as usize => Some(Self::WasmFileWithArgs),
             _ => None,
         }
     }

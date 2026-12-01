@@ -2,7 +2,8 @@
 #![no_main]
 
 use clv::LaunchRequest;
-use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES};
+use clv_abi::agent::LAUNCH_REQUEST_MAX_BYTES;
+use clv_abi::{ABI_VERSION, GrantKind};
 use core::{hint::black_box, panic::PanicInfo};
 
 const MODULE: &[u8] = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\x01\0\x07\x07\x01\x03run\0\0\x0a\x09\x01\x07\0\x20\0\x41\x29\x6a\x0b";
@@ -13,7 +14,7 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
     if clv::running_abi_version() != Some(ABI_VERSION) {
         clv::exit(3);
     }
-    let mut request = [0; MESSAGE_MAX_BYTES];
+    let mut request = [0; LAUNCH_REQUEST_MAX_BYTES];
     let code = match clv::receive_request(&mut request) {
         Some(LaunchRequest::Received { kind, bytes, .. }) => {
             let directory = (grant == GrantKind::Directory as usize).then_some(handle);

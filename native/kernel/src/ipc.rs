@@ -8,6 +8,7 @@ use clv_abi::audit::{EncodedDenialAlert, EncodedPublicationObservation};
 use clv_abi::goal::{
     EncodedDenialWatchRequest, EncodedGoalObservation, EncodedRenameReviewReceipt,
 };
+use clv_abi::wasm::{MAX_REQUEST_BYTES, MIN_REQUEST_BYTES};
 use clv_abi::{
     FILE_REPLY_ERROR, FILE_REPLY_OK, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind, RequestKind,
 };
@@ -49,6 +50,9 @@ impl MessageKind {
                 length == 1
             }
             Self::Request(RequestKind::PlanDefinition) => length == 2,
+            Self::Request(RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs) => {
+                (MIN_REQUEST_BYTES..=MAX_REQUEST_BYTES).contains(&length)
+            }
             Self::Request(RequestKind::StageRename) => length <= PATH_MAX_BYTES,
             Self::Request(RequestKind::StageRenamePair) => {
                 (3..=LAUNCH_REQUEST_MAX_BYTES).contains(&length)

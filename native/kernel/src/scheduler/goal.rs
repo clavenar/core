@@ -359,7 +359,9 @@ impl Goal {
         if request.is_some_and(|request| {
             matches!(
                 request.kind,
-                MessageKind::Request(RequestKind::ReadFile | RequestKind::WasmFile)
+                MessageKind::Request(
+                    RequestKind::ReadFile | RequestKind::WasmFile | RequestKind::WasmFileWithArgs
+                )
             )
         }) && self.file_grants[0]
             .as_ref()

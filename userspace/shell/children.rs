@@ -814,13 +814,9 @@ fn agent_run_args<'a>(
             GoalFlag::Delegate => {
                 agent::RunRequest::DelegateWithFile(Helper::parse(args)?.file_request()?)
             }
-            GoalFlag::Read | GoalFlag::WasmFile => {
+            GoalFlag::Read => {
                 let (path, b"") = split_literal(args)? else { return None; };
-                if matches!(flag, GoalFlag::WasmFile) {
-                    agent::RunRequest::WasmFile(path)
-                } else {
-                    agent::RunRequest::ReadFile(path)
-                }
+                agent::RunRequest::ReadFile(path)
             }
             option @ (GoalFlag::Mock | GoalFlag::Plan) => {
                 let definition = named_definition(args)?;
@@ -885,8 +881,23 @@ fn agent_run_args<'a>(
             GoalFlag::McpList if args.is_empty() => agent::RunRequest::McpList,
             GoalFlag::McpCall if args.is_empty() => agent::RunRequest::McpCall,
             GoalFlag::Wasm => {
-                let (hex, b"") = split_word(args) else { return None };
-                agent::RunRequest::Wasm(decode_hex(hex, module)?)
+                let (hex, rest) = split_word(args);
+                let input = decode_hex(hex, module)?;
+                let arguments = wasm_arguments(rest)?;
+                if arguments.values().is_empty() {
+                    agent::RunRequest::Wasm(input)
+                } else {
+                    agent::RunRequest::WasmWithArgs(input, arguments)
+                }
+            }
+            GoalFlag::WasmFile => {
+                let (path, rest) = split_literal(args)?;
+                let arguments = wasm_arguments(rest)?;
+                if arguments.values().is_empty() {
+                    agent::RunRequest::WasmFile(path)
+                } else {
+                    agent::RunRequest::WasmFileWithArgs(path, arguments)
+                }
             }
             _ => return None,
         })
@@ -910,6 +921,18 @@ fn agent_run_args<'a>(
         });
     }
     Some((options, program, request))
+}
+
+fn wasm_arguments(mut input: &[u8]) -> Option<agent::WasmArguments> {
+    let mut values = [0; clv_abi::wasm::MAX_ARGUMENTS];
+    let mut length = 0;
+    while !input.is_empty() {
+        let (word, rest) = split_word(input);
+        *values.get_mut(length)? = core::str::from_utf8(word).ok()?.parse().ok()?;
+        length += 1;
+        input = rest;
+    }
+    agent::WasmArguments::new(&values[..length])
 }
 
 fn named_definition(input: &[u8]) -> Option<agent::DefinitionId> {
