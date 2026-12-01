@@ -97,6 +97,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             if checkpoint is not None:
                 checkpoint_disk = Path(directory) / "checkpoint.img"
+                if record:
+                    record.update(record.data["state"], checkpoint={"state": "scratch"})
                 checkpoint_disk.write_bytes(checkpoint)
                 command = [*command, "--checkpoint-disk", checkpoint_disk]
             if scratch:
@@ -188,10 +190,6 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     record.data["accounting"] = {"state": "unconfirmed"}
                     if result == "finished":
                         code, result = 1, "failed"
-            if goal and record:
-                if result != "finished":
-                    goal.receipt["state"] = result
-                record.data["goal"] = goal.receipt
             if checkpoint is not None and record:
                 disposition = {"state": "discarded"}
                 if retain_checkpoint and result == "finished":
@@ -223,6 +221,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     artifact.update(review_deadline(review_ms))
                 if artifact_path:
                     record.data["artifact"] = artifact or {"state": "unavailable", "guest_path": artifact_path}
+            if goal and record:
+                if result != "finished":
+                    goal.receipt["state"] = result
+                record.data["goal"] = goal.receipt
             if record and (scratch or checkpoint is not None):
                 # Commit the disposition while the scratch inode still identifies
                 # any interrupted candidate. The owner lock covers cleanup.

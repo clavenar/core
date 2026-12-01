@@ -49,8 +49,13 @@ def retain_pause(path, directory):
     with path.open("rb") as source:
         os.fchmod(source.fileno(), 0o400)
         os.fsync(source.fileno())
-    os.link(path, directory / "checkpoint.img")
-    sync_directory(directory)
+    retained = directory / "checkpoint.img"
+    os.link(path, retained)
+    try:
+        sync_directory(directory)
+    except OSError:
+        retained.unlink()
+        raise
     return receipt
 
 
