@@ -12,7 +12,7 @@ from struct import pack, pack_into, unpack_from
 from typing import NamedTuple
 from zlib import crc32
 
-from machine_record import load_state, read_status, sync_directory, write_state
+from machine_record import cancel_machine, load_state, read_status, sync_directory, write_state
 
 # Sector zero is the format header. Two four-sector slots hold successive commits.
 EMPTY_TREE = b"CLVRNM07".ljust(9 * 512, b"\0")
@@ -235,15 +235,31 @@ def review_due(artifact):
     return bool(boot and boot[0] == artifact.get("review_boot_id") and boot[1] >= artifact["expires_boottime_ns"])
 
 
-def expire_review(directory, machine):
+def discard_review(directory, machine, *, revoke=False):
     artifact = machine.get("artifact", {})
-    if artifact.get("state") == "pending" and review_due(artifact):
-        artifact.update(state="expiring", decision_unix_ns=time_ns())
+    if artifact.get("state") == "pending":
+        if review_due(artifact):
+            artifact.update(state="expiring", decision_unix_ns=time_ns())
+        elif revoke:
+            artifact.update(state="revoking", decision_unix_ns=time_ns())
+        else:
+            return
         write_state(directory, machine)
-    if artifact.get("state") == "expiring":
+    completed = {"expiring": "expired", "revoking": "revoked"}.get(artifact.get("state"))
+    if completed:
         (directory / "candidate.bin").unlink(missing_ok=True)
-        artifact["state"] = "expired"
+        artifact["state"] = completed
         write_state(directory, machine)
+
+
+def cancel_and_revoke(directory):
+    machine = cancel_machine(directory)
+    if machine["state"] == "finished":
+        with (directory / "lease.lock").open("rb") as lock:
+            flock(lock, LOCK_EX)
+            machine = load_state(directory)
+            discard_review(directory, machine, revoke=True)
+    return machine
 
 
 def decide_artifact(directory, digest, approve):
@@ -255,7 +271,7 @@ def decide_artifact(directory, digest, approve):
         artifact = machine.get("artifact", {})
         if machine["state"] != "finished" or artifact.get("sha256") != digest:
             raise ValueError("artifact digest differs from the requested review")
-        expire_review(directory, machine)
+        discard_review(directory, machine)
         goal, intent = ("approved", "approving") if approve else ("rejected", "rejecting")
         if artifact["state"] == goal:
             return machine
@@ -280,11 +296,11 @@ def owner_status(directory):
     machine = read_status(directory)
     artifact = machine.get("artifact", {})
     state = artifact.get("state")
-    if machine["state"] == "finished" and (state == "expiring" or state == "pending" and "expires_unix_ns" in artifact):
+    if machine["state"] == "finished" and (state in ("expiring", "revoking") or state == "pending" and "expires_unix_ns" in artifact):
         with (directory / "lease.lock").open("rb") as lock:
             flock(lock, LOCK_EX)
             machine = load_state(directory)
-            expire_review(directory, machine)
+            discard_review(directory, machine)
         artifact = machine["artifact"]
         state = artifact["state"]
     if machine["state"] == "finished" and state in ("approving", "rejecting"):

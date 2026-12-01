@@ -24,8 +24,8 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_artifact import approved_seed, artifact_path, decide_artifact, export_artifact, load_base, owner_status
-from machine_record import MachineRecord, cancel_machine
+from machine_artifact import approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status
+from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
@@ -584,7 +584,7 @@ def main() -> int:
     if args.artifact_sha256 is not None:
         parser.error("--artifact-sha256 requires an artifact decision")
     if args.cancel_machine is not None:
-        print(json.dumps(cancel_machine(args.cancel_machine), sort_keys=True))
+        print(json.dumps(cancel_and_revoke(args.cancel_machine), sort_keys=True))
         return 0
     if args.machine_status is not None:
         print(json.dumps(owner_status(args.machine_status), sort_keys=True))
