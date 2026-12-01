@@ -2501,32 +2501,43 @@ def check_https_with_journals(image, directory, args, *, credentials, profile):
           flush=True)
 
 
-def check_native_checkpoint(image, directory, args, *, credentials, profile):
-    journal = directory / "native-mcp.img"
+def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None):
+    program = "hello" if worker is None else "external"
+    worker_digest = None if worker is None else sha256(worker.read_bytes()).hexdigest()
+    journal = directory / f"native-mcp-{program}.img"
     blank = b"CLVCHK01".ljust(1024 * 1024, b"\0")
     journal.write_bytes(blank)
     expected_metadata = ()
 
-    def journal_args(read_only):
+    def journal_args(read_only, *, include_worker=True):
         mode = "on" if read_only else "off"
+        initrd = ("-initrd", str(worker)) if worker is not None and include_worker else ()
         return args + (
             "-drive", f"file={journal},format=raw,if=none,id=checkpoint,cache=writeback,readonly={mode}",
             "-device", "virtio-blk-device,drive=checkpoint",
-        )
+        ) + initrd
 
     def no_dispatch(host, guest, log):
-        created = guest_command(guest, "goal create --reply-bytes 64 --allow-mcp-call")
+        pin = "" if worker_digest is None else f" --agent-sha256 {worker_digest}"
+        created = guest_command(guest, f"goal create --reply-bytes 64 --allow-mcp-call{pin}")
         if b"goal created" not in created:
             raise RuntimeError("Could not create the native checkpoint test goal")
-        launch = guest_command(guest, "agent run --checkpoint hello --mcp-call")
+        launch = guest_command(guest, f"agent run --checkpoint {program} --mcp-call")
         if b"cannot start agent" not in launch or select([host], [], [], 0.1)[0]:
             raise RuntimeError("A read-only journal allowed a checkpointed MCP launch")
 
     def dispatch(host, guest, log):
         nonlocal expected_metadata
+        if worker is not None:
+            guest_command(guest, "goal create --reply-bytes 64 --allow-mcp-call")
+            unpinned = guest_command(guest, "agent run --checkpoint external --mcp-call")
+            if b"cannot start agent" not in unpinned or select([host], [], [], 0.1)[0]:
+                raise RuntimeError("An unpinned external worker attempted a checkpointed MCP call")
+            guest_command(guest, "goal close")
         link = CountingLink(host)
         budget = check_mcp_peer(link, guest, log, credentials=credentials, profile=profile,
-                                case="complete", operation="mcp-call", checkpoint=True)
+                                case="complete", operation="mcp-call", checkpoint=True,
+                                program=program, agent_digest=worker_digest)
         require_transmit_balance(budget, link.guest_bytes, None)
         digest = re.search(rb"(?m)^https_peer_policy_sha256=([0-9a-f]{64})\r?$", log)
         received = re.search(rb"(?m)^https_rx_received=(\d+) ", budget)
@@ -2547,13 +2558,26 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile):
             raise RuntimeError(f"Unexpected native checkpoint state {status!r}")
         if not all(line in status for line in expected_metadata):
             raise RuntimeError(f"Recovered native checkpoint metadata differs from the live exchange: {status!r}")
+        if worker_digest is not None:
+            executable = f"checkpoint_program=external elf_sha256={worker_digest} boot_image_matches=yes".encode()
+            wrong_program = guest_command(guest, "recv --checkpoint hello").splitlines()
+            if executable not in status or b"no completed checkpoint reply" not in wrong_program:
+                raise RuntimeError("External checkpoint identity differs from the pinned worker")
         expected = (profile.result_text or "Hello from MCP").encode()
         for _ in range(2):
-            reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+            reply = guest_command(guest, f"recv --checkpoint {program}").splitlines()
             if expected not in reply or b"read_bytes=0 reply_bytes=%d" % len(expected) not in reply:
                 raise RuntimeError(f"The native checkpoint did not recover its result: {reply!r}")
         if select([host], [], [], 0.1)[0]:
             raise RuntimeError("Reading the completed checkpoint contacted the peer")
+
+    def missing_worker(host, guest, log):
+        status = guest_command(guest, "agent status").splitlines()
+        executable = f"checkpoint_program=external elf_sha256={worker_digest} boot_image_matches=no".encode()
+        reply = guest_command(guest, "recv --checkpoint external").splitlines()
+        if (executable not in status or b"no completed checkpoint reply" not in reply
+                or select([host], [], [], 0.1)[0]):
+            raise RuntimeError("A boot without the pinned external ELF retrieved the checkpoint result")
 
     boot(image, extra_args=journal_args(True), verify=no_dispatch)
     if journal.read_bytes() != blank:
@@ -2563,9 +2587,11 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile):
     if completed == blank:
         raise RuntimeError("The completed test call left no record")
     boot(image, extra_args=journal_args(True), verify=recover)
+    if worker is not None:
+        boot(image, extra_args=journal_args(True, include_worker=False), verify=missing_worker)
     if journal.read_bytes() != completed:
         raise RuntimeError("Read-only recovery changed the native checkpoint")
-    print("Host verified native MCP result recovery without a peer request", flush=True)
+    print(f"Host verified {program} native MCP result recovery without a peer request", flush=True)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
@@ -2897,6 +2923,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                  verify=partial(check_mcp_certificate_denial, credentials=untrusted, profile=profile))
             print("Host verified routed MCP rejects the untrusted CA before any POST", flush=True)
             check_native_checkpoint(image, files, args, credentials=valid, profile=profile)
+            worker = build_cargo_example(files / "external", "read_grant")
+            check_native_checkpoint(image, files, args, credentials=valid, profile=profile, worker=worker)
             return
 
         if mcp_operation:

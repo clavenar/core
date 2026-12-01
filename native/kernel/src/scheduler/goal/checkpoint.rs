@@ -35,7 +35,10 @@ use self::host::{
     HOST_COMPLETED, HOST_EXTERNAL_COMPLETED, HOST_EXTERNAL_PENDING, HOST_PENDING, HostCheckpoint,
 };
 pub(super) use self::native::NativeReceipt;
-use self::native::{NATIVE_COMPLETED, NATIVE_PENDING, NativeCheckpoint};
+use self::native::{
+    NATIVE_COMPLETED, NATIVE_EXTERNAL_COMPLETED, NATIVE_EXTERNAL_PENDING, NATIVE_PENDING,
+    NativeCheckpoint,
+};
 
 const PAUSED: u8 = 1;
 const CONSUMED: u8 = 2;
@@ -316,7 +319,13 @@ impl CheckpointRecord {
             }
             [CANCELLED] => Some(Self::Cancelled),
             [CONSUMED] => Some(Self::Consumed),
-            [NATIVE_PENDING | NATIVE_COMPLETED, ..] => NativeCheckpoint::decode(payload)
+            [
+                NATIVE_PENDING
+                | NATIVE_COMPLETED
+                | NATIVE_EXTERNAL_PENDING
+                | NATIVE_EXTERNAL_COMPLETED,
+                ..,
+            ] => NativeCheckpoint::decode(payload)
                 .map(|(saved, receipt)| Self::Native(saved, receipt)),
             _ => None,
         }
@@ -364,7 +373,7 @@ impl CheckpointRecord {
                     host_calls: Some(receipt.used_calls()),
                 })
             }
-            Self::Native(saved, Some(result)) if saved.is_current() => Some(CheckpointReply {
+            Self::Native(saved, Some(result)) if saved.peer_matches() => Some(CheckpointReply {
                 kind: ReplyKind::Matches,
                 bytes: result.text(),
                 read_spent: 0,
@@ -379,6 +388,7 @@ impl CheckpointRecord {
         match self {
             Self::Paused(saved) | Self::Completed(saved) => saved.executable,
             Self::Host(saved, _) => saved.executable,
+            Self::Native(saved, _) => saved.executable,
             _ => None,
         }
     }
@@ -649,7 +659,7 @@ impl Scheduler {
                 b"agent native MCP checkpoint recovered (pending)\r\n"
             }
             Some(CheckpointRecord::Native(saved, Some(_))) => {
-                if saved.is_current() {
+                if saved.peer_matches() {
                     b"agent native MCP checkpoint completed\r\n"
                 } else {
                     b"agent native MCP checkpoint peer policy mismatch\r\n"
@@ -689,6 +699,9 @@ impl Scheduler {
         {
             return Err(Unavailable);
         }
+        let executable = goal
+            .agent_digest
+            .map(|digest| CheckpointExecutable { program, digest });
         if options
             .request
             .as_ref()
@@ -698,10 +711,13 @@ impl Scheduler {
                 self.record_guest_only_egress(None, HttpsRequest::McpCall.into());
                 return Err(AgentLaunchError::NativeEgressDenied);
             }
-            if journal.operation.is_some() || options.suspended || program != Program::Hello {
+            if journal.operation.is_some()
+                || options.suspended
+                || (program != Program::Hello && executable.is_none())
+            {
                 return Err(Unavailable);
             }
-            return NativeCheckpoint::prepare(goal, options.reply_bytes)
+            return NativeCheckpoint::prepare(goal, options.reply_bytes, executable)
                 .map(CheckpointLaunch::Native)
                 .ok_or(Unavailable);
         }
@@ -716,9 +732,6 @@ impl Scheduler {
             if options.suspended || self.host_bridge.is_none() {
                 return Err(Unavailable);
             }
-            let executable = goal
-                .agent_digest
-                .map(|digest| CheckpointExecutable { program, digest });
             return HostCheckpoint::prepare(
                 operation,
                 goal,
@@ -1092,9 +1105,13 @@ impl Scheduler {
             return None;
         }
         let record = self.checkpoint_disk.as_ref()?.record.as_ref()?;
-        let saved = record
-            .executable()
-            .map_or(Program::Hello, |executable| executable.program);
+        let executable = record.executable();
+        if matches!(record, CheckpointRecord::Native(..))
+            && executable.is_some_and(|image| !image.boot_image_matches(self))
+        {
+            return None;
+        }
+        let saved = executable.map_or(Program::Hello, |image| image.program);
         if program.is_some_and(|program| program != saved) {
             return None;
         }
@@ -1221,7 +1238,8 @@ impl Scheduler {
             .checkpoint_disk
             .as_ref()
             .ok_or(CheckpointResumeError::Unavailable)?;
-        if matches!(journal.record, Some(CheckpointRecord::Native(_, None))) {
+        if let Some(CheckpointRecord::Native(saved, None)) = journal.record {
+            self.checkpoint_identity(saved.executable)?;
             return Err(CheckpointResumeError::NativeOutcomeUnknown);
         }
         let (recovered, completed) = if let Some(pending) = journal.host_pending() {

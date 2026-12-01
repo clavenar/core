@@ -881,7 +881,9 @@ fn agent_run_args(
             {
                 agent::RunRequest::Checkpoint(id)
             }
-            Some(agent::RunRequest::McpCall) if program == Program::Hello && !options.suspended => {
+            Some(agent::RunRequest::McpCall)
+                if !options.suspended && (program == Program::Hello || program.external_slot().is_some()) =>
+            {
                 agent::RunRequest::CheckpointMcpCall
             }
             _ => return None,

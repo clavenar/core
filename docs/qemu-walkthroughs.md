@@ -899,6 +899,11 @@ prints the saved reply without another network request. A boot with only
 the pending record reports an unknown outcome on `agent resume`.
 [Native MCP checkpoint ABI](native-syscall-abi.md#native-mcp-checkpoint)
 
+The routed fixture repeats the checkpoint with the same independently
+compiled `read_grant` ELF loaded on both boots. It checks the pin before
+launch and before reading `recv --checkpoint external`. A recovery boot
+without the worker reports its saved digest and withholds the reply.
+
 The fixture also runs the independently compiled `read_grant` ELF through
 the native transport. For an interactive run, supply that ELF with
 `-initrd`, add `--agent-sha256 SHA256` to the goal, then use

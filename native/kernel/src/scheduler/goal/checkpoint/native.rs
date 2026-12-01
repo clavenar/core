@@ -3,18 +3,21 @@ use clv_abi::agent::{NativeCheckpointStatus, SHA256_BYTES};
 use clv_abi::net::{HttpsPeer, HttpsRequest, valid_mcp_result_text};
 
 use super::super::https::peer_fingerprint;
-use super::Goal;
+use super::{CheckpointExecutable, EXECUTABLE_BYTES, Goal};
 
 pub(super) const NATIVE_PENDING: u8 = 9;
 pub(super) const NATIVE_COMPLETED: u8 = 10;
+pub(super) const NATIVE_EXTERNAL_PENDING: u8 = 11;
+pub(super) const NATIVE_EXTERNAL_COMPLETED: u8 = 12;
 const HEADER_BYTES: usize = 2 + SHA256_BYTES;
 const TRAFFIC_BYTES: usize = 2 * size_of::<u64>();
-const RECORD_BYTES: usize = HEADER_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
+const RECORD_BYTES: usize = HEADER_BYTES + EXECUTABLE_BYTES + TRAFFIC_BYTES + MESSAGE_MAX_BYTES;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scheduler) struct NativeCheckpoint {
     peer: HttpsPeer,
     fingerprint: [u8; SHA256_BYTES],
+    pub(super) executable: Option<CheckpointExecutable>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +56,11 @@ impl NativeReceipt {
 }
 
 impl NativeCheckpoint {
-    pub(super) fn prepare(goal: &Goal, reply_bytes: Option<usize>) -> Option<Self> {
+    pub(super) fn prepare(
+        goal: &Goal,
+        reply_bytes: Option<usize>,
+        executable: Option<CheckpointExecutable>,
+    ) -> Option<Self> {
         let reply_limit = goal.options.reply_limit?;
         if goal.options.child_limit != 1
             || goal.https_grants != HttpsRequest::McpCall.grant_bit()
@@ -65,10 +72,11 @@ impl NativeCheckpoint {
         Some(Self {
             peer: goal.https_peer,
             fingerprint: *peer_fingerprint(goal.https_peer)?,
+            executable,
         })
     }
 
-    pub(super) fn is_current(&self) -> bool {
+    pub(super) fn peer_matches(&self) -> bool {
         peer_fingerprint(self.peer) == Some(&self.fingerprint)
     }
 
@@ -80,7 +88,7 @@ impl NativeCheckpoint {
         NativeCheckpointStatus {
             peer: self.peer,
             fingerprint: self.fingerprint,
-            peer_policy_matches: self.is_current(),
+            peer_policy_matches: self.peer_matches(),
             traffic: receipt.map(|receipt| receipt.traffic),
             generation,
         }
@@ -88,21 +96,26 @@ impl NativeCheckpoint {
 
     pub(super) fn encode(self, receipt: Option<&NativeReceipt>) -> ([u8; RECORD_BYTES], usize) {
         let mut bytes = [0; RECORD_BYTES];
-        let tag = if receipt.is_some() {
-            NATIVE_COMPLETED
-        } else {
-            NATIVE_PENDING
+        let tag = match (self.executable.is_some(), receipt.is_some()) {
+            (false, false) => NATIVE_PENDING,
+            (false, true) => NATIVE_COMPLETED,
+            (true, false) => NATIVE_EXTERNAL_PENDING,
+            (true, true) => NATIVE_EXTERNAL_COMPLETED,
         };
         bytes[..2].copy_from_slice(&[tag, self.peer as u8]);
         bytes[2..HEADER_BYTES].copy_from_slice(&self.fingerprint);
-        let Some(receipt) = receipt else {
-            return (bytes, HEADER_BYTES);
-        };
-        let (traffic, text) = bytes[HEADER_BYTES..].split_at_mut(TRAFFIC_BYTES);
-        let encoded_traffic = receipt.traffic.map(u64::to_le_bytes);
-        traffic.copy_from_slice(encoded_traffic.as_flattened());
-        text[..receipt.text().len()].copy_from_slice(receipt.text());
-        (bytes, HEADER_BYTES + TRAFFIC_BYTES + receipt.text().len())
+        let mut length = HEADER_BYTES;
+        if let Some(executable) = self.executable {
+            bytes[length..length + EXECUTABLE_BYTES].copy_from_slice(&executable.encode());
+            length += EXECUTABLE_BYTES;
+        }
+        if let Some(receipt) = receipt {
+            let (traffic, text) = bytes[length..].split_at_mut(TRAFFIC_BYTES);
+            traffic.copy_from_slice(receipt.traffic.map(u64::to_le_bytes).as_flattened());
+            text[..receipt.text().len()].copy_from_slice(receipt.text());
+            length += TRAFFIC_BYTES + receipt.text().len();
+        }
+        (bytes, length)
     }
 
     pub(super) fn decode(bytes: &[u8]) -> Option<(Self, Option<NativeReceipt>)> {
@@ -110,15 +123,23 @@ impl NativeCheckpoint {
             return None;
         };
         let (fingerprint, rest) = fields.split_first_chunk::<SHA256_BYTES>()?;
+        let (executable, rest) =
+            if matches!(*tag, NATIVE_EXTERNAL_PENDING | NATIVE_EXTERNAL_COMPLETED) {
+                let (encoded, rest) = rest.split_first_chunk::<EXECUTABLE_BYTES>()?;
+                (Some(CheckpointExecutable::decode(encoded)?), rest)
+            } else {
+                (None, rest)
+            };
         let receipt = match *tag {
-            NATIVE_PENDING if rest.is_empty() => None,
-            NATIVE_COMPLETED => Some(NativeReceipt::decode(rest)?),
+            NATIVE_PENDING | NATIVE_EXTERNAL_PENDING if rest.is_empty() => None,
+            NATIVE_COMPLETED | NATIVE_EXTERNAL_COMPLETED => Some(NativeReceipt::decode(rest)?),
             _ => return None,
         };
         Some((
             Self {
                 peer: HttpsPeer::from_selector((*peer).into())?,
                 fingerprint: *fingerprint,
+                executable,
             },
             receipt,
         ))

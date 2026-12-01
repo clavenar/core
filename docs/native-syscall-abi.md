@@ -1970,7 +1970,8 @@ including its reservation when the outcome is unknown.
 ### Native MCP checkpoint
 
 Call 56 accepts `RUN_CHECKPOINT` with `RUN_MCP_CALL` for the built-in
-`hello` agent. The ready, untimed goal needs one child slot, only the HTTPS
+`hello` agent or a digest-pinned external agent. The ready, untimed goal
+needs one child slot, only the HTTPS
 MCP call grant, no file grant and a finite reply reservation of at least
 64 bytes. It also needs a configured TLS peer and a writable `CLVCHK01`
 journal. Guest-only policy blocks launch and records a shell-attributed
@@ -1992,6 +1993,13 @@ verified reply as one UTF-8 line of up to 64 bytes. The kernel waits for the
 flush before allowing the agent to collect the result. A failed flush
 returns HTTPS status 23 to the live agent. A transport failure leaves the
 pending record to preserve the unknown outcome.
+
+External native records use tags 11 and 12 for pending and completed.
+They place the program selector and its 32-byte ELF digest directly
+after the peer policy digest. The boot shell pins that ELF on goal creation.
+Inspecting the external result requires the matching boot slot, ELF and
+peer policy. The status view still identifies the saved ELF if it is absent
+or mismatched at boot.
 
 After reboot, `checkpoint=native-completed` reports the terminal record.
 `recv --checkpoint hello` inspects its saved reply and byte count with no
