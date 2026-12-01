@@ -46,6 +46,12 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
                     .flatten();
                 if let Some(user) = &user {
                     let _ = write!(serial::Writer, "AMD64 user ELF entry={:#x}\r\n", user.ip);
+                    use sha2::{Digest, Sha256};
+                    serial::write(b"AMD64 user ELF sha256=");
+                    for byte in Sha256::digest(bytes) {
+                        let _ = write!(serial::Writer, "{byte:02x}");
+                    }
+                    serial::write(b"\r\n");
                 } else {
                     serial::write(b"AMD64 user ELF rejected\r\n");
                 }

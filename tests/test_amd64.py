@@ -1,5 +1,6 @@
 """Boot the AMD64 PC and verify a separately linked native SDK program."""
 
+from hashlib import sha256
 import os
 from pathlib import Path
 from select import select
@@ -96,6 +97,7 @@ class Amd64Boot(unittest.TestCase):
             version = tomllib.load(source)["package"]["version"]
         self.assertIn(f"Clavenar kernel booted (v{version})".encode(), output)
         self.assertIn(b"W^X enabled", output)
+        self.assertIn(b"AMD64 user ELF sha256=" + sha256(image.read_bytes()).hexdigest().encode(), output)
 
 
 if __name__ == "__main__":
