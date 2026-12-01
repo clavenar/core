@@ -6,6 +6,10 @@
 
 #![no_std]
 
+mod memory;
+
+use memory::Memory;
+
 pub const MAX_MODULE_BYTES: usize = 256;
 pub const MAX_PARAMETERS: usize = 4;
 pub const MAX_EXECUTION_STEPS: usize = 1_024;
@@ -137,7 +141,7 @@ impl Global {
 struct Execution<'a> {
     fuel: &'a mut Fuel,
     globals: [i32; MAX_GLOBALS],
-    memory_pages: u32,
+    memory: Memory,
 }
 
 #[derive(Clone, Copy)]
@@ -190,6 +194,8 @@ enum Instruction {
     GlobalSet(u8),
     MemorySize,
     MemoryGrow,
+    Load32(u32),
+    Store32(u32),
     Call(u8),
     Const(i32),
     Unary(u8),
@@ -324,7 +330,7 @@ impl Module {
         let mut execution = Execution {
             fuel,
             globals: self.globals.map(|global| global.initial),
-            memory_pages: self.memory.map_or(0, |memory| memory.initial),
+            memory: Memory::new(self.memory),
         };
         self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)
     }
@@ -410,20 +416,26 @@ impl Module {
                     execution.globals[usize::from(index)] = operands[depth];
                 }
                 Instruction::MemorySize => {
-                    operands[depth] = execution.memory_pages as i32;
+                    operands[depth] = execution.memory.pages() as i32;
                     depth += 1;
                 }
                 Instruction::MemoryGrow => {
-                    let delta = operands[depth - 1] as u32;
-                    let old = execution.memory_pages;
-                    let maximum = self.memory.expect("validated memory").maximum;
-                    operands[depth - 1] = match old.checked_add(delta) {
-                        Some(pages) if pages <= maximum => {
-                            execution.memory_pages = pages;
-                            old as i32
-                        }
-                        _ => -1,
-                    };
+                    let top = &mut operands[depth - 1];
+                    *top = execution.memory.grow(*top as u32);
+                }
+                Instruction::Load32(offset) => {
+                    let top = &mut operands[depth - 1];
+                    let mut bytes = [0; 4];
+                    execution.memory.read(*top as u32, offset, &mut bytes)?;
+                    *top = i32::from_le_bytes(bytes);
+                }
+                Instruction::Store32(offset) => {
+                    depth -= 2;
+                    execution.memory.write(
+                        operands[depth] as u32,
+                        offset,
+                        &operands[depth + 1].to_le_bytes(),
+                    )?;
                 }
                 Instruction::Call(index) => {
                     let callee = self.functions[usize::from(index)];
@@ -736,6 +748,17 @@ fn parse_sequence(
                         return Err(Error::InvalidModule);
                     }
                     (Instruction::GlobalSet(index as u8), 1, 0)
+                }
+            }
+            0x28 | 0x36 => {
+                if module.memory.is_none() || body.leb32(false)? > 2 {
+                    return Err(Error::InvalidModule);
+                }
+                let offset = body.leb32(false)?;
+                if opcode == 0x28 {
+                    (Instruction::Load32(offset), 1, 1)
+                } else {
+                    (Instruction::Store32(offset), 2, 0)
                 }
             }
             0x3f | 0x40 => {
@@ -1468,6 +1491,27 @@ mod tests {
             eval_i32(&module(&[0x3f, 0, 0x0b])),
             Err(Error::InvalidModule)
         );
+    }
+
+    fn with_memory(instructions: &[u8]) -> Vec<u8> {
+        let mut bytes = module(instructions);
+        bytes.splice(19..19, [5, 3, 1, 0, 1]);
+        bytes
+    }
+
+    #[test]
+    fn memory_bounds_check_addresses_and_accesses_across_chunks() {
+        let bytes = with_memory(&[0x41, 31, 0x41, 0x7f, 0x36, 0, 0, 0x41, 30, 0x28, 0, 1, 0x0b]);
+        assert_eq!(eval_i32(&bytes), Ok(-1));
+
+        let untouched = with_memory(&[0x41, 0xfc, 0xff, 3, 0x28, 2, 0, 0x0b]);
+        assert_eq!(eval_i32(&untouched), Ok(0));
+        let out_of_bounds = with_memory(&[0x41, 0xfd, 0xff, 3, 0x28, 2, 0, 0x0b]);
+        assert_eq!(eval_i32(&out_of_bounds), Err(Error::Trap));
+        let overflow = with_memory(&[0x41, 0x7f, 0x28, 2, 1, 0x0b]);
+        assert_eq!(eval_i32(&overflow), Err(Error::Trap));
+        let alignment = with_memory(&[0x41, 0, 0x28, 3, 0, 0x0b]);
+        assert_eq!(eval_i32(&alignment), Err(Error::InvalidModule));
     }
 
     #[test]

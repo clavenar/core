@@ -311,6 +311,10 @@ restores the initial values, and validation disallows writes to immutable global
 A module can declare one memory32 with a limit of one 64 KiB page.
 `memory.size` returns the current page count. `memory.grow` returns the
 previous count on success and -1 when growth would exceed the limit.
+`i32.load` and `i32.store` check the effective byte range and allow
+unaligned addresses. Untouched memory reads as zero. Each evaluation has
+space for eight 32-byte chunks containing nonzero data. An out-of-range
+access or a write that needs more chunks returns the trap reply.
 [WebAssembly memory instructions](https://webassembly.github.io/spec/core/exec/instructions.html#exec-memory-grow)
 It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and
