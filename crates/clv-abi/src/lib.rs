@@ -15,6 +15,26 @@ mod program;
 pub mod tool;
 pub use program::{PROGRAMS, Program};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AbiVersion {
+    pub major: usize,
+    pub minor: usize,
+    pub patch: usize,
+}
+
+pub const ABI_VERSION: AbiVersion = AbiVersion {
+    major: version_number(env!("CARGO_PKG_VERSION_MAJOR")),
+    minor: version_number(env!("CARGO_PKG_VERSION_MINOR")),
+    patch: version_number(env!("CARGO_PKG_VERSION_PATCH")),
+};
+
+const fn version_number(text: &str) -> usize {
+    match usize::from_str_radix(text, 10) {
+        Ok(number) => number,
+        Err(_) => panic!("invalid Cargo package version"),
+    }
+}
+
 pub const SYS_PROBE: usize = 0;
 pub const SYS_EXIT: usize = 1;
 pub const SYS_WRITE_CONSOLE: usize = 2;
@@ -406,6 +426,8 @@ pub const OPEN_WRITE_GUEST_ONLY: usize = 2;
 pub const READ_SHOW_PROTECTED: usize = 1;
 pub const SYSCALL_ERROR: usize = usize::MAX;
 pub const PROBE_VALUE: usize = 42;
+/// Request and result marker for the native ABI version query.
+pub const PROBE_ABI_VERSION: usize = 0x434c_5641;
 
 /// Negative results from the file read syscall.
 #[derive(Clone, Copy, PartialEq, Eq)]

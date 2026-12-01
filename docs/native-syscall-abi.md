@@ -44,10 +44,17 @@ or the stack.
 
 ## Console and timer calls
 
-Call 0 prints `task N user probe` and returns 42 in `a0`. Call 3 returns 1 in `a0` once
-the calling task has received a timer interrupt and 0 until then. The hello
-program stores its task ID on its stack before waiting for the interrupt. It
-checks that value and its saved registers after resuming.
+Call 0 with `a0 = 0x434c5641` returns the same marker in `a0` and the
+running kernel's `clv-abi` major, minor and patch in `a1`, `a2` and `a3`.
+This query produces no console output. `clv::running_abi_version()` checks
+the marker and returns the version when the kernel supports the query.
+Programs can compare the result with their build's `clv_abi::ABI_VERSION`.
+
+For other input values, call 0 prints `task N user probe` and returns 42 in
+`a0`. Call 3 returns 1 in `a0` once the calling task has received a timer
+interrupt and 0 until then. The hello program stores its task ID on its
+stack before waiting for the interrupt. It checks that value and its saved
+registers after resuming.
 
 Call 2 writes to the console. It takes a user source address in `a0` and a byte
 count in `a1`. The kernel accepts up to 128 bytes, copies the full range before

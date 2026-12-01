@@ -2,12 +2,16 @@
 #![no_main]
 
 use clv::LaunchRequest;
-use clv_abi::{GrantKind, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
+use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
 extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
+    if clv::running_abi_version() != Some(ABI_VERSION) {
+        clv::exit(3);
+    }
+
     let file = match grant {
         kind if kind == GrantKind::File as usize => handle,
         kind if kind == GrantKind::Directory as usize => {

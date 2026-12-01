@@ -24,9 +24,9 @@ use clv_abi::goal::{
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
-    ChildEvent, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ, OPEN_WRITE_GUEST_ONLY,
-    OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, PROBE_VALUE, PROGRAM_HELLO, PipeStream, Program,
-    READ_CONSOLE_WAIT, READ_SHOW_PROTECTED, ReplyKind, RequestKind, SPAWN_STDIO,
+    ABI_VERSION, ChildEvent, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ, OPEN_WRITE_GUEST_ONLY,
+    OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, PROBE_ABI_VERSION, PROBE_VALUE, PROGRAM_HELLO, PipeStream,
+    Program, READ_CONSOLE_WAIT, READ_SHOW_PROTECTED, ReplyKind, RequestKind, SPAWN_STDIO,
     SYS_AGENT_DELEGATE, SYS_AGENT_DELEGATE_WITH_FILE, SYS_AGENT_DELEGATE_WITH_FILE_ARG,
     SYS_AGENT_INVOKE_FILE_TOOL, SYS_AGENT_LAUNCH_SUPERVISOR, SYS_AGENT_RESUME,
     SYS_AGENT_RESUME_GRANTED, SYS_AGENT_RUN, SYS_AGENT_RUN_SUSPENDED,
@@ -94,6 +94,12 @@ pub(crate) fn dispatch(
     let memory = scheduler.address_space().memory;
     let mut deadline_ns = None;
     frame.registers[REG_A0] = match number {
+        SYS_PROBE if a0 == PROBE_ABI_VERSION => {
+            frame.registers[REG_A1] = ABI_VERSION.major;
+            frame.registers[REG_A2] = ABI_VERSION.minor;
+            frame.registers[REG_A3] = ABI_VERSION.patch;
+            PROBE_ABI_VERSION
+        }
         SYS_PROBE => {
             write_task(scheduler.current_id());
             uart::write(b" user probe\r\n");

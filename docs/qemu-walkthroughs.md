@@ -246,6 +246,9 @@ The startup registers supply the file handle and grant kind. The program
 sends up to 64 bytes in one typed file reply. Expect `Hello from RamFS`, exit
 status zero and 18 bytes charged to each budget. For a plain `run external`,
 the program exits with status 2 because it received no file handle.
+The example checks its compiled ABI version against the running kernel at
+startup and exits with status 3 if the versions differ or the query is
+unavailable. Build the example from the revision recorded in the boot bundle.
 
 The same ELF accepts a directory grant and a typed `ReadFile` request.
 

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
+import tomllib
 
 from test_qemu_guest_only import HELLO_TEXT, ROOT, TARGET, QemuShell, build_external_probe
 
@@ -15,6 +16,11 @@ def verify(bundle, revision):
     metadata = json.loads((bundle / "build.json").read_text())
     if metadata["target"] != TARGET or (revision and metadata["git_revision"] != revision):
         raise SystemExit("The bundle target or Git revision differs from the requested build.")
+    abi_manifest = ROOT / "crates/clv-abi/Cargo.toml"
+    with abi_manifest.open("rb") as source:
+        abi_version = tomllib.load(source)["package"]["version"]
+    if metadata["abi_version"] != abi_version:
+        raise SystemExit("The bundle differs from the checkout's native ABI version.")
 
     version = metadata["kernel_version"]
     banner = f"Clavenar kernel booted (v{version})".encode()

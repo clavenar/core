@@ -135,7 +135,16 @@ fn target_rustc(output: &Path, dependencies: &[&str]) -> Command {
 
 fn build_library(name: &str, directory: &Path, output: &Path, dependencies: &[&str]) {
     println!("cargo:rerun-if-changed={}", directory.display());
-    let status = target_rustc(output, dependencies)
+    let mut command = target_rustc(output, dependencies);
+    if name == "clv_abi" {
+        // This direct rustc call otherwise inherits the kernel package version.
+        let version = clv_abi::ABI_VERSION;
+        command
+            .env("CARGO_PKG_VERSION_MAJOR", version.major.to_string())
+            .env("CARGO_PKG_VERSION_MINOR", version.minor.to_string())
+            .env("CARGO_PKG_VERSION_PATCH", version.patch.to_string());
+    }
+    let status = command
         .args(["--crate-name", name, "--crate-type=rlib", "--out-dir"])
         .arg(output)
         .arg(directory.join("lib.rs"))
