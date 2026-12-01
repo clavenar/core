@@ -4175,6 +4175,13 @@ broker looks up the original receipt through a read-only journal connection.
 Reboot again with the recovery command to read the completed checkpoint
 directly with `recv --checkpoint hello`.
 
+To keep durable renames alongside the host checkpoint, prepare the
+[pair journal](#persist-two-renames-in-one-commit) and append
+`--durable-disk "$pair_disk"` to both broker commands. You can commit and
+close a durable rename goal before starting the host search. The recovery
+boot restores the renamed files from that image and the checkpoint from
+its own disk.
+
 To exercise an unknown outcome, restart the fixture with `import time` and
 add `time.sleep(3)` immediately after the tool prints `tools/call text.search`.
 Repeat with a fresh checkpoint directory. The broker times out waiting for

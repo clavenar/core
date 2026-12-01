@@ -3755,6 +3755,40 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.shell.read_until(outcome, "host checkpoint call", broker=True)
             self.expect_line("goal budget", b"available=0 reserved=20 spent=0")
 
+    def test_host_checkpoint_shares_boot_with_durable_journal(self):
+        with (
+            TemporaryDirectory(prefix="clavenar-host-durable-") as directory,
+            mcp_search_fixture() as (port, calls),
+        ):
+            root = Path(directory)
+            durable = root / "rename,pair.img"
+            durable.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            disks = ("--durable-disk", durable, "--checkpoint-disk", root / "checkpoint.img",
+                     "--journal", root / "bridge.sqlite3")
+            live = ("--mode", "mcp", "--mcp-port", str(port), "--budget-calls", "1", *disks)
+            with self.boot_shell(broker_args=live) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                self.expect_line("goal close", b"goal closed")
+                self.create_host_search_goal()
+                self.expect_line(HOST_CHECKPOINT_COMMAND, b"agent host checkpoint saved (pending)")
+                self.shell.read_until(b" receipt recorded\n", "host checkpoint call", broker=True)
+            renamed = durable.read_bytes()
+
+            with self.boot_shell(broker_args=("--mode", "recover", *disks)) as boot:
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.assertIn(b"agent host checkpoint recovered (pending)", boot.splitlines())
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+                self.expect_line("agent resume", b"agent checkpoint resumed")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("recv hello", HOST_SEARCH_TEXT)
+                self.expect_line("goal budget", b"available=6 reserved=0 spent=14")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(durable.read_bytes(), renamed)
+
     def test_checkpoint_resume_storage_wait_recovered_host(self):
         with (
             TemporaryDirectory(prefix="clavenar-checkpoint-disk-") as directory,

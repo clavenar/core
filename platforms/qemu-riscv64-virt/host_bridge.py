@@ -402,14 +402,18 @@ def run_qemu(
     boot_reply: bytes,
     serve: Callable[[socket.socket, BinaryIO], None] | None = None,
     checkpoint_disk: Path | None = None,
+    *,
+    durable_disk: Path | None = None,
 ) -> int:
-    drive = []
-    if checkpoint_disk is not None:
-        filename = str(checkpoint_disk).replace(",", ",,")
-        drive = [
-            "-drive", f"file={filename},format=raw,if=none,id=checkpoint,cache=writeback",
-            "-device", "virtio-blk-device,drive=checkpoint",
-        ]
+    drives = []
+    for drive_id, image in (("rename", durable_disk), ("checkpoint", checkpoint_disk)):
+        if image is None:
+            continue
+        filename = str(image).replace(",", ",,")
+        drives.extend([
+            "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback",
+            "-device", f"virtio-blk-device,drive={drive_id}",
+        ])
     with TemporaryDirectory(prefix="clavenar-bridge-") as directory:
         path = str(Path(directory) / "bridge.sock")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -424,7 +428,7 @@ def run_qemu(
                 "-chardev", f"socket,id=bridge,path={path},server=off",
                 "-device", "virtio-serial-device,max_ports=1",
                 "-device", "virtconsole,chardev=bridge,nr=0",
-                *drive,
+                *drives,
             ])
             try:
                 peer, _ = listener.accept()
@@ -448,6 +452,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--journal", type=Path, help="SQLite journal for live requests or replay receipts")
     parser.add_argument("--checkpoint-disk", type=Path, help="host checkpoint image for MCP or recovery")
+    parser.add_argument("--durable-disk", type=Path, help="existing raw rename journal image")
     parser.add_argument("--replay-journal", type=Path, help="source SQLite journal for offline replay")
     parser.add_argument("--replay-session", help="recorded session ID")
     parser.add_argument("--replay-goal", help="recorded hexadecimal goal handle")
@@ -494,9 +499,26 @@ def main() -> int:
     if not KERNEL.is_file():
         parser.error(f"build the RV64 release ELF from the Core repository first ({KERNEL})")
 
+    default_journal = REPLAY_JOURNAL if args.mode == "replay" else JOURNAL
+    path = (args.journal or default_journal).resolve()
+    durable_disk = args.durable_disk
+    if durable_disk is not None:
+        durable_disk = durable_disk.resolve()
+        if not durable_disk.is_file():
+            parser.error("--durable-disk must be an existing image file")
+        if (
+            checkpoint_disk is not None and checkpoint_disk.exists() and durable_disk.samefile(checkpoint_disk)
+        ):
+            parser.error("--durable-disk must be separate from --checkpoint-disk")
+        stat = durable_disk.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        for sqlite_path in (path, args.replay_journal):
+            if sqlite_path is not None and identity in journal_files(sqlite_path.resolve()):
+                parser.error("--durable-disk must be separate from SQLite journals and their sidecars")
+    boot = partial(run_qemu, durable_disk=durable_disk)
+
     if args.mode == "replay":
         source = args.replay_journal.resolve()
-        path = (args.journal or REPLAY_JOURNAL).resolve()
         if journal_files(source) & journal_files(path):
             parser.error("--journal must be separate from --replay-journal")
         replay = load_goal_replay(source, args.replay_session, args.replay_goal)
@@ -508,12 +530,11 @@ def main() -> int:
                 f"journal={source}", file=sys.stderr, flush=True,
             )
             handle = partial(replay.reply, record=journal.record)
-            return run_qemu(b"PONG", partial(serve_requests, handle=handle))
+            return boot(b"PONG", partial(serve_requests, handle=handle))
 
     if args.mode in PROBE_REPLIES:
-        return run_qemu(PROBE_REPLIES[args.mode])
+        return boot(PROBE_REPLIES[args.mode])
 
-    path = (args.journal or JOURNAL).resolve()
     if checkpoint_disk is not None and checkpoint_disk.resolve() == path:
         parser.error("--checkpoint-disk and --journal must be different files")
     if args.mode == "recover":
@@ -521,7 +542,7 @@ def main() -> int:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             print(f"recovering host checkpoint {session} journal={path}", file=sys.stderr, flush=True)
             handle = partial(handle_checkpoint_request, db, session)
-            return run_qemu(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk)
+            return boot(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk)
 
     model = None
     call_budget = None
@@ -568,7 +589,7 @@ def main() -> int:
         else:
             dispatch = partial(dispatch_checkpoint, journal, session, services[MCP_SEARCH])
             handle = partial(handle_checkpoint_request, db, session, dispatch=dispatch)
-        return run_qemu(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk)
+        return boot(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk)
 
 
 if __name__ == "__main__":
