@@ -13,8 +13,10 @@ use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
 use clv_abi::net::{
     EncodedHttpsAuditWithCollection, EncodedHttpsDenial, HttpsDenial, HttpsRequest,
 };
-use clv_abi::wasm::{Arguments, EncodedLaunchAudit, LaunchAudit, MAX_FUEL, Metered, ModuleSource};
-use clv_abi::{LaunchParent, RequestKind};
+use clv_abi::wasm::{
+    Arguments, EncodedLaunchAudit, EvaluationReply, LaunchAudit, MAX_FUEL, Metered, ModuleSource,
+};
+use clv_abi::{LaunchParent, ReplyKind, RequestKind};
 use sha2::{Digest, Sha256};
 
 use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
@@ -67,6 +69,7 @@ impl GoalAudit {
             fuel: MAX_FUEL,
             capture_stdout: false,
             module_sha256: None,
+            reply: None,
         };
         let bytes = request.bytes(false);
         let input = match kind {
@@ -95,6 +98,13 @@ impl GoalAudit {
             row.module_sha256 = Some(Sha256::digest(input).into());
         }
         self.wasm.record(row.encode());
+    }
+
+    fn wasm_row_mut(&mut self, child: usize) -> Option<&mut EncodedLaunchAudit> {
+        let handle = (child as u64).to_le_bytes();
+        self.wasm.entries[..self.wasm.len]
+            .iter_mut()
+            .find(|row| row[1] == handle)
     }
 
     pub(super) fn record_https_collection(&mut self, request: usize) {
@@ -361,6 +371,27 @@ impl PublicationHistory {
             )
         };
         copy(bytes).then_some((count, history.overwritten.saturating_add(skipped), reviewer))
+    }
+}
+
+impl super::Goal {
+    pub(in crate::scheduler) fn record_wasm_reply(
+        &mut self,
+        child: usize,
+        kind: ReplyKind,
+        bytes: usize,
+        queued: bool,
+    ) {
+        let Some(reply) = EvaluationReply::new(kind, bytes, queued) else {
+            return;
+        };
+        if let Some(row) = self.audit.wasm_row_mut(child) {
+            let mut decoded = LaunchAudit::decode(row).expect("stored Wasm launch row");
+            if !decoded.reply.is_some_and(|previous| previous.queued) {
+                decoded.reply = Some(reply);
+                *row = decoded.encode();
+            }
+        }
     }
 }
 

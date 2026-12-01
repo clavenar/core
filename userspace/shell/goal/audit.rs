@@ -231,6 +231,26 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
         line.write(hash_label);
         line.write(&hex_digest(&digest));
     }
+    if let Some(reply) = row.reply {
+        use clv_abi::ReplyKind;
+        let label: &[u8] = match reply.kind {
+            ReplyKind::WasmValue => b"value",
+            ReplyKind::WasmOutput => b"stdout",
+            ReplyKind::WasmRejected => b"rejected",
+            ReplyKind::WasmTrapped => b"trapped",
+            ReplyKind::WasmFuelExhausted => b"fuel-exhausted",
+            ReplyKind::WasmDigestMismatch => b"digest-mismatch",
+            ReplyKind::ReadFailed => b"read-failed",
+            _ => b"unknown",
+        };
+        line.write(b" reply=");
+        line.write(label);
+        line.write(b" reply_bytes=");
+        line.write(decimal(usize::from(reply.bytes), &mut [0; DIGITS]));
+        line.write(if reply.queued { b" queued=yes" } else { b" queued=no" });
+    } else {
+        line.write(b" reply=none");
+    }
     line.finish(&[]);
 }
 

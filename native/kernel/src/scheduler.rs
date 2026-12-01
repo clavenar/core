@@ -950,11 +950,15 @@ impl Scheduler {
         if kind.is_none() && launch.legacy_file_reply {
             reply.decode_legacy_file_reply();
         }
-        if let Some(goal) = &mut self.goal
-            && let Err(event) = goal.charge_reply(launch.handle, length)
-        {
-            self.record_denial(event);
-            return None;
+        if let Some(goal) = &mut self.goal {
+            let decision = goal.charge_reply(launch.handle, length);
+            if let MessageKind::Reply(kind) = reply.kind {
+                goal.record_wasm_reply(launch.handle, kind, length, decision.is_ok());
+            }
+            if let Err(event) = decision {
+                self.record_denial(event);
+                return None;
+            }
         }
         launch.reply = Some(reply);
         let handle = launch.handle;

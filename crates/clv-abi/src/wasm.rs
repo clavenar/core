@@ -1,5 +1,5 @@
-use crate::MESSAGE_MAX_BYTES;
 use crate::agent::SHA256_BYTES;
+use crate::{MESSAGE_MAX_BYTES, ReplyKind};
 
 pub const MAX_ARGUMENTS: usize = 4;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
@@ -22,6 +22,51 @@ pub enum ModuleSource {
     File = 2,
 }
 
+#[derive(Clone, Copy)]
+pub struct EvaluationReply {
+    pub kind: ReplyKind,
+    pub bytes: u8,
+    pub queued: bool,
+}
+
+impl EvaluationReply {
+    const QUEUED: u8 = 0x80;
+
+    pub fn new(kind: ReplyKind, bytes: usize, queued: bool) -> Option<Self> {
+        let valid = match kind {
+            ReplyKind::WasmValue => bytes == RESULT_BYTES,
+            ReplyKind::WasmOutput => (RESULT_BYTES..=MESSAGE_MAX_BYTES).contains(&bytes),
+            ReplyKind::ReadFailed
+            | ReplyKind::WasmRejected
+            | ReplyKind::WasmTrapped
+            | ReplyKind::WasmFuelExhausted
+            | ReplyKind::WasmDigestMismatch => bytes == 0,
+            _ => false,
+        };
+        valid.then_some(Self {
+            kind,
+            bytes: bytes as u8,
+            queued,
+        })
+    }
+
+    fn encode(self) -> [u8; 2] {
+        [
+            self.kind as u8,
+            self.bytes | if self.queued { Self::QUEUED } else { 0 },
+        ]
+    }
+
+    fn decode(tag: u8, data: u8) -> Option<Self> {
+        let kind = ReplyKind::from_raw(usize::from(tag))?;
+        Self::new(
+            kind,
+            usize::from(data & !Self::QUEUED),
+            data & Self::QUEUED != 0,
+        )
+    }
+}
+
 pub struct LaunchAudit {
     pub agent: usize,
     pub child: usize,
@@ -30,6 +75,7 @@ pub struct LaunchAudit {
     pub fuel: u16,
     pub capture_stdout: bool,
     pub module_sha256: Option<[u8; SHA256_BYTES]>,
+    pub reply: Option<EvaluationReply>,
 }
 
 impl LaunchAudit {
@@ -39,6 +85,7 @@ impl LaunchAudit {
         *agent = (self.agent as u64).to_le_bytes();
         *child = (self.child as u64).to_le_bytes();
         let [low, high] = self.fuel.to_le_bytes();
+        let [reply, delivery] = self.reply.map_or([0, 0], EvaluationReply::encode);
         *options = [
             self.source as u8,
             self.arguments,
@@ -46,8 +93,8 @@ impl LaunchAudit {
             high,
             u8::from(self.capture_stdout),
             u8::from(self.module_sha256.is_some()),
-            0,
-            0,
+            reply,
+            delivery,
         ];
         if let Some(sha256) = self.module_sha256 {
             digest.as_flattened_mut().copy_from_slice(&sha256);
@@ -57,9 +104,16 @@ impl LaunchAudit {
 
     pub fn decode(row: &EncodedLaunchAudit) -> Option<Self> {
         let [agent, child, options, digest @ ..] = row;
-        let [source, arguments, low, high, stdout, hashed, 0, 0] = *options else {
-            return None;
-        };
+        let [
+            source,
+            arguments,
+            low,
+            high,
+            stdout,
+            hashed,
+            reply,
+            delivery,
+        ] = *options;
         let source = match source {
             1 => ModuleSource::Inline,
             2 => ModuleSource::File,
@@ -82,6 +136,11 @@ impl LaunchAudit {
             1 => Some(digest),
             _ => return None,
         };
+        let reply = if reply == 0 && delivery == 0 {
+            None
+        } else {
+            Some(EvaluationReply::decode(reply, delivery)?)
+        };
         Some(Self {
             agent,
             child,
@@ -90,6 +149,7 @@ impl LaunchAudit {
             fuel,
             capture_stdout: stdout == 1,
             module_sha256,
+            reply,
         })
     }
 }
@@ -237,6 +297,7 @@ mod tests {
             fuel: 19,
             capture_stdout: true,
             module_sha256: Some([9; SHA256_BYTES]),
+            reply: EvaluationReply::new(ReplyKind::WasmOutput, 5, true),
         }
         .encode();
         let decoded = LaunchAudit::decode(&row).unwrap();
@@ -251,6 +312,9 @@ mod tests {
         );
         assert!(decoded.source == ModuleSource::File && decoded.capture_stdout);
         assert_eq!(decoded.module_sha256, Some([9; SHA256_BYTES]));
+        let reply = decoded.reply.unwrap();
+        assert!(reply.queued && reply.kind == ReplyKind::WasmOutput);
+        assert_eq!(reply.bytes, 5);
         row[2][5] = 0;
         assert!(LaunchAudit::decode(&row).is_none());
     }

@@ -543,13 +543,13 @@ class GuestOnlyShellTest(unittest.TestCase):
         size = len(module) // 2
         digest = sha256(bytes.fromhex(module)).hexdigest()
         cases = (
-            (module, size, b"Wasm result 42", size, 4),
-            (replacement, size, b"Wasm module digest mismatch", 0, 0),
-            (replacement, size - 1, b"cannot read requested file", 0, 0),
+            (module, size, b"Wasm result 42", size, 4, "value"),
+            (replacement, size, b"Wasm module digest mismatch", 0, 0, "digest-mismatch"),
+            (replacement, size - 1, b"cannot read requested file", 0, 0, "read-failed"),
         )
         with self.boot_shell():
             self.shell.command("mkdir /code")
-            for encoded, limit, result, read, spent in cases:
+            for encoded, limit, result, read, spent, outcome in cases:
                 self.shell.command(f"write --hex /code/module.wasm {encoded}")
                 self.create_goal(f"--read-under /code --read-bytes {limit} --reply-bytes 4")
                 self.expect_line("goal grant-file --directory /code", b"file granted")
@@ -559,9 +559,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
                 self.expect_line("goal budget", f"available={4 - spent} reserved=0 spent={spent}".encode())
                 metadata = f"source=file args=0 fuel=1024 stdout=disabled expected_sha256={digest}".encode()
-                self.assertIn(metadata, self.shell.command("goal audit --wasm"))
+                report = metadata + f" reply={outcome} reply_bytes={spent} queued=yes".encode()
+                self.assertIn(report, self.shell.command("goal audit --wasm"))
                 self.expect_line("goal close", b"goal closed")
-                self.assertIn(metadata, self.shell.command("goal audit --last-closed --wasm"))
+                self.assertIn(report, self.shell.command("goal audit --last-closed --wasm"))
 
     def test_agent_runs_a_rust_compiled_wasm_module(self):
         with TemporaryDirectory(prefix="clavenar-wasm-lookup-") as directory:
@@ -606,6 +607,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertNotIn(b"Hi\x1b", output)
                 audit = self.shell.command("goal audit --wasm")
                 self.assertIn(b"source=file args=1", audit)
+                if result == b"no message":
+                    self.assertIn(b"reply=stdout reply_bytes=8 queued=no", audit)
+                elif visible:
+                    self.assertIn(b"reply=stdout reply_bytes=8 queued=yes", audit)
                 self.assertNotIn(digest.encode(), audit)
                 self.assertNotIn(b"expected_sha256", audit)
                 self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
