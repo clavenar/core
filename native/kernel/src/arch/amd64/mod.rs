@@ -35,47 +35,50 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         Some(bytes) => crate::boot_files::parse(bytes),
         None => Some(crate::boot_files::empty()),
     });
-    let mut launch = None;
-    if let Some(([external, None], assets)) = payload {
+    let (external, assets) = match payload {
+        Some(([external, None], assets)) => (external, Some(assets)),
+        _ => {
+            serial::write(b"AMD64 boot module rejected\r\n");
+            (None, None)
+        }
+    };
+    if let Some(assets) = assets {
         files::mount(assets);
-        let builtin = root
-            .load_image(
-                &mut frames,
-                include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
-                crate::image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
-            )
-            .expect("invalid boot shell");
-        let shell = task::Task::new(root, builtin, true);
-        if let Some(bytes) = external {
-            let external_root =
-                paging::PageTable::kernel(&mut frames).expect("could not map external task kernel");
-            let image = (bytes.len() <= crate::boot_files::MAX_EXTERNAL_ELF_BYTES)
-                .then(|| {
-                    external_root.load_image(&mut frames, bytes, clv_abi::USER_IMAGE_MAX_BYTES)
-                })
-                .flatten();
-            if let Some(image) = image {
-                use sha2::{Digest, Sha256};
-                let _ = write!(
-                    serial::Writer,
-                    "AMD64 user ELF entry={:#x}\r\nAMD64 user ELF sha256=",
-                    image.ip
-                );
-                for byte in Sha256::digest(bytes) {
-                    let _ = write!(serial::Writer, "{byte:02x}");
-                }
-                serial::write(b"\r\n");
-                task::queue_shell(shell);
-                launch = Some(task::Task::new(external_root, image, false));
-            } else {
-                serial::write(b"AMD64 user ELF rejected\r\n");
+    }
+    let builtin = root
+        .load_image(
+            &mut frames,
+            include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
+            crate::image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
+        )
+        .expect("invalid boot shell");
+    let shell = task::Task::new(root, builtin, true);
+    let launch = if let Some(bytes) = external {
+        let external_root =
+            paging::PageTable::kernel(&mut frames).expect("could not map external task kernel");
+        let image = (bytes.len() <= crate::boot_files::MAX_EXTERNAL_ELF_BYTES)
+            .then(|| external_root.load_image(&mut frames, bytes, clv_abi::USER_IMAGE_MAX_BYTES))
+            .flatten();
+        if let Some(image) = image {
+            use sha2::{Digest, Sha256};
+            let _ = write!(
+                serial::Writer,
+                "AMD64 user ELF entry={:#x}\r\nAMD64 user ELF sha256=",
+                image.ip
+            );
+            for byte in Sha256::digest(bytes) {
+                let _ = write!(serial::Writer, "{byte:02x}");
             }
+            serial::write(b"\r\n");
+            task::queue_shell(shell);
+            task::Task::new(external_root, image, false)
         } else {
-            launch = Some(shell);
+            serial::write(b"AMD64 user ELF rejected\r\n");
+            shell
         }
     } else {
-        serial::write(b"AMD64 boot module rejected\r\n");
-    }
+        shell
+    };
     root.activate();
     syscall::initialize();
     timer::initialize();
@@ -101,10 +104,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     }
     #[cfg(not(feature = "qemu-stack-guard-test"))]
     {
-        if let Some(task) = launch {
-            task.enter()
-        }
-        idle()
+        launch.enter()
     }
 }
 

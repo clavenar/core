@@ -102,6 +102,17 @@ class Amd64Boot(unittest.TestCase):
             (b"AMD64 user fault vector=6 ", None), (b"clsh> ", b"cat /hello.txt\n"),
         ])
 
+    def test_invalid_module_preserves_shell(self):
+        with TemporaryDirectory() as directory:
+            image = Path(directory) / "bad.bin"
+            for contents, reason in [(b"invalid ELF", b"user ELF rejected"),
+                                     (b"070701short", b"boot module rejected")]:
+                with self.subTest(reason=reason):
+                    image.write_bytes(contents)
+                    boot_until(image, b"AMD64 user exited status=0", interactions=[
+                        (reason, None), (b"clsh> ", b"exit\n"),
+                    ])
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")
