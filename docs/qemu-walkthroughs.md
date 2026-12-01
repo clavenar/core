@@ -140,8 +140,8 @@ runs `echo` for a background goal monitor. When a NIC initializes, task 7
 runs `netd` with its MAC address. Tasks 8 and 9 are available for the
 boot-loaded `external` and `external2` ELFs. Tasks 3, 5 and 6 share the
 read/execute pages of one ELF. Each task receives its ID in `a0` and has
-its own Sv39 root and read/write, non-executable stack. The shell has an
-8 KiB stack. `netd` has a 16 KiB
+its own Sv39 root and read/write, non-executable stack. The shell, `hello`
+and each external ELF have an 8 KiB stack. `netd` has a 16 KiB
 stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
 `tls-probe`. The other tasks have 4 KiB each.
 An unmapped 4 KiB guard page sits between the last mapped user image page
@@ -151,9 +151,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The standard build reserves 197 frames of
-4 KiB each, `http-probe` alone reserves 199, and any build with `tls-probe`
-reserves 253.
+pages for both external tasks. The standard build reserves 200 frames of
+4 KiB each, `http-probe` alone reserves 202, and any build with `tls-probe`
+reserves 256.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -316,6 +316,9 @@ addresses. Byte and halfword loads can extend with or without the sign bit.
 Untouched memory reads as zero. Each evaluation has
 space for eight 32-byte chunks containing nonzero data. An out-of-range
 access or a write that needs more chunks returns the trap reply.
+A module can initialize memory from up to four active data segments.
+The loader checks each range and applies the segments in source order.
+Every evaluation begins with that initial memory.
 [WebAssembly memory instructions](https://webassembly.github.io/spec/core/exec/instructions.html#exec-memory-grow)
 It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and

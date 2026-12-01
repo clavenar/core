@@ -22,6 +22,7 @@ const MAX_FUNCTIONS: usize = 4;
 const MAX_CALL_FRAMES: usize = 4;
 const MAX_GLOBALS: usize = 4;
 const MAX_MEMORY_PAGES: u32 = 1;
+const MAX_DATA_SEGMENTS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -76,7 +77,7 @@ pub struct Module {
     entry: usize,
     globals: [Global; MAX_GLOBALS],
     global_count: usize,
-    memory: Option<MemoryLimits>,
+    memory: Option<Memory>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -250,7 +251,7 @@ impl Module {
 
         if let Some(mut memories) = module.optional_section(5)? {
             if memories.count(1)? != 0 {
-                decoded.memory = Some(MemoryLimits::read(&mut memories)?);
+                decoded.memory = Some(Memory::new(Some(MemoryLimits::read(&mut memories)?)));
             }
             memories.finish()?;
         }
@@ -279,9 +280,6 @@ impl Module {
         if code.leb32(false)? as usize != function_count {
             return Err(Error::InvalidModule);
         }
-        if module.next_section()?.is_some() {
-            return Err(Error::UnsupportedModule);
-        }
         for index in 0..function_count {
             let mut body = Reader(code.vector()?);
             let signature = decoded.functions[index].signature;
@@ -307,6 +305,24 @@ impl Module {
             };
         }
         code.finish()?;
+        if let Some(mut data) = module.optional_section(11)? {
+            for _ in 0..data.count(MAX_DATA_SEGMENTS)? {
+                match data.leb32(false)? {
+                    0 => {}
+                    2 if data.leb32(false)? == 0 => {}
+                    2 => return Err(Error::InvalidModule),
+                    _ => return Err(Error::UnsupportedModule),
+                }
+                let offset = data.i32_expression()? as u32;
+                let bytes = data.vector()?;
+                let memory = decoded.memory.as_mut().ok_or(Error::InvalidModule)?;
+                memory.write(offset, 0, bytes)?;
+            }
+            data.finish()?;
+        }
+        if module.next_section()?.is_some() {
+            return Err(Error::UnsupportedModule);
+        }
         Ok(decoded)
     }
 
@@ -337,7 +353,7 @@ impl Module {
         let mut execution = Execution {
             fuel,
             globals: self.globals.map(|global| global.initial),
-            memory: Memory::new(self.memory),
+            memory: self.memory.clone().unwrap_or_else(|| Memory::new(None)),
         };
         self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)
     }
@@ -1571,6 +1587,25 @@ mod tests {
         assert_eq!(eval_i32(&last_byte), Ok(0));
         let last_halfword = with_memory(&[0x41, 0xff, 0xff, 3, 0x2f, 0, 0, 0x0b]);
         assert_eq!(eval_i32(&last_halfword), Err(Error::Trap));
+    }
+
+    #[test]
+    fn active_data_initializes_memory_in_segment_order_for_each_run() {
+        let instructions = [0x41, 31, 0x2d, 0, 0, 0x41, 31, 0x41, 7, 0x3a, 0, 0, 0x0b];
+        let mut bytes = with_memory(&instructions);
+        bytes.extend([
+            11, 15, 2, 0, 0x41, 30, 0x0b, 2, 9, 8, 2, 0, 0x41, 31, 0x0b, 1, 42,
+        ]);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32(), Ok(42));
+        assert_eq!(compiled.run_i32(), Ok(42));
+
+        let end = bytes.len();
+        bytes[end - 4] = 0x7f;
+        assert_eq!(eval_i32(&bytes), Err(Error::Trap));
+        bytes[end - 4] = 31;
+        bytes.drain(19..24);
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
     }
 
     #[test]

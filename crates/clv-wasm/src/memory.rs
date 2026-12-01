@@ -19,6 +19,7 @@ impl Chunk {
 }
 
 /// Untouched chunks read as zero across the full logical memory.
+#[derive(Clone)]
 pub(crate) struct Memory {
     pages: u32,
     maximum: u32,
