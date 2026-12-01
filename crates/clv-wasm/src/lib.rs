@@ -233,7 +233,7 @@ fn parse_sequence(
         match opcode {
             0x0b => return Ok((Terminator::End, depth)),
             0x05 => return Ok((Terminator::Else, depth)),
-            0x04 => {
+            0x02 | 0x04 => {
                 if nesting == MAX_NESTING {
                     return Err(Error::LimitExceeded);
                 }
@@ -242,6 +242,14 @@ fn parse_sequence(
                     0x7f => 1,
                     _ => return Err(Error::UnsupportedModule),
                 };
+                if opcode == 0x02 {
+                    let end = parse_sequence(body, module, locals, depth, nesting + 1)?;
+                    depth += results;
+                    if end != (Terminator::End, depth) {
+                        return Err(Error::InvalidModule);
+                    }
+                    continue;
+                }
                 let base = depth
                     .checked_sub(1)
                     .filter(|&depth| depth >= floor)
@@ -706,6 +714,26 @@ mod tests {
 
         let excess = module(&[0x41, 0, 0x04, 0x40, 0x41, 42, 0x0b, 0x41, 7, 0x0b]);
         assert_eq!(eval_i32(&excess), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn validates_typed_blocks_without_consuming_outer_operands() {
+        let valid = module(&[
+            0x41, 5, 0x02, 0x40, 0x01, 0x0b, 0x02, 0x7f, 0x41, 37, 0x0b, 0x6a, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&valid), Ok(42));
+        for invalid in [
+            &[0x41, 5, 0x02, 0x7f, 0x1a, 0x41, 42, 0x0b, 0x0b][..],
+            &[0x02, 0x7f, 0x05, 0x41, 42, 0x0b, 0x0b],
+            &[0x02, 0x7f, 0x0b, 0x41, 42, 0x0b],
+        ] {
+            assert_eq!(eval_i32(&module(invalid)), Err(Error::InvalidModule));
+        }
+        let mut too_deep = [0x02, 0x40].repeat(MAX_NESTING);
+        too_deep.extend([0x41, 1, 0x04, 0x40, 0x0b]);
+        too_deep.extend([0x0b; MAX_NESTING]);
+        too_deep.extend([0x41, 42, 0x0b]);
+        assert_eq!(eval_i32(&module(&too_deep)), Err(Error::LimitExceeded));
     }
 
     #[test]
