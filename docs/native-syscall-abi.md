@@ -1854,6 +1854,10 @@ budget counts before it queues the reply on that launch. Goal cancellation
 saves a distinct terminal state before discarding the reply. A new search
 uses the next two generations and the new goal's file grant and budgets.
 
+A local paused checkpoint on an unwritable journal returns -1 in `a0` and
+5 in `a3` before preparing the reply or admitting a recovered goal.
+The shell prints `checkpoint journal writes unavailable`.
+
 Since 0.2.10, a live or recovered resume parks the shell during the
 completion write and flush. Both share a 500 ms storage deadline. The
 kernel retains the prepared reply, any host receipt and the recovery

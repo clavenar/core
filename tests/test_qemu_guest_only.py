@@ -6058,6 +6058,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
+                self.expect_line("agent resume", b"checkpoint journal writes unavailable")
                 self.expect_line("goal cancel --checkpoint", b"checkpoint journal writes unavailable")
                 self.expect_line("goal status", b"no current goal")
             self.assertEqual(journal.read_bytes(), paused, "The read-only attempt changed the journal")

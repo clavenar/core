@@ -1413,6 +1413,9 @@ pub(super) fn agent_command(
                 Err(agent::CheckpointResumeError::NativeOutcomeUnknown) => {
                     return print(b"native MCP checkpoint outcome unknown\r\n");
                 }
+                Err(agent::CheckpointResumeError::JournalWritesUnavailable) => {
+                    return print(b"checkpoint journal writes unavailable\r\n");
+                }
                 Err(agent::CheckpointResumeError::ProgramDigestMismatch) => {
                     return print(b"checkpoint program digest mismatch\r\n");
                 }
@@ -1446,6 +1449,9 @@ pub(super) fn agent_command(
                 Ok(agent::ControlResult::AlreadyFinished) => print(b"agent already finished\r\n"),
                 Err(agent::CheckpointResumeError::OutcomeUnknown) => {
                     print(b"host checkpoint outcome unknown\r\n")
+                }
+                Err(agent::CheckpointResumeError::JournalWritesUnavailable) => {
+                    print(b"checkpoint journal writes unavailable\r\n")
                 }
                 Err(_) => print(b"no current agent\r\n"),
             }

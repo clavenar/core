@@ -568,6 +568,13 @@ impl CheckpointJournal {
         }
     }
 
+    fn require_resume_write(&self) -> Result<(), CheckpointResumeError> {
+        self.disk
+            .is_writable()
+            .then_some(())
+            .ok_or(CheckpointResumeError::JournalWritesUnavailable)
+    }
+
     fn begin_resume(&mut self, record: CheckpointRecord, target: ResumeTarget) -> Option<()> {
         let slot = match &target {
             ResumeTarget::Live { slot, .. } => *slot,
@@ -1252,6 +1259,7 @@ impl Scheduler {
         {
             return Err(CheckpointResumeError::ProgramDigestMismatch);
         }
+        journal.require_resume_write()?;
         self.prepare_live_checkpoint_resume(
             slot,
             FIND_GREETING_V2_PIN,
@@ -1322,6 +1330,7 @@ impl Scheduler {
         } else {
             let saved = journal.paused().ok_or(CheckpointResumeError::Unavailable)?;
             let (program, agent_digest) = self.checkpoint_identity(saved.executable)?;
+            journal.require_resume_write()?;
             (
                 RecoveredGoal {
                     program,

@@ -448,6 +448,7 @@ pub enum CheckpointResumeError {
     OutcomeUnknown = 2,
     ProgramDigestMismatch = 3,
     NativeOutcomeUnknown = 4,
+    JournalWritesUnavailable = 5,
 }
 
 impl CheckpointResumeError {
@@ -457,6 +458,7 @@ impl CheckpointResumeError {
             2 => Self::OutcomeUnknown,
             3 => Self::ProgramDigestMismatch,
             4 => Self::NativeOutcomeUnknown,
+            5 => Self::JournalWritesUnavailable,
             _ => Self::Unavailable,
         }
     }
