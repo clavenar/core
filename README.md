@@ -128,7 +128,9 @@ python3 -B xtask/rv64_release.py --network-profile network.toml --bundle-dir tar
 ```
 
 The `-tls` bundle identifies the profile and each trust anchor by SHA-256 in
-`build.json`. Its ELF boots to the same shell and can connect to the approved
+`build.json`. The build verifies those fingerprints against the inputs it
+embeds, including when Cargo reuses the target directory. Its ELF boots to
+the same shell and can connect to the approved
 peers on a configured link. [Route native MCP traffic](docs/qemu-walkthroughs.md#call-mcp-across-a-linux-route)
 
 ### Test the guest-only shell in QEMU

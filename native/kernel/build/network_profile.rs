@@ -2,10 +2,12 @@ use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::net::{HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES};
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::str::Split;
 
 // embedded-tls's rustpki verifier stores the hostname in a fixed-size buffer.
 const TLS_HOSTNAME_MAX_BYTES: usize = 64;
@@ -273,11 +275,15 @@ pub(super) struct BuildProfile {
 
 pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
     println!("cargo:rerun-if-env-changed=CLV_NET_PROFILE");
+    println!("cargo:rerun-if-env-changed=CLV_RELEASE_NET_INPUTS");
+    let release_inputs = env::var("CLV_RELEASE_NET_INPUTS").ok();
+    let mut expected = release_inputs.as_deref().map(|packed| packed.split(':'));
     let (source, settings, ca_paths) = if let Some(path) = env::var_os("CLV_NET_PROFILE") {
         let path = PathBuf::from(path);
         println!("cargo:rerun-if-changed={}", path.display());
         let contents = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read network profile {}: {error}", path.display()));
+        verify_release_input(expected.as_mut(), contents.as_bytes(), &path);
         let profile: Profile = toml::from_str(&contents)
             .unwrap_or_else(|error| panic!("parse network profile {}: {error}", path.display()));
         profile.validate();
@@ -336,22 +342,39 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
             .filter_map(|(section, path)| {
                 let path = path?;
                 let staged = output.join(format!("{}-ca.der", section.name));
-                Some((section.ca_env, stage_ca(&path, staged)))
+                Some((section.ca_env, stage_ca(&path, staged, expected.as_mut())))
             })
             .collect()
     } else {
         Vec::new()
     };
+    assert!(
+        expected.is_none_or(|mut remaining| remaining.next().is_none()),
+        "unused release network input fingerprints"
+    );
     BuildProfile {
         source,
         trust_anchors,
     }
 }
 
-fn stage_ca(path: &Path, staged: PathBuf) -> PathBuf {
+fn verify_release_input(expected: Option<&mut Split<'_, char>>, bytes: &[u8], path: &Path) {
+    if let Some(expected) = expected {
+        let actual = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(
+            expected.next(),
+            Some(actual.as_str()),
+            "release network input changed: {}",
+            path.display()
+        );
+    }
+}
+
+fn stage_ca(path: &Path, staged: PathBuf, expected: Option<&mut Split<'_, char>>) -> PathBuf {
     println!("cargo:rerun-if-changed={}", path.display());
     let bytes = fs::read(path)
         .unwrap_or_else(|error| panic!("read DER trust anchor {}: {error}", path.display()));
+    verify_release_input(expected, &bytes, path);
     assert!(
         !bytes.is_empty(),
         "DER trust anchor is empty: {}",

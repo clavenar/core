@@ -15,12 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
 
 
-def build(target_dir, profile):
+def build(target_dir, profile, network):
     env = os.environ.copy()
     env.pop("CLV_NET_PROFILE", None)
+    env.pop("CLV_RELEASE_NET_INPUTS", None)
     features = []
     if profile is not None:
         env["CLV_NET_PROFILE"] = str(profile)
+        env["CLV_RELEASE_NET_INPUTS"] = ":".join(
+            (network["profile_sha256"], *network["trust_anchor_sha256"].values())
+        )
         features = ["--features", "tls-probe"]
     cargo_home = ROOT / Path(env.get("CARGO_HOME", Path.home() / ".cargo"))
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join((
@@ -120,7 +124,7 @@ def main():
     revision = source_revision() if args.bundle_dir else None
     profile = args.network_profile.absolute() if args.network_profile is not None else None
     network = network_inputs(profile) if profile is not None else None
-    image = build(args.target_dir.resolve(), profile)
+    image = build(args.target_dir.resolve(), profile, network)
     if profile is not None and network_inputs(profile) != network:
         raise SystemExit("The network profile or a trust anchor changed during the release build.")
     if args.bundle_dir:
