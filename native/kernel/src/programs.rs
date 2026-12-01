@@ -18,15 +18,17 @@ pub(crate) fn file_tool(id: ToolId) -> Option<(Program, &'static [u8; SHA256_BYT
 pub(crate) const INITIAL_TASK_INDEX: usize = task_index(Program::Hello);
 pub(crate) const SHELL_TASK_INDEX: usize = 1;
 // The built-in commands and shell precede the netd and external images.
-const COMMAND_IMAGE_COUNT: usize = PROGRAMS.len();
+pub(crate) const EXTERNAL_FILE_NAMES: [&[u8]; 2] = [b"external.elf", b"external2.elf"];
+pub(crate) const EXTERNAL_IMAGE_COUNT: usize = EXTERNAL_FILE_NAMES.len();
+const COMMAND_IMAGE_COUNT: usize = 1 + PROGRAMS.len() - EXTERNAL_IMAGE_COUNT;
 const NETD_IMAGE_INDEX: usize = COMMAND_IMAGE_COUNT;
-const EXTERNAL_IMAGE_INDEX: usize = NETD_IMAGE_INDEX + 1;
-pub(crate) const BOOT_IMAGE_COUNT: usize = EXTERNAL_IMAGE_INDEX + 1;
+pub(crate) const EXTERNAL_IMAGE_INDEX: usize = NETD_IMAGE_INDEX + 1;
+pub(crate) const BOOT_IMAGE_COUNT: usize = EXTERNAL_IMAGE_INDEX + EXTERNAL_IMAGE_COUNT;
 pub(crate) const ECHO_REPORT_TASK_INDEX: usize = COMMAND_IMAGE_COUNT;
 pub(crate) const GOAL_MONITOR_TASK_INDEX: usize = ECHO_REPORT_TASK_INDEX + 1;
 pub(crate) const NETD_TASK_INDEX: usize = GOAL_MONITOR_TASK_INDEX + 1;
 const EXTERNAL_TASK_INDEX: usize = NETD_TASK_INDEX + 1;
-pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + 1;
+pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + EXTERNAL_IMAGE_COUNT;
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24
@@ -39,12 +41,12 @@ pub(crate) const STACK_PAGE_COUNT: usize = TASK_COUNT - 1 + NETD_STACK_PAGES;
 
 /// The boot shell occupies task 2, between the original hello and echo slots.
 pub(crate) const fn task_index(program: Program) -> usize {
-    if matches!(program, Program::External) {
-        return EXTERNAL_TASK_INDEX;
+    if let Some(slot) = program.external_slot() {
+        return EXTERNAL_TASK_INDEX + slot;
     }
     let mut selector = program as usize;
-    if selector > Program::External as usize {
-        selector -= 1;
+    if selector > Program::External2 as usize {
+        selector -= EXTERNAL_IMAGE_COUNT;
     }
     if selector < SHELL_TASK_INDEX {
         selector
@@ -57,7 +59,7 @@ pub(crate) const fn task_image_index(task: usize) -> usize {
     match task {
         ECHO_REPORT_TASK_INDEX | GOAL_MONITOR_TASK_INDEX => task_index(Program::Echo),
         NETD_TASK_INDEX => NETD_IMAGE_INDEX,
-        EXTERNAL_TASK_INDEX => EXTERNAL_IMAGE_INDEX,
+        index if index >= EXTERNAL_TASK_INDEX => EXTERNAL_IMAGE_INDEX + index - EXTERNAL_TASK_INDEX,
         _ => task,
     }
 }

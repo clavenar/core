@@ -451,6 +451,34 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("run external", b"external could not start")
                         self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    def test_two_external_images_use_independent_launch_slots(self):
+        with TemporaryDirectory(prefix="clavenar-two-external-") as directory:
+            path = Path(directory)
+            first = path / "external.elf"
+            second = path / "external2.elf"
+            build_external_probe(first)
+            build_external_probe(second, writable=True)
+            archive = path / "programs.cpio"
+            args = ("-initrd", str(archive))
+            second_entry = (b"external2.elf", second.read_bytes())
+            archive.write_bytes(newc_archive(((b"external.elf", first.read_bytes()), second_entry)))
+            with self.boot_shell(qemu_args=args) as boot:
+                self.assertTrue(any(line.endswith(b" program=external") for line in boot.splitlines()), boot)
+                self.assertTrue(any(line.endswith(b" program=external2") for line in boot.splitlines()), boot)
+                for _ in range(2):
+                    output = self.shell.command("run external")
+                    output += self.shell.command("run external2")
+                    output += self.expect_line("wait external", b"external exited 0x000000000000002a")
+                    output += self.expect_line("wait external2", b"external2 exited 0x000000000000002a")
+                    self.assertIn(b"external data", output.splitlines())
+
+            archive.write_bytes(newc_archive(((b"external.elf", b"invalid ELF"), second_entry)))
+            with self.boot_shell(qemu_args=args) as boot:
+                self.assertIn(b"User ELF load failed for external", boot.splitlines())
+                self.expect_line("run external", b"external could not start")
+                self.shell.command("run external2")
+                self.expect_line("wait external2", b"external2 exited 0x000000000000002a")
+
     def test_external_reviewer_timeout_releases_the_waiting_shell(self):
         with TemporaryDirectory(prefix="clavenar-review-timeout-") as directory:
             path = Path(directory) / "external.elf"

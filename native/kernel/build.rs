@@ -5,13 +5,13 @@ mod image_limits;
 #[path = "build/network_profile.rs"]
 mod network_profile;
 
+use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::agent::{
     FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5,
     FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
     ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
-use clv_abi::{Program, USER_IMAGE_MAX_BYTES};
 use image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES};
 use sha2::{Digest, Sha256};
 use std::env;
@@ -51,7 +51,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", linker_script.display());
     let mut images = String::from("[\n");
     for &(program, name) in clv_abi::PROGRAMS {
-        if program == Program::External {
+        if program.external_slot().is_some() {
             images.push_str("None,\n");
         } else {
             writeln!(images, "Some(include_bytes!(\"{name}.elf\") as &[u8]),").unwrap();
@@ -62,7 +62,7 @@ fn main() {
     for name in ["shell"].into_iter().chain(
         clv_abi::PROGRAMS
             .iter()
-            .filter_map(|&(program, name)| (program != Program::External).then_some(name)),
+            .filter_map(|&(program, name)| program.external_slot().is_none().then_some(name)),
     ) {
         let program = userspace.join(name);
         println!("cargo:rerun-if-changed={}", program.display());

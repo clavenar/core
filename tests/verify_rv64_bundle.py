@@ -50,10 +50,13 @@ def verify(bundle, revision):
         archive = Path(directory) / "programs.cpio"
         archive.write_bytes(newc_archive(((b"external.elf", grant_example.read_bytes()),)))
         verify_external_grants(kernel, archive)
-        verify_external_publication(
-            kernel, build_cargo_example(target_dir, "stage_rename"), Path(directory) / "publication.img",
-        )
-        verify_external_review(kernel, build_cargo_example(target_dir, "review_publication"))
+        stager = build_cargo_example(target_dir, "stage_rename")
+        verify_external_publication(kernel, stager, Path(directory) / "publication.img")
+        reviewer = build_cargo_example(target_dir, "review_publication")
+        archive.write_bytes(newc_archive((
+            (b"external.elf", reviewer.read_bytes()), (b"external2.elf", stager.read_bytes()),
+        )))
+        verify_external_review(kernel, archive)
     print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
 
 
@@ -287,10 +290,11 @@ def verify_external_publication(kernel, program, journal):
     assert journal.read_bytes() == durable_image, "The read-only boot changed the journal."
 
 
-def verify_external_review(kernel, program):
-    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
+def verify_external_review(kernel, archive):
+    with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(archive)))) as guest:
         boot = guest.read_prompt("external reviewer boot")
-        assert b" program=external" in boot, boot
+        assert any(line.endswith(b" program=external") for line in boot.splitlines()), boot
+        assert any(line.endswith(b" program=external2") for line in boot.splitlines()), boot
         guest.command("mkdir /work")
         required = b"supervisor review required (use goal diff --via external)"
         for approved, contents in ((False, "draft result"), (True, "approved result")):
@@ -300,10 +304,10 @@ def verify_external_review(kernel, program):
             assert b"goal monitor=0x" in observed, observed
             grant = guest.command(f'goal grant-create report.txt "{contents}"').splitlines()
             assert b"creation granted" in grant, grant
-            launch = guest.command("agent run hello --stage-create")
+            launch = guest.command("agent run external2 --stage-create")
             child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
             assert child, launch
-            assert b"hello exited 0x0000000000000000" in guest.command("wait hello").splitlines()
+            assert b"external2 exited 0x0000000000000000" in guest.command("wait external2").splitlines()
             assert required in guest.command("goal diff").splitlines()
             assert b"cannot review rename via echo" in guest.command("goal diff --via echo").splitlines()
             assert required in guest.command("goal commit").splitlines()

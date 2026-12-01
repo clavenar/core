@@ -135,8 +135,8 @@ as task 1 and the shell as task 2. Task 3 runs ordinary `echo` launches,
 including agents and helpers. Task 4 runs `grep`. Task 5 runs `echo` for
 immediate goal observations, delegated resumes and rename reviews. Task 6
 runs `echo` for a background goal monitor. When a NIC initializes, task 7
-runs `netd` with its MAC address. Task 8 is available for an external ELF
-supplied at boot. Tasks 3, 5 and 6 share the
+runs `netd` with its MAC address. Tasks 8 and 9 are available for the
+boot-loaded `external` and `external2` ELFs. Tasks 3, 5 and 6 share the
 read/execute pages of one ELF. Each task receives its ID in `a0` and has
 its own Sv39 root and read/write, non-executable stack. `netd` has a 16 KiB
 stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
@@ -147,9 +147,10 @@ Syscall inputs can use a readable program mapping or the stack. Output
 buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
-frames per task, eight task stacks, up to six images and private writable
-pages for the external task. The standard build reserves 155 frames of 4 KiB
-each, `http-probe` alone reserves 157, and any build with `tls-probe` reserves 211.
+frames per task, nine task stacks, up to seven images and private writable
+pages for both external tasks. The standard build reserves 192 frames of
+4 KiB each, `http-probe` alone reserves 194, and any build with `tls-probe`
+reserves 248.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -200,11 +201,13 @@ To package the ELF with CPIO, run this in the directory containing
 printf '%s\n' external.elf | cpio --quiet -o -H newc > programs.cpio
 ```
 
-Pass `programs.cpio` to QEMU's `-initrd` option. The kernel reads a single
-uncompressed `newc` archive of up to 132 KiB and loads its regular
-`external.elf` entry. The 128 KiB ELF file limit and 64 KiB mapped image
-limit apply in both boot forms. A malformed archive or duplicate entry
-leaves the external task unavailable. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
+Pass `programs.cpio` to QEMU's `-initrd` option. A single uncompressed
+`newc` archive of up to 260 KiB can contain `external.elf`, `external2.elf`
+or both. Include both names as separate lines in the CPIO input to load
+two programs. Run the second with `run external2`. Each ELF file has a
+128 KiB input limit and a 64 KiB mapped image limit. A malformed archive
+or duplicate entry disables both external slots. If the archive is valid,
+a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
 To try private writable data, add `--cfg external_data` to the compile
 command and use `userspace/external.ld` as its linker script. Start QEMU with
@@ -6280,6 +6283,13 @@ The external reviewer has two seconds to exit, bounded by any earlier goal
 deadline. A stalled launch reports `external review timed out` and returns
 to the shell. If the goal is still live, the owner can review the pending
 batch again or discard it.
+
+To run an independent stager in the same guest, build the
+`stage_rename` example too. Name the reviewer ELF `external.elf` and the
+stager ELF `external2.elf`, then package both with the
+[CPIO command](#launch-an-independently-compiled-elf). Use
+`agent run external2 --stage-create` and `wait external2`. The two
+boot-loaded programs run in distinct Sv39 tasks.
 
 #### Give one agent both file grants
 

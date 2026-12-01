@@ -1128,7 +1128,8 @@ fn run_requested_agent(
 
     let length = frame.registers[REG_A5];
     let empty_hello = program == PROGRAM_HELLO && length == 0;
-    let staging_agent = program == PROGRAM_HELLO || program == Program::External as usize;
+    let staging_agent = program == PROGRAM_HELLO
+        || Program::from_raw(program).is_some_and(|program| program.external_slot().is_some());
     let kind = match flags & !(RUN_SUSPENDED | RUN_REPLY_LIMIT | RUN_CHECKPOINT) {
         0 => RequestKind::DelegateWithFile,
         RUN_PLAN_INTENT => RequestKind::PlanIntent,

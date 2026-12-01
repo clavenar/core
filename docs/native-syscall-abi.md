@@ -1528,10 +1528,10 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | Bit 8 only | `McpInit` (tag 17) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP initialization](#goal-authorized-https). |
 | Bit 9 only | `McpList` (tag 18) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool discovery](#goal-authorized-https). |
 | Bit 10 only | `McpCall` (tag 19) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool call](#goal-authorized-https). |
-| Bit 11 only | `StageReplacement` (tag 20) | Empty request for `hello` or `external`. The agent uses call 64 mode 3 to stage the replacement already bound to its file grant. |
-| Bit 12 only | `ProposeReplacement` (tag 21) | 0–64 proposed replacement bytes for `hello` or `external`. The agent uses call 64 mode 5 with a size-limited grant. |
-| Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello` or `external`. Bit 0 selects exact replacement for the first grant and bit 1 selects exact replacement for the second. A clear bit selects an exact rename. Bits 2–7 must be zero. |
-| Bit 14 only | `StageCreation` (tag 23) | Empty request for `hello` or `external`. The agent uses call 64 mode 7 to stage the exact new file. |
+| Bit 11 only | `StageReplacement` (tag 20) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 3 to stage the replacement already bound to its file grant. |
+| Bit 12 only | `ProposeReplacement` (tag 21) | 0–64 proposed replacement bytes for `hello`, `external` or `external2`. The agent uses call 64 mode 5 with a size-limited grant. |
+| Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello`, `external` or `external2`. Bit 0 selects exact replacement for the first grant and bit 1 selects exact replacement for the second. A clear bit selects an exact rename. Bits 2–7 must be zero. |
+| Bit 14 only | `StageCreation` (tag 23) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 7 to stage the exact new file. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the

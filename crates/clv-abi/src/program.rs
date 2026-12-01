@@ -15,9 +15,19 @@ programs! {
     Echo => "echo",
     Grep => "grep",
     External => "external",
+    External2 => "external2",
 }
 
 impl Program {
+    /// Returns the boot image slot for a program supplied in the initrd.
+    pub const fn external_slot(self) -> Option<usize> {
+        match self {
+            Self::External => Some(0),
+            Self::External2 => Some(1),
+            _ => None,
+        }
+    }
+
     pub const fn from_raw(selector: usize) -> Option<Self> {
         if selector < PROGRAMS.len() {
             Some(PROGRAMS[selector].0)

@@ -115,7 +115,7 @@ impl Children {
                     self.handles[program as usize] = handle;
                 } else {
                     print(name);
-                    print(if program == Program::External {
+                    print(if program.external_slot().is_some() {
                         b" could not start\r\n"
                     } else {
                         b" is already running\r\n"
@@ -636,8 +636,9 @@ impl Children {
         let (kind, arguments) = request_kind(arguments, RequestKind::ReadFile);
         let (name, arguments) = split_word(arguments);
         let (directory, payload) = split_word(arguments);
-        let Some(program @ (Program::Hello | Program::External)) =
-            Program::named(name).filter(|_| !payload.is_empty())
+        let Some(program) = Program::named(name).filter(|&program| {
+            !payload.is_empty() && (program == Program::Hello || program.external_slot().is_some())
+        })
         else {
             return Entry::AskAt.usage();
         };
@@ -766,7 +767,7 @@ fn agent_run_args(
         let (name, args) = split_word(rest);
         let flag = GoalFlag::parse(name);
         if program != Program::Hello
-            && !(program == Program::External && matches!(flag, GoalFlag::StageRename | GoalFlag::StageWrite | GoalFlag::StageCreate | GoalFlag::StageFilePair))
+            && !(program.external_slot().is_some() && matches!(flag, GoalFlag::StageRename | GoalFlag::StageWrite | GoalFlag::StageCreate | GoalFlag::StageFilePair))
         {
             return None;
         }

@@ -3,7 +3,7 @@ pub(crate) use clavenar_kernel_portable::frame::{FRAME_SIZE, Frame, FrameAllocat
 use clv_abi::USER_IMAGE_MAX_BYTES;
 
 use super::sv39::{SHARED_TABLE_COUNT, TASK_TABLE_COUNT};
-use crate::programs::{BOOT_IMAGES, STACK_PAGE_COUNT, TASK_COUNT};
+use crate::programs::{BOOT_IMAGES, EXTERNAL_IMAGE_COUNT, STACK_PAGE_COUNT, TASK_COUNT};
 
 const IMAGE_PAGES: usize = {
     let mut pages = 0;
@@ -14,12 +14,12 @@ const IMAGE_PAGES: usize = {
     }
     pages
 };
-// Reserve an extra copy of the external image's writable pages for its task.
+// Each external task needs its own writable pages in addition to the boot template.
 const FRAME_COUNT: usize = SHARED_TABLE_COUNT
     + TASK_TABLE_COUNT * TASK_COUNT
     + STACK_PAGE_COUNT
     + IMAGE_PAGES
-    + USER_IMAGE_MAX_BYTES.div_ceil(FRAME_SIZE);
+    + EXTERNAL_IMAGE_COUNT * USER_IMAGE_MAX_BYTES.div_ceil(FRAME_SIZE);
 // SAFETY: The linker places this zero-initialized array in the writable LOAD
 // segment. The ELF loader supplies the zero-filled memory for the section.
 #[unsafe(link_section = ".frame_pool")]
