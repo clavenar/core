@@ -1685,7 +1685,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         else:
             reply, spent = label + b" invalid response", 1
     https_status = ()
-    if case in ("complete", "configured-pattern", "catalog-budget", "page-limit"):
+    if checkpoint or case in ("complete", "configured-pattern", "catalog-budget", "page-limit"):
         https_status = (
             f"https_peer={profile.selection or 'primary'} grants=none".encode(),
             f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
@@ -2512,10 +2512,10 @@ def checkpoint_journal_args(journal, *, read_only=False):
     )
 
 
-def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None):
+def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None, case="complete"):
     program = "hello" if worker is None else "external"
     worker_digest = None if worker is None else sha256(worker.read_bytes()).hexdigest()
-    journal = directory / f"native-mcp-{program}.img"
+    journal = directory / f"native-mcp-{program}-{case}.img"
     blank = b"CLVCHK01".ljust(1024 * 1024, b"\0")
     journal.write_bytes(blank)
     expected_metadata = ()
@@ -2543,7 +2543,7 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
             guest_command(guest, "goal close")
         link = CountingLink(host)
         budget = check_mcp_peer(link, guest, log, credentials=credentials, profile=profile,
-                                case="complete", operation="mcp-call", checkpoint=True,
+                                case=case, operation="mcp-call", checkpoint=True,
                                 program=program, agent_digest=worker_digest)
         require_transmit_balance(budget, link.guest_bytes, None)
         digest = re.search(rb"(?m)^https_peer_policy_sha256=([0-9a-f]{64})\r?$", log)
@@ -2570,10 +2570,14 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
             wrong_program = guest_command(guest, "recv --checkpoint hello").splitlines()
             if executable not in status or b"no completed checkpoint reply" not in wrong_program:
                 raise RuntimeError("External checkpoint identity differs from the pinned worker")
-        expected = (profile.result_text or "Hello from MCP").encode()
+        if case == "tool-error":
+            expected, reply_bytes = b"MCP call tool failed", 1
+        else:
+            expected = (profile.result_text or "Hello from MCP").encode()
+            reply_bytes = len(expected)
         for _ in range(2):
             reply = guest_command(guest, f"recv --checkpoint {program}").splitlines()
-            if expected not in reply or b"read_bytes=0 reply_bytes=%d" % len(expected) not in reply:
+            if expected not in reply or b"read_bytes=0 reply_bytes=%d" % reply_bytes not in reply:
                 raise RuntimeError(f"The native checkpoint did not recover its result: {reply!r}")
         if select([host], [], [], 0.1)[0]:
             raise RuntimeError("Reading the completed checkpoint contacted the peer")
@@ -2593,12 +2597,14 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     completed = journal.read_bytes()
     if completed == blank:
         raise RuntimeError("The completed test call left no record")
+    if MCP_TOOL_ERROR_DETAIL.encode() in completed:
+        raise RuntimeError("The native checkpoint stored the tool's error text")
     boot(image, extra_args=journal_args(True), verify=recover)
     if worker is not None:
         boot(image, extra_args=journal_args(True, include_worker=False), verify=missing_worker)
     if journal.read_bytes() != completed:
         raise RuntimeError("Read-only recovery changed the native checkpoint")
-    print(f"Host verified {program} native MCP result recovery without a peer request", flush=True)
+    print(f"Host verified {program} native MCP {case} recovery without a peer request", flush=True)
 
 
 def check_native_checkpoint_interruption(image, directory, args, *, credentials, profile):
@@ -2989,6 +2995,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             check_native_checkpoint(image, files, args, credentials=valid, profile=profile)
             worker = build_cargo_example(files / "external", "read_grant")
             check_native_checkpoint(image, files, args, credentials=valid, profile=profile, worker=worker)
+            check_native_checkpoint(image, files, args, credentials=valid, profile=profile, case="tool-error")
             check_native_checkpoint_interruption(image, files, args, credentials=valid, profile=profile)
             return
 

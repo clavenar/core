@@ -380,11 +380,12 @@ impl CheckpointRecord {
                 })
             }
             Self::Native(saved, NativeOutcome::Completed(result)) if saved.peer_matches() => {
+                let (kind, bytes) = result.reply();
                 Some(CheckpointReply {
-                    kind: ReplyKind::Matches,
-                    bytes: result.text(),
+                    kind,
+                    bytes,
                     read_spent: 0,
-                    reply_spent: result.text().len(),
+                    reply_spent: bytes.len(),
                     host_calls: None,
                 })
             }
@@ -875,8 +876,8 @@ impl Scheduler {
         }
         let journal = self.checkpoint_disk.as_ref()?;
         match journal.record.as_ref()? {
-            CheckpointRecord::Native(_, NativeOutcome::Completed(_)) => {
-                Some(Poll::Ready(HttpsStatus::Complete))
+            CheckpointRecord::Native(_, NativeOutcome::Completed(receipt)) => {
+                Some(Poll::Ready(receipt.status()))
             }
             CheckpointRecord::Native(_, NativeOutcome::Pending) => {
                 Some(if journal.pending_save.is_some() {

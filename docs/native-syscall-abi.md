@@ -1997,6 +1997,11 @@ flush before allowing the agent to collect the result. A failed flush
 returns HTTPS status 23 to the live agent. A transport failure leaves the
 pending record to preserve the unknown outcome.
 
+A verified MCP tool failure also settles the checkpoint. Tag 15 for
+`hello` or 16 for an external worker retains the same peer binding and
+frame totals. The saved reply is `McpCallFailed` with one status byte.
+The provider's error body stays outside the journal.
+
 External native records use tags 11 and 12 for pending and completed.
 They place the program selector and its 32-byte ELF digest directly
 after the peer policy digest. The boot shell pins that ELF on goal creation.

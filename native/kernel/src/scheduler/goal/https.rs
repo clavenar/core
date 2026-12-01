@@ -84,6 +84,11 @@ struct HttpsExchange {
 }
 
 impl HttpsExchange {
+    fn has_mcp_receipt(&self, status: HttpsStatus) -> bool {
+        self.kind == HttpsRequest::McpCall
+            && matches!(status, HttpsStatus::Complete | HttpsStatus::McpToolFailed)
+    }
+
     fn finish(
         &mut self,
         tasks: &mut [Task],
@@ -287,16 +292,15 @@ impl Scheduler {
             Phase::Finished { status, length } => (status, length),
             _ => return Some((0, None)),
         };
-        let status =
-            if network_status == HttpsStatus::Complete && exchange.kind == HttpsRequest::McpCall {
-                match self.poll_native_checkpoint_result(exchange.launch) {
-                    Some(Poll::Pending) => return Some((0, None)),
-                    Some(Poll::Ready(status)) => status,
-                    None => network_status,
-                }
-            } else {
-                network_status
-            };
+        let status = if exchange.has_mcp_receipt(network_status) {
+            match self.poll_native_checkpoint_result(exchange.launch) {
+                Some(Poll::Pending) => return Some((0, None)),
+                Some(Poll::Ready(status)) => status,
+                None => network_status,
+            }
+        } else {
+            network_status
+        };
         let copied = if status == HttpsStatus::Complete
             && (exchange.kind == HttpsRequest::McpCall
                 || include_probe_body && exchange.kind == HttpsRequest::Probe)
@@ -539,14 +543,14 @@ impl Scheduler {
             0
         };
         let launch = exchange.launch;
-        let receipt = if status == HttpsStatus::Complete
-            && exchange.kind == HttpsRequest::McpCall
+        let receipt = if exchange.has_mcp_receipt(status)
             && let Some(goal) = self
                 .goal
                 .as_ref()
                 .filter(|goal| goal.checkpoint_child == Some(launch))
         {
             NativeReceipt::capture(
+                status,
                 &exchange.result[..length],
                 goal.https_tx.sent.saturating_sub(exchange.tx_start),
                 goal.https_rx.received.saturating_sub(exchange.rx_start),

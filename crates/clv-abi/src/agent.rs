@@ -1,5 +1,5 @@
 use crate::goal::GoalStatus;
-use crate::net::HttpsPeer;
+use crate::net::{HttpsPeer, HttpsStatus};
 use crate::tool::ToolId;
 use crate::{MESSAGE_MAX_BYTES, PATH_MAX_BYTES, Program, ReplyKind, RequestKind};
 
@@ -404,8 +404,14 @@ impl<'a> CheckpointReply<'a> {
         metadata: usize,
     ) -> Option<Self> {
         let kind = ReplyKind::from_raw(metadata & 0xff)?;
-        if !matches!(kind, ReplyKind::Matches | ReplyKind::HostToolFailed) || metadata >> 8 > 2 {
-            return None;
+        match kind {
+            ReplyKind::Matches | ReplyKind::HostToolFailed if metadata >> 8 <= 2 => {}
+            ReplyKind::McpCallFailed
+                if metadata >> 8 == 0
+                    && read_spent == 0
+                    && reply_spent == 1
+                    && bytes == [HttpsStatus::McpToolFailed as u8] => {}
+            _ => return None,
         }
         Some(Self {
             kind,

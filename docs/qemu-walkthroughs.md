@@ -911,6 +911,11 @@ runs `goal cancel --checkpoint` and boots again to verify `native-cancelled`
 with the same peer fingerprint. Both recovery boots send zero network
 frames.
 
+When the authenticated MCP peer returns a tool failure, the fixture
+reboots and verifies that `recv --checkpoint hello` prints
+`MCP call tool failed` with a one-byte reply count. It also checks the
+journal for the absence of the tool's error text.
+
 The fixture also runs the independently compiled `read_grant` ELF through
 the native transport. For an interactive run, supply that ELF with
 `-initrd`, add `--agent-sha256 SHA256` to the goal, then use
