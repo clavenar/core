@@ -4,6 +4,7 @@ from contextlib import closing
 from hashlib import sha256
 import os
 import re
+import sqlite3
 from pathlib import Path
 from select import select
 from subprocess import PIPE, STDOUT, Popen, run
@@ -225,6 +226,23 @@ class Amd64Boot(unittest.TestCase):
                 self.assertEqual(denied.returncode, 2)
                 self.assertIn(b"SHA-256 mismatch", denied.stderr)
                 self.assertFalse(journal.exists())
+
+    def test_session_records_measured_machine(self):
+        with TemporaryDirectory() as directory:
+            journal = Path(directory) / "broker.sqlite3"
+            archive = Path(directory) / "boot.cpio"
+            archive.write_bytes(newc_archive([(b"wasm/readme.txt", b"receipt")]))
+            accel = os.getenv("CLV_AMD64_ACCEL", "tcg")
+            args = ["--arch", "amd64", "--accel", accel, "--mode", "search", "--journal", journal]
+            for extra in ([], ["--initrd", archive]):
+                with closing(QemuShell(broker_args=[*args, *extra])) as guest:
+                    self.assertIn(b"host bridge ready", guest.read_prompt("measured machine"))
+            with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                rows = db.execute("SELECT architecture,accelerator,kernel_sha256,initrd_sha256 "
+                                  "FROM sessions JOIN machine_boots ON session_id=id ORDER BY sessions.rowid")
+                kernel_pin = sha256(KERNEL.read_bytes()).hexdigest()
+                self.assertEqual(list(rows), [("amd64", accel, kernel_pin, None),
+                                              ("amd64", accel, kernel_pin, sha256(archive.read_bytes()).hexdigest())])
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

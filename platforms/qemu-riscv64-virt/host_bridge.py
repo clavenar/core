@@ -56,6 +56,13 @@ class Service(NamedTuple):
     max_units: int
 
 
+class BootIdentity(NamedTuple):
+    architecture: str
+    accelerator: str
+    kernel_sha256: str
+    initrd_sha256: str | None
+
+
 class Journal:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
@@ -69,6 +76,13 @@ class Journal:
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY NOT NULL,
                 budget_units INTEGER NOT NULL CHECK (budget_units >= 0)
+            );
+            CREATE TABLE IF NOT EXISTS machine_boots (
+                session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id),
+                architecture TEXT NOT NULL,
+                accelerator TEXT NOT NULL,
+                kernel_sha256 TEXT NOT NULL CHECK (length(kernel_sha256) = 64),
+                initrd_sha256 TEXT CHECK (length(initrd_sha256) = 64)
             );
             CREATE TABLE IF NOT EXISTS requests (
                 session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -134,7 +148,8 @@ class Journal:
                 db.execute("ALTER TABLE requests ADD COLUMN selector INTEGER")
 
     def create_session(
-        self, session: str, budget_units: int, model: str | None, budget_calls: int | None
+        self, session: str, budget_units: int, model: str | None, budget_calls: int | None,
+        *, boot_identity: BootIdentity | None = None,
     ) -> None:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -142,6 +157,10 @@ class Journal:
                 "INSERT INTO sessions (id, budget_units) VALUES (?, ?)",
                 (session, budget_units),
             )
+            if boot_identity is not None:
+                self.db.execute(
+                    "INSERT INTO machine_boots VALUES (?, ?, ?, ?, ?)", (session, *boot_identity)
+                )
             if model is not None:
                 self.db.execute(
                     "INSERT INTO model_sessions (session_id, model) VALUES (?, ?)",
@@ -558,10 +577,11 @@ def main() -> int:
             parser.error(str(error))
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel)
-        return run_session(args, parser, path, checkpoint_disk, boot)
+        identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
+        return run_session(args, parser, path, checkpoint_disk, boot, identity)
 
 
-def run_session(args, parser, path, checkpoint_disk, boot):
+def run_session(args, parser, path, checkpoint_disk, boot, identity):
     if args.mode == "replay":
         source = args.replay_journal.resolve()
         if journal_files(source) & journal_files(path):
@@ -630,7 +650,7 @@ def run_session(args, parser, path, checkpoint_disk, boot):
         session = uuid4().hex
         if checkpoint_disk is not None:
             create_checkpoint_disk(checkpoint_disk, session)
-        journal.create_session(session, budget, model, call_budget)
+        journal.create_session(session, budget, model, call_budget, boot_identity=identity)
         print(
             f"host session {session} {budget_info} journal={path}",
             file=sys.stderr,
