@@ -79,6 +79,19 @@ the Cargo command with `--profile dev`. Pass
 
 [Boot with a read-only VirtIO block image](docs/qemu-walkthroughs.md#probe-a-virtio-block-device) · [Recover a marker after reboot](docs/qemu-walkthroughs.md#recover-a-virtio-block-marker-after-reboot) · [Recover a previous journal record](docs/qemu-walkthroughs.md#recover-a-previous-journal-record)
 
+### Build a distributable RV64 ELF
+
+With Python 3 and the build prerequisites above, run this from `core`.
+
+```sh
+python3 -B xtask/rv64_release.py
+```
+
+The command builds the default image with the workspace lockfile and
+normalizes source paths in the output. It prints the path to the stripped ELF
+under `target/rv64-release/`. Use that path with the quickstart's QEMU
+`-kernel` option. Pass `--target-dir DIR` to write the build outputs elsewhere.
+
 ### Test the guest-only shell in QEMU
 
 With Python 3 and the build and boot prerequisites above, run this from the
