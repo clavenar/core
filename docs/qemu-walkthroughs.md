@@ -363,12 +363,14 @@ VirtIO RNG seed and usable Unix time to start the query.
 
 The RV64 client keeps `probe.clavenar.test` for SNI and hostname
 verification. It uses `embedded-tls` with `rustpki`, TLS 1.3 and
-`TLS_AES_128_GCM_SHA256`. It checks a P-256 certificate path with up to one
-intermediate against the fixture CA. The verifier checks the validity
+`TLS_AES_128_GCM_SHA256`. It checks a P-256 certificate path with up to two
+intermediates against the fixture CA. The verifier checks the validity
 dates, server-auth usage, DNS subject alternative name and the peer's TLS
-signature. The fixture accepts a chain issued by the configured CA and
-rejects a chain issued by another CA. After authenticating the peer, `netd` sends
+signature. The fixture accepts chains with one or two intermediates
+issued by the configured CA. It rejects chains issued by another CA or
+with three intermediates. After authenticating the peer, `netd` sends
 `GET /probe` with `Host: probe.clavenar.test:8443` over TLS.
+[TLS certificate messages](https://www.rfc-editor.org/rfc/rfc9846.html#section-4.4.2)
 `netd` advertises `http/1.1` during TLS negotiation. The fixture
 verifies that a server offering HTTP/2 and HTTP/1.1 selects HTTP/1.1.
 [TLS application protocol negotiation](https://www.rfc-editor.org/rfc/rfc7301.html#section-3)

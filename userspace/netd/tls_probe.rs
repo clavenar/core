@@ -33,7 +33,7 @@ use super::http_response::{
 use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
 use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
 
-const CERTIFICATE_BYTES: usize = 2048;
+const CERTIFICATE_BYTES: usize = 3072;
 const READ_RECORD_BYTES: usize = (1 << 14) + 256; // Maximum TLS 1.3 ciphertext payload.
 const WRITE_RECORD_BYTES: usize = 2048;
 
@@ -563,11 +563,19 @@ impl TlsVerifier<Aes128GcmSha256> for PeerVerifier {
         else {
             return Err(TlsError::InvalidCertificate);
         };
-        let intermediate = match intermediates {
-            [] => None,
-            [CertificateEntryRef::X509(issuer)] => Some(CertificateDer::from(*issuer)),
-            _ => return Err(TlsError::InvalidCertificate),
-        };
+        let mut issuers = [
+            CertificateDer::from_slice(&[]),
+            CertificateDer::from_slice(&[]),
+        ];
+        let path = issuers
+            .get_mut(..intermediates.len())
+            .ok_or(TlsError::InvalidCertificate)?;
+        for (slot, entry) in path.iter_mut().zip(intermediates) {
+            let CertificateEntryRef::X509(issuer) = entry else {
+                return Err(TlsError::InvalidCertificate);
+            };
+            *slot = CertificateDer::from(*issuer);
+        }
         let leaf_der = CertificateDer::from(*leaf);
         let leaf = EndEntityCert::try_from(&leaf_der).map_err(|_| TlsError::InvalidCertificate)?;
         let ca = CertificateDer::from(self.endpoint.trust_anchor);
@@ -577,7 +585,7 @@ impl TlsVerifier<Aes128GcmSha256> for PeerVerifier {
         leaf.verify_for_usage(
             &[&P256Sha256],
             &[anchor],
-            intermediate.as_slice(),
+            path,
             now,
             KeyUsage::server_auth(),
             None,
