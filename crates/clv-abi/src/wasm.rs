@@ -13,7 +13,10 @@ const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 pub const GOAL_AUDIT_WASM: usize = 6;
 
-pub type EncodedLaunchAudit = [[u8; 8]; 8];
+pub type EncodedLaunchAudit = [[u8; 8]; 12];
+const MODULE_DIGEST: core::ops::Range<usize> = 3..7;
+const VERIFIED_BYTES: usize = 7;
+const RESULT_DIGEST: core::ops::Range<usize> = 8..12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -83,12 +86,13 @@ pub struct LaunchAudit {
     pub reply: Option<EvaluationReply>,
     pub completion: Option<CompletionKind>,
     pub verified_module_bytes: Option<u16>,
+    pub result_sha256: Option<[u8; SHA256_BYTES]>,
 }
 
 impl LaunchAudit {
     pub fn encode(self) -> EncodedLaunchAudit {
-        let mut row = [[0; 8]; 8];
-        let [agent, child, options, digest @ .., verified] = &mut row;
+        let mut row = [[0; 8]; 12];
+        let [agent, child, options, ..] = &mut row;
         *agent = (self.agent as u64).to_le_bytes();
         *child = (self.child as u64).to_le_bytes();
         let [low, high] = self.fuel.to_le_bytes();
@@ -99,14 +103,19 @@ impl LaunchAudit {
             low,
             high,
             u8::from(self.capture_stdout) | self.completion.map_or(0, |kind| (kind as u8 + 1) << 1),
-            u8::from(self.module_sha256.is_some()),
+            u8::from(self.module_sha256.is_some()) | (u8::from(self.result_sha256.is_some()) << 1),
             reply,
             delivery,
         ];
-        if let Some(sha256) = self.module_sha256 {
-            digest.as_flattened_mut().copy_from_slice(&sha256);
+        for (sha256, words) in [
+            (self.module_sha256, MODULE_DIGEST),
+            (self.result_sha256, RESULT_DIGEST),
+        ] {
+            if let Some(sha256) = sha256 {
+                row[words].as_flattened_mut().copy_from_slice(&sha256);
+            }
         }
-        *verified = self
+        row[VERIFIED_BYTES] = self
             .verified_module_bytes
             .map_or(0, |bytes| u64::from(bytes) + 1)
             .to_le_bytes();
@@ -114,7 +123,7 @@ impl LaunchAudit {
     }
 
     pub fn decode(row: &EncodedLaunchAudit) -> Option<Self> {
-        let [agent, child, options, digest @ .., verified] = row;
+        let [agent, child, options, ..] = row;
         let [
             source,
             arguments,
@@ -136,22 +145,28 @@ impl LaunchAudit {
         if agent == 0 || child == 0 || usize::from(arguments) > MAX_ARGUMENTS || fuel > MAX_FUEL {
             return None;
         }
-        let digest: [u8; SHA256_BYTES] = digest.as_flattened().try_into().ok()?;
-        let module_sha256 = match hashed {
-            0 if digest == [0; SHA256_BYTES] => None,
-            1 => Some(digest),
-            _ => return None,
-        };
+        if hashed & !3 != 0 {
+            return None;
+        }
+        let module_sha256 = decode_audit_digest(&row[MODULE_DIGEST], hashed & 1 != 0)?;
+        let result_sha256 = decode_audit_digest(&row[RESULT_DIGEST], hashed & 2 != 0)?;
         let reply = if reply == 0 && delivery == 0 {
             None
         } else {
             Some(EvaluationReply::decode(reply, delivery)?)
         };
+        if result_sha256.is_some()
+            && !reply.is_some_and(|reply| {
+                reply.queued && matches!(reply.kind, ReplyKind::WasmValue | ReplyKind::WasmOutput)
+            })
+        {
+            return None;
+        }
         let completion = match stdout >> 1 {
             0 => None,
             kind => Some(CompletionKind::from_raw(usize::from(kind - 1))?),
         };
-        let verified_module_bytes = match u64::from_le_bytes(*verified) {
+        let verified_module_bytes = match u64::from_le_bytes(row[VERIFIED_BYTES]) {
             0 => None,
             count if source == ModuleSource::File => Some(u16::try_from(count - 1).ok()?),
             _ => return None,
@@ -167,8 +182,14 @@ impl LaunchAudit {
             reply,
             completion,
             verified_module_bytes,
+            result_sha256,
         })
     }
+}
+
+fn decode_audit_digest(words: &[[u8; 8]], present: bool) -> Option<Option<[u8; SHA256_BYTES]>> {
+    let bytes = words.as_flattened().try_into().ok()?;
+    (present || bytes == [0; SHA256_BYTES]).then_some(present.then_some(bytes))
 }
 
 #[derive(Clone, Copy)]
@@ -317,6 +338,7 @@ mod tests {
             reply: EvaluationReply::new(ReplyKind::WasmOutput, 5, true),
             completion: Some(CompletionKind::Exited),
             verified_module_bytes: Some(78),
+            result_sha256: Some([10; SHA256_BYTES]),
         }
         .encode();
         let decoded = LaunchAudit::decode(&row).unwrap();
@@ -332,6 +354,7 @@ mod tests {
         assert!(decoded.source == ModuleSource::File && decoded.capture_stdout);
         assert!(decoded.completion == Some(CompletionKind::Exited));
         assert_eq!(decoded.verified_module_bytes, Some(78));
+        assert_eq!(decoded.result_sha256, Some([10; SHA256_BYTES]));
         assert_eq!(decoded.module_sha256, Some([9; SHA256_BYTES]));
         let reply = decoded.reply.unwrap();
         assert!(reply.queued && !reply.collected && reply.kind == ReplyKind::WasmOutput);

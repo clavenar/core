@@ -263,6 +263,10 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
         line.write(b" verified_module_bytes=");
         line.write(decimal(usize::from(bytes), &mut [0; DIGITS]));
     }
+    if let Some(digest) = row.result_sha256 {
+        line.write(b" result_sha256=");
+        line.write(&hex_digest(&digest));
+    }
     line.finish(&[]);
 }
 

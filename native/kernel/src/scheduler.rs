@@ -953,7 +953,7 @@ impl Scheduler {
         if let Some(goal) = &mut self.goal {
             let decision = goal.charge_reply(launch.handle, length);
             if let MessageKind::Reply(kind) = reply.kind {
-                goal.record_wasm_reply(launch.handle, kind, length, decision.is_ok());
+                goal.record_wasm_reply(launch.handle, kind, reply.bytes(false), decision.is_ok());
             }
             if let Err(event) = decision {
                 self.record_denial(event);

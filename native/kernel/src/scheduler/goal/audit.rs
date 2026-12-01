@@ -73,6 +73,7 @@ impl GoalAudit {
             reply: None,
             completion: None,
             verified_module_bytes: None,
+            result_sha256: None,
         };
         let bytes = request.bytes(false);
         let input = match kind {
@@ -405,16 +406,22 @@ impl super::Goal {
         &mut self,
         child: usize,
         kind: ReplyKind,
-        bytes: usize,
+        bytes: &[u8],
         queued: bool,
     ) {
-        let Some(reply) = EvaluationReply::new(kind, bytes, queued) else {
+        let Some(reply) = EvaluationReply::new(kind, bytes.len(), queued) else {
             return;
         };
         if let Some(row) = self.audit.wasm_row_mut(child) {
             let mut decoded = LaunchAudit::decode(row).expect("stored Wasm launch row");
             if !decoded.reply.is_some_and(|previous| previous.queued) {
                 decoded.reply = Some(reply);
+                if queued
+                    && !self.guest_only
+                    && matches!(kind, ReplyKind::WasmValue | ReplyKind::WasmOutput)
+                {
+                    decoded.result_sha256 = Some(Sha256::digest(bytes).into());
+                }
                 *row = decoded.encode();
             }
         }

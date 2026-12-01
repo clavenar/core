@@ -504,6 +504,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("wait hello", f"hello exited 0x{exit_code:016x}".encode())
                     self.expect_line("recv hello", reply)
                     self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
+                    if limit == 3:
+                        audit = self.shell.command("goal audit --wasm")
+                        self.assertIn(b"reply=value reply_bytes=4 queued=no", audit)
+                        self.assertNotIn(b"result_sha256=", audit)
                     self.expect_line("goal close", b"goal closed")
 
     def test_agent_wasm_file_uses_its_directory_grant_and_read_budget(self):
@@ -564,8 +568,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(report, audit)
                 if read:
                     self.assertIn(f"verified_module_bytes={read}".encode(), audit)
+                    result_digest = sha256(pack("<i", 42)).hexdigest().encode()
+                    self.assertIn(b"result_sha256=" + result_digest, audit)
                 else:
                     self.assertNotIn(b"verified_module_bytes", audit)
+                    self.assertNotIn(b"result_sha256=", audit)
                 self.expect_line("goal close", b"goal closed")
                 self.assertIn(report, self.shell.command("goal audit --last-closed --wasm"))
 
@@ -619,6 +626,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertIn(b"reply=stdout reply_bytes=8 queued=yes", audit)
                 self.assertNotIn(digest.encode(), audit)
                 self.assertNotIn(b"expected_sha256", audit)
+                self.assertNotIn(b"result_sha256=", audit)
                 self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
                 self.expect_line("goal close", b"goal closed")
 

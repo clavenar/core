@@ -374,8 +374,9 @@ collected. Inline modules have a measured
 digest and file-backed modules show the expected digest when supplied.
 After a matching file read, `verified_module_bytes` reports how many bytes
 the kernel checked and delivered.
-Guest-only rows omit digests. Use `goal audit --last-closed --wasm` after
-the goal closes.
+Queued public value and stdout replies include `result_sha256` for the
+exact reply bytes. Guest-only rows omit digests. Use
+`goal audit --last-closed --wasm` after the goal closes.
 
 SDK callers can opt into `parse_with_wasi_stdout` and provide an output
 slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1
