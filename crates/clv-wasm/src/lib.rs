@@ -16,6 +16,7 @@ pub enum Error {
     InvalidModule,
     UnsupportedModule,
     LimitExceeded,
+    Trap,
 }
 
 /// Evaluates the validated module's `run` export.
@@ -114,7 +115,7 @@ impl Module {
                 }
                 Instruction::Binary(opcode) => {
                     let left = depth - 2;
-                    operands[left] = binary(opcode, operands[left], operands[left + 1]);
+                    operands[left] = binary(opcode, operands[left], operands[left + 1])?;
                     depth -= 1;
                 }
             }
@@ -149,7 +150,7 @@ fn parse_body(mut body: Reader<'_>) -> Result<Module, Error> {
             }
             0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
             0x45 | 0x67..=0x69 => (Instruction::Unary(opcode), 1, 1),
-            0x46..=0x4f | 0x6a..=0x6c | 0x71..=0x78 => (Instruction::Binary(opcode), 2, 1),
+            0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), 2, 1),
             _ => return Err(Error::UnsupportedModule),
         };
         depth = depth.checked_sub(inputs).ok_or(Error::InvalidModule)? + outputs;
@@ -171,8 +172,8 @@ fn unary(opcode: u8, value: i32) -> i32 {
     }
 }
 
-fn binary(opcode: u8, lhs: i32, rhs: i32) -> i32 {
-    match opcode {
+fn binary(opcode: u8, lhs: i32, rhs: i32) -> Result<i32, Error> {
+    let result = match opcode {
         0x46 => i32::from(lhs == rhs),
         0x47 => i32::from(lhs != rhs),
         0x48 => i32::from(lhs < rhs),
@@ -186,6 +187,11 @@ fn binary(opcode: u8, lhs: i32, rhs: i32) -> i32 {
         0x6a => lhs.wrapping_add(rhs),
         0x6b => lhs.wrapping_sub(rhs),
         0x6c => lhs.wrapping_mul(rhs),
+        0x6d => lhs.checked_div(rhs).ok_or(Error::Trap)?,
+        0x6e => (lhs as u32).checked_div(rhs as u32).ok_or(Error::Trap)? as i32,
+        0x6f if rhs == -1 => 0,
+        0x6f => lhs.checked_rem(rhs).ok_or(Error::Trap)?,
+        0x70 => (lhs as u32).checked_rem(rhs as u32).ok_or(Error::Trap)? as i32,
         0x71 => lhs & rhs,
         0x72 => lhs | rhs,
         0x73 => lhs ^ rhs,
@@ -195,7 +201,8 @@ fn binary(opcode: u8, lhs: i32, rhs: i32) -> i32 {
         0x77 => lhs.rotate_left(rhs as u32),
         0x78 => lhs.rotate_right(rhs as u32),
         _ => unreachable!("decoded binary instruction"),
-    }
+    };
+    Ok(result)
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -404,6 +411,33 @@ mod tests {
             Module::parse(&trailing),
             Err(Error::InvalidModule)
         ));
+    }
+
+    #[test]
+    fn divides_and_remainders_with_wasm_traps() {
+        for (opcode, lhs, rhs, expected) in [
+            (0x6d, 0x79, 3, -2),
+            (0x6e, 0x7f, 2, i32::MAX),
+            (0x6f, 0x79, 3, -1),
+            (0x70, 0x7f, 2, 1),
+        ] {
+            assert_eq!(
+                eval_i32(&module(&[0x41, lhs, 0x41, rhs, opcode, 0x0b])),
+                Ok(expected)
+            );
+        }
+        for opcode in 0x6d..=0x70 {
+            assert_eq!(
+                eval_i32(&module(&[0x41, 1, 0x41, 0, opcode, 0x0b])),
+                Err(Error::Trap)
+            );
+        }
+        let overflow = module(&[0x41, 0x80, 0x80, 0x80, 0x80, 0x78, 0x41, 0x7f, 0x6d, 0x0b]);
+        assert_eq!(eval_i32(&overflow), Err(Error::Trap));
+        let remainder = module(&[0x41, 0x80, 0x80, 0x80, 0x80, 0x78, 0x41, 0x7f, 0x6f, 0x0b]);
+        assert_eq!(eval_i32(&remainder), Ok(0));
+        let malformed = module(&[0x41, 1, 0x41, 0, 0x6d, 0xff, 0x0b]);
+        assert_eq!(eval_i32(&malformed), Err(Error::UnsupportedModule));
     }
 
     #[test]

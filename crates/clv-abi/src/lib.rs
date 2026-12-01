@@ -260,6 +260,7 @@ pub enum ReplyKind {
     /// A signed 32-bit WebAssembly result in little-endian order.
     WasmValue = 19,
     WasmRejected = 20,
+    WasmTrapped = 21,
 }
 
 impl ReplyKind {
@@ -288,6 +289,7 @@ impl ReplyKind {
             value if value == Self::McpCallFailed as usize => Some(Self::McpCallFailed),
             value if value == Self::WasmValue as usize => Some(Self::WasmValue),
             value if value == Self::WasmRejected as usize => Some(Self::WasmRejected),
+            value if value == Self::WasmTrapped as usize => Some(Self::WasmTrapped),
             _ => None,
         }
     }

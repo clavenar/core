@@ -434,6 +434,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         compare = module[:-16] + "0a09010700417f41004b0b"
         bitmask = module[:-16] + "0a09010700412a410f710b"
         select_value = module[:-16] + "0a0b010900412a410741001b0b"
+        signed_div = module[:-16] + "0a09010700417941036d0b"
+        div_zero = module[:-16] + "0a09010700412a41006d0b"
         with self.boot_shell():
             cases = (
                 (module, 4, 0, b"Wasm result 42", 4),
@@ -441,6 +443,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (compare, 4, 0, b"Wasm result 1", 4),
                 (bitmask, 4, 0, b"Wasm result 10", 4),
                 (select_value, 4, 0, b"Wasm result 7", 4),
+                (signed_div, 4, 0, b"Wasm result -2", 4),
+                (div_zero, 4, 1, b"Wasm execution trapped", 0),
                 (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
                 ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
                 (module, 3, 1, b"no message", 0),

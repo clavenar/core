@@ -303,6 +303,9 @@ subtraction, multiplication, signed and unsigned comparisons, `nop`, and
 bitwise and bit-counting operations. Shift and rotation counts use the low
 five bits of their operand. `drop` removes an operand and `select` chooses
 between two `i32` values using a third operand as the condition.
+Signed and unsigned division and remainder follow Wasm integer rules.
+Division by zero and signed division overflow return `Wasm execution
+trapped` with a zero-byte reply.
 An evaluation can execute up to 64 instructions and hold up to eight
 operands.
 `clv-wasm` validates the complete function and its operand depths before

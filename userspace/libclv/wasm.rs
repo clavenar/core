@@ -17,8 +17,13 @@ pub fn reply_to_request(
 fn reply_value(module: &[u8]) -> usize {
     match clv_wasm::eval_i32(module) {
         Ok(value) => usize::from(!send_reply(ReplyKind::WasmValue, &value.to_le_bytes())),
-        Err(_) => {
-            send_reply(ReplyKind::WasmRejected, &[]);
+        Err(error) => {
+            let kind = if error == clv_wasm::Error::Trap {
+                ReplyKind::WasmTrapped
+            } else {
+                ReplyKind::WasmRejected
+            };
+            send_reply(kind, &[]);
             1
         }
     }
