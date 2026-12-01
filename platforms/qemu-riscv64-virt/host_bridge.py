@@ -579,8 +579,10 @@ def main() -> int:
             parser.error(str(error))
         if args.goal_sha256 and goal.receipt["spec_sha256"] != args.goal_sha256:
             parser.error("goal specification SHA-256 mismatch")
+        if args.artifact_path and args.artifact_path != goal.output_path:
+            parser.error("artifact path differs from the declared goal output")
         args.scratch_tree = True
-        args.artifact_path = args.artifact_path or goal.output_path
+        args.artifact_path = goal.output_path
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
         parser.error("--artifact-path requires --scratch-tree and --machine-dir")
     if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):

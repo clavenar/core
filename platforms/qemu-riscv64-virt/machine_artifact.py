@@ -118,7 +118,7 @@ def published_files(payload):
     return revision, digest, files
 
 
-def inspect_scratch(path, directory, requested):
+def inspect_scratch(path, directory, requested, expected_sha256=None):
     latest = read_tree(path)
     if latest is None:
         return {"state": "empty"}, None
@@ -128,6 +128,9 @@ def inspect_scratch(path, directory, requested):
     if requested is None or requested.encode() not in files:
         return receipt, None
     data = files[requested.encode()]
+    digest = sha256(data).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError("committed file differs from the publication grant")
     temporary = path.parent / "candidate.data"
     with temporary.open("xb") as candidate:
         candidate.write(data)
@@ -137,7 +140,7 @@ def inspect_scratch(path, directory, requested):
     # Linking keeps an existing destination intact and publishes the completed file atomically.
     os.link(temporary, directory / "candidate.bin")
     return receipt, {"state": "pending", "guest_path": requested, "bytes": len(data),
-                     "sha256": sha256(data).hexdigest()}
+                     "sha256": digest}
 
 def verified_bytes(path, artifact):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)

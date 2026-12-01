@@ -137,7 +137,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 storage = {"state": "discarded"}
                 if result == "finished":
                     try:
-                        storage, artifact = inspect_scratch(disk, record.directory, artifact_path)
+                        storage, artifact = inspect_scratch(disk, record.directory, artifact_path,
+                                                            goal.output_sha256 if goal else None)
                     except ValueError:
                         storage = {"state": "unconfirmed"}
                     if artifact_path and artifact is None:

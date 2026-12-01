@@ -39,6 +39,7 @@ class MachineGoal:
         if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", text):
             raise ValueError("expected 1 to 32 ASCII word characters in the publication")
         self.output_path = f"/work/{name}"
+        self.output_sha256 = sha256(text.encode("ascii")).hexdigest()
         # The boot shell owns the scope, hello stages the granted bytes, and
         # echo independently reviews the change before the durable commit.
         self.steps = (
