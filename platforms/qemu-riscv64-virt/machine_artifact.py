@@ -45,9 +45,12 @@ def latest_tree(image):
     return slots[-1] if slots else None
 
 
-def read_tree(path):
-    with path.open("rb") as source:
-        return latest_tree(source.read(len(EMPTY_TREE) + 1))
+def tree_image(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("expected a regular full-tree image")
+        return source.read(len(EMPTY_TREE) + 1)
+
 
 def valid_name(name):
     return 0 < len(name) <= 64 and name not in (b".", b"..") and b"/" not in name and b"\0" not in name
@@ -77,10 +80,7 @@ def tree_base(image, expected=None):
 
 
 def load_base(path, expected=None):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise ValueError("expected a regular full-tree image")
-        return tree_base(source.read(len(EMPTY_TREE) + 1), expected)
+    return tree_base(tree_image(path), expected)
 
 
 class Payload:
@@ -142,14 +142,15 @@ def published_files(payload):
 
 
 def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None):
-    latest = read_tree(path)
+    image = tree_image(path)
+    latest = latest_tree(image)
     if latest is None:
         return {"state": "empty"}, None
     revision, digest, files = published_files(latest.payload)
     receipt = {"state": "committed", "generation": latest.generation,
                "checksum": f"{latest.checksum:08x}", "revision": revision, "batch_sha256": digest}
     if initial is not None and latest.generation <= initial.generation:
-        if path.read_bytes() != initial.image:
+        if image != initial.image:
             raise ValueError("scratch journal rolled back or changed its base generation")
         return {**receipt, "state": "unchanged"}, None
     if requested is None or requested.encode() not in files:
@@ -251,7 +252,11 @@ def approved_seed(directory, expected):
     parts = artifact_path(artifact["guest_path"]).encode().split(b"/")[1:]
     # A new one-file tree starts at revision/generation one. Only the original
     # guest path and approved bytes cross the machine boundary.
-    payload = bytearray(bytes.fromhex(machine["storage"]["batch_sha256"]))
+    source_batch = machine["storage"]["batch_sha256"]
+    path = artifact["guest_path"].encode()
+    projection = sha256(b"clavenar-approved-input-v1\x00" + bytes.fromhex(machine["machine_id"])
+                        + bytes.fromhex(source_batch) + bytes.fromhex(expected) + pack("<H", len(path)) + path)
+    payload = bytearray(projection.digest())
     payload.extend(pack("<QHB", 1, 1, len(parts) - 1))
     for parent, name in enumerate(parts[:-1]):
         payload.extend(bytes((parent, len(name))) + name)
@@ -264,7 +269,8 @@ def approved_seed(directory, expected):
     pack_into("<Q", slot, 2036, 1)
     pack_into("<I", slot, 2044, crc32(slot[:-4]))
     base = tree_base(bytes(image))
-    provenance = {"machine_id": machine["machine_id"], "guest_path": artifact["guest_path"], "sha256": expected}
+    provenance = {"machine_id": machine["machine_id"], "guest_path": artifact["guest_path"], "sha256": expected,
+                  "source_batch_sha256": source_batch, "seed_sha256": projection.hexdigest()}
     return base, provenance
 
 
