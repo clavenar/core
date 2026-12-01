@@ -49,7 +49,9 @@ On the QEMU PC, `SYSCALL` takes the number in `rax` and six arguments in
 `rdx` and `r10`. The instruction clobbers `rcx` and `r11`. The kernel
 returns through `iretq`. Both CPUs use the same syscall dispatcher, scheduler,
 goal budgets and RamFS. Device-backed calls require an attached platform
-driver. The AMD64 PC currently provides COM1 and a periodic timer.
+driver. The PC uses COM1, one-shot APIC or PIT timers, and VirtIO PCI. With
+SMEP and SMAP exposed by the CPU, kernel instruction fetches stay in supervisor
+pages and user buffers are accessible during validated syscall copies.
 A separately linked AMD64 ELF can call `clv::running_abi_version()` to
 compare the running kernel's ABI version with `clv_abi::ABI_VERSION`.
 
