@@ -2532,6 +2532,57 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line(f"cat /final-{suffix}.txt", text)
             self.assertEqual(journal.read_bytes(), contents)
 
+    def test_durable_snapshot_recovers_after_third_sector_write_fails(self):
+        sources = ("/draft-c.txt", "/draft-d.txt")
+        targets = ("final-c.txt", "final-d.txt")
+        texts = ("c" * 230, "d" * 230)
+
+        def review_new_pair():
+            for source, text in zip(sources, texts):
+                self.shell.command(f"write {source} {text}")
+            self.review_durable_pair(sources, targets)
+
+        with TemporaryDirectory(prefix="clavenar-snapshot-write-error-") as directory:
+            journal = Path(directory) / "snapshot.img"
+            journal.write_bytes(b"CLVRNM03".ljust(7 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            original = journal.read_bytes()
+
+            config = journal.with_suffix(".blkdebug")
+            config.write_text('[inject-error]\nevent = "write_aio"\nsector = "6"\nerrno = "5"\n')
+            with self.boot_shell(f"blkdebug:{config}:{journal}"):
+                review_new_pair()
+                failed = self.shell.command("goal commit")
+                self.assertIn(b"durable commit outcome unknown", failed)
+                self.assertRegex(failed, rb"durable commit generation=0x0+2 checksum=0x[0-9a-f]+")
+                for source, target, text in zip(sources, targets, texts):
+                    self.expect_line(f"cat {source}", text.encode())
+                    self.expect_line(f"cat /{target}", b"cannot open path")
+            partial = journal.read_bytes()
+            self.assertEqual(partial[:4 * 512], original[:4 * 512])
+            for sector in (4, 5):
+                span = slice(sector * 512, (sector + 1) * 512)
+                self.assertNotEqual(partial[span], original[span])
+            self.assertEqual(partial[6 * 512:], original[6 * 512:])
+
+            with self.boot_shell(journal) as boot:
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+                for target in targets:
+                    self.expect_line(f"cat /{target}", b"cannot open path")
+                review_new_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+2 checksum=0x[0-9a-f]+")
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+                for target, text in zip(targets, texts):
+                    self.expect_line(f"cat /{target}", text.encode())
+
     def test_durable_commit_waits_for_disk_and_recovers(self):
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"

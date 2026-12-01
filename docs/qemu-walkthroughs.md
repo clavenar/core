@@ -5345,8 +5345,14 @@ separate goals. It overwrites and unlinks earlier files in live RamFS
 between commits. After reboot, all four files contain their most recently
 committed versions.
 
+Another case rejects the third sector write of generation 2 after the
+first two sectors reach the backing image. The guest keeps the staged
+names unpublished and reports an unknown storage outcome. A healthy
+boot recovers generation 1 and can retry the same commit at generation 2.
+[QEMU block error injection](https://www.qemu.org/docs/master/devel/testing/blkdebug.html#rules)
+
 ```sh
-python3 -B -m unittest discover -s tests -v -k durable_snapshot_preserves_committed_versions_across_goals
+python3 -B -m unittest discover -s tests -v -k durable_snapshot
 ```
 
 ### Trace a rename commit to its reviewer
