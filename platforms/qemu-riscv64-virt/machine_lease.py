@@ -134,7 +134,11 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                 previous = goal.index
                                 goal.advance(worker, min(remaining, 0.05))
                                 if record and previous != goal.index:
-                                    record.update(record.data["state"], goal=goal.receipt)
+                                    if previous == 0 and record.data.get("transport") == "standalone":
+                                        record_readiness(owner_events, record)
+                                        record.update("running", readiness="guest-shell", goal=goal.receipt)
+                                    else:
+                                        record.update(record.data["state"], goal=goal.receipt)
                             except (OSError, ValueError):
                                 code, result = 1, "failed"
                                 break

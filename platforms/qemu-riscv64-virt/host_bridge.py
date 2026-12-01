@@ -692,6 +692,8 @@ def main() -> int:
         if goal and explicit_mode is None:
             worker_args.extend(["--mode", args.mode])
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
+        if record:
+            record.update("starting", transport="standalone" if args.standalone else "mediated")
         if record and provenance:
             record.update("starting", input_artifact=provenance)
         if record and release:
