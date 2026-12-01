@@ -878,6 +878,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             "informational-framing": b"netd HTTPS probe invalid response",
             "too-many-informational": b"netd HTTPS probe invalid response",
             "unexpected-upgrade": b"netd HTTPS probe invalid response",
+            "large-record": b"netd HTTPS probe invalid response",
             "truncated": b"netd HTTPS probe truncated response",
             "stalled": b"netd HTTPS probe timed out",
             "wrong-body": b"netd HTTPS probe unexpected body",
@@ -912,6 +913,9 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         chunks = (INFORMATIONAL_RESPONSES[1],) * 3
     elif case == "unexpected-upgrade":
         chunks = (b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: fixture\r\n\r\n",)
+    elif case == "large-record":
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: 16000\r\nConnection: close\r\n\r\n"
+        chunks = (head + b"x" * 16000,)
     elif case == "wrong-body":
         chunks = chunks[:-1] + (body[5:].upper(),)
 
@@ -2068,7 +2072,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
 
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
                      "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
-                     "too-many-informational", "unexpected-upgrade"):
+                     "too-many-informational", "unexpected-upgrade", "large-record"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)

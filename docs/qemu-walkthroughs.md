@@ -421,6 +421,11 @@ incomplete, `netd` cleans up at the exchange deadline and a fresh GET
 succeeds through the same service. Each boot reads `/hello.txt` before
 the fixture stops QEMU.
 
+The TLS receiver has room for a full TLS 1.3 ciphertext record. One
+fixture response puts a 16,000-byte body in a single record. After
+decryption the HTTP layer rejects it under the 1 KiB response body limit.
+[TLS 1.3 record limits](https://www.rfc-editor.org/rfc/rfc9846.html#section-5.2)
+
 ### Restart netd after a fault
 
 With the HTTPS fixture prerequisites, run this at the Linux prompt in `core`.

@@ -33,7 +33,7 @@ use super::{GUEST_ADDRESS, Network, UDP_ECHO_ENDPOINT};
 use crate::profile::{HttpsEndpoint, RESOLVER, https_endpoint};
 
 const CERTIFICATE_BYTES: usize = 2048;
-const READ_RECORD_BYTES: usize = 4096;
+const READ_RECORD_BYTES: usize = (1 << 14) + 256; // Maximum TLS 1.3 ciphertext payload.
 const WRITE_RECORD_BYTES: usize = 2048;
 
 enum Failure {
