@@ -5,12 +5,12 @@ use clv_abi::audit::{
     EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, EncodedRecordWithTool,
     EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
     GOAL_AUDIT_DELETIONS, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS,
-    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome,
-    PublicationReviewer, RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord,
-    StagedDeletion,
+    HTTPS_AUDIT_WITH_RESULT, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
+    PublicationAuditView, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
+    ReplacementRecord, ReplyRecord, StagedDeletion,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
-use clv_abi::net::{EncodedHttpsAuditWithTiming, EncodedHttpsDenial, HttpsDenial, HttpsRequest};
+use clv_abi::net::{EncodedHttpsAuditWithResult, EncodedHttpsDenial, HttpsDenial, HttpsRequest};
 
 use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
 use crate::scheduler::Scheduler;
@@ -20,7 +20,7 @@ use crate::scheduler::Scheduler;
 pub(super) struct GoalAudit {
     pub(super) delegations: AuditHistory<EncodedRecordWithTool>,
     egress: EgressHistory,
-    pub(super) https: AuditHistory<EncodedHttpsAuditWithTiming>,
+    pub(super) https: AuditHistory<EncodedHttpsAuditWithResult>,
     pub(super) https_denials: HttpsDenialHistory,
     pub(super) reflexes: AuditHistory<EncodedReflexRecord>,
     pub(super) replies: ReplyHistory,
@@ -117,12 +117,11 @@ impl<const WORDS: usize, const CAPACITY: usize> AuditHistory<[[u8; 8]; WORDS], C
 
     fn read_prefix<const PREFIX: usize>(
         &self,
-        prefix: impl Fn(&[[u8; 8]; WORDS]) -> [[u8; 8]; PREFIX],
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
         let mut rows = [[[0; 8]; PREFIX]; CAPACITY];
         for (row, entry) in rows.iter_mut().zip(&self.entries[..self.len]) {
-            *row = prefix(entry);
+            *row = *entry.first_chunk()?;
         }
         let bytes = rows[..self.len].as_flattened().as_flattened();
         copy(bytes).then_some((self.len, self.overwritten))
@@ -359,9 +358,10 @@ impl Scheduler {
     ) -> Option<(usize, usize)> {
         let history = &self.shell_audit(handle)?.https;
         match view {
-            0 => history.read_prefix(|[exchange @ .., _, _, _]| *exchange, copy),
-            HTTPS_AUDIT_WITH_TRAFFIC => history.read_prefix(|[traffic @ .., _]| *traffic, copy),
-            HTTPS_AUDIT_WITH_TIMING => history.read(copy),
+            0 => history.read_prefix::<5>(copy),
+            HTTPS_AUDIT_WITH_TRAFFIC => history.read_prefix::<7>(copy),
+            HTTPS_AUDIT_WITH_TIMING => history.read_prefix::<8>(copy),
+            HTTPS_AUDIT_WITH_RESULT => history.read(copy),
             _ => None,
         }
     }

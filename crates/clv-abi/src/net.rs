@@ -10,7 +10,8 @@
 //! Bit 49 of a1 marks a service restart so boot-time probes run once.
 //! After initializing its interface and sockets, the service calls ACK_NETD_READY.
 
-use crate::ChildCancelReason;
+use crate::agent::SHA256_BYTES;
+use crate::{ChildCancelReason, MESSAGE_MAX_BYTES};
 
 pub const ETHERNET_HEADER_BYTES: usize = 14;
 pub const MAX_FRAME_BYTES: usize = ETHERNET_HEADER_BYTES + 1500;
@@ -259,6 +260,7 @@ impl HttpsDenial {
 pub type EncodedHttpsAuditRecord = [[u8; 8]; 5];
 pub type EncodedHttpsAuditWithTraffic = [[u8; 8]; 7];
 pub type EncodedHttpsAuditWithTiming = [[u8; 8]; 8];
+pub type EncodedHttpsAuditWithResult = [[u8; 8]; 13];
 
 const HTTPS_AUDIT_CANCELLED_BASE: u64 = 0x100;
 
@@ -366,6 +368,64 @@ impl HttpsAuditWithTiming {
             traffic: HttpsAuditWithTraffic::decode(traffic)?,
             elapsed_ns: u64::from_le_bytes(*elapsed),
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct HttpsResultDigest {
+    pub length: usize,
+    pub sha256: [u8; SHA256_BYTES],
+}
+
+pub struct HttpsAuditWithResult {
+    pub timing: HttpsAuditWithTiming,
+    pub result: Option<HttpsResultDigest>,
+}
+
+impl HttpsAuditWithResult {
+    pub fn encode(self) -> EncodedHttpsAuditWithResult {
+        let mut words = [[0; 8]; 13];
+        let (timing, metadata) = words.split_first_chunk_mut::<8>().unwrap();
+        let (length, digest) = metadata.split_first_mut().unwrap();
+        *timing = self.timing.encode();
+        *length = self
+            .result
+            .map_or(u64::MAX, |result| result.length as u64)
+            .to_le_bytes();
+        if let Some(result) = self.result {
+            digest.as_flattened_mut().copy_from_slice(&result.sha256);
+        }
+        words
+    }
+
+    pub fn decode(words: &EncodedHttpsAuditWithResult) -> Option<Self> {
+        let (timing, metadata) = words.split_first_chunk()?;
+        let (length, digest) = metadata.split_first()?;
+        let timing = HttpsAuditWithTiming::decode(timing)?;
+        let sha256 = digest.as_flattened().try_into().ok()?;
+        let result = match u64::from_le_bytes(*length) {
+            u64::MAX if sha256 == [0; SHA256_BYTES] => None,
+            length
+                if length <= MESSAGE_MAX_BYTES as u64
+                    && matches!(
+                        (
+                            timing.traffic.exchange.outcome,
+                            timing.traffic.exchange.operation
+                        ),
+                        (
+                            HttpsAuditOutcome::Status(HttpsStatus::Complete),
+                            HttpsRequest::Probe | HttpsRequest::McpCall
+                        )
+                    ) =>
+            {
+                Some(HttpsResultDigest {
+                    length: length as usize,
+                    sha256,
+                })
+            }
+            _ => return None,
+        };
+        Some(Self { timing, result })
     }
 }
 

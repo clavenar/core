@@ -12,7 +12,7 @@ use clv_abi::audit::{
     ReplacementRecord, ReplyRecord,
 };
 use clv_abi::goal::{DenialAction, FileChangeKind};
-use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithTiming, HttpsDenial};
+use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithResult, HttpsAuditWithTiming, HttpsDenial, HttpsResultDigest};
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -22,6 +22,7 @@ enum View {
     Delegations,
     Egress,
     Https,
+    HttpsResults,
     HttpsDenials,
     Reflexes,
     Replies,
@@ -42,6 +43,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         b"" => View::Delegations,
         b"--egress" => View::Egress,
         b"--https" => View::Https,
+        b"--https-results" => View::HttpsResults,
         b"--https-denials" => View::HttpsDenials,
         b"--reflexes" => View::Reflexes,
         b"--replies" => View::Replies,
@@ -160,8 +162,15 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 handle,
                 overwritten,
                 rows.iter().map(HttpsAuditWithTiming::decode),
-                print_https,
+                |timing| print_https(timing, None),
             )
+        }
+        View::HttpsResults => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::https_audit_with_result(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(HttpsAuditWithResult::decode), |record| {
+                print_https(record.timing, record.result);
+            })
         }
         View::HttpsDenials => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
@@ -225,16 +234,17 @@ fn print_egress(record: EgressRecord) {
     line.finish(&[]);
 }
 
-fn print_https(timing: HttpsAuditWithTiming) {
+fn print_https(timing: HttpsAuditWithTiming, result: Option<HttpsResultDigest>) {
     let traffic = timing.traffic;
     let record = traffic.exchange;
     let (status, detail): (&[u8], &[u8]) = match record.outcome {
         HttpsAuditOutcome::Status(status) => (https_status_label(status), b""),
         HttpsAuditOutcome::Cancelled(reason) => (b"cancelled", child_cancel_detail(reason)),
     };
-    print_line(&[
+    let mut line = ConsoleLine::new();
+    for part in [
         b"request=",
-        &hex(record.request),
+        &hex(record.request)[..],
         b" child=",
         &hex(record.child),
         b" operation=",
@@ -250,7 +260,19 @@ fn print_https(timing: HttpsAuditWithTiming) {
         decimal(traffic.rx_bytes, &mut [0; DIGITS]),
         b" elapsed_ms=",
         decimal((timing.elapsed_ns / 1_000_000) as usize, &mut [0; DIGITS]),
-    ]);
+    ] {
+        line.write(part);
+    }
+    if let Some(result) = result {
+        line.finish(&[
+            b" result_bytes=",
+            decimal(result.length, &mut [0; DIGITS]),
+            b" result_sha256=",
+            &hex_digest(&result.sha256),
+        ]);
+    } else {
+        line.finish(&[]);
+    }
 }
 
 fn write_https_denial(line: &mut ConsoleLine, denial: HttpsDenial) {

@@ -3,10 +3,12 @@ use clv_abi::audit::{DenialDetail, DenialEvent};
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTiming, HttpsAuditWithTraffic, HttpsDenial,
-    HttpsPeer, HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
+    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithResult, HttpsAuditWithTiming,
+    HttpsAuditWithTraffic, HttpsDenial, HttpsPeer, HttpsRequest, HttpsResultDigest, HttpsStatus,
+    McpToken, valid_mcp_token,
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
+use sha2::{Digest, Sha256};
 
 use super::super::{Scheduler, Task, TaskState, TrapFrame, definition::ORGANIZE_FILE_V5_ACTION};
 use super::Goal;
@@ -100,17 +102,29 @@ impl HttpsExchange {
                 outcome,
             };
             // Only the active exchange can spend the goal's HTTPS frame budgets.
-            goal.audit.https.record(
-                HttpsAuditWithTiming {
-                    traffic: HttpsAuditWithTraffic {
-                        exchange: record,
-                        tx_bytes: goal.https_tx.sent.saturating_sub(self.tx_start),
-                        rx_bytes: goal.https_rx.received.saturating_sub(self.rx_start),
-                    },
-                    elapsed_ns: monotonic_nanos().saturating_sub(self.admitted_at),
+            let timing = HttpsAuditWithTiming {
+                traffic: HttpsAuditWithTraffic {
+                    exchange: record,
+                    tx_bytes: goal.https_tx.sent.saturating_sub(self.tx_start),
+                    rx_bytes: goal.https_rx.received.saturating_sub(self.rx_start),
+                },
+                elapsed_ns: monotonic_nanos().saturating_sub(self.admitted_at),
+            };
+            let result = match self.phase {
+                Phase::Finished {
+                    status: HttpsStatus::Complete,
+                    length,
+                } if matches!(self.kind, HttpsRequest::Probe | HttpsRequest::McpCall) => {
+                    Some(HttpsResultDigest {
+                        length,
+                        sha256: Sha256::digest(&self.result[..length]).into(),
+                    })
                 }
-                .encode(),
-            );
+                _ => None,
+            };
+            goal.audit
+                .https
+                .record(HttpsAuditWithResult { timing, result }.encode());
         }
     }
 }

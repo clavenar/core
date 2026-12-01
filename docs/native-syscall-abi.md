@@ -2076,9 +2076,15 @@ follow the same accounting as the goal's HTTPS frame budgets.
 Set `a4=2` to include those counts and an eighth word with the monotonic
 elapsed time in nanoseconds. It runs from admission until the kernel
 records the terminal status or cancellation.
+Set `a4=3` to append the verified result length in word 8 and its SHA-256
+in words 9–12. A successful GET or tool invocation records the hash of the
+bytes accepted from `netd`. An exchange without result bytes uses all ones
+in word 8 and zeros in words 9–12. The history stores the fingerprint.
 Use `goal audit --https` on the open goal or add `--last-closed` to read
 its final saved audit. Both commands show byte counts and `elapsed_ms`
 rounded down to a whole millisecond.
+Use `goal audit --https-results` to include the verified result size and
+SHA-256.
 
 ### Reflex action audit
 

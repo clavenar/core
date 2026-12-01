@@ -174,6 +174,7 @@ entries! {
             "Show audit records (default is delegations)",
         "goal audit --publication-digest" => "Show publication decisions with their batch digests",
         "goal audit --https-denials" => "Show native HTTPS requests refused before admission",
+        "goal audit --https-results" => "Show HTTPS exchange metadata and verified result fingerprints",
         "goal audit --last-closed [view]" =>
             "Show saved audit records (default is delegations)",
     },
