@@ -943,7 +943,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             path = Path(directory) / "assets.cpio"
             files = (
                 (b"wasm/const-v2.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"),
-                (b"wasm/input_2.bin", b""), (b"wasm/data.dat", b"constant"),
+                (b"wasm/input_2.bin", b""), (b"wasm/data.dat", b"constant"), (b"wasm/status.wasm", module),
             )
             tree = bytearray(newc_archive(((b"wasm/", b""), *files)))
             tree[14:22] = b"000041ed"  # Directory with mode 0755.
@@ -953,6 +953,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("ls /", b"initrd")
                 self.expect_line("ls /initrd", b"const-v2.wasm")
                 self.expect_line("ls /initrd", b"data.dat")
+                self.expect_line("ls /initrd", b"status.wasm")
                 self.expect_line("cat /initrd/stdin.bin", b"boot input")
                 self.expect_line("write --hex /initrd/const-v2.wasm 41", b"cannot open path")
                 self.expect_line("write --hex /initrd/new.bin 41", b"cannot open path")
@@ -976,7 +977,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             for invalid in (
                 files[:1] + ((b"./wasm/const-v2.wasm", module),),
                 (files[0], (b"wasm/stdin.bin", bytes(257))),
-                files + ((b"wasm/fifth.bin", b"extra"),),
+                files + ((b"wasm/overflow.bin", b"extra"),),
                 (files[0], (b"wasm/nested/module.wasm", module)),
                 (files[0], (b"wasm/control\x1b.bin", b"bad name")),
             ):

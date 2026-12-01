@@ -33,6 +33,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         "wasm_fixture": "lookup.wasm",
         "wasi_stdout_fixture": "stdout.wasm",
         "wasi_stream_fixture": "stream.wasm",
+        "wasi_command_fixture": "command.wasm",
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
     }
@@ -145,20 +146,21 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
         listing = guest.command("ls /initrd").splitlines()
         assert stdin_name.encode() in listing, listing
         cases = (
-            ("wasm_fixture", "--fuel 16 0", 42, b"", (b"Wasm result 42",)),
-            ("wasi_stdout_fixture", "--wasi-stdout --fuel 64 1", 4, b"Hi\x1b\n",
+            ("wasm_fixture", "--fuel 16 0", 0, pack("<i", 42), (b"Wasm result 42",)),
+            ("wasi_stdout_fixture", "--wasi-stdout --fuel 64 1", 0, pack("<i", 4) + b"Hi\x1b\n",
              (b"Wasm result 4", b'Wasm stdout "Hi\\x1b\\n"')),
             ("wasi_stream_fixture", f"--fuel 96 --wasi-stdin {stdin_name} --stdin-sha256 {stdin_pin} --wasi-stdout",
-             0, stdin, (b"Wasm result 0", b'Wasm stdout "AB\\n"')),
+             0, pack("<i", 0) + stdin, (b"Wasm result 0", b'Wasm stdout "AB\\n"')),
+            ("wasi_command_fixture", "--wasi-command --wasi-stdout --fuel 96",
+             1, pack("<I", 7) + b"exit!\n", (b"WASI exit status 7", b'Wasm stdout "exit!\\n"')),
         )
-        for fixture, options, value, stdout, expected in cases:
+        for fixture, options, worker_status, payload, expected in cases:
             name = metadata[fixture]
             module = (bundle / name).read_bytes()
             pin = metadata.get(f"{fixture}_sha256")
             assert sha256(module).hexdigest() == pin, f"build.json digest differs for {name}"
             assert name.encode() in listing, listing
             read_bytes = len(module) + (len(stdin) if fixture == "wasi_stream_fixture" else 0)
-            payload = pack("<i", value) + stdout
             reply_bytes = len(payload)
             result_fingerprint = b"result_sha256=" + sha256(payload).hexdigest().encode()
             goal = (
@@ -169,7 +171,8 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
                 assert b"goal created 0x" in guest.command(goal)
                 assert b"file granted" in guest.command("goal grant-file --directory /initrd").splitlines()
                 assert b"agent=0x" in guest.command(f"agent run external --wasm-file {name} --module-sha256 {pin} {options}")
-                assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+                status = f"external exited 0x{worker_status:016x}".encode()
+                assert status in guest.command("wait external").splitlines()
                 queued = guest.command("goal audit --wasm")
                 assert b"queued=yes collected=no completion=exited" in queued, queued
                 assert f"expected_sha256={pin}".encode() in queued, queued

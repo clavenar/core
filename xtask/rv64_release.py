@@ -97,6 +97,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         "wasm_fixture": "lookup.wasm",
         "wasi_stdout_fixture": "stdout.wasm",
         "wasi_stream_fixture": "stream.wasm",
+        "wasi_command_fixture": "command.wasm",
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
         "ramfs_journal_template": "ramfs-tree.img",
@@ -113,7 +114,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         elf = output / f"{name}.elf"
         copyfile(image, elf)
         (output / metadata["ramfs_journal_template"]).write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
-        modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout", "stream")}
+        modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout", "stream", "command")}
         module_pins = {name: sha256(module.read_bytes()).hexdigest() for name, module in modules.items()}
         stream_input = b"AB\n"
         stream_input_pin = sha256(stream_input).hexdigest()
@@ -121,6 +122,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         metadata["wasm_fixture_sha256"] = module_pins["lookup"]
         metadata["wasi_stdout_fixture_sha256"] = module_pins["stdout"]
         metadata["wasi_stream_fixture_sha256"] = module_pins["stream"]
+        metadata["wasi_command_fixture_sha256"] = module_pins["command"]
         metadata["wasi_stream_input_sha256"] = stream_input_pin
         worker = build_cargo_example(Path(staging) / "cargo", "wasm_const").read_bytes()
         worker_pin = sha256(worker).hexdigest()
@@ -159,6 +161,16 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "recv external\n"
             "goal close\n"
             '\nExpect Wasm result 0 and Wasm stdout "AB\\n".\n'
+            "\nRun the WASI command with the same worker.\n"
+            f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
+            f"--read-bytes {modules['command'].stat().st_size} --reply-bytes 10\n"
+            "goal grant-file --directory /initrd\n"
+            f"agent run external --wasm-file command.wasm --module-sha256 {module_pins['command']} "
+            "--fuel 96 --wasi-command --wasi-stdout\n"
+            "wait external\n"
+            "recv external\n"
+            "goal close\n"
+            '\nExpect worker exit 1, WASI exit status 7 and Wasm stdout "exit!\\n".\n'
             "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
             "cp ramfs-tree.img ramfs-work.img\n"
             "qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \\\n"

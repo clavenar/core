@@ -18,7 +18,7 @@ pub(crate) const HELLO_FILE_CONTENTS: &[u8] = b"Hello from RamFS\r\n";
 const GUEST_ONLY_FILE_NAME: &[u8] = b"guest-only.txt";
 const INITRD_DIRECTORY_NAME: &[u8] = b"initrd";
 const INITRD_FILE_MAX_BYTES: usize = 256;
-const INITRD_FILE_COUNT: usize = 4;
+const INITRD_FILE_COUNT: usize = 5;
 
 pub(crate) struct InitrdAssets([Option<InitrdFile>; INITRD_FILE_COUNT]);
 

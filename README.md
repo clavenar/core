@@ -109,10 +109,11 @@ python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles
 In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
-The bundle includes `lookup.wasm`, `stdout.wasm` and `stream.wasm` with
-instructions in `BOOT.txt`. The stream example reads the bundled
-`stdin.bin`. The SHA-256 values appear in `build.json` and the guest launch
-commands.
+The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm` and
+`command.wasm` with instructions in `BOOT.txt`. The stream example reads
+the bundled `stdin.bin`. The command example exercises WASI exit and
+captured stdout. The SHA-256 values appear in `build.json` and the guest
+launch commands.
 The `portable.cpio` boot archive supplies those files under `/initrd` and
 loads the native worker as `external`.
 The bundle includes a blank `ramfs-tree.img` journal. Follow `BOOT.txt` to
