@@ -319,6 +319,8 @@ nested control constructs.
 `br` and `br_if` can exit an enclosing block, conditional or function.
 `return` exits the function directly. A taken branch carries the target's
 result and discards its other operands.
+`br_table` selects a validated target using an unsigned index and uses
+the default target for an index outside the table.
 For an enclosing `loop`, the branch goes back to the loop entry with
 no arguments. Every evaluation allows 1,024 dispatched instructions.
 Exhaustion returns `Wasm execution limit reached` with a zero-byte reply.

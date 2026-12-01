@@ -50,6 +50,7 @@ enum Instruction {
     Select,
     If(u8),
     Jump(u8),
+    BranchTable(u8),
     Branch {
         target: u8,
         base: u8,
@@ -177,6 +178,11 @@ impl Module {
                     }
                 }
                 Instruction::Jump(target) => pc = usize::from(target),
+                Instruction::BranchTable(count) => {
+                    depth -= 1;
+                    let selector = operands[depth] as u32;
+                    pc += selector.min(u32::from(count)) as usize;
+                }
                 Instruction::Branch {
                     target,
                     base,
@@ -393,6 +399,30 @@ fn parse_sequence(
                     stack.mark_unreachable();
                 }
                 label.branch(module, conditional)?;
+                continue;
+            }
+            0x0e => {
+                let count = body.leb32(false)? as usize;
+                if count >= MAX_INSTRUCTIONS {
+                    return Err(Error::LimitExceeded);
+                }
+                stack.pop(1)?;
+                module.push_instruction(Instruction::BranchTable(count as u8))?;
+                let mut carried = None;
+                // The selected entry is followed by a branch. The final
+                // entry is the default for every out-of-range selector.
+                for _ in 0..=count {
+                    let relative = body.leb32(false)? as usize;
+                    let index = nesting.checked_sub(relative).ok_or(Error::InvalidModule)?;
+                    let label = &mut labels[index];
+                    if carried.is_some_and(|result| result != label.result) {
+                        return Err(Error::InvalidModule);
+                    }
+                    carried = Some(label.result);
+                    label.branch(module, false)?;
+                }
+                stack.pop(usize::from(carried.unwrap_or(false)))?;
+                stack.mark_unreachable();
                 continue;
             }
             0x02..=0x04 => {
@@ -978,6 +1008,29 @@ mod tests {
             eval_i32(&module(&[0x02, 0x40, 0x0c, 2, 0x0b, 0x41, 42, 0x0b])),
             Err(Error::InvalidModule)
         );
+    }
+
+    #[test]
+    fn branch_tables_select_entries_and_validate_every_target() {
+        let instructions = [
+            0x02, 0x7f, 0x41, 42, 0x20, 0, 0x0e, 1, 0, 1, 0x0b, 0x41, 1, 0x6a, 0x0b,
+        ];
+        let bytes = with_parameters(module(&instructions), &[0x7f]);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[0]), Ok(43));
+        assert_eq!(compiled.run_i32_with_args(&[1]), Ok(42));
+        assert_eq!(compiled.run_i32_with_args(&[-1]), Ok(42));
+
+        for invalid in [
+            &[
+                0x02, 0x40, 0x41, 42, 0x41, 0, 0x0e, 1, 0, 1, 0x0b, 0x41, 42, 0x0b,
+            ][..],
+            &[0x41, 42, 0x41, 0, 0x0e, 1, 0, 1, 0x0b],
+        ] {
+            assert_eq!(eval_i32(&module(invalid)), Err(Error::InvalidModule));
+        }
+        let too_many = module(&[0x41, 0, 0x0e, MAX_INSTRUCTIONS as u8, 0x0b]);
+        assert_eq!(eval_i32(&too_many), Err(Error::LimitExceeded));
     }
 
     #[test]
