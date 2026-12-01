@@ -40,6 +40,7 @@ pub(crate) struct GoalOptions<'a> {
     pub rename_limit: Option<usize>,
     pub required_reviewer: Option<Program>,
     pub reviewer_digest: Option<[u8; SHA256_BYTES]>,
+    pub agent_digest: Option<[u8; SHA256_BYTES]>,
     pub durable: bool,
     pub suspended: bool,
     pub checkpoint: bool,
@@ -189,6 +190,13 @@ impl<'a> GoalOptions<'a> {
                 {
                     let (digest, rest) = split_word(rest);
                     options.reviewer_digest = Some(parse_digest(digest)?);
+                    rest
+                }
+                GoalFlag::AgentSha256
+                    if matches!(command, GoalCommand::Create) && options.agent_digest.is_none() =>
+                {
+                    let (digest, rest) = split_word(rest);
+                    options.agent_digest = Some(parse_digest(digest)?);
                     rest
                 }
                 GoalFlag::Durable if matches!(command, GoalCommand::Create) && !options.durable => {

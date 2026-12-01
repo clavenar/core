@@ -540,6 +540,7 @@ impl Children {
                         b"host checkpoint denied by guest-only egress policy\r\n"
                     }
                     agent::AgentLaunchError::Unavailable => b"cannot start agent\r\n",
+                    agent::AgentLaunchError::ProgramDigestMismatch => b"agent program digest mismatch\r\n",
                 });
                 return None;
             }

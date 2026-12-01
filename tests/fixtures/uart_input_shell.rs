@@ -16,6 +16,7 @@ fn create_guest_only_goal() -> usize {
             read_limits: goal::ReadLimits::default(),
             allowed_tools: [None, None],
             required_reviewer: None,
+            agent_digest: None,
             rename_limit: 1,
             durable: false,
             allow_https_probe: false,

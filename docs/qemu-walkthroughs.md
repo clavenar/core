@@ -109,6 +109,7 @@ each prompt, heading, or message.
 Type `help` for the full command reference. It groups commands by task, shows
 their arguments beside short descriptions, and lists options under the command
 that accepts them. Type `goal` or `agent` on its own to see just that section.
+The shell accepts command lines up to 512 bytes.
 
 The build links the shell, the `netd` service and each built-in program
 as separate RV64 ELFs and embeds them in the kernel. To add a shell program,
@@ -138,7 +139,8 @@ runs `echo` for a background goal monitor. When a NIC initializes, task 7
 runs `netd` with its MAC address. Tasks 8 and 9 are available for the
 boot-loaded `external` and `external2` ELFs. Tasks 3, 5 and 6 share the
 read/execute pages of one ELF. Each task receives its ID in `a0` and has
-its own Sv39 root and read/write, non-executable stack. `netd` has a 16 KiB
+its own Sv39 root and read/write, non-executable stack. The shell has an
+8 KiB stack. `netd` has a 16 KiB
 stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
 `tls-probe`. The other tasks have 4 KiB each.
 An unmapped 4 KiB guard page sits between the last mapped user image page
@@ -148,9 +150,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The standard build reserves 192 frames of
-4 KiB each, `http-probe` alone reserves 194, and any build with `tls-probe`
-reserves 248.
+pages for both external tasks. The standard build reserves 193 frames of
+4 KiB each, `http-probe` alone reserves 195, and any build with `tls-probe`
+reserves 249.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -6301,6 +6303,10 @@ stager ELF `external2.elf`, then package both with the
 [CPIO command](#launch-an-independently-compiled-elf). Use
 `agent run external2 --stage-create` and `wait external2`. The two
 boot-loaded programs run in distinct Sv39 tasks.
+Add `--agent-sha256 SHA256` to the creation command to require the exact
+stager ELF. Substitute the corresponding digest from `sha256sum external2.elf`.
+A different program's agent launch reports `agent program digest mismatch`.
+The original grant stays available for the matching agent.
 
 #### Give one agent both file grants
 

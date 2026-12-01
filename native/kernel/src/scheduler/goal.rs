@@ -19,7 +19,7 @@ use self::rename::PendingRenames;
 use clv_abi::agent::{
     AgentStatus, CURRENT_AGENT, CheckpointResumeError, ControlResult, DefinitionPin,
     EncodedDefinitionPin, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    FileToolInvocation, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, ResumeReceipt,
+    FileToolInvocation, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, ResumeReceipt, SHA256_BYTES,
     decode_granted_file_pair,
 };
 use clv_abi::audit::{
@@ -159,6 +159,7 @@ pub(super) struct Goal {
     creation_grant: Option<FileCreationGrant>,
     rename_policy: RenamePolicy,
     required_reviewer: Option<Program>,
+    pub(super) agent_digest: Option<[u8; SHA256_BYTES]>,
     rename_limit: usize,
     rename: Option<PendingRenames>,
     publication_report: Option<PublicationObservation>,
@@ -228,6 +229,7 @@ impl Goal {
             creation_grant: None,
             rename_policy,
             required_reviewer: policy.publication_reviewer(),
+            agent_digest: policy.agent_digest,
             rename_limit: policy.rename_limit,
             rename: None,
             publication_report: None,
@@ -476,6 +478,9 @@ impl Scheduler {
             || self.goal.is_some()
             || (policy.guest_only && policy.durable)
             || !(1..=MAX_CHILDREN).contains(&policy.options.child_limit)
+            || policy
+                .agent_digest
+                .is_some_and(|digest| !self.external_elf_digests.contains(&Some(digest)))
             || files.rename.preserve_files.iter().flatten().count() > policy.rename_limit
         {
             return None;

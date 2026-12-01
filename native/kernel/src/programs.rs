@@ -29,6 +29,7 @@ pub(crate) const GOAL_MONITOR_TASK_INDEX: usize = ECHO_REPORT_TASK_INDEX + 1;
 pub(crate) const NETD_TASK_INDEX: usize = GOAL_MONITOR_TASK_INDEX + 1;
 const EXTERNAL_TASK_INDEX: usize = NETD_TASK_INDEX + 1;
 pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + EXTERNAL_IMAGE_COUNT;
+const SHELL_STACK_PAGES: usize = 2;
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24
@@ -37,7 +38,7 @@ const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
 } else {
     4
 };
-pub(crate) const STACK_PAGE_COUNT: usize = TASK_COUNT - 1 + NETD_STACK_PAGES;
+pub(crate) const STACK_PAGE_COUNT: usize = TASK_COUNT - 2 + SHELL_STACK_PAGES + NETD_STACK_PAGES;
 
 /// The boot shell occupies task 2, between the original hello and echo slots.
 pub(crate) const fn task_index(program: Program) -> usize {
@@ -66,6 +67,7 @@ pub(crate) const fn task_image_index(task: usize) -> usize {
 
 pub(crate) const fn task_stack_pages(task: usize) -> usize {
     match task {
+        SHELL_TASK_INDEX => SHELL_STACK_PAGES,
         NETD_TASK_INDEX => NETD_STACK_PAGES,
         _ => 1,
     }

@@ -597,8 +597,16 @@ impl Scheduler {
         program: usize,
         options: AgentRunOptions,
     ) -> Result<Poll<AgentLaunch>, AgentLaunchError> {
-        use AgentLaunchError::Unavailable;
+        use AgentLaunchError::{ProgramDigestMismatch, Unavailable};
 
+        if let Some(expected) = self.shell_goal(goal).ok_or(Unavailable)?.agent_digest {
+            let loaded = Program::from_raw(program)
+                .and_then(Program::external_slot)
+                .and_then(|slot| self.external_elf_digests[slot]);
+            if loaded != Some(expected) {
+                return Err(ProgramDigestMismatch);
+            }
+        }
         let agent = self.next_handle;
         let binding =
             AgentBinding::resolve(agent, program, options.request.as_ref()).ok_or(Unavailable)?;

@@ -777,6 +777,8 @@ pub struct CreatePolicy {
     pub allowed_tools: [Option<ToolId>; 2],
     /// Selects the mandatory supervisor program for publication.
     pub required_reviewer: Option<Program>,
+    /// Full boot ELF measurement required for the goal's direct agent.
+    pub agent_digest: Option<[u8; SHA256_BYTES]>,
     pub rename_limit: usize,
     /// Flush the root-level batch to a journal that supports the requested rename count.
     pub durable: bool,
@@ -936,6 +938,7 @@ impl CreatePolicy {
             read_limits,
             allowed_tools: [allowed_tool, second_tool],
             required_reviewer,
+            agent_digest: None,
             rename_limit,
             durable,
             allow_https_probe,
@@ -957,9 +960,10 @@ const GOAL_CREATE_V7_WORDS: usize = GOAL_CREATE_V1_WORDS + 6;
 const GOAL_CREATE_V8_WORDS: usize = GOAL_CREATE_V7_WORDS + 1 + MESSAGE_MAX_BYTES.div_ceil(8);
 const GOAL_CREATE_V9_WORDS: usize = GOAL_CREATE_V8_WORDS + 1;
 const GOAL_CREATE_V10_WORDS: usize = GOAL_CREATE_V9_WORDS + SHA256_BYTES / 8;
+const GOAL_CREATE_V11_WORDS: usize = GOAL_CREATE_V10_WORDS + SHA256_BYTES / 8;
 
-/// Maximum request storage. Version 10 adds the external reviewer's ELF digest.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V10_WORDS];
+/// Maximum request storage. Version 11 adds the direct agent's ELF digest.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V11_WORDS];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -969,7 +973,19 @@ pub struct GoalCreateRequest {
 
 impl GoalCreateRequest {
     const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
-    const V10_REPLACEMENT_LIMIT: u64 = 1 << 18;
+    const REPLACEMENT_LIMIT: u64 = 1 << 18;
+    const V11_REVIEWER_DIGEST: u64 = 1 << 19;
+
+    fn word_count(version: u64) -> Option<usize> {
+        Some(match version {
+            1..=7 => GOAL_CREATE_V1_WORDS + version as usize - 1,
+            8 => GOAL_CREATE_V8_WORDS,
+            9 => GOAL_CREATE_V9_WORDS,
+            10 => GOAL_CREATE_V10_WORDS,
+            11 => GOAL_CREATE_V11_WORDS,
+            _ => return None,
+        })
+    }
 
     pub fn encode<'a>(&self, output: &'a mut EncodedGoalCreate) -> Option<&'a [[u8; 8]]> {
         let [first_file, second_file] = self.files.rename.preserve_files;
@@ -995,18 +1011,27 @@ impl GoalCreateRequest {
         let required_text = self.files.rename.required_text.as_ref();
         let replacement_limit = self.files.rename.replacement_limit;
         let reviewer_digest = self.files.rename.reviewer_digest.as_ref();
-        let version: u64 = match (reviewer_digest, replacement_limit, required_text) {
-            (Some(_), _, _) if self.policy.required_reviewer == Some(Program::External) => {
-                if replacement_limit.is_some() {
-                    flags |= Self::V10_REPLACEMENT_LIMIT;
-                }
-                10
-            }
-            (Some(_), _, _) => return None,
-            (None, Some(_), _) => 9,
-            (None, None, Some(_)) => 8,
-            (None, None, None) => 7,
+        let agent_digest = self.policy.agent_digest.as_ref();
+        if reviewer_digest.is_some() && self.policy.required_reviewer != Some(Program::External) {
+            return None;
+        }
+        let version: u64 = if agent_digest.is_some() {
+            11
+        } else if reviewer_digest.is_some() {
+            10
+        } else if replacement_limit.is_some() {
+            9
+        } else if required_text.is_some() {
+            8
+        } else {
+            7
         };
+        if version >= 10 && replacement_limit.is_some() {
+            flags |= Self::REPLACEMENT_LIMIT;
+        }
+        if version == 11 && reviewer_digest.is_some() {
+            flags |= Self::V11_REVIEWER_DIGEST;
+        }
         output[..GOAL_CREATE_V7_WORDS].copy_from_slice(
             &[
                 version,
@@ -1029,29 +1054,29 @@ impl GoalCreateRequest {
             ]
             .map(u64::to_le_bytes),
         );
-        if version == 7 {
-            return Some(&output[..GOAL_CREATE_V7_WORDS]);
+        if version >= 8 {
+            let text = required_text.map_or(&[][..], RenameText::as_bytes);
+            let (length, words) =
+                output[GOAL_CREATE_V7_WORDS..GOAL_CREATE_V8_WORDS].split_first_mut()?;
+            *length = (text.len() as u64).to_le_bytes();
+            let (literal, padding) = words.as_flattened_mut().split_at_mut(text.len());
+            literal.copy_from_slice(text);
+            padding.fill(0);
         }
-        let text = required_text.map_or(&[][..], RenameText::as_bytes);
-        let (length, words) =
-            output[GOAL_CREATE_V7_WORDS..GOAL_CREATE_V8_WORDS].split_first_mut()?;
-        *length = (text.len() as u64).to_le_bytes();
-        let (literal, padding) = words.as_flattened_mut().split_at_mut(text.len());
-        literal.copy_from_slice(text);
-        padding.fill(0);
         if version >= 9 {
             output[GOAL_CREATE_V8_WORDS] = (replacement_limit.unwrap_or(0) as u64).to_le_bytes();
         }
-        if let Some(digest) = reviewer_digest {
-            output[GOAL_CREATE_V9_WORDS..]
+        if version >= 10 {
+            output[GOAL_CREATE_V9_WORDS..GOAL_CREATE_V10_WORDS]
+                .as_flattened_mut()
+                .copy_from_slice(reviewer_digest.unwrap_or(&[0; SHA256_BYTES]));
+        }
+        if let Some(digest) = agent_digest {
+            output[GOAL_CREATE_V10_WORDS..]
                 .as_flattened_mut()
                 .copy_from_slice(digest);
-            Some(output)
-        } else if version == 9 {
-            Some(&output[..GOAL_CREATE_V9_WORDS])
-        } else {
-            Some(&output[..GOAL_CREATE_V8_WORDS])
         }
+        output.get(..Self::word_count(version)?)
     }
 
     pub fn decode(encoded: &[[u8; 8]]) -> Option<Self> {
@@ -1064,24 +1089,18 @@ impl GoalCreateRequest {
             first_file,
             timeout_ms,
         ] = prefix.map(u64::from_le_bytes);
-        let word_count = match version {
-            1..=7 => GOAL_CREATE_V1_WORDS + version as usize - 1,
-            8 => GOAL_CREATE_V8_WORDS,
-            9 => GOAL_CREATE_V9_WORDS,
-            10 => GOAL_CREATE_V10_WORDS,
-            _ => return None,
-        };
-        if encoded.len() != word_count {
+        if encoded.len() != Self::word_count(version)? {
             return None;
         }
         if version < 7 && policy[1] & CreatePolicy::EXTERNAL_REVIEWER as u64 != 0 {
             return None;
         }
-        let has_v10_limit = policy[1] & Self::V10_REPLACEMENT_LIMIT != 0;
-        if version != 10 && has_v10_limit {
+        let has_limit = policy[1] & Self::REPLACEMENT_LIMIT != 0;
+        let has_v11_reviewer = policy[1] & Self::V11_REVIEWER_DIGEST != 0;
+        if (version < 10 && has_limit) || (version != 11 && has_v11_reviewer) {
             return None;
         }
-        policy[1] &= !Self::V10_REPLACEMENT_LIMIT;
+        policy[1] &= !(Self::REPLACEMENT_LIMIT | Self::V11_REVIEWER_DIGEST);
         let required_text = if version >= 8 {
             let (length, words) = encoded
                 .get(GOAL_CREATE_V7_WORDS..GOAL_CREATE_V8_WORDS)?
@@ -1103,9 +1122,11 @@ impl GoalCreateRequest {
             .get(GOAL_CREATE_V8_WORDS)
             .copied()
             .map(u64::from_le_bytes);
-        let replacement_limit = match (version, has_v10_limit, replacement_word) {
-            (9, _, Some(limit)) | (10, true, Some(limit)) => Some(usize::try_from(limit).ok()?),
-            (10, false, Some(0)) | (1..=8, false, None) => None,
+        let replacement_limit = match (version, has_limit, replacement_word) {
+            (9, _, Some(limit)) | (10..=11, true, Some(limit)) => {
+                Some(usize::try_from(limit).ok()?)
+            }
+            (10..=11, false, Some(0)) | (1..=8, false, None) => None,
             _ => return None,
         };
         let [
@@ -1122,7 +1143,7 @@ impl GoalCreateRequest {
             return None;
         }
         let handle = |word: u64| (word != NO_RAMFS_HANDLE as u64).then_some(word as usize);
-        let policy = CreatePolicy::from_registers(
+        let mut policy = CreatePolicy::from_registers(
             policy.map(|word| word as usize),
             second_tool.filter(|&tool| tool != 0).map(ToolId),
             tx_limit.map(|limit| limit as usize),
@@ -1130,19 +1151,35 @@ impl GoalCreateRequest {
             (helper_cpu_limit_ms != 0).then_some(usize::try_from(helper_cpu_limit_ms).ok()?),
             rx_limit.map(|limit| limit as usize),
         )?;
-        let reviewer_digest = if version == 10 {
+        let reviewer_digest = if version == 10 || has_v11_reviewer {
             if policy.required_reviewer != Some(Program::External) {
                 return None;
             }
             Some(
-                encoded[GOAL_CREATE_V9_WORDS..]
+                encoded[GOAL_CREATE_V9_WORDS..GOAL_CREATE_V10_WORDS]
                     .as_flattened()
                     .try_into()
                     .ok()?,
             )
         } else {
+            if version == 11
+                && encoded[GOAL_CREATE_V9_WORDS..GOAL_CREATE_V10_WORDS]
+                    .as_flattened()
+                    .iter()
+                    .any(|&byte| byte != 0)
+            {
+                return None;
+            }
             None
         };
+        if version == 11 {
+            policy.agent_digest = Some(
+                encoded[GOAL_CREATE_V10_WORDS..]
+                    .as_flattened()
+                    .try_into()
+                    .ok()?,
+            );
+        }
         Some(Self {
             policy,
             files: FileOptions {

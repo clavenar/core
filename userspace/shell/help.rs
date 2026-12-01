@@ -86,6 +86,7 @@ entries! {
         "  --rename-limit 1|2" => "Alias for --publish-limit",
         "  --require-rename-review <echo|external>" => "Require a supervisor program to approve the staged batch",
         "  --reviewer-sha256 SHA256" => "Require the loaded external reviewer to match this ELF digest",
+        "  --agent-sha256 SHA256" => "Require the direct agent to match this boot ELF digest",
         "  --durable" => "Save one or two reviewed files to a matching journal",
         "  --allow-helper <program> | --allow-tool <name@rev>" =>
             "Allow one helper or up to two exact tools (repeat --allow-tool)",

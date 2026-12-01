@@ -591,6 +591,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
         read_limits: options.read_limits,
         allowed_tools: options.allowed_tools,
         required_reviewer: options.required_reviewer,
+        agent_digest: options.agent_digest,
         rename_limit: options.rename_limit.unwrap_or(1),
         durable: options.durable,
         allow_https_probe: options.allow_https_probe,

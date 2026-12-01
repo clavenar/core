@@ -50,6 +50,15 @@ pub fn run_with_options(
     suspended: bool,
     reply_bytes: Option<usize>,
 ) -> Option<AgentLaunch> {
+    try_run_with_options(goal, program, suspended, reply_bytes).ok()
+}
+
+fn try_run_with_options(
+    goal: usize,
+    program: usize,
+    suspended: bool,
+    reply_bytes: Option<usize>,
+) -> Result<AgentLaunch, AgentLaunchError> {
     let call = match reply_bytes {
         Some(_) => SYS_AGENT_RUN_WITH_REPLY_BUDGET,
         None if suspended => SYS_AGENT_RUN_SUSPENDED,
@@ -63,8 +72,8 @@ pub fn run_with_options(
         usize::from(suspended),
         0,
     );
-    Some(AgentLaunch {
-        agent: syscall_result(agent)?,
+    Ok(AgentLaunch {
+        agent: syscall_result(agent).ok_or_else(|| AgentLaunchError::from_raw(child))?,
         child,
     })
 }
@@ -126,7 +135,7 @@ pub fn try_launch(
     use AgentLaunchError::Unavailable;
 
     let Some(request) = request else {
-        return run_with_options(goal, program, suspended, reply_bytes).ok_or(Unavailable);
+        return try_run_with_options(goal, program, suspended, reply_bytes);
     };
     let mut buffer = [0; LAUNCH_REQUEST_MAX_BYTES];
     let mut flags = if suspended { RUN_SUSPENDED } else { 0 };

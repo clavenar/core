@@ -303,7 +303,12 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
         create = "goal create --publish-under /work --require-rename-review external --reviewer-sha256 "
         denied = guest.command(create + stager_digest).splitlines()
         assert b"cannot create goal" in denied, denied
+        denied = guest.command("goal create --agent-sha256 " + "00" * 32).splitlines()
+        assert b"cannot create goal" in denied, denied
         assert b"no current goal" in guest.command("goal status").splitlines()
+        created = guest.command("goal create --agent-sha256 " + stager_digest)
+        assert b"goal created 0x" in created, created
+        assert b"goal closed" in guest.command("goal close").splitlines()
         created = guest.command(create + reviewer_digest + " --replacement-bytes 0")
         assert b"goal created 0x" in created, created
         budget = guest.command("goal budget").splitlines()
@@ -312,7 +317,7 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
         required = b"supervisor review required (use goal diff --via external)"
         for approved, contents in ((False, "draft result"), (True, "approved result")):
             options = f" --replacement-bytes {len(contents)} --require-text approved" if approved else ""
-            created = guest.command(create + reviewer_digest + options)
+            created = guest.command(create + reviewer_digest + " --agent-sha256 " + stager_digest + options)
             assert b"goal created 0x" in created, created
             limit = str(len(contents)).encode() if approved else b"unlimited"
             budget = guest.command("goal budget").splitlines()
@@ -321,6 +326,10 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
             assert b"goal monitor=0x" in observed, observed
             grant = guest.command(f'goal grant-create report.txt "{contents}"').splitlines()
             assert b"creation granted" in grant, grant
+            for wrong in ("agent run hello", "agent run external --stage-create"):
+                denied = guest.command(wrong).splitlines()
+                assert b"agent program digest mismatch" in denied, denied
+            assert b"no staged changes" in guest.command("goal diff").splitlines()
             launch = guest.command("agent run external2 --stage-create")
             child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
             assert child, launch

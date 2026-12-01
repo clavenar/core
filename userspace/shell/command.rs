@@ -99,6 +99,7 @@ keywords!(GoalFlag {
     ReplacementBytes => "--replacement-bytes",
     RequireRenameReview => "--require-rename-review",
     ReviewerSha256 => "--reviewer-sha256",
+    AgentSha256 => "--agent-sha256",
     Durable => "--durable",
     Suspended => "--suspended",
     Checkpoint => "--checkpoint",

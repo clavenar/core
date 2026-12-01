@@ -337,12 +337,14 @@ pub struct AgentLaunch {
 pub enum AgentLaunchError {
     Unavailable = 0,
     EgressDenied = 1,
+    ProgramDigestMismatch = 2,
 }
 
 impl AgentLaunchError {
     pub const fn from_raw(value: usize) -> Self {
         match value {
             1 => Self::EgressDenied,
+            2 => Self::ProgramDigestMismatch,
             _ => Self::Unavailable,
         }
     }

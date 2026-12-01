@@ -1028,6 +1028,7 @@ impl Scheduler {
             read_limits: recovered.read_limits,
             durable: false,
             required_reviewer: None,
+            agent_digest: None,
             rename_limit: 1,
             allow_https_probe: false,
             allow_mcp_init: false,

@@ -163,6 +163,7 @@ pub fn create_with_timeout(
             read_limits: limits,
             allowed_tools: [allowed_tool, None],
             required_reviewer: None,
+            agent_digest: None,
             rename_limit: 1,
             durable: false,
             allow_https_probe: false,
