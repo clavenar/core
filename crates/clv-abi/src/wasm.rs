@@ -1,5 +1,5 @@
 use crate::agent::SHA256_BYTES;
-use crate::{MESSAGE_MAX_BYTES, ReplyKind};
+use crate::{CompletionKind, MESSAGE_MAX_BYTES, ReplyKind};
 
 pub const MAX_ARGUMENTS: usize = 4;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
@@ -81,6 +81,7 @@ pub struct LaunchAudit {
     pub capture_stdout: bool,
     pub module_sha256: Option<[u8; SHA256_BYTES]>,
     pub reply: Option<EvaluationReply>,
+    pub completion: Option<CompletionKind>,
 }
 
 impl LaunchAudit {
@@ -96,7 +97,7 @@ impl LaunchAudit {
             self.arguments,
             low,
             high,
-            u8::from(self.capture_stdout),
+            u8::from(self.capture_stdout) | self.completion.map_or(0, |kind| (kind as u8 + 1) << 1),
             u8::from(self.module_sha256.is_some()),
             reply,
             delivery,
@@ -127,12 +128,7 @@ impl LaunchAudit {
         let fuel = u16::from_le_bytes([low, high]);
         let agent = usize::try_from(u64::from_le_bytes(*agent)).ok()?;
         let child = usize::try_from(u64::from_le_bytes(*child)).ok()?;
-        if agent == 0
-            || child == 0
-            || usize::from(arguments) > MAX_ARGUMENTS
-            || fuel > MAX_FUEL
-            || stdout > 1
-        {
+        if agent == 0 || child == 0 || usize::from(arguments) > MAX_ARGUMENTS || fuel > MAX_FUEL {
             return None;
         }
         let digest: [u8; SHA256_BYTES] = digest.as_flattened().try_into().ok()?;
@@ -146,15 +142,20 @@ impl LaunchAudit {
         } else {
             Some(EvaluationReply::decode(reply, delivery)?)
         };
+        let completion = match stdout >> 1 {
+            0 => None,
+            kind => Some(CompletionKind::from_raw(usize::from(kind - 1))?),
+        };
         Some(Self {
             agent,
             child,
             source,
             arguments,
             fuel,
-            capture_stdout: stdout == 1,
+            capture_stdout: stdout & 1 != 0,
             module_sha256,
             reply,
+            completion,
         })
     }
 }
@@ -303,6 +304,7 @@ mod tests {
             capture_stdout: true,
             module_sha256: Some([9; SHA256_BYTES]),
             reply: EvaluationReply::new(ReplyKind::WasmOutput, 5, true),
+            completion: Some(CompletionKind::Exited),
         }
         .encode();
         let decoded = LaunchAudit::decode(&row).unwrap();
@@ -316,6 +318,7 @@ mod tests {
             (17, 18, 2, 19)
         );
         assert!(decoded.source == ModuleSource::File && decoded.capture_stdout);
+        assert!(decoded.completion == Some(CompletionKind::Exited));
         assert_eq!(decoded.module_sha256, Some([9; SHA256_BYTES]));
         let reply = decoded.reply.unwrap();
         assert!(reply.queued && !reply.collected && reply.kind == ReplyKind::WasmOutput);

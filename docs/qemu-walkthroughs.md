@@ -368,8 +368,9 @@ authorized read. A changed file produces `Wasm module digest mismatch`
 without delivering its bytes or spending the read allowance.
 
 `goal audit --wasm` shows the admitted launch's handles, module source,
-argument count, fuel and stdout option. It also shows the typed reply,
-attempted bytes and whether the reply queued or was collected. Inline modules have a measured
+argument count, fuel and stdout option. It also shows the completion kind,
+the typed reply, attempted bytes and whether the reply queued or was
+collected. Inline modules have a measured
 digest and file-backed modules show the expected digest when supplied.
 Guest-only rows omit digests. Use `goal audit --last-closed --wasm` after
 the goal closes.

@@ -631,6 +631,20 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertIn(b"reply=value reply_bytes=4 queued=yes collected=yes", audit)
             self.expect_line("recv --show-protected hello", b"no message")
 
+    def test_wasm_audit_records_cancellation_before_any_reply(self):
+        with self.boot_shell():
+            self.create_goal("--reply-bytes 4")
+            child = self.agent_child_handle(
+                self.shell.command(f"agent run --suspended hello --wasm {WASM_CONSTANT_MODULE}"))
+            pending = self.shell.command("goal audit --wasm")
+            self.assertIn(b"child=" + child, pending)
+            self.assertIn(b"reply=none completion=pending", pending)
+            self.expect_line("goal cancel", b"goal cancelled")
+            self.expect_line("wait hello", b"hello cancelled reason=requested")
+            self.expect_line("recv hello", b"no message")
+            self.expect_line("goal close", b"goal closed")
+            self.assertIn(b"reply=none completion=cancelled", self.shell.command("goal audit --last-closed --wasm"))
+
     def test_agent_passes_signed_wasm_arguments(self):
         module = WASM_SUBTRACT_MODULE
         with self.boot_shell():

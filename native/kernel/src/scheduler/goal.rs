@@ -544,6 +544,8 @@ impl Goal {
         {
             parent.replies.refund(bytes);
         }
+        self.audit
+            .record_wasm_completion(child, completion.kind_and_value().0);
         if self.members().any(|member| member.completion.is_none()) {
             return false;
         }

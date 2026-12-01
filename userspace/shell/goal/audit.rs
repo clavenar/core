@@ -252,6 +252,13 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
     } else {
         line.write(b" reply=none");
     }
+    use clv_abi::CompletionKind;
+    line.write(match row.completion {
+        None => b" completion=pending",
+        Some(CompletionKind::Exited) => b" completion=exited",
+        Some(CompletionKind::Faulted) => b" completion=faulted",
+        Some(CompletionKind::Cancelled) => b" completion=cancelled",
+    });
     line.finish(&[]);
 }
 

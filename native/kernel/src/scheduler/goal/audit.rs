@@ -16,7 +16,7 @@ use clv_abi::net::{
 use clv_abi::wasm::{
     Arguments, EncodedLaunchAudit, EvaluationReply, LaunchAudit, MAX_FUEL, Metered, ModuleSource,
 };
-use clv_abi::{LaunchParent, ReplyKind, RequestKind};
+use clv_abi::{CompletionKind, LaunchParent, ReplyKind, RequestKind};
 use sha2::{Digest, Sha256};
 
 use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
@@ -70,6 +70,7 @@ impl GoalAudit {
             capture_stdout: false,
             module_sha256: None,
             reply: None,
+            completion: None,
         };
         let bytes = request.bytes(false);
         let input = match kind {
@@ -117,6 +118,14 @@ impl GoalAudit {
                 reply.collected = true;
                 *row = launch.encode();
             }
+        }
+    }
+
+    pub(super) fn record_wasm_completion(&mut self, child: usize, kind: CompletionKind) {
+        if let Some(row) = self.wasm_row_mut(child) {
+            let mut launch = LaunchAudit::decode(row).expect("stored Wasm launch row");
+            launch.completion = Some(kind);
+            *row = launch.encode();
         }
     }
 
