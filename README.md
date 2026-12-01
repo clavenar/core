@@ -38,6 +38,18 @@ recovered pending host checkpoint with `goal cancel --checkpoint`. Any
 outstanding reservation stays tied to the original request in the broker.
 [Resume a local search checkpoint](docs/qemu-walkthroughs.md#resume-a-local-search-checkpoint) · [Reuse a cancelled local journal](docs/qemu-walkthroughs.md#reuse-a-cancelled-local-journal) · [Recover a host MCP search checkpoint](docs/qemu-walkthroughs.md#recover-a-host-mcp-search-checkpoint) · [Inspect a recovered host checkpoint](docs/qemu-walkthroughs.md#inspect-a-recovered-host-checkpoint) · [Cancel a recovered host checkpoint](docs/qemu-walkthroughs.md#cancel-a-recovered-host-checkpoint)
 
+## Boot the AMD64 prototype
+
+The AMD64 kernel boots one virtual CPU on a QEMU PC and prints the kernel
+version on COM1. Install the Debian package `qemu-system-x86` and run from
+the repository root. Press `Ctrl+a`, then `x`, to exit.
+
+```sh
+cargo build --locked -p clavenar-kernel --release --target x86_64-unknown-none
+qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -nographic -nic none \
+  -no-reboot -kernel target/x86_64-unknown-none/release/clavenar-kernel
+```
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,

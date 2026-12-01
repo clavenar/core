@@ -20,6 +20,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../linker/amd64.ld");
+        println!("cargo:rerun-if-changed={}", script.display());
+        // PVH enters at a physical address recorded in the ELF note.
+        println!("cargo:rustc-link-arg=-no-pie");
+        println!("cargo:rustc-link-arg=-T{}", script.display());
+        return;
+    }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // The nested netd build uses the workspace profile and lockfile.
