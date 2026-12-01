@@ -73,11 +73,19 @@ impl Device {
     /// All QEMU virt transport windows must be accessible to the supervisor
     /// during discovery. Keep the selected window mapped while using the device.
     pub(super) unsafe fn discover(device_id: u32) -> Option<Self> {
+        // SAFETY: The caller guarantees access while scanning the windows.
+        unsafe { Self::matching(device_id) }.next()
+    }
+
+    /// # Safety
+    /// All QEMU virt transport windows must remain accessible while iterating.
+    /// Keep a selected window mapped while using its device.
+    pub(super) unsafe fn matching(device_id: u32) -> impl Iterator<Item = Self> {
         (0..WINDOWS)
             .map(|slot| Self {
                 base: FIRST_WINDOW + slot * WINDOW_SIZE,
             })
-            .find(|device| {
+            .filter(move |device| {
                 device.read(MAGIC) == MAGIC_VALUE
                     && device.read(VERSION) == MODERN_VERSION
                     && device.read(DEVICE_ID) == device_id

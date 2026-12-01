@@ -2347,6 +2347,29 @@ class GuestOnlyShellTest(unittest.TestCase):
             sleep(0.001)
         self.assertEqual(self.journal_stats(qmp)["wr_operations"], 1)
 
+    def test_durable_journal_skips_unformatted_disk(self):
+        with TemporaryDirectory(prefix="clavenar-durable-discovery-") as directory:
+            path = Path(directory)
+            unformatted = path / "unformatted.img"
+            journal = path / "journal.img"
+            original = b"UNFORMAT".ljust(5 * 512, b"\0")
+            unformatted.write_bytes(original)
+            journal.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
+            earlier_disk = (
+                "-drive", f"file={unformatted},format=raw,if=none,id=unformatted",
+                "-device", "virtio-blk-device,drive=unformatted,bus=virtio-mmio-bus.0",
+            )
+            with self.boot_shell(journal, qemu_args=earlier_disk) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+
+            with self.boot_shell(journal, read_only=True, qemu_args=earlier_disk) as boot:
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+            self.assertEqual(unformatted.read_bytes(), original)
+
     def test_durable_commit_waits_for_disk_and_recovers(self):
         with TemporaryDirectory(prefix="clavenar-durable-commit-") as directory:
             journal = Path(directory) / "journal.img"

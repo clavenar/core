@@ -969,6 +969,11 @@ prints the capacity in 512-byte sectors and the first eight bytes in disk
 order. The probe resets the device before continuing to `clsh>`.
 [VirtIO MMIO and block specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html)
 
+With several block devices, boot scans the modern transports for a known
+Clavenar disk format. It resets an unformatted device before reusing its
+queue memory. The QEMU suite attaches an unformatted disk before a
+durable journal, commits a rename batch and recovers it after reboot.
+
 ```text
 virtio block sectors=0x0000000000000800 sector0=0x434c56424c4b3031
 ```

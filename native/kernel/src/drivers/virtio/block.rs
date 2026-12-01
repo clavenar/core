@@ -313,32 +313,43 @@ fn io_deadline() -> u64 {
 /// the retained device's window and DMA storage mapped while it is in use.
 pub(crate) unsafe fn probe() -> Option<Result<Probe, ProbeError>> {
     // SAFETY: The boot caller guarantees access to the virt transport windows.
-    let device = unsafe { Device::discover(BLOCK_DEVICE) }?;
-    let deadline = io_deadline();
-    if !device.reset(deadline) {
-        return Some(Err(ProbeError::Timeout));
-    }
+    let devices = unsafe { Device::matching(BLOCK_DEVICE) };
     let memory = &raw mut DMA;
-    // SAFETY: Reset completed, so the device has no access while we initialize these fields.
-    let mut block = unsafe {
-        Block {
-            device,
-            queue: Ring::new(&raw mut (*memory).queue, REQUEST_QUEUE),
-            request: &raw mut (*memory).request,
-            sectors: 0,
-            features: 0,
-            deadline,
+    let mut fallback = None;
+    for device in devices {
+        let deadline = io_deadline();
+        if !device.reset(deadline) {
+            fallback.get_or_insert(Err(ProbeError::Timeout));
+            continue;
         }
-    };
-    let result = block.start().and_then(|()| block.inspect());
-    Some(match result {
-        Ok((mut probe, Some(kind))) => {
-            probe.durable_disk = Some(JournalDevice { block, kind });
-            Ok(probe)
+        // SAFETY: All devices previously assigned this DMA storage acknowledged reset.
+        let mut block = unsafe {
+            Block {
+                device,
+                queue: Ring::new(&raw mut (*memory).queue, REQUEST_QUEUE),
+                request: &raw mut (*memory).request,
+                sectors: 0,
+                features: 0,
+                deadline,
+            }
+        };
+        let report = match block.start().and_then(|()| block.inspect()) {
+            Ok((mut probe, Some(kind))) => {
+                probe.durable_disk = Some(JournalDevice { block, kind });
+                return Some(Ok(probe));
+            }
+            report => report.map(|(probe, _)| probe),
+        };
+        // An unacknowledged reset leaves the DMA storage reserved for that device.
+        if !block.device.reset(deadline) {
+            return Some(Err(ProbeError::Timeout));
         }
-        result if block.device.reset(deadline) => result.map(|(probe, _)| probe),
-        _ => Err(ProbeError::Timeout),
-    })
+        if report.as_ref().is_ok_and(|probe| probe.scratch.is_some()) {
+            return Some(report);
+        }
+        fallback.get_or_insert(report);
+    }
+    fallback
 }
 
 impl Block {
