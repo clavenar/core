@@ -603,28 +603,6 @@ def main() -> int:
             parser.error("release target differs from the requested architecture")
         args.arch = arch
     args.arch = args.arch or "rv64"
-    explicit_mode = args.mode
-    goal = None
-    if args.goal_sha256 and not (args.run_goal or args.goal_spec):
-        parser.error("--goal-sha256 requires a goal")
-    if args.run_goal or args.goal_spec:
-        if args.machine_dir is None:
-            parser.error("--run-goal requires --machine-dir for the result")
-        try:
-            goal = read_goal(args.goal_spec) if args.goal_spec else default_goal(args.run_goal)
-        except (OSError, ValueError, RecursionError) as error:
-            parser.error(str(error))
-        required_mode = SERVICE_MODES.get(goal.receipt["definition"], "probe-only")
-        args.mode = args.mode or required_mode
-        if args.mode != required_mode:
-            parser.error(f"this goal requires --mode {required_mode}")
-        if args.goal_sha256 and goal.receipt["spec_sha256"] != args.goal_sha256:
-            parser.error("goal specification SHA-256 mismatch")
-        if args.artifact_path and args.artifact_path != goal.output_path:
-            parser.error("artifact path differs from the declared goal output")
-        args.scratch_tree |= goal.output_path is not None
-        args.artifact_path = goal.output_path
-    args.mode = args.mode or "search"
     base = provenance = None
     if bool(args.input_from_machine) != bool(args.input_sha256):
         parser.error("machine input requires --input-from-machine and --input-sha256")
@@ -642,6 +620,28 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
+    explicit_mode = args.mode
+    goal = None
+    if args.goal_sha256 and not (args.run_goal or args.goal_spec):
+        parser.error("--goal-sha256 requires a goal")
+    if args.run_goal or args.goal_spec:
+        if args.machine_dir is None:
+            parser.error("--run-goal requires --machine-dir for the result")
+        try:
+            goal = read_goal(args.goal_spec, provenance) if args.goal_spec else default_goal(args.run_goal, provenance)
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(str(error))
+        required_mode = SERVICE_MODES.get(goal.receipt["definition"], "probe-only")
+        args.mode = args.mode or required_mode
+        if args.mode != required_mode:
+            parser.error(f"this goal requires --mode {required_mode}")
+        if args.goal_sha256 and goal.receipt["spec_sha256"] != args.goal_sha256:
+            parser.error("goal specification SHA-256 mismatch")
+        if args.artifact_path and args.artifact_path != goal.output_path:
+            parser.error("artifact path differs from the declared goal output")
+        args.scratch_tree |= goal.output_path is not None
+        args.artifact_path = goal.output_path
+    args.mode = args.mode or "search"
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
         parser.error("--artifact-path requires --scratch-tree and --machine-dir")
     if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):

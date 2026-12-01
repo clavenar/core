@@ -15,14 +15,14 @@ CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
 
 
-def read_goal(path):
+def read_goal(path, provenance=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
         data = source.read(4097)
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
-    return MachineGoal(decode_json(data), source=data)
+    return MachineGoal(decode_json(data), source=data, provenance=provenance)
 
 
 def publication(spec):
@@ -47,6 +47,33 @@ def publication(spec):
         ("goal close", b"goal closed"),
     )
     return steps, f"/work/{name}", sha256(text.encode("ascii")).hexdigest()
+
+
+def rename_input(spec, provenance):
+    if set(spec) != {"schema", "definition", "source", "destination", "input_sha256"} or not provenance:
+        raise ValueError("rename-input requires a pinned approved file and a destination name")
+    source, dest = spec["source"], spec["destination"]
+    if source != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]:
+        raise ValueError("rename input differs from the declared file")
+    parts = source.split("/")[1:]
+    if not isinstance(dest, str) or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", p)
+                                            for p in [*parts, dest]) or dest == parts[-1]:
+        raise ValueError("rename requires distinct shell-safe path components")
+    directory = source.rsplit("/", 1)[0] or "/"
+    create = f"goal create --durable --publish-under {directory} --preserve-file {source} --require-rename-review echo"
+    if len(create) > 511:
+        raise ValueError("rename scope exceeds the shell command limit")
+    steps = (
+        (None, b"durable rename journal ready"),
+        (create, CREATED),
+        (f"goal grant-file --stage-rename --destination {dest} {source}", b"file granted"),
+        ("agent run hello --stage-rename", LAUNCHED),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("goal diff --via echo", b"ready to commit"),
+        ("goal commit", b"rename committed"),
+        ("goal close", b"goal closed"),
+    )
+    return steps, directory.rstrip("/") + "/" + dest, provenance["sha256"]
 
 
 PRIVATE_SEARCH = (
@@ -80,25 +107,29 @@ MODEL_SEARCH = (
 )
 
 SEARCHES = {"private-search": PRIVATE_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-DEFINITIONS = ("publish-note", *SEARCHES)
+DEFINITIONS = ("publish-note", "rename-input", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
-def default_goal(name):
+def default_goal(name, provenance=None):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":
         spec.update(name="note.txt", text="approved")
-    return MachineGoal(spec)
+    elif name == "rename-input" and provenance:
+        spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], destination="final.txt")
+    return MachineGoal(spec, provenance=provenance)
 
 
 class MachineGoal:
-    def __init__(self, spec, *, source=None):
+    def __init__(self, spec, *, source=None, provenance=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.output_path = self.output_sha256 = None
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_sha256 = publication(spec)
+        elif spec["definition"] == "rename-input":
+            self.steps, self.output_path, self.output_sha256 = rename_input(spec, provenance)
         elif set(spec) == {"schema", "definition"}:
             self.steps = SEARCHES[spec["definition"]]
         else:
