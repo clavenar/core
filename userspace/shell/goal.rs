@@ -16,7 +16,7 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressOperation,
     EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
-use clv_abi::net::{HttpsPeer, HttpsRequest};
+use clv_abi::net::HttpsRequest;
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
 
@@ -613,15 +613,9 @@ fn show_https_status(handle: usize) {
     let Some((peer, grants)) = goal::https_status(handle) else {
         return print(b"no current goal\r\n");
     };
-    let peer: &[u8] = match peer {
-        HttpsPeer::Primary => b"primary",
-        HttpsPeer::Secondary => b"secondary",
-        HttpsPeer::Tertiary => b"tertiary",
-        HttpsPeer::Quaternary => b"quaternary",
-    };
     let mut line = ConsoleLine::new();
     line.write(b"https_peer=");
-    line.write(peer);
+    line.write(peer.name());
     line.write(b" grants=");
     if grants == 0 {
         return line.finish(&[b"none"]);

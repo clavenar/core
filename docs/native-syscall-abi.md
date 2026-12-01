@@ -652,7 +652,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions). View 1 takes an operation code in `a4` (0 for all operations). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges). View 1 takes an operation code in `a4` (0 for all operations). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), overwritten count in `a1` and total denied charges in `a2`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -1712,6 +1712,17 @@ operation total. The shell displays the first retained matching operation
 and caller when available.
 [Egress denial replay](qemu-walkthroughs.md#replay-an-egress-denial-rule)
 
+### HTTPS exchange audit
+
+View 3 of call 50 records each admitted HTTPS exchange when it receives
+a terminal [HTTPS status](#goal-authorized-https). The boot shell can
+read up to four rows in completion order for the open or most recently
+closed goal. Each row has five little-endian RV64 words for the request
+ID, original child launch handle, operation selector, peer selector and
+terminal status. The selectors and status use the same codes as call 77.
+Use `goal audit --https` on the open goal or add `--last-closed` to read
+its final saved audit.
+
 ### Reflex action audit
 
 Call 50 with view 2 reads `goal audit --reflexes` for an open goal or
@@ -1799,10 +1810,10 @@ against the denial total and reports the first retained match when available.
 ### Replay after goal close
 
 On a successful call 36, the kernel keeps the delegation, read, reply,
-egress, reflex action, rename staging and publication histories in one
+egress, HTTPS exchange, reflex action, rename staging and publication histories in one
 read-only snapshot. It saves the final reply and HTTPS byte counts and balances
 and the whole-goal and helper balances for CPU and RamFS reads. Calls 50
-(views 0–2), 51, 55, 65 and 73 accept the snapshot's original goal handle
+(views 0–3), 51, 55, 65 and 73 accept the snapshot's original goal handle
 from the boot shell.
 The retained rows, overwritten counts and selected totals come from the
 same snapshot. Only a successful close replaces the saved snapshot during
@@ -1811,7 +1822,7 @@ the boot shell's session.
 `--last-closed` selects the saved handle, including while another goal is
 open. Use it on a `goal observe --replay-*` command or on `goal audit`.
 Delegations are the default audit view. Select another view with
-`--reads`, `--replies`, `--egress`, `--reflexes`, `--renames` or `--publication`.
+`--reads`, `--replies`, `--egress`, `--https`, `--reflexes`, `--renames` or `--publication`.
 [Replay after closing](qemu-walkthroughs.md#replay-denials-after-closing-a-goal) · [Inspect delegations](qemu-walkthroughs.md#inspect-delegation-and-reply-decisions) · [Trace a rename](qemu-walkthroughs.md#trace-a-rename-commit-to-its-reviewer)
 
 The boot shell uses scope 0 on call 43 with the open goal handle and scope

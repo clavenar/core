@@ -823,8 +823,10 @@ agent run hello --mcp-call
 wait hello
 recv hello
 goal status --https
+goal audit --https
 goal budget
 goal close
+goal audit --https --last-closed
 ```
 
 `goal budget` prints the reply charge and a separate line with
@@ -832,6 +834,8 @@ goal close
 prints an unlimited balance and still counts sent bytes.
 The status view prints `https_peer=secondary grants=mcp-call` before
 admission and `https_peer=secondary grants=none` after the call.
+The audit shows the request ID, child handle, operation, peer and result.
+QEMU compares the row before and after closing the goal.
 
 Other boots check that the secondary requires the call grant. Separate
 secondary and fourth-peer cases reject an A record pointing to the primary

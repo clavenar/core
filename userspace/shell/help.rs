@@ -145,7 +145,7 @@ entries! {
         "goal budget [--last-closed]" => "Show reply, HTTPS traffic, CPU and read budgets",
     },
     Audit {
-        "goal audit [--replies | --reads | --renames | --publication | --egress | --reflexes]" =>
+        "goal audit [--replies | --reads | --renames | --publication | --egress | --https | --reflexes]" =>
             "Show audit records (default is delegations)",
         "goal audit --last-closed [view]" =>
             "Show saved audit records (default is delegations)",

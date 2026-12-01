@@ -492,6 +492,9 @@ impl DenialAlert {
 
 /// Selects the reflex action history in a3 of SYS_GOAL_AUDIT.
 pub const GOAL_AUDIT_REFLEXES: usize = 2;
+
+/// Selects completed HTTPS exchanges in a3 of SYS_GOAL_AUDIT.
+pub const GOAL_AUDIT_HTTPS: usize = 3;
 pub type EncodedReflexRecord = [[u8; 8]; 8];
 
 /// An applied reflex action and its outcome, independent of the alert mailbox.

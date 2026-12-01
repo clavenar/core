@@ -3,9 +3,9 @@ use clv_abi::audit::{
     DenialSnapshot, EgressOperation, EncodedDenialSnapshot, EncodedEgressRecord,
     EncodedPublicationObservation, EncodedPublicationRecord, EncodedReadDecision,
     EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
-    EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_REFLEXES, PublicationAuditView,
-    PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
-    ReadRecordWithLimit, ReplyRecord,
+    EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES,
+    PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
+    ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 pub use clv_abi::budget::{
@@ -25,7 +25,7 @@ use clv_abi::goal::{
     RESTART_FINISH_MONITOR, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
     decode_rename_batch,
 };
-use clv_abi::net::{HttpsPeer, HttpsRequest};
+use clv_abi::net::{EncodedHttpsAuditRecord, HttpsPeer, HttpsRequest};
 use clv_abi::tool::ToolId;
 use clv_abi::{
     MESSAGE_MAX_BYTES, Program, SYS_GOAL_AUDIT, SYS_GOAL_BUDGET, SYS_GOAL_CANCEL, SYS_GOAL_CLOSE,
@@ -427,6 +427,15 @@ pub fn reflex_audit_rows(
     records: &mut [EncodedReflexRecord; AUDIT_CAPACITY],
 ) -> Option<(&[EncodedReflexRecord], usize)> {
     let (rows, overwritten, _) = audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_REFLEXES, records)?;
+    Some((rows, overwritten))
+}
+
+/// Reads completed HTTPS exchanges from the open or last closed goal.
+pub fn https_audit_rows(
+    goal: usize,
+    records: &mut [EncodedHttpsAuditRecord; AUDIT_CAPACITY],
+) -> Option<(&[EncodedHttpsAuditRecord], usize)> {
+    let (rows, overwritten, _) = audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_HTTPS, records)?;
     Some((rows, overwritten))
 }
 

@@ -35,7 +35,7 @@ use clv_abi::goal::{
     DiscardResult, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus,
     MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
-use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
+use clv_abi::net::{EncodedHttpsAuditRecord, HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
@@ -145,6 +145,7 @@ pub(super) struct Goal {
     publication_report: Option<PublicationObservation>,
     delegation_audit: AuditHistory<EncodedRecordWithTool>,
     egress_audit: EgressHistory,
+    https_audit: AuditHistory<EncodedHttpsAuditRecord>,
     reflex_audit: AuditHistory<EncodedReflexRecord>,
     reply_audit: ReplyHistory,
     rename_audit: AuditHistory<EncodedRenameRecord>,
@@ -169,6 +170,7 @@ pub(super) struct ClosedGoalAudit {
     reads: ReadHistory,
     reply_audit: ReplyHistory,
     egress_audit: EgressHistory,
+    https_audit: AuditHistory<EncodedHttpsAuditRecord>,
     reflex_audit: AuditHistory<EncodedReflexRecord>,
     rename_audit: AuditHistory<EncodedRenameRecord>,
     publication_audit: PublicationHistory,
@@ -222,6 +224,7 @@ impl Goal {
             publication_report: None,
             delegation_audit: AuditHistory::default(),
             egress_audit: EgressHistory::default(),
+            https_audit: AuditHistory::default(),
             reflex_audit: AuditHistory::default(),
             reply_audit: ReplyHistory::default(),
             rename_audit: AuditHistory::default(),
@@ -1067,6 +1070,7 @@ impl Scheduler {
                 reads: core::mem::take(&mut goal.reads.history),
                 reply_audit: core::mem::take(&mut goal.reply_audit),
                 egress_audit: core::mem::take(&mut goal.egress_audit),
+                https_audit: core::mem::take(&mut goal.https_audit),
                 reflex_audit: core::mem::take(&mut goal.reflex_audit),
                 rename_audit: core::mem::take(&mut goal.rename_audit),
                 publication_audit: core::mem::take(&mut goal.publication_audit),

@@ -8,7 +8,7 @@ use clv_abi::agent::{
     decode_rename_pair,
 };
 use clv_abi::audit::{
-    DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS,
+    DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
     GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView, ReadLimitScope,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
@@ -365,6 +365,7 @@ pub(crate) fn dispatch(
                         })
                 }
                 GOAL_AUDIT_REFLEXES => scheduler.goal_reflex_audit(a0, copy),
+                GOAL_AUDIT_HTTPS => scheduler.goal_https_audit(a0, copy),
                 _ => None,
             };
             write_audit_result(frame, snapshot)

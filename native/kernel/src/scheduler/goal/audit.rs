@@ -240,6 +240,21 @@ impl Scheduler {
         history.read(copy)
     }
 
+    pub(crate) fn goal_https_audit(
+        &self,
+        handle: usize,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize)> {
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.https_audit)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.https_audit)
+            })?;
+        history.read(copy)
+    }
+
     pub(crate) fn goal_reply_audit(
         &self,
         handle: usize,

@@ -1,4 +1,4 @@
-use crate::{ConsoleLine, help::Entry};
+use crate::{ConsoleLine, children::https_status_label, help::Entry};
 use clv::goal;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
@@ -7,6 +7,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::goal::DenialAction;
+use clv_abi::net::HttpsAuditRecord;
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -15,6 +16,7 @@ use super::{DIGITS, amount, decimal, hex, hex_digest, print, print_line, split_w
 enum View {
     Delegations,
     Egress,
+    Https,
     Reflexes,
     Replies,
     Reads,
@@ -31,6 +33,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
     let view = match option {
         b"" => View::Delegations,
         b"--egress" => View::Egress,
+        b"--https" => View::Https,
         b"--reflexes" => View::Reflexes,
         b"--replies" => View::Replies,
         b"--reads" => View::Reads,
@@ -124,6 +127,16 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 print_egress,
             )
         }
+        View::Https => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::https_audit_rows(handle, &mut records)?;
+            print_snapshot(
+                handle,
+                overwritten,
+                rows.iter().map(HttpsAuditRecord::decode),
+                print_https,
+            )
+        }
         View::Reflexes => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::reflex_audit_rows(handle, &mut records)?;
@@ -175,6 +188,21 @@ fn print_egress(record: EgressRecord) {
     let mut line = ConsoleLine::new();
     write_egress(&mut line, record);
     line.finish(&[]);
+}
+
+fn print_https(record: HttpsAuditRecord) {
+    print_line(&[
+        b"request=",
+        &hex(record.request),
+        b" child=",
+        &hex(record.child),
+        b" operation=",
+        EgressOperation::from(record.operation).name(),
+        b" peer=",
+        record.peer.name(),
+        b" status=",
+        https_status_label(record.status),
+    ]);
 }
 
 fn write_egress(line: &mut ConsoleLine, record: EgressRecord) {

@@ -874,6 +874,32 @@ fn print_reply(handle: usize, show_protected: bool) {
     }
 }
 
+#[inline(never)]
+pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static [u8] {
+    use clv_abi::net::HttpsStatus::*;
+    match status {
+        Complete => b"complete",
+        Denied => b"grant required",
+        Unavailable => b"unavailable",
+        TimedOut => b"timed out",
+        DnsFailed => b"DNS lookup failed",
+        AddressDenied => b"destination denied",
+        TlsFailed => b"TLS failed",
+        InvalidResponse => b"invalid response",
+        TransmitBudgetExhausted => b"transmit budget exhausted",
+        ReceiveBudgetExhausted => b"receive budget exhausted",
+        EgressDenied => b"denied by guest-only egress policy",
+        McpSessionExpired => b"session expired",
+        AuthenticationRequired => b"authentication required",
+        RateLimited => b"rate limited",
+        RedirectDenied => b"redirect denied",
+        McpToolFailed => b"tool failed",
+        McpRpcError => b"RPC error",
+        McpInputRequired => b"input required",
+        McpCatalogLimit => b"catalog page limit reached",
+    }
+}
+
 pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
     match kind {
         ReplyKind::FileData if bytes.is_empty() => print(b"empty file\r\n"),
@@ -892,7 +918,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         | ReplyKind::McpInitFailed
         | ReplyKind::McpListFailed
         | ReplyKind::McpCallFailed => {
-            use clv_abi::net::HttpsStatus::{self, *};
+            use clv_abi::net::HttpsStatus;
             let status = bytes
                 .first()
                 .and_then(|&byte| HttpsStatus::from_raw(byte.into()));
@@ -902,27 +928,10 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 ReplyKind::McpCallFailed => b"MCP call",
                 _ => b"HTTPS probe",
             };
-            let reason: &[u8] = match status {
-                Some(Denied) => b" grant required",
-                Some(Unavailable) => b" unavailable",
-                Some(TimedOut) => b" timed out",
-                Some(DnsFailed) => b" DNS lookup failed",
-                Some(AddressDenied) => b" destination denied",
-                Some(TlsFailed) => b" TLS failed",
-                Some(TransmitBudgetExhausted) => b" transmit budget exhausted",
-                Some(ReceiveBudgetExhausted) => b" receive budget exhausted",
-                Some(EgressDenied) => b" denied by guest-only egress policy",
-                Some(McpSessionExpired) => b" session expired",
-                Some(AuthenticationRequired) => b" authentication required",
-                Some(RateLimited) => b" rate limited",
-                Some(RedirectDenied) => b" redirect denied",
-                Some(McpToolFailed) => b" tool failed",
-                Some(McpRpcError) => b" RPC error",
-                Some(McpInputRequired) => b" input required",
-                Some(McpCatalogLimit) => b" catalog page limit reached",
-                _ => b" invalid response",
-            };
-            print_line(&[operation, reason]);
+            let reason = status
+                .filter(|&status| status != HttpsStatus::Complete)
+                .map_or(b"invalid response".as_slice(), https_status_label);
+            print_line(&[operation, b" ", reason]);
         }
         ReplyKind::HostPlanFailed | ReplyKind::HostToolFailed => {
             use BridgeFailure::*;

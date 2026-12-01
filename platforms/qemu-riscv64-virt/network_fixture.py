@@ -663,8 +663,14 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
     return allowance
 
 
+def https_audit_lines(guest, *, last_closed=False):
+    command = "goal audit --https" + (" --last-closed" if last_closed else "")
+    return [line for line in guest_command(guest, command).splitlines()
+            if line.startswith((b"goal=", b"request="))]
+
+
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
-                      expected_denial=None, https_status=None, log=None):
+                      expected_denial=None, https_status=None, https_outcome=None, log=None):
     guest_only = expected_denial is not None
     status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
@@ -687,7 +693,28 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         expected_alert = b"egress-denial alert goal=%s %s suppressed=0"
         if goal is None or expected_alert % (goal[1], expected_denial) not in alert.splitlines():
             raise RuntimeError("Unexpected HTTPS egress denial alert")
+        denied = https_audit_lines(guest)
+        if len(denied) != 1 or not denied[0].endswith(b" entries=0 overwritten=0"):
+            raise RuntimeError("A local egress denial appeared in the HTTPS exchange audit")
+    completed = None
+    if https_outcome is not None:
+        operation, peer, result = https_outcome
+        launches = re.findall(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", log)
+        if not launches:
+            raise RuntimeError("Could not identify the caller of the completed HTTPS exchange")
+        child = launches[-1]
+        completed = https_audit_lines(guest)
+        suffix = b" child=%s operation=%s peer=%s status=%s" % (
+            child, operation.encode(), peer.encode(), result.encode(),
+        )
+        if len(completed) != 2 or not completed[0].endswith(b" entries=1 overwritten=0"):
+            raise RuntimeError(f"Expected one HTTPS exchange row, got {completed!r}")
+        match = re.fullmatch(rb"request=(0x[0-9a-f]{16})" + re.escape(suffix), completed[1])
+        if match is None or (match[1] == child) != (operation == "https-probe"):
+            raise RuntimeError(f"Unexpected HTTPS exchange audit metadata: {completed!r}")
     closed = guest_command(guest, "goal close")
+    if completed is not None and completed != https_audit_lines(guest, last_closed=True):
+        raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
     if cancel_reason is None:
         outcome = f"hello exited 0x{exit_status:016x}".encode()
     else:
@@ -1015,8 +1042,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             on_stop(guest, log)
         if case == "netd-hung-expiry":
             return finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline", log=log)
-        reply = b"HTTPS probe timed out" if case == "netd-hung" else b"HTTPS probe unavailable"
-        return finish_https_goal(guest, reply, log=log)
+        result = "timed out" if case == "netd-hung" else "unavailable"
+        https_outcome = ("https-probe", profile.selection or "primary", result)
+        return finish_https_goal(guest, b"HTTPS probe " + result.encode(),
+                                 https_outcome=https_outcome, log=log)
 
     if case == "cancelled":
         finish_https_goal(guest, b"no message", spent=0, cancel_reason="requested")
@@ -1035,8 +1064,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "rejected": b"HTTPS probe TLS failed",
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
+    result = {"complete": "complete", "redirect-denied": "redirect denied", "stalled": "timed out"}.get(case)
+    https_outcome = None if result is None else ("https-probe", profile.selection or "primary", result)
     budget = finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
-                               log=log)
+                               https_outcome=https_outcome, log=log)
     if case == "redirect-denied" and select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected traffic after the HTTPS redirect was denied")
     return budget
@@ -1522,8 +1553,12 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     https_status = None
     if case in ("complete", "configured-pattern", "catalog-budget", "page-limit"):
         https_status = f"https_peer={profile.selection or 'primary'} grants=none".encode()
+    result = {"complete": "complete", "tool-error": "tool failed",
+              "catalog-budget": "catalog page limit reached"}.get(case)
+    https_outcome = None if result is None else (operation, profile.selection or "primary", result)
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
-                               cancel_reason=cancel_reason, https_status=https_status, log=log)
+                               cancel_reason=cancel_reason, https_status=https_status,
+                               https_outcome=https_outcome, log=log)
     bearer = MCP_FIXTURE_BEARERS.get(case)
     if bearer is not None and bearer.encode() in log:
         raise RuntimeError("The guest console displayed the MCP credential")

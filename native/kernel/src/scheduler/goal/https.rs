@@ -2,7 +2,8 @@ use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
+    HTTPS_PROBE_TIMEOUT_NS, HttpsAuditRecord, HttpsPeer, HttpsRequest, HttpsStatus, McpToken,
+    valid_mcp_token,
 };
 
 use super::super::{Scheduler, Task, TaskState, TrapFrame};
@@ -65,9 +66,25 @@ struct HttpsExchange {
 }
 
 impl HttpsExchange {
-    fn finish(&mut self, tasks: &mut [Task], status: HttpsStatus, length: usize) {
+    fn finish(
+        &mut self,
+        tasks: &mut [Task],
+        goal: Option<&mut Goal>,
+        status: HttpsStatus,
+        length: usize,
+    ) {
         self.token = None;
         self.phase = Phase::Finished { status, length };
+        if let Some(goal) = goal.filter(|goal| goal.handle == self.goal) {
+            let record = HttpsAuditRecord {
+                request: self.id,
+                child: self.launch,
+                operation: self.kind,
+                peer: goal.https_peer,
+                status,
+            };
+            goal.https_audit.record(record.encode());
+        }
         if let Some(owner) = tasks.iter_mut().find(|task| task.has_launch(self.launch)) {
             owner.state.wake_from(TaskState::WaitingForHttpsResult);
         }
@@ -281,7 +298,7 @@ impl Scheduler {
             Phase::FrameBudgetExhausted(status) => status,
             Phase::Finished { .. } => return None,
         };
-        exchange.finish(&mut self.tasks, status, 0);
+        exchange.finish(&mut self.tasks, self.goal.as_mut(), status, 0);
         if phase == Phase::Queued {
             return Some(HttpsServiceTimeout::Claim);
         }
@@ -387,7 +404,7 @@ impl Scheduler {
         } else {
             0
         };
-        exchange.finish(&mut self.tasks, status, length);
+        exchange.finish(&mut self.tasks, self.goal.as_mut(), status, length);
         Some(status)
     }
 
@@ -400,7 +417,7 @@ impl Scheduler {
                     Phase::Finished { .. } => return,
                     _ => HttpsStatus::Unavailable,
                 };
-                exchange.finish(&mut self.tasks, status, 0);
+                exchange.finish(&mut self.tasks, self.goal.as_mut(), status, 0);
             }
             return;
         }

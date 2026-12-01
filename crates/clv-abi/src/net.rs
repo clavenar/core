@@ -108,6 +108,15 @@ impl HttpsPeer {
         }
     }
 
+    pub const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Primary => b"primary",
+            Self::Secondary => b"secondary",
+            Self::Tertiary => b"tertiary",
+            Self::Quaternary => b"quaternary",
+        }
+    }
+
     /// Pack the peer selector and its pinned address into the RV64 claim result.
     pub const fn address_register(self, ipv4: [u8; 4]) -> usize {
         ((self as u64) << 32 | u32::from_le_bytes(ipv4) as u64) as usize
@@ -197,6 +206,43 @@ impl HttpsStatus {
             19 => Some(Self::McpCatalogLimit),
             _ => None,
         }
+    }
+}
+
+pub type EncodedHttpsAuditRecord = [[u8; 8]; 5];
+
+pub struct HttpsAuditRecord {
+    pub request: usize,
+    pub child: usize,
+    pub operation: HttpsRequest,
+    pub peer: HttpsPeer,
+    pub status: HttpsStatus,
+}
+
+impl HttpsAuditRecord {
+    pub fn encode(self) -> EncodedHttpsAuditRecord {
+        [
+            self.request as u64,
+            self.child as u64,
+            self.operation as u64,
+            self.peer as u64,
+            self.status as u64,
+        ]
+        .map(u64::to_le_bytes)
+    }
+
+    pub fn decode(record: &EncodedHttpsAuditRecord) -> Option<Self> {
+        let [request, child, operation, peer, status] = record.map(u64::from_le_bytes);
+        if request == 0 || child == 0 {
+            return None;
+        }
+        Some(Self {
+            request: usize::try_from(request).ok()?,
+            child: usize::try_from(child).ok()?,
+            operation: HttpsRequest::from_raw(usize::try_from(operation).ok()?)?,
+            peer: HttpsPeer::from_selector(peer)?,
+            status: HttpsStatus::from_raw(usize::try_from(status).ok()?)?,
+        })
     }
 }
 
