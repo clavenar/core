@@ -71,6 +71,10 @@ impl Memory {
         Ok(())
     }
 
+    pub(crate) fn check_range(&self, base: u32, length: usize) -> Result<(), Error> {
+        self.address(base, 0, length).map(|_| ())
+    }
+
     pub(crate) fn write(&mut self, base: u32, offset: u32, bytes: &[u8]) -> Result<(), Error> {
         let start = self.address(base, offset, bytes.len())?;
         for (address, &byte) in (start..).zip(bytes) {

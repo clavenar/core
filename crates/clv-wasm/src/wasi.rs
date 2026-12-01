@@ -2,6 +2,7 @@ use crate::memory::Memory;
 use crate::{Error, Fuel};
 
 pub const MAX_STDOUT_BYTES: usize = 60;
+pub const MAX_STDIN_BYTES: usize = 64;
 const MAX_IOVECS: usize = 4;
 const IOVEC_BYTES: usize = 8;
 
@@ -10,6 +11,96 @@ const BADF: i32 = 8;
 const FAULT: i32 = 21;
 const INVAL: i32 = 28;
 const NOSPC: i32 = 51;
+
+#[derive(Clone, Copy, Default)]
+pub struct WasiBindings {
+    pub stdin: bool,
+    pub stdout: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Iovec {
+    address: u32,
+    length: usize,
+}
+
+fn read_iovecs(
+    memory: &Memory,
+    iovecs: i32,
+    count: i32,
+    result: i32,
+) -> Result<([Iovec; MAX_IOVECS], usize), i32> {
+    let count = count as u32 as usize;
+    if count > MAX_IOVECS {
+        return Err(INVAL);
+    }
+    let mut buffer = [0; MAX_IOVECS * IOVEC_BYTES];
+    let bytes = &mut buffer[..count * IOVEC_BYTES];
+    memory.read(iovecs as u32, 0, bytes).map_err(|_| FAULT)?;
+    memory
+        .check_range(result as u32, size_of::<u32>())
+        .map_err(|_| FAULT)?;
+    let mut descriptors = [Iovec::default(); MAX_IOVECS];
+    for (descriptor, raw) in descriptors
+        .iter_mut()
+        .zip(bytes.as_chunks::<IOVEC_BYTES>().0)
+    {
+        let (address, length) = raw.split_at(4);
+        descriptor.address = u32::from_le_bytes(address.try_into().expect("iovec address"));
+        descriptor.length = u32::from_le_bytes(length.try_into().expect("iovec length")) as usize;
+    }
+    Ok((descriptors, count))
+}
+
+pub(crate) struct Stdin<'a> {
+    remaining: &'a [u8],
+}
+
+impl<'a> Stdin<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_STDIN_BYTES {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(Self { remaining: bytes })
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        memory: &mut Memory,
+        fuel: &mut Fuel,
+        [fd, iovecs, count, result]: [i32; 4],
+    ) -> Result<i32, Error> {
+        if fd != 0 {
+            return Ok(BADF);
+        }
+        let (descriptors, count) = match read_iovecs(memory, iovecs, count, result) {
+            Ok(value) => value,
+            Err(error) => return Ok(error),
+        };
+        let descriptors = &descriptors[..count];
+        let mut capacity = 0;
+        for descriptor in descriptors {
+            if memory
+                .check_range(descriptor.address, descriptor.length)
+                .is_err()
+            {
+                return Ok(FAULT);
+            }
+            capacity += descriptor.length;
+        }
+        let length = capacity.min(self.remaining.len());
+        fuel.charge(length)?;
+        let mut input = &self.remaining[..length];
+        for descriptor in descriptors {
+            let (part, rest) = input.split_at(descriptor.length.min(input.len()));
+            memory.write(descriptor.address, 0, part)?;
+            input = rest;
+        }
+        memory.write(result as u32, 0, &(length as u32).to_le_bytes())?;
+        self.remaining = &self.remaining[length..];
+        Ok(SUCCESS)
+    }
+}
 
 pub(crate) struct Stdout {
     bytes: [u8; MAX_STDOUT_BYTES],
@@ -39,31 +130,24 @@ impl Stdout {
         if fd != 1 {
             return Ok(BADF);
         }
-        let count = count as u32 as usize;
-        if count > MAX_IOVECS {
-            return Ok(INVAL);
-        }
-        let mut iovec_bytes = [0; MAX_IOVECS * IOVEC_BYTES];
-        let descriptors = &mut iovec_bytes[..count * IOVEC_BYTES];
-        if memory.read(iovecs as u32, 0, descriptors).is_err()
-            || memory.read(written as u32, 0, &mut [0; 4]).is_err()
-        {
-            return Ok(FAULT);
-        }
+        let (descriptors, count) = match read_iovecs(memory, iovecs, count, written) {
+            Ok(value) => value,
+            Err(error) => return Ok(error),
+        };
 
         let mut pending = [0; MAX_STDOUT_BYTES];
         let mut length: usize = 0;
-        for descriptor in descriptors.as_chunks::<IOVEC_BYTES>().0 {
-            let (pointer, size) = descriptor.split_at(4);
-            let address = u32::from_le_bytes(pointer.try_into().expect("ciovec address"));
-            let size = u32::from_le_bytes(size.try_into().expect("ciovec length")) as usize;
+        for descriptor in &descriptors[..count] {
             let Some(end) = length
-                .checked_add(size)
+                .checked_add(descriptor.length)
                 .filter(|&end| end <= self.capacity - self.length)
             else {
                 return Ok(NOSPC);
             };
-            if memory.read(address, 0, &mut pending[length..end]).is_err() {
+            if memory
+                .read(descriptor.address, 0, &mut pending[length..end])
+                .is_err()
+            {
                 return Ok(FAULT);
             }
             length = end;
@@ -74,5 +158,57 @@ impl Stdout {
         self.bytes[self.length..self.length + length].copy_from_slice(&pending[..length]);
         self.length += length;
         Ok(SUCCESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MemoryLimits;
+
+    #[test]
+    fn stdin_scatter_read_advances_only_after_valid_delivery() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        for (index, word) in [16u32, 1, 24, 2].into_iter().enumerate() {
+            memory
+                .write((index * 4) as u32, 0, &word.to_le_bytes())
+                .unwrap();
+        }
+        let mut fuel = Fuel::new(4).unwrap();
+        let mut stdin = Stdin::new(b"ABCD").unwrap();
+        assert_eq!(stdin.read(&mut memory, &mut fuel, [1, 0, 2, 32]), Ok(BADF));
+        assert_eq!(stdin.read(&mut memory, &mut fuel, [0, 0, 2, -1]), Ok(FAULT));
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32]),
+            Ok(SUCCESS)
+        );
+        let mut first = [0; 1];
+        let mut second = [0; 2];
+        let mut result = [0; 4];
+        memory.read(16, 0, &mut first).unwrap();
+        memory.read(24, 0, &mut second).unwrap();
+        memory.read(32, 0, &mut result).unwrap();
+        assert_eq!(
+            (&first, &second, u32::from_le_bytes(result)),
+            (b"A", b"BC", 3)
+        );
+
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32]),
+            Ok(SUCCESS)
+        );
+        memory.read(16, 0, &mut first).unwrap();
+        memory.read(32, 0, &mut result).unwrap();
+        assert_eq!((&first, u32::from_le_bytes(result)), (b"D", 1));
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32]),
+            Ok(SUCCESS)
+        );
+        memory.read(32, 0, &mut result).unwrap();
+        assert_eq!(u32::from_le_bytes(result), 0);
+        assert_eq!(fuel.remaining(), 0);
     }
 }
