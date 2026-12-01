@@ -160,7 +160,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 record.data["storage"] = storage
                 if artifact_path:
                     record.data["artifact"] = artifact or {"state": "unavailable", "guest_path": artifact_path}
-        if record:
+                # Commit the disposition while the scratch inode still identifies
+                # any interrupted candidate. The owner lock covers cleanup.
+                record.finish(result, code)
+        if record and not scratch:
             record.finish(result, code)
         return code
     except OSError:

@@ -89,7 +89,8 @@ def read_status(directory):
         raise ValueError("expected a private, owner-controlled machine directory")
     data = load_state(directory)
     lock = directory / "lease.lock"
-    if data["state"] not in ACTIVE or not lock.exists():
+    leftovers = (directory / "runtime").exists() or (directory / "control.sock").exists()
+    if not lock.exists() or (data["state"] not in ACTIVE and not leftovers):
         return data
     with lock.open("rb") as owner:
         try:
@@ -111,6 +112,13 @@ def read_status(directory):
                 data["goal"]["state"] = "interrupted"
             data.update(state="interrupted", exit_status=None, reconciled_unix_ns=time_ns())
             write_state(directory, data)
+        else:
+            runtime = directory / "runtime"
+            if runtime.is_dir() and not runtime.is_symlink():
+                rmtree(runtime)
+            control = directory / "control.sock"
+            if control.exists() and stat.S_ISSOCK(control.lstat().st_mode):
+                control.unlink()
         return data
 
 

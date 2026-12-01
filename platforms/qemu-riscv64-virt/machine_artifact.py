@@ -139,6 +139,7 @@ def inspect_scratch(path, directory, requested, expected_sha256=None):
     temporary.chmod(0o400)
     # Linking keeps an existing destination intact and publishes the completed file atomically.
     os.link(temporary, directory / "candidate.bin")
+    sync_directory(directory)
     return receipt, {"state": "pending", "guest_path": requested, "bytes": len(data),
                      "sha256": digest}
 
