@@ -736,19 +736,37 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
                 self.expect_line("goal close", b"goal closed")
 
-    def test_wasi_command_starts_with_an_empty_argument_vector(self):
+    def test_wasi_command_receives_only_its_explicit_arguments(self):
         with TemporaryDirectory(prefix="clavenar-wasm-args-") as directory:
             path = Path(directory)
             module = build_wasm_fixture(path, "args").read_bytes()
             archive = path / "args.cpio"
             archive.write_bytes(newc_archive(((b"wasm/args.wasm", module),)))
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
-                self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
-                self.expect_line("goal grant-file --directory /initrd", b"file granted")
-                self.launch_agent("--wasm-file args.wasm --wasi-command --fuel 64")
-                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
-                self.expect_line("recv hello", b"WASI exit status 0")
-                self.expect_line("goal close", b"goal closed")
+                for args, count, size, first in (
+                    ("", 0, 0, 0),
+                    ('--wasi-arg "demo tool" --wasi-arg "" --wasi-arg payload', 3, 19, ord("d")),
+                ):
+                    self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
+                    self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                    if not args:
+                        for invalid in (
+                            "--wasi-arg stray",
+                            "--wasi-command" + " --wasi-arg x" * 5,
+                            "--wasi-command --wasi-arg " + "x" * 64,
+                            "--wasi-command 1",
+                        ):
+                            command = f"agent run hello --wasm-file args.wasm {invalid}"
+                            self.assertNotIn(b"agent=0x", self.shell.command(command))
+                    self.launch_agent(f"--wasm-file args.wasm --wasi-command --fuel 96 {args}")
+                    self.expect_line("wait hello", f"hello exited 0x{int(count != 0):016x}".encode())
+                    status = (count << 16) | (size << 8) | first
+                    self.expect_line("recv hello", f"WASI exit status {status}".encode())
+                    audit = self.shell.command("goal audit --wasm")
+                    self.assertIn(f"args={count}".encode(), audit)
+                    self.assertNotIn(b"demo tool", audit)
+                    self.assertNotIn(b"payload", audit)
+                    self.expect_line("goal close", b"goal closed")
 
     def test_wasi_fdstat_reports_only_bound_stdio_rights(self):
         with TemporaryDirectory(prefix="clavenar-wasm-fdstat-") as directory:

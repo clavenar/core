@@ -933,6 +933,8 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
     let mut stdin_path = None;
     let mut stdin_sha256 = None;
     let mut command = false;
+    let mut argv: [&[u8]; clv_abi::wasm::MAX_COMMAND_ARGUMENTS] = [b""; clv_abi::wasm::MAX_COMMAND_ARGUMENTS];
+    let mut argc = 0;
     loop {
         let (option, rest) = split_word(options);
         match option {
@@ -968,12 +970,20 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
                 command = true;
                 options = rest;
             }
-            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" | b"--wasi-stdin" | b"--stdin-sha256" | b"--wasi-command" => return None,
+            b"--wasi-arg" => {
+                let (literal, remaining) = split_literal(rest)?;
+                *argv.get_mut(argc)? = literal;
+                argc += 1;
+                options = remaining;
+            }
             _ => break,
         }
     }
 
     if stdin_sha256.is_some() && stdin_path.is_none() {
+        return None;
+    }
+    if argc != 0 && !command {
         return None;
     }
     let arguments = wasm_arguments(options)?;
@@ -984,7 +994,7 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
         let request = agent::MeteredWasm {
             fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
             entry: if command {
-                agent::WasmEntry::Command(agent::WasiArguments::default())
+                agent::WasmEntry::Command(agent::WasiArguments::new(&argv[..argc])?)
             } else {
                 agent::WasmEntry::Function(arguments)
             },

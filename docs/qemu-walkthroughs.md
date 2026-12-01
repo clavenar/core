@@ -419,7 +419,9 @@ byte strings, including any desired `argv[0]`. The strings and their NUL
 terminators share a 64-byte limit. The size query charges eight fuel
 units. Copying arguments charges one unit per pointer and string byte.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
-takes no positional arguments. `recv` prints the unsigned WASI status
+uses repeatable `--wasi-arg <literal>` options for its argument vector.
+For example, append `--wasi-command --wasi-arg 'demo tool' --wasi-arg ''`
+to pass a two-item vector with an empty second argument. `recv` prints the unsigned WASI status
 and any stdout permitted by the goal and launch. `wait` reports worker
 status 1 for a nonzero command exit, while the reply carries the exact
 command status. The four status bytes and all captured stdout count

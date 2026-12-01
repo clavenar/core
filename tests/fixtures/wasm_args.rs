@@ -9,13 +9,17 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
-    let mut count = 42;
-    let mut length = 42;
-    // Both size destinations are valid. An empty vector needs no storage.
+    static mut SIZES: [u32; 2] = [0; 2];
+    static mut POINTERS: [*mut u8; 4] = [core::ptr::null_mut(); 4];
+    static mut BYTES: [u8; 64] = [0; 64];
+    let count = (&raw mut SIZES).cast::<u32>();
+    let bytes = (&raw mut BYTES).cast::<u8>();
+    // The static buffers cover the full bounds of the command argument profile.
     unsafe {
-        let sizes = args_sizes_get(&mut count, &mut length);
-        let copied = args_get(core::ptr::null_mut(), core::ptr::null_mut());
-        proc_exit(sizes | copied | count | length);
+        let length = count.add(1);
+        let sizes = args_sizes_get(count, length);
+        let copied = args_get((&raw mut POINTERS).cast(), bytes);
+        proc_exit(sizes | copied | (*count << 16) | (*length << 8) | u32::from(*bytes));
     }
 }
 
