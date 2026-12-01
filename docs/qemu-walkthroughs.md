@@ -3536,6 +3536,9 @@ bounded alert when the kernel refuses admission. Use
 `goal observe --replay-https --last-closed` after close to check whether the
 same threshold would trigger from the saved audit. Replay uses only the
 recorded counts and leaves pending monitor alerts available.
+Both commands accept `--operation https-probe`, `mcp-init`, `mcp-list`, or
+`mcp-call`. Replay uses the exact operation count after older rows are
+overwritten and shows the first matching row still retained.
 
 The [independent agent and reviewer example](#require-an-independent-reviewer)
 also runs this definition. Load both example ELFs in the boot archive.

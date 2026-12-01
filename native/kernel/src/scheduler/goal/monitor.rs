@@ -135,7 +135,9 @@ impl Scheduler {
             | GoalMonitorKind::ReplyBudgetDenial
             | GoalMonitorKind::EgressDenial(_)
             | GoalMonitorKind::FileStageDenial
-            | GoalMonitorKind::HttpsDenial => (RequestKind::WatchDenials, watch_request.as_ref()?),
+            | GoalMonitorKind::HttpsDenial(_) => {
+                (RequestKind::WatchDenials, watch_request.as_ref()?)
+            }
         };
         let request = Message::new(
             self.current_id(),

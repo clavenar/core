@@ -797,9 +797,25 @@ pub fn https_denial_rows(
     goal: usize,
     records: &mut [clv_abi::net::EncodedHttpsDenial; AUDIT_CAPACITY],
 ) -> Option<(&[clv_abi::net::EncodedHttpsDenial], usize)> {
-    let (rows, overwritten, _) =
-        audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_HTTPS_DENIALS, records)?;
+    let (rows, overwritten, _) = https_denial_rows_with_total(goal, None, records)?;
     Some((rows, overwritten))
+}
+
+/// Reads the retained rows and the exact denial count for the selected operation.
+pub fn https_denial_rows_with_total(
+    goal: usize,
+    operation: Option<HttpsRequest>,
+    records: &mut [clv_abi::net::EncodedHttpsDenial; AUDIT_CAPACITY],
+) -> Option<(&[clv_abi::net::EncodedHttpsDenial], usize, usize)> {
+    let selector = operation.map_or(0, |operation| operation as usize + 1);
+    let (rows, overwritten, total, _) = audit_rows_with_selector(
+        SYS_GOAL_AUDIT,
+        goal,
+        GOAL_AUDIT_HTTPS_DENIALS,
+        selector,
+        records,
+    )?;
+    Some((rows, overwritten, total))
 }
 
 /// Reads the goal members' reply-budget decisions in send-attempt order.

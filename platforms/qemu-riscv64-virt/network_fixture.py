@@ -1747,6 +1747,8 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("agent run external --plan organize-file@5", b"agent program digest mismatch")
         if case == "missing-grant":
             require("goal observe --on-https-denial echo", b"goal monitor=0x")
+        if early_attempts:
+            require("goal observe --on-https-denial echo --operation mcp-call --after-denials 6", b"goal monitor=0x")
         launched = require(f"agent run {worker} --plan organize-file@5", b" child=0x")
         child = re.search(rb"child=(0x[0-9a-f]{16})", launched)[1]
         if external_digests is not None:
@@ -1787,7 +1789,16 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("goal audit --https-denials", b"entries=0 overwritten=0")
         else:
             row = b"child=" + child + b" operation=mcp-call peer=primary status=" + denial
-            require("goal audit --https-denials", b"entries=1 overwritten=0", row)
+            counts = b"entries=4 overwritten=3" if early_attempts else b"entries=1 overwritten=0"
+            require("goal audit --https-denials", counts, row)
+        if early_attempts:
+            require("goal observe --replay-https --operation mcp-call --after-denials 6",
+                    b"operation=mcp-call matches=6 threshold=6 overwritten=3 result=would-trigger",
+                    b"first retained match " + row)
+            require("goal observe --replay-https --operation mcp-list --after-denials 2",
+                    b"operation=mcp-list matches=1 threshold=2 overwritten=3 result=below-threshold",
+                    b"first retained match child=" + child + b" operation=mcp-list")
+            require("goal observe --collect", b"https-denial alert goal=", row, b"suppressed=5")
         if case in ("local-miss", "missing-grant"):
             if select([host], [], [], 0.1)[0]:
                 raise RuntimeError(f"The native organizer used the network in the {case} case")
@@ -1826,7 +1837,11 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("goal diff", b"no staged changes")
         require("goal close", b"goal closed")
         if denial is not None:
-            require("goal audit --https-denials --last-closed", b"entries=1 overwritten=0", row)
+            require("goal audit --https-denials --last-closed", counts, row)
+        if early_attempts:
+            require("goal observe --replay-https --last-closed --operation mcp-call --after-denials 7",
+                    b"operation=mcp-call matches=6 threshold=7 overwritten=3 result=below-threshold",
+                    b"first retained match " + row)
         if case == "missing-grant":
             require("goal observe --replay-https --last-closed", b"matches=1 threshold=1",
                     b"result=would-trigger", b"first retained match " + row)

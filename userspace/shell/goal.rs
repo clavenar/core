@@ -955,7 +955,7 @@ fn denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
         GoalMonitorKind::HelperReadBudgetDenial => b" limit=helper",
         GoalMonitorKind::ReplyBudgetDenial => b" trigger=reply-budget",
         GoalMonitorKind::EgressDenial(_) => b" trigger=egress",
-        GoalMonitorKind::HttpsDenial => b" trigger=https",
+        GoalMonitorKind::HttpsDenial(_) => b" trigger=https",
         GoalMonitorKind::FileStageDenial => b" trigger=file-stage",
         GoalMonitorKind::Finish | GoalMonitorKind::Publication => return None,
     })
@@ -964,6 +964,7 @@ fn denial_selector_label(selector: GoalMonitorKind) -> Option<&'static [u8]> {
 fn denial_operation_fields(selector: GoalMonitorKind) -> (&'static [u8], &'static [u8]) {
     match selector {
         GoalMonitorKind::EgressDenial(Some(operation)) => (b" operation=", operation.name()),
+        GoalMonitorKind::HttpsDenial(Some(operation)) => (b" operation=", EgressOperation::from(operation).name()),
         _ => (b"", b""),
     }
 }
@@ -972,7 +973,7 @@ pub(super) fn denial_watch_label(kind: GoalMonitorKind) -> &'static [u8] {
     match kind {
         GoalMonitorKind::ReplyBudgetDenial => b"reply-budget watch",
         GoalMonitorKind::EgressDenial(_) => b"egress-denial watch",
-        GoalMonitorKind::HttpsDenial => b"https-denial watch",
+        GoalMonitorKind::HttpsDenial(_) => b"https-denial watch",
         GoalMonitorKind::FileStageDenial => b"file-stage-denial watch",
         _ => b"read-denial watch",
     }
@@ -987,7 +988,7 @@ pub(super) fn replay_denials(target: ReplayTarget, selector: GoalMonitorKind, th
             return replay_egress_denials(handle, operation, threshold);
         }
         GoalMonitorKind::FileStageDenial => return replay_file_stage_denials(handle, threshold),
-        GoalMonitorKind::HttpsDenial => return replay_https_denials(handle, threshold),
+        GoalMonitorKind::HttpsDenial(operation) => return replay_https_denials(handle, operation, threshold),
         _ => {}
     }
     let unavailable: &[u8] = if selector == GoalMonitorKind::ReadDenial {
@@ -1105,23 +1106,25 @@ fn replay_file_stage_denials(handle: usize, threshold: usize) {
     print_denial_replay(handle, selector, threshold, rows.len().saturating_add(overwritten), overwritten, first);
 }
 
-fn replay_https_denials(handle: usize, threshold: usize) {
+fn replay_https_denials(handle: usize, operation: Option<HttpsRequest>, threshold: usize) {
     let unavailable = b"cannot read HTTPS admission audit for replay\r\n";
     let mut records = [Default::default(); AUDIT_CAPACITY];
-    let Some((rows, overwritten)) = goal::https_denial_rows(handle, &mut records) else {
+    let Some((rows, overwritten, total)) = goal::https_denial_rows_with_total(handle, operation, &mut records) else {
         return print(unavailable);
     };
-    let first = if let Some(record) = rows.first() {
+    let mut first = None;
+    for record in rows {
         let Some(denial) = clv_abi::net::HttpsDenial::decode(record) else {
             return print(unavailable);
         };
-        Some(DenialDetail::Https(denial))
-    } else {
-        None
-    };
+        if operation.is_none_or(|operation| operation == denial.operation) {
+            first = Some(DenialDetail::Https(denial));
+            break;
+        }
+    }
     print_denial_replay(
-        handle, GoalMonitorKind::HttpsDenial, threshold,
-        rows.len().saturating_add(overwritten), overwritten, first,
+        handle, GoalMonitorKind::HttpsDenial(operation), threshold,
+        total, overwritten, first,
     );
 }
 
@@ -1140,7 +1143,7 @@ fn print_denial_replay(
         GoalMonitorKind::ReadDenial => b"read-scope replay goal=",
         GoalMonitorKind::ReplyBudgetDenial => b"reply-budget replay goal=",
         GoalMonitorKind::EgressDenial(_) => b"egress-denial replay goal=",
-        GoalMonitorKind::HttpsDenial => b"https-denial replay goal=",
+        GoalMonitorKind::HttpsDenial(_) => b"https-denial replay goal=",
         GoalMonitorKind::FileStageDenial => b"file-stage-denial replay goal=",
         _ => b"read-budget replay goal=",
     };

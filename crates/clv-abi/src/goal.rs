@@ -3,7 +3,7 @@ use core::num::{NonZeroU8, NonZeroU64};
 use crate::agent::SHA256_BYTES;
 use crate::audit::{DenialDetail, DenialEvent, DenialReason, EgressOperation, ReadLimitScope};
 use crate::budget::ReplyBudget;
-use crate::net::HttpsPeer;
+use crate::net::{HttpsPeer, HttpsRequest};
 use crate::tool::ToolId;
 use crate::{
     CompletionKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, NO_RAMFS_HANDLE, PATH_MAX_BYTES, Program,
@@ -1384,7 +1384,7 @@ pub enum GoalMonitorKind {
     ReplyBudgetDenial,
     EgressDenial(Option<EgressOperation>),
     FileStageDenial,
-    HttpsDenial,
+    HttpsDenial(Option<HttpsRequest>),
 }
 
 impl GoalMonitorKind {
@@ -1404,7 +1404,10 @@ impl GoalMonitorKind {
             Self::EgressDenial(None) => Self::EGRESS_TRIGGER,
             Self::EgressDenial(Some(operation)) => Self::EGRESS_TRIGGER + operation as usize,
             Self::FileStageDenial => Self::FILE_STAGE_TRIGGER,
-            Self::HttpsDenial => Self::HTTPS_DENIAL_TRIGGER,
+            Self::HttpsDenial(None) => Self::HTTPS_DENIAL_TRIGGER,
+            Self::HttpsDenial(Some(operation)) => {
+                Self::HTTPS_DENIAL_TRIGGER + 1 + operation as usize
+            }
         }
     }
 
@@ -1419,7 +1422,13 @@ impl GoalMonitorKind {
             6 => Some(Self::ReplyBudgetDenial),
             Self::EGRESS_TRIGGER => Some(Self::EgressDenial(None)),
             Self::FILE_STAGE_TRIGGER => Some(Self::FileStageDenial),
-            Self::HTTPS_DENIAL_TRIGGER => Some(Self::HttpsDenial),
+            Self::HTTPS_DENIAL_TRIGGER => Some(Self::HttpsDenial(None)),
+            value if value > Self::HTTPS_DENIAL_TRIGGER => {
+                match HttpsRequest::from_raw(value - Self::HTTPS_DENIAL_TRIGGER - 1) {
+                    Some(operation) => Some(Self::HttpsDenial(Some(operation))),
+                    None => None,
+                }
+            }
             _ => match EgressOperation::from_code((value - Self::EGRESS_TRIGGER) as u64) {
                 Some(operation) => Some(Self::EgressDenial(Some(operation))),
                 None => None,
@@ -1434,7 +1443,7 @@ impl GoalMonitorKind {
                 Self::ReplyBudgetDenial
                     | Self::EgressDenial(_)
                     | Self::FileStageDenial
-                    | Self::HttpsDenial
+                    | Self::HttpsDenial(_)
             )
     }
 
@@ -1483,7 +1492,11 @@ impl GoalMonitorKind {
                 _ => false,
             },
             DenialDetail::FileStage { .. } => matches!(self, Self::FileStageDenial),
-            DenialDetail::Https(_) => matches!(self, Self::HttpsDenial),
+            DenialDetail::Https(record) => match self {
+                Self::HttpsDenial(None) => true,
+                Self::HttpsDenial(Some(operation)) => operation as u8 == record.operation as u8,
+                _ => false,
+            },
         }
     }
 }

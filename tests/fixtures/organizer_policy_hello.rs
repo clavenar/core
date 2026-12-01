@@ -56,9 +56,14 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize) -> ! {
 
 fn run_native(file: usize) -> usize {
     let mut buffer = [0; MESSAGE_MAX_BYTES];
-    if net::request_https(net::HttpsRequest::McpCall, &mut buffer)
-        != Err(net::HttpsStatus::LocalSearchRequired)
-    {
+    for _ in 0..6 {
+        if net::request_https(net::HttpsRequest::McpCall, &mut buffer)
+            != Err(net::HttpsStatus::LocalSearchRequired)
+        {
+            return 5;
+        }
+    }
+    if net::request_https(net::HttpsRequest::McpList, &mut buffer) != Err(net::HttpsStatus::Denied) {
         return 5;
     }
     let invocation = agent::FileToolInvocation {

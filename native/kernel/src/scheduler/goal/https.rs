@@ -138,7 +138,7 @@ impl Scheduler {
                 peer: goal.https_peer,
                 status,
             };
-            goal.audit.https_denials.record(denial.encode());
+            goal.audit.https_denials.record(denial);
             let event = DenialEvent {
                 goal: goal.handle,
                 detail: DenialDetail::Https(denial),

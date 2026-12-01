@@ -545,8 +545,17 @@ pub(crate) fn dispatch(
                 }
                 GOAL_AUDIT_REFLEXES => scheduler.goal_reflex_audit(a0, copy),
                 GOAL_AUDIT_HTTPS => scheduler.goal_https_audit(a0, frame.registers[REG_A4], copy),
-                GOAL_AUDIT_HTTPS_DENIALS if frame.registers[REG_A4] == 0 => {
-                    scheduler.goal_https_denials(a0, copy)
+                GOAL_AUDIT_HTTPS_DENIALS => {
+                    let operation = match frame.registers[REG_A4] {
+                        0 => Some(None),
+                        code => clv_abi::net::HttpsRequest::from_raw(code - 1).map(Some),
+                    };
+                    operation
+                        .and_then(|operation| scheduler.goal_https_denials(a0, operation, copy))
+                        .map(|(count, overwritten, total)| {
+                            frame.registers[REG_A2] = total;
+                            (count, overwritten)
+                        })
                 }
                 _ => None,
             };

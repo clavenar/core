@@ -131,11 +131,11 @@ entries! {
             "Alert after N reply-budget denials (default 1, max 16)",
         "goal observe --on-egress-denial echo [--operation NAME] [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert after N guest-only egress denials (default 1, max 16)",
-        "goal observe --on-https-denial echo [--after-denials N] [--restart-once] [--timeout-ms N]" =>
+        "goal observe --on-https-denial echo [--operation NAME] [--after-denials N] [--restart-once] [--timeout-ms N]" =>
             "Alert on local HTTPS admission refusals",
         "goal observe --on-file-stage-denial echo [--after-denials N] [--revoke-file [--dry-run]] [--restart-once] [--timeout-ms N]" =>
             "Alert on rejected rename or replacement staging",
-        "  --operation NAME" => "Match one operation shown by goal audit --egress",
+        "  --operation NAME" => "Match one operation in the egress or HTTPS admission audit",
         "  --timeout-ms N" => "Expire the watch N milliseconds after arming it",
         "goal observe --replay-read-scope [--last-closed] [--after-denials N]" =>
             "Evaluate a threshold against retained read-scope denials",
@@ -145,7 +145,7 @@ entries! {
             "Evaluate a threshold against retained reply-budget denials",
         "goal observe --replay-egress [--last-closed] [--operation NAME] [--after-denials N]" =>
             "Evaluate a threshold against the goal's guest-only egress denials",
-        "goal observe --replay-https [--last-closed] [--after-denials N]" =>
+        "goal observe --replay-https [--last-closed] [--operation NAME] [--after-denials N]" =>
             "Evaluate a threshold against recorded HTTPS admission refusals",
         "goal observe --replay-file-stage [--last-closed] [--after-denials N]" =>
             "Evaluate a threshold against rejected file staging",

@@ -10,7 +10,7 @@ use clv_abi::audit::{
     StagedDeletion,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
-use clv_abi::net::{EncodedHttpsAuditWithTiming, EncodedHttpsDenial};
+use clv_abi::net::{EncodedHttpsAuditWithTiming, EncodedHttpsDenial, HttpsDenial, HttpsRequest};
 
 use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
 use crate::scheduler::Scheduler;
@@ -21,7 +21,7 @@ pub(super) struct GoalAudit {
     pub(super) delegations: AuditHistory<EncodedRecordWithTool>,
     egress: EgressHistory,
     pub(super) https: AuditHistory<EncodedHttpsAuditWithTiming>,
-    pub(super) https_denials: AuditHistory<EncodedHttpsDenial>,
+    pub(super) https_denials: HttpsDenialHistory,
     pub(super) reflexes: AuditHistory<EncodedReflexRecord>,
     pub(super) replies: ReplyHistory,
     pub(super) renames: AuditHistory<EncodedRenameRecord>,
@@ -150,6 +150,33 @@ impl EgressHistory {
         let (count, overwritten) = self.rows.read(copy)?;
         let total = match operation {
             Some(operation) => self.totals[operation.index()],
+            None => count.saturating_add(overwritten),
+        };
+        Some((count, overwritten, total))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct HttpsDenialHistory {
+    rows: AuditHistory<EncodedHttpsDenial>,
+    totals: [usize; HttpsRequest::ALL.len()],
+}
+
+impl HttpsDenialHistory {
+    pub(super) fn record(&mut self, denial: HttpsDenial) {
+        let total = &mut self.totals[denial.operation as usize];
+        *total = total.saturating_add(1);
+        self.rows.record(denial.encode());
+    }
+
+    fn read(
+        &self,
+        operation: Option<HttpsRequest>,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize, usize)> {
+        let (count, overwritten) = self.rows.read(copy)?;
+        let total = match operation {
+            Some(operation) => self.totals[operation as usize],
             None => count.saturating_add(overwritten),
         };
         Some((count, overwritten, total))
@@ -342,9 +369,12 @@ impl Scheduler {
     pub(crate) fn goal_https_denials(
         &self,
         handle: usize,
+        operation: Option<HttpsRequest>,
         copy: impl FnOnce(&[u8]) -> bool,
-    ) -> Option<(usize, usize)> {
-        self.shell_audit(handle)?.https_denials.read(copy)
+    ) -> Option<(usize, usize, usize)> {
+        self.shell_audit(handle)?
+            .https_denials
+            .read(operation, copy)
     }
 
     pub(crate) fn goal_reply_audit(

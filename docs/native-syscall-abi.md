@@ -693,7 +693,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges, 4 for HTTPS admission denials). In view 1, `a4` selects an operation (0 for all). In view 3, `a4` selects the [HTTPS row layout](#https-exchange-audit). Set `a4=0` in view 4. | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges, 4 for HTTPS admission denials). Views 1 and 4 use `a4` for the operation filter (0 for all). View 3 uses `a4` for the [HTTPS row layout](#https-exchange-audit). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. Views 1 and 4 also return the selected total in `a2`. |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), overwritten count in `a1` and total denied charges in `a2`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -2045,8 +2045,12 @@ admission denials, including after goal close. Each row has four little-endian
 64-bit words for the authenticated child launch, operation selector, peer
 selector and refusal status. These denials have no request ID and use no
 Ethernet budget. The shell displays them with `goal audit --https-denials`.
-Monitor selector 17 subscribes to the same admission refusals. The
-denial-event layout carries the child launch in word 1 and packs the
+View 4 returns the full retained rows and counts the selected operation
+across the goal's lifetime. Selectors 1–4 count HTTPS GET, MCP initialization,
+discovery or invocation, respectively.
+Monitor selector 17 subscribes to every admission refusal. Selectors 18–21
+subscribe to the same four operations individually. The denial-event
+layout carries the child launch in word 1 and packs the
 operation, peer and status into the first three bytes of word 2. The
 remaining bytes are zero and word 3 contains event code 9.
 

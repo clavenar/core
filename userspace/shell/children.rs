@@ -1,5 +1,6 @@
 use clv::{ChildCancelReason, ChildReply, ChildStatus, ReceiveError, agent, pipe, print};
 use clv_abi::audit::EgressOperation;
+use clv_abi::net::HttpsRequest;
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{
     DenialAction, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions, MAX_DENIAL_THRESHOLD,
@@ -224,7 +225,7 @@ impl Children {
                         GoalMonitorKind::EgressDenial(None)
                     }
                     b"--on-file-stage-denial" | b"--replay-file-stage" => GoalMonitorKind::FileStageDenial,
-                    b"--on-https-denial" | b"--replay-https" => GoalMonitorKind::HttpsDenial,
+                    b"--on-https-denial" | b"--replay-https" => GoalMonitorKind::HttpsDenial(None),
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;
@@ -261,6 +262,17 @@ impl Children {
                                 return print(b"unknown egress operation\r\n");
                             };
                             kind = GoalMonitorKind::EgressDenial(Some(operation));
+                            options = rest;
+                        }
+                        b"--operation" if kind == GoalMonitorKind::HttpsDenial(None) => {
+                            let (name, rest) = split_word(options);
+                            let Some(operation) = HttpsRequest::ALL
+                                .into_iter()
+                                .find(|&operation| EgressOperation::from(operation).name() == name)
+                            else {
+                                return print(b"unknown HTTPS operation\r\n");
+                            };
+                            kind = GoalMonitorKind::HttpsDenial(Some(operation));
                             options = rest;
                         }
                         b"--last-closed" if replay && !last_closed => last_closed = true,
@@ -397,7 +409,7 @@ impl Children {
             | GoalMonitorKind::HelperReadBudgetDenial
             | GoalMonitorKind::ReplyBudgetDenial
             | GoalMonitorKind::EgressDenial(_)
-            | GoalMonitorKind::HttpsDenial
+            | GoalMonitorKind::HttpsDenial(_)
             | GoalMonitorKind::FileStageDenial => ReplyKind::DenialAlert,
         };
         let denial_watch = monitor.kind.is_denial_watch();
