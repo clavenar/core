@@ -53,9 +53,10 @@ impl Fuel {
         self.remaining
     }
 
-    fn charge(&mut self) -> Result<(), Error> {
-        self.remaining = self.remaining.checked_sub(1).ok_or(Error::FuelExhausted)?;
-        Ok(())
+    fn charge(&mut self, amount: usize) -> Result<(), Error> {
+        let next = self.remaining.checked_sub(amount);
+        self.remaining = next.unwrap_or(0);
+        next.map(|_| ()).ok_or(Error::FuelExhausted)
     }
 }
 
@@ -196,6 +197,8 @@ enum Instruction {
     GlobalSet(u8),
     MemorySize,
     MemoryGrow,
+    MemoryCopy,
+    MemoryFill,
     Load {
         offset: u32,
         width: u8,
@@ -396,7 +399,7 @@ impl Module {
         // Parsing checked the stack height at every instruction.
         let mut pc = usize::from(function.start);
         while pc < usize::from(function.end) {
-            execution.fuel.charge()?;
+            execution.fuel.charge(1)?;
             let instruction = self.instructions[pc];
             pc += 1;
             match instruction {
@@ -468,6 +471,18 @@ impl Module {
                 Instruction::MemoryGrow => {
                     let top = &mut operands[depth - 1];
                     *top = execution.memory.grow(*top as u32);
+                }
+                Instruction::MemoryCopy | Instruction::MemoryFill => {
+                    depth -= 3;
+                    let destination = operands[depth] as u32;
+                    let value = operands[depth + 1] as u32;
+                    let count = operands[depth + 2] as u32 as usize;
+                    execution.fuel.charge(count)?;
+                    if matches!(instruction, Instruction::MemoryCopy) {
+                        execution.memory.copy(destination, value, count)?;
+                    } else {
+                        execution.memory.fill(destination, value as u8, count)?;
+                    }
                 }
                 Instruction::Load {
                     offset,
@@ -846,6 +861,20 @@ fn parse_sequence(
             0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
             0x45 | 0x67..=0x69 => (Instruction::Unary(opcode), 1, 1),
             0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), 2, 1),
+            0xfc => {
+                let instruction = match body.leb32(false)? {
+                    10 => Instruction::MemoryCopy,
+                    11 => Instruction::MemoryFill,
+                    _ => return Err(Error::UnsupportedModule),
+                };
+                if module.memory.is_none()
+                    || body.leb32(false)? != 0
+                    || matches!(instruction, Instruction::MemoryCopy) && body.leb32(false)? != 0
+                {
+                    return Err(Error::InvalidModule);
+                }
+                (instruction, 3, 0)
+            }
             _ => return Err(Error::UnsupportedModule),
         };
         stack.pop(inputs)?;
@@ -1654,6 +1683,30 @@ mod tests {
             ],
         );
         assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn bulk_memory_accounts_for_bytes_and_copies_overlapping_ranges() {
+        let filled = with_memory(&[
+            0x41, 0, 0x41, 42, 0x41, 4, 0xfc, 11, 0, 0x41, 0, 0x2d, 0, 3, 0x0b,
+        ]);
+        let compiled = Module::parse(&filled).unwrap();
+        let mut fuel = Fuel::new(7).unwrap();
+        assert_eq!(
+            compiled.run_i32_metered(&[], &mut fuel),
+            Err(Error::FuelExhausted)
+        );
+        assert_eq!(fuel.remaining(), 0);
+        assert_eq!(compiled.run_i32(), Ok(42));
+
+        let mut copied = with_memory(&[
+            0x41, 1, 0x41, 0, 0x41, 3, 0xfc, 10, 0, 0, 0x41, 3, 0x2d, 0, 0, 0x0b,
+        ]);
+        copied.extend([11, 9, 1, 0, 0x41, 0, 0x0b, 3, 42, 7, 9]);
+        assert_eq!(eval_i32(&copied), Ok(9));
+        let out_of_bounds =
+            with_memory(&[0x41, 0x7f, 0x41, 0, 0x41, 0, 0xfc, 11, 0, 0x41, 42, 0x0b]);
+        assert_eq!(eval_i32(&out_of_bounds), Err(Error::Trap));
     }
 
     #[test]

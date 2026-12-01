@@ -318,6 +318,8 @@ addresses. Byte and halfword loads can extend with or without the sign bit.
 Untouched memory reads as zero. Each evaluation has
 space for eight 32-byte chunks containing nonzero data. An out-of-range
 access or a write that needs more chunks returns the trap reply.
+`memory.copy` handles overlapping ranges. It and `memory.fill` charge one
+additional unit of fuel per byte before changing memory.
 A module can initialize memory from up to four active data segments.
 The loader checks each range and applies the segments in source order.
 Every evaluation begins with that initial memory.
@@ -347,7 +349,8 @@ result and discards its other operands.
 `br_table` selects a validated target using an unsigned index and uses
 the default target for an index outside the table.
 For an enclosing `loop`, the branch goes back to the loop entry with
-no arguments. Every evaluation allows 1,024 dispatched instructions.
+no arguments. The default allowance is 1,024 units of fuel, with one
+unit charged per dispatched instruction before any extra memory charges.
 Exhaustion returns `Wasm execution limit reached` with a zero-byte reply.
 `unreachable` returns the trap reply when executed. Validation still checks
 instructions after the trap and allows missing operands in the unreachable
