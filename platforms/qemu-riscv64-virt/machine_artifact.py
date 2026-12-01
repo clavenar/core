@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 from tempfile import NamedTemporaryFile
+import time
 from time import time_ns
 from struct import pack, pack_into, unpack_from
 from typing import NamedTuple
@@ -208,12 +209,35 @@ def install_verified(final, data, artifact, mode):
 
 
 def review_deadline(milliseconds):
-    return {"expires_unix_ns": time_ns() + milliseconds * 1_000_000}
+    duration = milliseconds * 1_000_000
+    deadline = {"expires_unix_ns": time_ns() + duration}
+    boot = boot_clock()
+    if boot:
+        deadline.update(review_boot_id=boot[0], expires_boottime_ns=boot[1] + duration)
+    return deadline
+
+
+def boot_clock():
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        try:
+            return Path("/proc/sys/kernel/random/boot_id").read_text().strip(), time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+        except OSError:
+            pass
+    return None
+
+
+def review_due(artifact):
+    if "expires_unix_ns" not in artifact:
+        return False
+    if time_ns() >= artifact["expires_unix_ns"]:
+        return True
+    boot = boot_clock() if "expires_boottime_ns" in artifact else None
+    return bool(boot and boot[0] == artifact.get("review_boot_id") and boot[1] >= artifact["expires_boottime_ns"])
 
 
 def expire_review(directory, machine):
     artifact = machine.get("artifact", {})
-    if artifact.get("state") == "pending" and "expires_unix_ns" in artifact and time_ns() >= artifact["expires_unix_ns"]:
+    if artifact.get("state") == "pending" and review_due(artifact):
         artifact.update(state="expiring", decision_unix_ns=time_ns())
         write_state(directory, machine)
     if artifact.get("state") == "expiring":
