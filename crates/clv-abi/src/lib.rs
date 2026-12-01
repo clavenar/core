@@ -271,6 +271,7 @@ pub enum ReplyKind {
     WasmRejected = 20,
     WasmTrapped = 21,
     WasmFuelExhausted = 22,
+    WasmOutput = 23,
 }
 
 impl ReplyKind {
@@ -301,6 +302,7 @@ impl ReplyKind {
             value if value == Self::WasmRejected as usize => Some(Self::WasmRejected),
             value if value == Self::WasmTrapped as usize => Some(Self::WasmTrapped),
             value if value == Self::WasmFuelExhausted as usize => Some(Self::WasmFuelExhausted),
+            value if value == Self::WasmOutput as usize => Some(Self::WasmOutput),
             _ => None,
         }
     }

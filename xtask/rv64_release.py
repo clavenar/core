@@ -16,7 +16,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
-from qemu_artifacts import build_wasm_lookup
+from qemu_artifacts import build_wasm_fixture
 
 
 def build(target_dir, profile, network):
@@ -107,10 +107,10 @@ def bundle(image, directory, revision, network, rebuild_verified):
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
-        module = build_wasm_lookup(output)
+        module = build_wasm_fixture(output, "lookup")
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
-                second = build_wasm_lookup(Path(rebuild_dir))
+                second = build_wasm_fixture(Path(rebuild_dir), "lookup")
                 if module.read_bytes() != second.read_bytes():
                     raise SystemExit("The lookup module differs from an independent release build.")
         (output / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")

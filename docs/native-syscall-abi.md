@@ -330,6 +330,7 @@ queued reply.
 | 20 `WasmRejected` | Empty | The worker rejected the supplied module. |
 | 21 `WasmTrapped` | Empty | The module trapped during memory initialization or evaluation. |
 | 22 `WasmFuelExhausted` | Empty | A WebAssembly evaluation exhausted its instruction allowance. |
+| 23 `WasmOutput` | 4–64 bytes | Signed little-endian `i32` result followed by captured WASI stdout. |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0
@@ -1638,7 +1639,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 18 only | `WasmFile` (tag 26) | A relative path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The built-in worker reads up to 256 module bytes under the read scope and budget before evaluating them. |
 | Bit 19 only | `WasmWithArgs` (tag 27) | A one-byte argument count from 1 to 4, that many little-endian `i32` arguments and 1–64 module bytes. |
 | Bit 20 only | `WasmFileWithArgs` (tag 28) | The same count and `i32` arguments followed by a relative path of 1–64 bytes. Admission requires a directory grant. |
-| Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` fuel limit of 0–1024, a count of 0–4 `i32` arguments, those arguments in little-endian order and 1–64 module bytes. |
+| Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout and the lower bits holding fuel 0–1024. A count of 0–4 `i32` arguments, those arguments in little-endian order and 1–64 module bytes follow. |
 | Bit 22 only | `WasmFileMetered` (tag 30) | The same fuel and argument fields followed by a relative path of 1–64 bytes. Admission requires a directory grant. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong

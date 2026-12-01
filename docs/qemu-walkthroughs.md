@@ -369,6 +369,14 @@ slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1
 and charges fuel per captured byte. Up to 60 bytes reach the caller
 after a successful evaluation.
 [WASI Preview 1 interface](https://raw.githubusercontent.com/WebAssembly/WASI/snapshot-01/phases/snapshot/witx/wasi_snapshot_preview1.witx)
+
+In the shell, pass `--wasi-stdout` after the module or path and before any
+integer arguments. For example, an fd-writing module that takes its
+descriptor as an argument can be launched with
+`agent run hello --wasm-file stdout.wasm --wasi-stdout 1`.
+The reply budget covers the four-byte result and the captured bytes.
+`recv` escapes control bytes in the captured output and checks the
+same guest-only display policy as other replies.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
 Run a constant module with the built-in agent at `clsh>`.

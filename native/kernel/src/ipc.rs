@@ -88,6 +88,9 @@ impl MessageKind {
                 length == size_of::<EncodedRenameReviewReceipt>()
             }
             Self::Reply(ReplyKind::WasmValue) => length == size_of::<i32>(),
+            Self::Reply(ReplyKind::WasmOutput) => {
+                (size_of::<i32>()..=MESSAGE_MAX_BYTES).contains(&length)
+            }
             Self::Reply(
                 ReplyKind::HostPlanFailed
                 | ReplyKind::HostToolFailed

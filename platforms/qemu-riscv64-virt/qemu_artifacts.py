@@ -18,13 +18,13 @@ def build_cargo_example(target_dir, example):
     return target_dir / TARGET / "release" / "examples" / example
 
 
-def build_wasm_lookup(directory):
-    module = directory / "lookup.wasm"
+def build_wasm_fixture(directory, name):
+    module = directory / f"{name}.wasm"
     run([
         "rustc", "--edition", "2024", "--target", "wasm32-unknown-unknown", "--crate-type", "cdylib",
         "-C", "panic=abort", "-C", "opt-level=s", "-Clink-arg=-z", "-Clink-arg=stack-size=1024",
         "-Clink-arg=--max-memory=65536", "-Clink-arg=--strip-all",
-        "tests/fixtures/wasm_lookup.rs", "-o", str(module),
+        f"tests/fixtures/wasm_{name}.rs", "-o", str(module),
     ], cwd=ROOT, check=True)
     return module
 

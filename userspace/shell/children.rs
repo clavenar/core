@@ -888,32 +888,7 @@ fn agent_run_args<'a>(
                     let (hex, rest) = split_word(args);
                     (decode_hex(hex, module)?, rest)
                 };
-                let (option, tail) = split_word(rest);
-                let (fuel, rest) = if option == b"--fuel" {
-                    let (value, rest) = split_word(tail);
-                    let fuel = u16::try_from(super::number(value)?).ok()?;
-                    if fuel > clv_abi::wasm::MAX_FUEL {
-                        return None;
-                    }
-                    (Some(fuel), rest)
-                } else {
-                    (None, rest)
-                };
-                let arguments = wasm_arguments(rest)?;
-                if let Some(fuel) = fuel {
-                    let request = agent::MeteredWasm { fuel, arguments };
-                    if file {
-                        agent::RunRequest::WasmFileMetered(input, request)
-                    } else {
-                        agent::RunRequest::WasmMetered(input, request)
-                    }
-                } else if arguments.values().is_empty() {
-                    if file { agent::RunRequest::WasmFile(input) } else { agent::RunRequest::Wasm(input) }
-                } else if file {
-                    agent::RunRequest::WasmFileWithArgs(input, arguments)
-                } else {
-                    agent::RunRequest::WasmWithArgs(input, arguments)
-                }
+                wasm_request(input, file, rest)?
             }
             _ => return None,
         })
@@ -949,6 +924,52 @@ fn wasm_arguments(mut input: &[u8]) -> Option<agent::WasmArguments> {
         input = rest;
     }
     agent::WasmArguments::new(&values[..length])
+}
+
+fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &[u8]) -> Option<agent::RunRequest<'a>> {
+    let mut fuel = None;
+    let mut capture_stdout = false;
+    loop {
+        let (option, rest) = split_word(options);
+        match option {
+            b"--fuel" if fuel.is_none() => {
+                let (value, remaining) = split_word(rest);
+                let value = u16::try_from(number(value)?).ok()?;
+                if value > clv_abi::wasm::MAX_FUEL {
+                    return None;
+                }
+                fuel = Some(value);
+                options = remaining;
+            }
+            b"--wasi-stdout" if !capture_stdout => {
+                capture_stdout = true;
+                options = rest;
+            }
+            b"--fuel" | b"--wasi-stdout" => return None,
+            _ => break,
+        }
+    }
+
+    let arguments = wasm_arguments(options)?;
+    if fuel.is_some() || capture_stdout {
+        let request = agent::MeteredWasm {
+            fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
+            arguments,
+            capture_stdout,
+        };
+        Some(if file {
+            agent::RunRequest::WasmFileMetered(input, request)
+        } else {
+            agent::RunRequest::WasmMetered(input, request)
+        })
+    } else {
+        Some(match (file, arguments.values().is_empty()) {
+            (true, true) => agent::RunRequest::WasmFile(input),
+            (false, true) => agent::RunRequest::Wasm(input),
+            (true, false) => agent::RunRequest::WasmFileWithArgs(input, arguments),
+            (false, false) => agent::RunRequest::WasmWithArgs(input, arguments),
+        })
+    }
 }
 
 fn named_definition(input: &[u8]) -> Option<agent::DefinitionId> {
@@ -1083,13 +1104,21 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::ReadFailed => print(b"cannot read requested file\r\n"),
         ReplyKind::ResultTooLarge => print(b"grep result exceeds 64 bytes\r\n"),
         ReplyKind::DelegationFailed => print(b"cannot delegate child\r\n"),
-        ReplyKind::WasmValue => {
-            let Ok(bytes) = bytes.try_into() else { return print(b"invalid Wasm result\r\n") };
-            let value = i32::from_le_bytes(bytes);
+        ReplyKind::WasmValue | ReplyKind::WasmOutput => {
+            let Some((value, output)) = bytes.split_first_chunk::<4>() else {
+                return print(b"invalid Wasm result\r\n");
+            };
+            let value = i32::from_le_bytes(*value);
             let sign: &[u8] = if value < 0 { b"-" } else { b"" };
             print_line(&[
                 b"Wasm result ", sign, decimal(value.unsigned_abs() as usize, &mut [0; DIGITS]),
             ]);
+            if !output.is_empty() {
+                let mut line = super::ConsoleLine::new();
+                line.write(b"Wasm stdout ");
+                line.quoted(output);
+                line.finish(&[]);
+            }
         }
         ReplyKind::WasmRejected => print(b"Wasm module rejected\r\n"),
         ReplyKind::WasmTrapped => print(b"Wasm execution trapped\r\n"),

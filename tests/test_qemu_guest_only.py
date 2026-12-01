@@ -31,7 +31,7 @@ sys.path.insert(0, str(HOST_BRIDGE.parent))
 import bridge_protocol as bridge
 import host_bridge
 from network_fixture import check_ethernet_echo
-from qemu_artifacts import build_cargo_example, build_wasm_lookup, newc_archive
+from qemu_artifacts import build_cargo_example, build_wasm_fixture, newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
@@ -539,7 +539,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def test_agent_runs_a_rust_compiled_wasm_module(self):
         with TemporaryDirectory(prefix="clavenar-wasm-lookup-") as directory:
-            module = build_wasm_lookup(Path(directory)).read_bytes()
+            module = build_wasm_fixture(Path(directory), "lookup").read_bytes()
         with self.boot_shell():
             self.shell.command("mkdir /code")
             self.shell.command(f"write --hex /code/lookup.wasm {module.hex()}")
@@ -551,6 +551,33 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("recv hello", f"Wasm result {result}".encode())
                 self.expect_line("goal audit --reads", f"read_bytes={len(module)}".encode())
                 self.expect_line("goal budget", b"available=0 reserved=0 spent=4")
+                self.expect_line("goal close", b"goal closed")
+
+    def test_wasi_stdout_uses_the_goal_reply_allowance_and_protection(self):
+        with TemporaryDirectory(prefix="clavenar-wasm-stdout-") as directory:
+            module = build_wasm_fixture(Path(directory), "stdout").read_bytes()
+        cases = (
+            ("1", 8, 1, b"Wasm module rejected", 0, False),
+            ("--wasi-stdout --fuel 64 1", 8, 0, b"Wasm result 4", 8, True),
+            ("--fuel 64 --wasi-stdout 1", 7, 1, b"no message", 0, False),
+            ("--wasi-stdout 2", 8, 0, b"Wasm result -8", 4, False),
+        )
+        with self.boot_shell():
+            self.shell.command("mkdir /code")
+            self.shell.command(f"write --guest-only --hex /code/stdout.wasm {module.hex()}")
+            for arguments, limit, code, result, spent, visible in cases:
+                self.create_goal(
+                    f"--egress guest-only --read-under /code --read-bytes {len(module)} --reply-bytes {limit}")
+                self.expect_line("goal grant-file --directory /code", b"file granted")
+                self.launch_agent(f"--wasm-file stdout.wasm {arguments}")
+                self.expect_line("wait --show-protected hello", f"hello exited 0x{code:016x}".encode())
+                if result != b"no message":
+                    self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+                output = self.shell.command("recv --show-protected hello")
+                self.assertIn(result, output.splitlines(), output)
+                self.assertEqual(b'Wasm stdout "Hi\\x1b\\n"' in output.splitlines(), visible, output)
+                self.assertNotIn(b"Hi\x1b", output)
+                self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
                 self.expect_line("goal close", b"goal closed")
 
     def test_agent_passes_signed_wasm_arguments(self):
