@@ -158,6 +158,12 @@ def verify_pair(first, second, revision=None):
     for field in ("git_revision", "kernel_version", "abi_version"):
         if first.metadata[field] != second.metadata[field]:
             raise ValueError(f"release pair differs in {field}")
+    for field in ("wasm_fixture", "wasi_stdout_fixture", "wasi_stream_fixture", "wasi_command_fixture", "wasi_stream_input"):
+        key = f"{field}_sha256"
+        if first.metadata[key] != second.metadata[key]:
+            raise ValueError(f"portable release bytes differ for {field}")
+    if first.metadata["portable_worker_sha256"] == second.metadata["portable_worker_sha256"]:
+        raise ValueError("the native worker measurements unexpectedly match across architectures")
     if revision is not None and first.metadata["git_revision"] != revision:
         raise ValueError("release pair differs from the requested revision")
     for source, target in ((first, second), (second, first)):
