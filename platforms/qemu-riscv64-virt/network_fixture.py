@@ -1941,11 +1941,18 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
     return saved
 
 
+def block_device(name, slot=None):
+    options = f"drive={name}"
+    if arch == "rv64" and slot is not None:
+        options += f",bus=virtio-mmio-bus.{slot}"
+    return virtio(arch, "blk", options)
+
+
 def rename_journal_args(journal, *, read_only=False):
     return (
         "-drive", f"file={journal},format=raw,if=none,id=rename,cache=writeback,"
                   f"readonly={'on' if read_only else 'off'}",
-        "-device", "virtio-blk-device,drive=rename,bus=virtio-mmio-bus.0",
+        "-device", block_device("rename", 0),
     )
 
 
@@ -2468,9 +2475,9 @@ def check_https_with_journals(image, directory, args, *, credentials, profile):
     checkpoint.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
     args += (
         "-drive", f"file={rename},format=raw,if=none,id=rename,cache=writeback",
-        "-device", "virtio-blk-device,drive=rename,bus=virtio-mmio-bus.0",
+        "-device", block_device("rename", 0),
         "-drive", f"file={checkpoint},format=raw,if=none,id=checkpoint,cache=writeback",
-        "-device", "virtio-blk-device,drive=checkpoint,bus=virtio-mmio-bus.1",
+        "-device", block_device("checkpoint", 1),
     )
     generation = b"0x0000000000000001"
     saved_rename = b"durable_format=snapshot journal_writes=available generation=" + generation
@@ -2531,7 +2538,7 @@ def checkpoint_journal_args(journal, *, read_only=False):
     mode = "on" if read_only else "off"
     return (
         "-drive", f"file={journal},format=raw,if=none,id=checkpoint,cache=writeback,readonly={mode}",
-        "-device", "virtio-blk-device,drive=checkpoint",
+        "-device", block_device("checkpoint"),
     )
 
 
