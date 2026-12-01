@@ -107,8 +107,9 @@ impl PageTable {
         &self,
         frames: &mut FrameAllocator<'_>,
         bytes: &[u8],
+        maximum: usize,
     ) -> Option<UserEntry> {
-        let image = elf::parse_for(Machine::Amd64, bytes, clv_abi::USER_IMAGE_MAX_BYTES, true)?;
+        let image = elf::parse_for(Machine::Amd64, bytes, maximum, true)?;
         const STACK_TOP: usize = 0x0080_0000;
         const STACK_SIZE: usize = 4 * FRAME_SIZE;
         let range = |segment: &elf::Segment<'_>| UserRange {

@@ -20,21 +20,33 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let userspace = root.join("userspace");
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../linker/amd64.ld");
         println!("cargo:rerun-if-changed={}", script.display());
         // PVH enters at a physical address recorded in the ELF note.
         println!("cargo:rustc-link-arg=-no-pie");
         println!("cargo:rustc-link-arg=-T{}", script.display());
+        build_user_libraries(&root, &userspace, &output);
+        let source = userspace.join("shell");
+        let linker = userspace.join("external.ld");
+        println!("cargo:rerun-if-changed={}", source.display());
+        println!("cargo:rerun-if-changed={}", linker.display());
+        build_program(
+            &source.join("main.rs"),
+            &linker,
+            &output,
+            "shell",
+            image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
+        );
         return;
     }
-    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
-    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // The nested netd build uses the workspace profile and lockfile.
     for file in ["Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", root.join(file).display());
     }
-    let userspace = root.join("userspace");
     let profile = network_profile::build(userspace.join("netd/qemu-profile.rs"), &output);
     for id in [
         FIND_GREETING_V1,
@@ -53,14 +65,7 @@ fn main() {
     ] {
         definition::build(&userspace.join("hello/definitions"), &output, id);
     }
-    build_library("clv_abi", &root.join("crates/clv-abi/src"), &output, &[]);
-    build_library("clv_wasm", &root.join("crates/clv-wasm/src"), &output, &[]);
-    build_library(
-        "clv",
-        &userspace.join("libclv"),
-        &output,
-        &["clv_abi", "clv_wasm"],
-    );
+    build_user_libraries(&root, &userspace, &output);
     let linker_script = userspace.join("user.ld");
     println!("cargo:rerun-if-changed={}", linker_script.display());
     let mut images = String::from("[\n");
@@ -142,6 +147,17 @@ fn main() {
     fs::write(output.join("tool-image-hashes.rs"), format!("{hashes:?}")).unwrap();
 }
 
+fn build_user_libraries(root: &Path, userspace: &Path, output: &Path) {
+    build_library("clv_abi", &root.join("crates/clv-abi/src"), output, &[]);
+    build_library("clv_wasm", &root.join("crates/clv-wasm/src"), output, &[]);
+    build_library(
+        "clv",
+        &userspace.join("libclv"),
+        output,
+        &["clv_abi", "clv_wasm"],
+    );
+}
+
 fn target_rustc(output: &Path, dependencies: &[&str]) -> Command {
     let mut command = Command::new(env::var_os("RUSTC").unwrap());
     command
@@ -149,6 +165,9 @@ fn target_rustc(output: &Path, dependencies: &[&str]) -> Command {
         .arg(env::var_os("TARGET").unwrap())
         .args(["-Copt-level=z", "-Cpanic=abort", "-L"])
         .arg(output);
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        command.arg("-Crelocation-model=static");
+    }
     for dependency in dependencies {
         command.arg("--extern").arg(dependency);
     }

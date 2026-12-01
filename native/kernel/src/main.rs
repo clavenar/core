@@ -10,7 +10,6 @@ mod drivers;
 mod fs;
 #[cfg(target_arch = "riscv64")]
 mod host_bridge;
-#[cfg(target_arch = "riscv64")]
 mod image_limits;
 #[cfg(target_arch = "riscv64")]
 mod ipc;

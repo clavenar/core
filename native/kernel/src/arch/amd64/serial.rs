@@ -19,6 +19,10 @@ pub(super) fn initialize() {
     output(4, 3);
 }
 
+pub(super) fn read_byte() -> Option<u8> {
+    (input(5) & 1 != 0).then(|| input(0))
+}
+
 pub(super) fn write(bytes: &[u8]) {
     for &byte in bytes {
         while input(5) & 0x20 == 0 {

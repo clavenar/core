@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 from select import select
-from subprocess import DEVNULL, PIPE, STDOUT, Popen, run
+from subprocess import PIPE, STDOUT, Popen, run
 import sys
 from time import monotonic
 import tomllib
@@ -18,29 +18,34 @@ BUILD = ROOT / "target"
 KERNEL = BUILD / TARGET / "release" / "clavenar-kernel"
 
 
-def boot_until(payload, marker):
+def boot_until(payload, marker, *, interactions=()):
     command = [
         "qemu-system-x86_64", "-machine", "pc", "-accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
         "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
-        "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", KERNEL, "-initrd", payload,
+        "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", KERNEL,
     ]
-    with Popen(command, stdin=DEVNULL, stdout=PIPE, stderr=STDOUT) as guest:
+    if payload is not None:
+        command.extend(["-initrd", payload])
+    with Popen(command, stdin=PIPE, stdout=PIPE, stderr=STDOUT) as guest:
         data = bytearray()
         deadline = monotonic() + 15
+        position = 0
         try:
-            while marker not in data:
-                if not select([guest.stdout], [], [], max(0, deadline - monotonic()))[0]:
-                    break
-                chunk = os.read(guest.stdout.fileno(), 4096)
-                if not chunk:
-                    break
-                data.extend(chunk)
-                if monotonic() >= deadline:
-                    break
+            for expected, reply in [*interactions, (marker, None)]:
+                while (index := data.find(expected, position)) < 0:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0 or not select([guest.stdout], [], [], remaining)[0]:
+                        raise AssertionError(f"Missing {expected!r} in AMD64 serial output {bytes(data)!r}")
+                    chunk = os.read(guest.stdout.fileno(), 4096)
+                    if not chunk:
+                        raise AssertionError(f"QEMU exited while waiting for {expected!r}: {bytes(data)!r}")
+                    data.extend(chunk)
+                position = index + len(expected)
+                if reply is not None:
+                    guest.stdin.write(reply)
+                    guest.stdin.flush()
         finally:
             guest.kill()
-        if marker not in data:
-            raise AssertionError(f"Missing {marker!r} in AMD64 serial output {bytes(data)!r}")
         return bytes(data)
 
 
@@ -49,6 +54,13 @@ class Amd64Boot(unittest.TestCase):
     def setUpClass(cls):
         run(["cargo", "build", "--locked", "-p", "clavenar-kernel", "--target", TARGET,
              "--target-dir", BUILD, "--release"], cwd=ROOT, check=True)
+
+    def test_native_shell(self):
+        output = boot_until(None, b"AMD64 user exited status=0", interactions=[
+            (b"clsh> ", b"help\n"), (b"List commands and options", None),
+            (b"clsh> ", b"exit\n"),
+        ])
+        self.assertIn(b"Exit the shell", output)
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

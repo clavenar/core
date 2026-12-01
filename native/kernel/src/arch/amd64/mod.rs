@@ -29,9 +29,11 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
     let root = paging::PageTable::kernel(&mut frames).expect("could not map kernel");
-    let user = match map.payload() {
+    let payload = map.payload();
+    let shell = matches!(payload, Ok(None));
+    let user = match payload {
         Ok(Some(bytes)) => {
-            let user = root.load_image(&mut frames, bytes);
+            let user = root.load_image(&mut frames, bytes, clv_abi::USER_IMAGE_MAX_BYTES);
             if let Some(user) = &user {
                 let _ = write!(serial::Writer, "AMD64 user ELF entry={:#x}\r\n", user.ip);
             } else {
@@ -43,7 +45,14 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
             serial::write(b"AMD64 boot module rejected\r\n");
             None
         }
-        Ok(None) => None,
+        Ok(None) => Some(
+            root.load_image(
+                &mut frames,
+                include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
+                crate::image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
+            )
+            .expect("invalid boot shell"),
+        ),
     };
     root.activate();
     syscall::initialize();
@@ -75,7 +84,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
                 fn amd64_enter_user(ip: usize, sp: usize) -> !;
             }
             // SAFETY: The user-only entry and private stack belong to the active root.
-            syscall::activate(user.memory);
+            syscall::activate(user.memory, shell);
             unsafe { amd64_enter_user(user.ip, user.memory.stack_top() - size_of::<usize>()) };
         }
         idle()

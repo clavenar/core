@@ -34,10 +34,15 @@ pub(super) fn initialize() {
 }
 
 // Installed before ring three starts; only the single CPU's trap path reads it.
-static mut ACTIVE_MEMORY: Option<UserMemory> = None;
+#[derive(Clone, Copy)]
+struct Current {
+    memory: UserMemory,
+    shell: bool,
+}
+static mut CURRENT: Option<Current> = None;
 
-pub(super) fn activate(memory: UserMemory) {
-    unsafe { (&raw mut ACTIVE_MEMORY).write(Some(memory)) };
+pub(super) fn activate(memory: UserMemory, shell: bool) {
+    unsafe { (&raw mut CURRENT).write(Some(Current { memory, shell })) };
 }
 
 pub(super) fn dispatch(frame: &mut TrapFrame) {
@@ -45,7 +50,24 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
         let _ = write!(serial::Writer, "AMD64 user exited status={}\r\n", frame.rdi);
         idle()
     }
+    let task = unsafe { (&raw const CURRENT).read() }.expect("missing current task");
     frame.rax = match frame.rax {
+        clv_abi::SYS_READ_CONSOLE
+            if task.shell && matches!(frame.rdi, 0 | clv_abi::READ_CONSOLE_WAIT) =>
+        {
+            loop {
+                if let Some(byte) = serial::read_byte() {
+                    break usize::from(byte);
+                }
+                if frame.rdi == 0 {
+                    break SYSCALL_ERROR;
+                }
+                // The PIT wakes this waiter until COM1 has a byte available.
+                unsafe {
+                    asm!("sti", "hlt", "cli", options(nomem, nostack));
+                }
+            }
+        }
         clv_abi::SYS_TIMER_FIRED => usize::from(super::timer::fired()),
         SYS_PROBE if frame.rdi == PROBE_ABI_VERSION => {
             frame.rsi = ABI_VERSION.major;
@@ -55,7 +77,7 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
         }
         SYS_PROBE => PROBE_VALUE,
         SYS_WRITE_CONSOLE => {
-            let memory = unsafe { (&raw const ACTIVE_MEMORY).read() }.expect("missing user map");
+            let memory = task.memory;
             let mut buffer = [0; CONSOLE_WRITE_MAX_BYTES];
             if let Some(bytes) = memory.read_buffer(frame.rdi, frame.rsi, &mut buffer) {
                 serial::write(bytes);

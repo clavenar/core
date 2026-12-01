@@ -40,8 +40,8 @@ outstanding reservation stays tied to the original request in the broker.
 
 ## Boot the AMD64 prototype
 
-The AMD64 kernel boots one virtual CPU on a QEMU PC and prints the kernel
-version on COM1. Install the Debian package `qemu-system-x86` and run from
+The AMD64 kernel boots one virtual CPU on a QEMU PC and opens the native
+`clsh` shell on COM1. Try `help` or `exit` at its prompt. Install the Debian package `qemu-system-x86` and run from
 the repository root. Press `Ctrl+a`, then `x`, to exit.
 
 ```sh
