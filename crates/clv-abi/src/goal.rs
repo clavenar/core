@@ -1,5 +1,6 @@
 use core::num::{NonZeroU8, NonZeroU64};
 
+use crate::agent::SHA256_BYTES;
 use crate::audit::{DenialDetail, DenialEvent, DenialReason, EgressOperation, ReadLimitScope};
 use crate::budget::ReplyBudget;
 use crate::net::HttpsPeer;
@@ -615,6 +616,8 @@ pub struct RenameOptions {
     pub preserve_files: [Option<usize>; MAX_GOAL_RENAMES],
     pub required_text: Option<RenameText>,
     pub replacement_limit: Option<usize>,
+    /// Full boot ELF measurement for a required external reviewer.
+    pub reviewer_digest: Option<[u8; SHA256_BYTES]>,
 }
 
 /// Owner's descriptors for the independent RamFS policies of one goal.
@@ -953,9 +956,10 @@ const GOAL_CREATE_V1_WORDS: usize = 11;
 const GOAL_CREATE_V7_WORDS: usize = GOAL_CREATE_V1_WORDS + 6;
 const GOAL_CREATE_V8_WORDS: usize = GOAL_CREATE_V7_WORDS + 1 + MESSAGE_MAX_BYTES.div_ceil(8);
 const GOAL_CREATE_V9_WORDS: usize = GOAL_CREATE_V8_WORDS + 1;
+const GOAL_CREATE_V10_WORDS: usize = GOAL_CREATE_V9_WORDS + SHA256_BYTES / 8;
 
-/// Maximum request storage. Version 9 adds a replacement-byte limit.
-pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V9_WORDS];
+/// Maximum request storage. Version 10 adds the external reviewer's ELF digest.
+pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V10_WORDS];
 
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
@@ -965,6 +969,7 @@ pub struct GoalCreateRequest {
 
 impl GoalCreateRequest {
     const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
+    const V10_REPLACEMENT_LIMIT: u64 = 1 << 18;
 
     pub fn encode<'a>(&self, output: &'a mut EncodedGoalCreate) -> Option<&'a [[u8; 8]]> {
         let [first_file, second_file] = self.files.rename.preserve_files;
@@ -985,14 +990,22 @@ impl GoalCreateRequest {
         }
         let [read_directory, rename_directory, first_file, second_file] =
             handles.map(|handle| handle.unwrap_or(NO_RAMFS_HANDLE) as u64);
-        let [children, flags, replies, selector, reads, helper_reads] =
+        let [children, mut flags, replies, selector, reads, helper_reads] =
             self.policy.registers()?.map(|word| word as u64);
         let required_text = self.files.rename.required_text.as_ref();
         let replacement_limit = self.files.rename.replacement_limit;
-        let version: u64 = match (replacement_limit, required_text) {
-            (Some(_), _) => 9,
-            (None, Some(_)) => 8,
-            (None, None) => 7,
+        let reviewer_digest = self.files.rename.reviewer_digest.as_ref();
+        let version: u64 = match (reviewer_digest, replacement_limit, required_text) {
+            (Some(_), _, _) if self.policy.required_reviewer == Some(Program::External) => {
+                if replacement_limit.is_some() {
+                    flags |= Self::V10_REPLACEMENT_LIMIT;
+                }
+                10
+            }
+            (Some(_), _, _) => return None,
+            (None, Some(_), _) => 9,
+            (None, None, Some(_)) => 8,
+            (None, None, None) => 7,
         };
         output[..GOAL_CREATE_V7_WORDS].copy_from_slice(
             &[
@@ -1026,9 +1039,16 @@ impl GoalCreateRequest {
         let (literal, padding) = words.as_flattened_mut().split_at_mut(text.len());
         literal.copy_from_slice(text);
         padding.fill(0);
-        if let Some(limit) = replacement_limit {
-            output[GOAL_CREATE_V8_WORDS] = (limit as u64).to_le_bytes();
+        if version >= 9 {
+            output[GOAL_CREATE_V8_WORDS] = (replacement_limit.unwrap_or(0) as u64).to_le_bytes();
+        }
+        if let Some(digest) = reviewer_digest {
+            output[GOAL_CREATE_V9_WORDS..]
+                .as_flattened_mut()
+                .copy_from_slice(digest);
             Some(output)
+        } else if version == 9 {
+            Some(&output[..GOAL_CREATE_V9_WORDS])
         } else {
             Some(&output[..GOAL_CREATE_V8_WORDS])
         }
@@ -1038,7 +1058,7 @@ impl GoalCreateRequest {
         let (prefix, extra) = encoded.split_first_chunk::<GOAL_CREATE_V1_WORDS>()?;
         let [
             version,
-            policy @ ..,
+            mut policy @ ..,
             read_directory,
             rename_directory,
             first_file,
@@ -1048,6 +1068,7 @@ impl GoalCreateRequest {
             1..=7 => GOAL_CREATE_V1_WORDS + version as usize - 1,
             8 => GOAL_CREATE_V8_WORDS,
             9 => GOAL_CREATE_V9_WORDS,
+            10 => GOAL_CREATE_V10_WORDS,
             _ => return None,
         };
         if encoded.len() != word_count {
@@ -1056,6 +1077,11 @@ impl GoalCreateRequest {
         if version < 7 && policy[1] & CreatePolicy::EXTERNAL_REVIEWER as u64 != 0 {
             return None;
         }
+        let has_v10_limit = policy[1] & Self::V10_REPLACEMENT_LIMIT != 0;
+        if version != 10 && has_v10_limit {
+            return None;
+        }
+        policy[1] &= !Self::V10_REPLACEMENT_LIMIT;
         let required_text = if version >= 8 {
             let (length, words) = encoded
                 .get(GOAL_CREATE_V7_WORDS..GOAL_CREATE_V8_WORDS)?
@@ -1065,7 +1091,7 @@ impl GoalCreateRequest {
             if padding.iter().any(|&byte| byte != 0) {
                 return None;
             }
-            if version == 9 && literal.is_empty() {
+            if version >= 9 && literal.is_empty() {
                 None
             } else {
                 Some(RenameText::new(literal)?)
@@ -1073,10 +1099,14 @@ impl GoalCreateRequest {
         } else {
             None
         };
-        let replacement_limit = if version == 9 {
-            Some(usize::try_from(u64::from_le_bytes(encoded[GOAL_CREATE_V8_WORDS])).ok()?)
-        } else {
-            None
+        let replacement_word = encoded
+            .get(GOAL_CREATE_V8_WORDS)
+            .copied()
+            .map(u64::from_le_bytes);
+        let replacement_limit = match (version, has_v10_limit, replacement_word) {
+            (9, _, Some(limit)) | (10, true, Some(limit)) => Some(usize::try_from(limit).ok()?),
+            (10, false, Some(0)) | (1..=8, false, None) => None,
+            _ => return None,
         };
         let [
             second_file,
@@ -1092,15 +1122,29 @@ impl GoalCreateRequest {
             return None;
         }
         let handle = |word: u64| (word != NO_RAMFS_HANDLE as u64).then_some(word as usize);
+        let policy = CreatePolicy::from_registers(
+            policy.map(|word| word as usize),
+            second_tool.filter(|&tool| tool != 0).map(ToolId),
+            tx_limit.map(|limit| limit as usize),
+            (cpu_limit_ms != 0).then_some(usize::try_from(cpu_limit_ms).ok()?),
+            (helper_cpu_limit_ms != 0).then_some(usize::try_from(helper_cpu_limit_ms).ok()?),
+            rx_limit.map(|limit| limit as usize),
+        )?;
+        let reviewer_digest = if version == 10 {
+            if policy.required_reviewer != Some(Program::External) {
+                return None;
+            }
+            Some(
+                encoded[GOAL_CREATE_V9_WORDS..]
+                    .as_flattened()
+                    .try_into()
+                    .ok()?,
+            )
+        } else {
+            None
+        };
         Some(Self {
-            policy: CreatePolicy::from_registers(
-                policy.map(|word| word as usize),
-                second_tool.filter(|&tool| tool != 0).map(ToolId),
-                tx_limit.map(|limit| limit as usize),
-                (cpu_limit_ms != 0).then_some(usize::try_from(cpu_limit_ms).ok()?),
-                (helper_cpu_limit_ms != 0).then_some(usize::try_from(helper_cpu_limit_ms).ok()?),
-                rx_limit.map(|limit| limit as usize),
-            )?,
+            policy,
             files: FileOptions {
                 read_directory: handle(read_directory),
                 rename: RenameOptions {
@@ -1108,6 +1152,7 @@ impl GoalCreateRequest {
                     preserve_files: [handle(first_file), second_file.and_then(handle)],
                     required_text,
                     replacement_limit,
+                    reviewer_digest,
                 },
             },
             timeout_ms: (timeout_ms != 0).then_some(timeout_ms as usize),

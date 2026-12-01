@@ -9,7 +9,7 @@ use self::goal::{
 };
 pub(crate) use self::goal::{DelegationTarget, HttpsServiceTimeout};
 use self::pipe::LaunchPipes;
-use clv_abi::agent::{AgentLaunch, AgentLaunchError, ControlResult};
+use clv_abi::agent::{AgentLaunch, AgentLaunchError, ControlResult, SHA256_BYTES};
 use clv_abi::audit::DelegationDenial;
 use clv_abi::goal::GoalMonitorKind;
 use clv_abi::net::{CRYPTO_SEED_PRESENT, FrameOperation, NETD_RESTARTED, unix_nanos};
@@ -29,8 +29,8 @@ use crate::ipc::pipe::Pipe;
 use crate::ipc::{Message, MessageKind};
 use crate::memory::sv39::AddressSpace;
 use crate::programs::{
-    ECHO_REPORT_TASK_INDEX, GOAL_MONITOR_TASK_INDEX, INITIAL_TASK_INDEX, NETD_TASK_INDEX,
-    SHELL_TASK_INDEX, TASK_COUNT, task_index,
+    ECHO_REPORT_TASK_INDEX, EXTERNAL_IMAGE_COUNT, GOAL_MONITOR_TASK_INDEX, INITIAL_TASK_INDEX,
+    NETD_TASK_INDEX, SHELL_TASK_INDEX, TASK_COUNT, task_index,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -248,6 +248,7 @@ static mut BOOT_TASKS: MaybeUninit<[Task; TASK_COUNT]> = MaybeUninit::uninit();
 
 pub(crate) struct Scheduler {
     tasks: &'static mut [Task; TASK_COUNT],
+    external_elf_digests: [Option<[u8; SHA256_BYTES]>; EXTERNAL_IMAGE_COUNT],
     initial_status: usize,
     goal: Option<Goal>,
     last_closed_audit: Option<ClosedGoalAudit>,
@@ -290,6 +291,7 @@ impl Scheduler {
         let tasks = unsafe { &mut *table };
         Self {
             tasks,
+            external_elf_digests: [None; EXTERNAL_IMAGE_COUNT],
             initial_status: sstatus,
             goal: None,
             last_closed_audit: None,
@@ -310,6 +312,13 @@ impl Scheduler {
 
     pub(crate) fn attach_host_bridge(&mut self, port: Option<Port>) {
         self.host_bridge = port.map(HostBridge::new);
+    }
+
+    pub(crate) fn set_external_elf_digests(
+        &mut self,
+        digests: [Option<[u8; SHA256_BYTES]>; EXTERNAL_IMAGE_COUNT],
+    ) {
+        self.external_elf_digests = digests;
     }
 
     pub(crate) fn host_bridge_port(&self) -> Option<&Port> {

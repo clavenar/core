@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -53,10 +54,11 @@ def verify(bundle, revision):
         stager = build_cargo_example(target_dir, "stage_rename")
         verify_external_publication(kernel, stager, Path(directory) / "publication.img")
         reviewer = build_cargo_example(target_dir, "review_publication")
+        reviewer_elf, stager_elf = reviewer.read_bytes(), stager.read_bytes()
         archive.write_bytes(newc_archive((
-            (b"external.elf", reviewer.read_bytes()), (b"external2.elf", stager.read_bytes()),
+            (b"external.elf", reviewer_elf), (b"external2.elf", stager_elf),
         )))
-        verify_external_review(kernel, archive)
+        verify_external_review(kernel, archive, sha256(reviewer_elf).hexdigest(), sha256(stager_elf).hexdigest())
     print(f"RV64 bundle {version} booted and ran independently compiled ELF programs.")
 
 
@@ -290,16 +292,31 @@ def verify_external_publication(kernel, program, journal):
     assert journal.read_bytes() == durable_image, "The read-only boot changed the journal."
 
 
-def verify_external_review(kernel, archive):
+def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
     with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(archive)))) as guest:
         boot = guest.read_prompt("external reviewer boot")
         assert any(line.endswith(b" program=external") for line in boot.splitlines()), boot
         assert any(line.endswith(b" program=external2") for line in boot.splitlines()), boot
+        assert b"User ELF measured program=external sha256=" + reviewer_digest.encode() in boot.splitlines(), boot
+        assert b"User ELF measured program=external2 sha256=" + stager_digest.encode() in boot.splitlines(), boot
         guest.command("mkdir /work")
+        create = "goal create --publish-under /work --require-rename-review external --reviewer-sha256 "
+        denied = guest.command(create + stager_digest).splitlines()
+        assert b"cannot create goal" in denied, denied
+        assert b"no current goal" in guest.command("goal status").splitlines()
+        created = guest.command(create + reviewer_digest + " --replacement-bytes 0")
+        assert b"goal created 0x" in created, created
+        budget = guest.command("goal budget").splitlines()
+        assert b"replacement_staged_bytes=0 replacement_limit_bytes=0 replacement_remaining_bytes=0" in budget, budget
+        assert b"goal closed" in guest.command("goal close").splitlines()
         required = b"supervisor review required (use goal diff --via external)"
         for approved, contents in ((False, "draft result"), (True, "approved result")):
-            created = guest.command("goal create --publish-under /work --require-rename-review external")
+            options = f" --replacement-bytes {len(contents)} --require-text approved" if approved else ""
+            created = guest.command(create + reviewer_digest + options)
             assert b"goal created 0x" in created, created
+            limit = str(len(contents)).encode() if approved else b"unlimited"
+            budget = guest.command("goal budget").splitlines()
+            assert b"replacement_staged_bytes=0 replacement_limit_bytes=%s replacement_remaining_bytes=%s" % (limit, limit) in budget, budget
             observed = guest.command("goal observe --on-publication echo")
             assert b"goal monitor=0x" in observed, observed
             grant = guest.command(f'goal grant-create report.txt "{contents}"').splitlines()

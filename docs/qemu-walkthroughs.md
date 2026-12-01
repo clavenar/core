@@ -6285,6 +6285,11 @@ The kernel requires a passing decision from that external launch before
 commit. The audit identifies the reviewer and the distinct agent launch
 that staged the file.
 
+To require the exact reviewer image, add `--reviewer-sha256 SHA256` to
+the goal creation command and replace `SHA256` with the 64 hexadecimal
+digits from `sha256sum` on the reviewer ELF. Goal creation succeeds only
+when the kernel's measurement for `external` matches that digest.
+
 The external reviewer has two seconds to exit, bounded by any earlier goal
 deadline. A stalled launch reports `external review timed out` and returns
 to the shell. If the goal is still live, the owner can review the pending

@@ -669,7 +669,7 @@ agent's reply-byte allowance.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
+| 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7, 208 for version 8, 216 for version 9, 248 for version 10). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). View 4 takes the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1` and CRC-32 in `a2`, or -1 on failure. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
@@ -825,11 +825,12 @@ in the guest. [Organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-wit
 Call 33 copies a single request from the owner's memory. Version 1 uses the
 first eleven little-endian 64-bit words. Versions 2 through 7 each append one
 word to the preceding version. Version 8 adds nine words to version 7.
-Version 9 appends one word to version 8.
+Version 9 appends one word to version 8. Version 10 appends four words to
+version 9 for the required external reviewer's boot ELF digest.
 
 | Word | Meaning |
 | --- | --- |
-| 0 | Request version (1–9) |
+| 0 | Request version (1–10) |
 | 1 | Lifetime child limit (1, 2 or 3) |
 | 2 | Policy flags |
 | 3 | Total reply bytes when flag bit 0 is set |
@@ -846,19 +847,22 @@ Version 9 appends one word to version 8.
 | 14 | Whole-goal CPU-time limit in milliseconds, zero for unlimited (version 5 onward) |
 | 15 | Combined CPU-time limit for delegated helpers in milliseconds, zero for unlimited (version 6 onward) |
 | 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7 onward) |
-| 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in version 9 |
+| 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in versions 9–10 |
 | 18–25 | Required text bytes followed by zero padding (version 8 onward) |
-| 26 | Total replacement and creation bytes allowed in one staged batch (version 9) |
+| 26 | Total replacement and creation bytes allowed in one staged batch (version 9 or version 10 with bit 18 set, otherwise zero) |
+| 27–30 | Required reviewer's 32 raw SHA-256 bytes in digest order (version 10) |
 
 The kernel retains the optional literal with the goal. RamFS checks for
 the exact byte sequence in the contents that would be published for each
-staged file. A missing match blocks the whole batch. Version 9 uses a zero
+staged file. A missing match blocks the whole batch. Versions 9 and 10 use a zero
 length and zero padding to omit this postcondition.
 
-Version 9 limits the sum of replacement payload lengths in the staged
-batch. Rename entries contribute zero bytes. A zero limit permits empty
-replacements. Earlier versions use the per-file size limit alone.
-`goal create --replacement-bytes N` selects version 9.
+Version 9 limits the sum of replacement and creation payload lengths in
+the staged batch. Rename entries contribute zero bytes. A zero limit permits
+empty contents. Version 10 applies the same limit when bit 18 is set.
+With that bit clear, word 26 must be zero and the staged byte allowance is
+unlimited. `goal create --replacement-bytes N` selects version 9 when no
+reviewer digest is supplied.
 
 Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
@@ -913,8 +917,12 @@ zero-byte allowance. Earlier versions and requests with bit 15 clear have
 an unlimited receive balance.
 
 Bit 17 selects the boot-loaded external ELF as the supervisor in versions
-7–9. It requires bit 5 and a successfully loaded external image. For durable
+7–10. It requires bit 5 and a successfully loaded external image. For durable
 goals, the default supervisor is `echo`.
+Version 10 requires bits 5 and 17. Goal creation compares the supplied
+digest against the loaded `external` image before assigning a goal handle
+or retaining any file. The shell selects version 10 with
+`--require-rename-review external --reviewer-sha256 SHA256`.
 
 A missing or zero CPU word gives an unlimited allowance for its scope.
 A positive value must fit in a 64-bit unsigned nanosecond counter after

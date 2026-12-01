@@ -624,6 +624,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
                     .map(|file| file.as_ref().map(OpenHandle::id)),
                 required_text: options.required_text,
                 replacement_limit: options.replacement_bytes,
+                reviewer_digest: options.reviewer_digest,
             },
         },
         options.timeout_ms,

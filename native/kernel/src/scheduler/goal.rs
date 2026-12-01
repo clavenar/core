@@ -53,7 +53,7 @@ use crate::fs::ramfs::{
     TaskFs,
 };
 use crate::ipc::{Message, MessageKind};
-use crate::programs::{GOAL_MONITOR_TASK_INDEX, task_index};
+use crate::programs::GOAL_MONITOR_TASK_INDEX;
 
 pub(crate) enum DelegationTarget {
     Program { selector: usize, with_file: bool },
@@ -475,12 +475,24 @@ impl Scheduler {
         if self.current != SHELL_TASK_INDEX
             || self.goal.is_some()
             || (policy.guest_only && policy.durable)
-            || (policy.required_reviewer == Some(Program::External)
-                && self.tasks[task_index(Program::External)].entry == 0)
             || !(1..=MAX_CHILDREN).contains(&policy.options.child_limit)
             || files.rename.preserve_files.iter().flatten().count() > policy.rename_limit
         {
             return None;
+        }
+        match policy.required_reviewer.and_then(Program::external_slot) {
+            Some(slot) => {
+                let loaded = self.external_elf_digests[slot]?;
+                if files
+                    .rename
+                    .reviewer_digest
+                    .is_some_and(|expected| expected != loaded)
+                {
+                    return None;
+                }
+            }
+            None if files.rename.reviewer_digest.is_some() => return None,
+            None => {}
         }
         let durable = if policy.durable {
             let count = policy.rename_limit;

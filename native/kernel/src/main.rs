@@ -16,6 +16,7 @@ mod syscall;
 use arch::riscv64::{boot_payload, idle, initialize_timer, trap};
 use clavenar_kernel_portable::cpio;
 use clv_abi::USER_IMAGE_MAX_BYTES;
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::net::NO_UNIX_TIME_OFFSET;
 use console::{write_hex, write_hex_bytes};
 use core::panic::PanicInfo;
@@ -73,11 +74,16 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     // SAFETY: QEMU places the supplied payload and DTB in contiguous RAM.
     let external = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }
         .map_or([None; EXTERNAL_IMAGE_COUNT], external_elfs);
+    let mut measurements = [None; EXTERNAL_IMAGE_COUNT];
     let images: [_; programs::BOOT_IMAGE_COUNT] = core::array::from_fn(|index| {
-        let payload = index
-            .checked_sub(EXTERNAL_IMAGE_INDEX)
-            .and_then(|slot| external[slot]);
-        load_user_program(&mut frames, programs::BOOT_IMAGES[index], payload)
+        let slot = index.checked_sub(EXTERNAL_IMAGE_INDEX);
+        let payload = slot.and_then(|slot| external[slot]);
+        let (image, measure) =
+            load_user_program(&mut frames, programs::BOOT_IMAGES[index], payload)?;
+        if let Some(slot) = slot {
+            measurements[slot] = measure;
+        }
+        Some(image)
     });
     let pages = images
         .each_ref()
@@ -110,6 +116,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
         )
     });
     let after_paging = |scheduler: &mut Scheduler, fs: &mut RamFs| {
+        scheduler.set_external_elf_digests(measurements);
         for disk in journals.into_iter().flatten() {
             if disk.is_checkpoint() {
                 scheduler.attach_checkpoint_disk(disk);
@@ -296,7 +303,7 @@ fn load_user_program<'a>(
     frames: &mut FrameAllocator<'a>,
     image: programs::BootImage,
     external: Option<&[u8]>,
-) -> Option<user_image::LoadedImage<'a>> {
+) -> Option<(user_image::LoadedImage<'a>, Option<[u8; SHA256_BYTES]>)> {
     let name = image.name.as_bytes();
     let bytes = image.elf.or(external)?;
     let is_external = image.elf.is_none();
@@ -320,15 +327,15 @@ fn load_user_program<'a>(
     uart::write(b" program=");
     uart::write(name);
     uart::write(b"\r\n");
-    if is_external {
-        let digest = Sha256::digest(bytes);
+    let digest = is_external.then(|| <[u8; SHA256_BYTES]>::from(Sha256::digest(bytes)));
+    if let Some(digest) = &digest {
         uart::write(b"User ELF measured program=");
         uart::write(name);
         uart::write(b" sha256=");
-        write_hex_bytes(&digest);
+        write_hex_bytes(digest);
         uart::write(b"\r\n");
     }
-    Some(loaded)
+    Some((loaded, digest))
 }
 
 #[panic_handler]

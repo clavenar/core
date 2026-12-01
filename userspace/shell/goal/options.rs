@@ -1,6 +1,8 @@
+use super::parse_digest;
 use crate::command::GoalFlag;
 use crate::{number, split_literal, split_word};
 use clv_abi::Program;
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::goal::{MAX_CHILDREN, MAX_GOAL_RENAMES, ReadLimits, RenameText};
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::ToolId;
@@ -37,6 +39,7 @@ pub(crate) struct GoalOptions<'a> {
     pub rename_under: Option<&'a [u8]>,
     pub rename_limit: Option<usize>,
     pub required_reviewer: Option<Program>,
+    pub reviewer_digest: Option<[u8; SHA256_BYTES]>,
     pub durable: bool,
     pub suspended: bool,
     pub checkpoint: bool,
@@ -181,6 +184,13 @@ impl<'a> GoalOptions<'a> {
                     options.required_reviewer = Some(reviewer_program(name)?);
                     rest
                 }
+                GoalFlag::ReviewerSha256
+                    if matches!(command, GoalCommand::Create) && options.reviewer_digest.is_none() =>
+                {
+                    let (digest, rest) = split_word(rest);
+                    options.reviewer_digest = Some(parse_digest(digest)?);
+                    rest
+                }
                 GoalFlag::Durable if matches!(command, GoalCommand::Create) && !options.durable => {
                     options.durable = true;
                     rest
@@ -209,6 +219,7 @@ impl<'a> GoalOptions<'a> {
         if options.timeout_ms == Some(0)
             || options.cpu_limit_ms == Some(0)
             || options.helper_cpu_limit_ms == Some(0)
+            || (options.reviewer_digest.is_some() && options.required_reviewer != Some(Program::External))
             || options
                 .children
                 .is_some_and(|n| !(1..=MAX_CHILDREN).contains(&n))
