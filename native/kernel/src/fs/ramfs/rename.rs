@@ -3,7 +3,7 @@ use clv_abi::audit::{
 };
 use clv_abi::goal::{MAX_GOAL_RENAMES, PublicationError, RENAME_DIFF_MAX_BYTES, RenameOptions};
 
-use super::durable::{EncodedFiles, RenameJournalFormat};
+use super::durable::{EncodedFiles, FileEntry, RenameJournalFormat};
 use super::{
     CWD_PATH_CAPACITY, DirectoryId, NAME_LIMIT, Name, Node, RamFs, Revision, TaskFs,
     WRITABLE_FILE_CAPACITY, WritableFile,
@@ -36,7 +36,9 @@ impl RenamePolicy {
             None => DirectoryId::Root,
             Some(fd) => caller.directory_for_handle(fd)?,
         };
-        if durable.is_some() && directory != DirectoryId::Root {
+        if durable.is_some_and(|durable| durable.format != RenameJournalFormat::Tree)
+            && directory != DirectoryId::Root
+        {
             return None;
         }
         let mut preserved_files = [const { None }; MAX_GOAL_RENAMES];
@@ -179,7 +181,7 @@ pub(crate) struct PreparedRenames {
 impl PreparedRenames {
     pub(crate) fn durable_files(&self, fs: &RamFs) -> Option<EncodedFiles> {
         let format = self.durable_format?;
-        if format == RenameJournalFormat::Snapshot {
+        if format.retains_saved_files() {
             let files = fs
                 .durable_files
                 .iter()
@@ -197,14 +199,14 @@ impl PreparedRenames {
                         saved.as_ref().map(|file| file.entry())
                     }
                 });
-            return Some(EncodedFiles::new(files, format));
+            return Some(EncodedFiles::new(fs, files, format));
         }
         let files = self
             .names
             .iter()
             .flatten()
             .map(|(index, name)| renamed_entry(fs, *index, name));
-        Some(EncodedFiles::new(files, format))
+        Some(EncodedFiles::new(fs, files, format))
     }
 
     pub(crate) fn publish(self, fs: &mut RamFs) {
@@ -223,11 +225,15 @@ impl PreparedRenames {
     }
 }
 
-fn renamed_entry<'a>(fs: &'a RamFs, index: usize, name: &'a Name) -> (&'a [u8], &'a [u8]) {
+fn renamed_entry<'a>(fs: &'a RamFs, index: usize, name: &'a Name) -> FileEntry<'a> {
     let file = fs.writable[index]
         .as_ref()
         .expect("validated rename source");
-    (name.as_bytes(), &file.contents[..file.length])
+    FileEntry {
+        parent: file.parent,
+        name: name.as_bytes(),
+        contents: &file.contents[..file.length],
+    }
 }
 
 impl StagedRenames {
@@ -305,7 +311,7 @@ impl StagedRenames {
             return Err(PublicationError::PostconditionFailed);
         }
         let durable_format = policy.durable.map(|durable| durable.format);
-        if durable_format == Some(RenameJournalFormat::Snapshot)
+        if durable_format.is_some_and(RenameJournalFormat::retains_saved_files)
             && fs.conflicts_with_saved_names(&names)
         {
             return Err(PublicationError::Conflict);
@@ -349,10 +355,10 @@ impl RamFs {
             return Err(RenameDenial::InvalidBasename);
         }
         let saved_conflict = policy.durable.is_some_and(|durable| {
-            durable.format == RenameJournalFormat::Snapshot
+            durable.format.retains_saved_files()
                 && durable.count == 1
                 && self
-                    .saved_name_owner(new_name)
+                    .saved_name_owner(file.parent, new_name)
                     .is_some_and(|owner| owner != index)
         });
         if saved_conflict || self.lookup(file.parent, new_name).is_some() {

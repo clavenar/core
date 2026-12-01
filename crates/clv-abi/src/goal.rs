@@ -31,6 +31,7 @@ pub enum RenameJournalFormat {
     Single = 1,
     Pair = 2,
     Snapshot = 3,
+    Tree = 4,
 }
 
 impl RenameJournalFormat {
@@ -38,8 +39,12 @@ impl RenameJournalFormat {
         match self {
             Self::Single => count == 1,
             Self::Pair => count == 2,
-            Self::Snapshot => (1..=MAX_GOAL_RENAMES).contains(&count),
+            Self::Snapshot | Self::Tree => (1..=MAX_GOAL_RENAMES).contains(&count),
         }
+    }
+
+    pub const fn retains_saved_files(self) -> bool {
+        matches!(self, Self::Snapshot | Self::Tree)
     }
 }
 
@@ -63,6 +68,7 @@ impl RenameJournalStatus {
             1 => RenameJournalFormat::Single,
             2 => RenameJournalFormat::Pair,
             3 => RenameJournalFormat::Snapshot,
+            4 => RenameJournalFormat::Tree,
             _ => return None,
         };
         let writable = match writable {

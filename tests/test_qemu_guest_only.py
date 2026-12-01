@@ -2577,6 +2577,53 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(checkpoint.read_bytes(), completed)
             self.assertEqual(other_checkpoint.read_bytes(), paused)
 
+    def test_durable_tree_recovers_nested_files(self):
+        with TemporaryDirectory(prefix="clavenar-durable-tree-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM04".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.expect_line("goal status --durable", b"durable_format=tree journal_writes=available generation=none")
+                # Reuse the low slot so the child appears before its parent on disk.
+                for command in ("mkdir /spare", "mkdir /work", "rmdir /spare", "mkdir /work/inbox",
+                                "mkdir /other", "mkdir /extra"):
+                    self.shell.command(command)
+                self.shell.command("write /work/inbox/draft.txt alpha")
+                self.shell.command("write /other/draft.txt beta")
+                self.shell.command("write /work/inbox/volatile.txt in memory")
+
+                self.create_goal("--durable --rename-under /work")
+                self.expect_line("goal grant-file --stage-rename /other/draft.txt", b"file granted")
+                self.launch_agent("--stage-rename final.txt")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                self.assertIn(b"denied=outside-rename-scope", self.shell.command("goal audit --renames"))
+                self.expect_line("goal close", b"goal closed")
+
+                for scope, parent in (("/work", "/work/inbox"), ("/other", "/other")):
+                    source = f"{parent}/draft.txt"
+                    self.create_goal(f"--durable --rename-under {scope} --preserve-file {source}")
+                    self.expect_line(f"goal grant-file --stage-rename {source}", b"file granted")
+                    self.launch_agent("--stage-rename final.txt")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("goal diff --via echo", f"rename {source} -> final.txt".encode())
+                    self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                    self.expect_line("goal close", b"goal closed")
+                    if scope == "/work":
+                        self.shell.command("rm /work/inbox/final.txt")
+                        self.shell.command("rm /work/inbox/volatile.txt")
+                        self.expect_line("rmdir /work/inbox", b"cannot remove directory")
+
+            contents = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertRegex(boot, rb"durable rename recovered generation=0x0+2 checksum=0x[0-9a-f]+")
+                self.expect_line("goal status --durable",
+                                 b"durable_format=tree journal_writes=unavailable generation=0x0000000000000002")
+                self.expect_line("cat /work/inbox/final.txt", b"alpha")
+                self.expect_line("cat /other/final.txt", b"beta")
+                for path in ("/work/inbox/draft.txt", "/work/inbox/volatile.txt", "/other/draft.txt", "/extra"):
+                    self.expect_line(f"ls {path}", b"cannot open path")
+            self.assertEqual(journal.read_bytes(), contents)
+
     def test_durable_snapshot_preserves_committed_versions_across_goals(self):
         with TemporaryDirectory(prefix="clavenar-durable-snapshot-") as directory:
             journal = Path(directory) / "snapshot.img"

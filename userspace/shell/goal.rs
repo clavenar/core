@@ -649,6 +649,7 @@ fn show_durable_status() {
         RenameJournalFormat::Single => b"single",
         RenameJournalFormat::Pair => b"pair",
         RenameJournalFormat::Snapshot => b"snapshot",
+        RenameJournalFormat::Tree => b"tree",
     };
     let writes: &[u8] = if status.writable {
         b"available"

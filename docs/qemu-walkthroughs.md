@@ -91,6 +91,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
     - [Use both durable journals in one boot](#use-both-durable-journals-in-one-boot)
     - [Verify a durable commit wait](#verify-a-durable-commit-wait)
   - [Persist four files across rename goals](#persist-four-files-across-rename-goals)
+  - [Persist a reviewed workspace rename](#persist-a-reviewed-workspace-rename)
   - [Trace a rename commit to its reviewer](#trace-a-rename-commit-to-its-reviewer)
   - [Publish two renames in one commit](#publish-two-renames-in-one-commit)
   - [Observe a reviewed publication](#observe-a-reviewed-publication)
@@ -5654,6 +5655,55 @@ enables its own interrupt source for runtime appends.
 
 ```sh
 python3 -B -m unittest discover -s tests -v -k durable_snapshot -k checkpoint_slot_read_error
+```
+
+### Persist a reviewed workspace rename
+
+Prepare a tree journal at the Linux prompt in `core`. Use the same QEMU
+function as for the pair journal. [Define `boot_pair`](#persist-two-renames-in-one-commit)
+
+```sh
+tree_disk="$(mktemp -t clavenar-rename-tree.XXXXXX)"
+truncate -s 1M "$tree_disk"
+printf 'CLVRNM04' | dd of="$tree_disk" conv=notrunc status=none
+boot_pair off "$tree_disk"
+```
+
+In the guest shell, stage and publish one file inside the authorized
+workspace.
+
+```text
+mkdir /work
+mkdir /work/inbox
+write /work/inbox/draft.txt keep
+goal create --durable --rename-under /work --preserve-file /work/inbox/draft.txt
+goal grant-file --stage-rename /work/inbox/draft.txt
+agent run hello --stage-rename final.txt
+wait hello
+goal diff --via echo
+goal commit
+goal status --durable
+goal close
+```
+
+Expect `durable_format=tree` and generation 1. Quit QEMU, boot with
+`boot_pair on "$tree_disk"`, and enter `cat /work/inbox/final.txt` to read
+`keep`. Each generation keeps up to four saved files and their ancestor
+directories. Files in different directories can share a basename. An
+ordinary unlink affects the live view. A saved file and its directory remain
+available for recovery from the last committed generation.
+
+Sector 0 contains `CLVRNM04` and zero padding. Alternate slots occupy sectors
+1–4 and 5–8. The record uses version 4, a generation footer and the slot
+CRC-32. The payload begins with a little-endian 16-bit file count and an
+8-bit directory slot count. Each directory slot stores an 8-bit parent tag,
+an 8-bit basename length and the name bytes. Two zero bytes denote an empty
+slot. Each file stores an 8-bit parent tag, two little-endian 16-bit lengths,
+the basename and up to 256 content bytes. Parent tag zero means the root.
+Other tags are the one-based indices of occupied directory slots.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k durable_tree
 ```
 
 ### Trace a rename commit to its reviewer

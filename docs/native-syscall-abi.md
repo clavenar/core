@@ -838,10 +838,12 @@ renames. Bit 7 makes the rename batch durable and requires supervisor review.
 A durable goal requires
 a writable journal with flush support. Use the single-file format
 (`CLVRNM01`) for bit 7 alone or the pair format (`CLVRNM02`) for bits 6 and 7.
-The snapshot format (`CLVRNM03`) supports either batch size. A supplied
-rename directory must be the root for all three formats.
+The root snapshot format (`CLVRNM03`) and tree format (`CLVRNM04`) support
+either batch size. The tree format also accepts a rename directory below
+root. The other formats require a root rename scope.
 View 3 of call 35 is available to the boot shell with or without an open
-goal. It reports format 1 for single-file, 2 for pair or 3 for snapshot.
+goal. It reports format 1 for single-file, 2 for pair, 3 for root snapshot or
+4 for tree.
 Register `a1` is 1 when writes are available and 0 otherwise. Register
 `a2` is the latest validated generation or zero for an empty journal.
 An unattached journal, invalid argument or unauthorized caller returns
@@ -1248,8 +1250,9 @@ staged diff. Success updates all names in the same syscall, advances the
 revision once and clears the diff.
 
 For a durable goal, call 62 validates the approval and prepares the batch
-before writing the new basenames and current file bytes to the alternate
-journal slot. All sector writes and the flush share a 500 ms guest deadline.
+before writing to the alternate journal slot. The tree format includes
+the saved files' ancestor directories. All sector writes and the flush share a
+500 ms guest deadline. [Tree journal walkthrough](qemu-walkthroughs.md#persist-a-reviewed-workspace-rename)
 Since 0.2.9, the shell sleeps while VirtIO block interrupts advance the
 append. Other tasks can run. The kernel retains the prepared batch until
 the storage result is known. A competing file revocation or preview waits

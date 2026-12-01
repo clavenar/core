@@ -2,36 +2,56 @@ use clv_abi::goal::MAX_GOAL_RENAMES;
 pub(crate) use clv_abi::goal::RenameJournalFormat;
 
 use super::{
-    BOOT_FILES, DirectoryId, GUEST_ONLY_FILE_NAME, NAME_LIMIT, Name, Node, RamFs,
-    WRITABLE_FILE_CAPACITY, WRITABLE_FILE_COUNT, WritableFile,
+    BOOT_FILES, DIRECTORY_COUNT, Directory, DirectoryId, GUEST_ONLY_FILE_NAME, NAME_LIMIT, Name,
+    Node, RamFs, WRITABLE_FILE_CAPACITY, WRITABLE_FILE_COUNT, WritableFile,
 };
 
 const LENGTH_BYTES: usize = size_of::<u16>();
 const ENTRY_HEADER_BYTES: usize = 2 * LENGTH_BYTES;
-const PAYLOAD_CAPACITY: usize =
-    LENGTH_BYTES + WRITABLE_FILE_COUNT * (ENTRY_HEADER_BYTES + NAME_LIMIT + WRITABLE_FILE_CAPACITY);
+const DIRECTORY_HEADER_BYTES: usize = 2;
+const PAYLOAD_CAPACITY: usize = LENGTH_BYTES
+    + 1
+    + DIRECTORY_COUNT * (DIRECTORY_HEADER_BYTES + NAME_LIMIT)
+    + WRITABLE_FILE_COUNT * (1 + ENTRY_HEADER_BYTES + NAME_LIMIT + WRITABLE_FILE_CAPACITY);
+const _: () = assert!(DIRECTORY_COUNT <= u8::MAX as usize && NAME_LIMIT <= u8::MAX as usize);
 
 pub(super) struct SavedFile {
+    parent: DirectoryId,
     name: Name,
     contents: [u8; WRITABLE_FILE_CAPACITY],
     length: usize,
 }
 
+pub(super) struct FileEntry<'a> {
+    pub(super) parent: DirectoryId,
+    pub(super) name: &'a [u8],
+    pub(super) contents: &'a [u8],
+}
+
 impl SavedFile {
-    pub(super) fn entry(&self) -> (&[u8], &[u8]) {
-        (self.name.as_bytes(), &self.contents[..self.length])
+    pub(super) fn entry(&self) -> FileEntry<'_> {
+        FileEntry {
+            parent: self.parent,
+            name: self.name.as_bytes(),
+            contents: &self.contents[..self.length],
+        }
     }
 
-    fn decode(name: &[u8], contents: &[u8], format: RenameJournalFormat) -> Option<Self> {
+    fn decode(
+        parent: DirectoryId,
+        name: &[u8],
+        contents: &[u8],
+        format: RenameJournalFormat,
+    ) -> Option<Self> {
         // Earlier journal formats could own the name of the guest-only boot fixture.
-        let legacy_fixture =
-            format != RenameJournalFormat::Snapshot && name == GUEST_ONLY_FILE_NAME;
+        let legacy_fixture = !format.retains_saved_files() && name == GUEST_ONLY_FILE_NAME;
         if contents.len() > WRITABLE_FILE_CAPACITY
-            || (!legacy_fixture && BOOT_FILES.iter().any(|file| file.name == name))
+            || (!legacy_fixture && reserved_root_name(parent, name))
         {
             return None;
         }
         let mut file = Self {
+            parent,
             name: Name::new(name)?,
             contents: [0; WRITABLE_FILE_CAPACITY],
             length: contents.len(),
@@ -42,7 +62,7 @@ impl SavedFile {
 
     fn restore(&self) -> WritableFile {
         WritableFile {
-            parent: DirectoryId::Root,
+            parent: self.parent,
             name: self.name.clone(),
             contents: self.contents,
             length: self.length,
@@ -54,26 +74,47 @@ impl SavedFile {
 }
 
 pub(crate) struct SavedFiles {
+    directories: [Option<Directory>; DIRECTORY_COUNT],
     files: [Option<SavedFile>; WRITABLE_FILE_COUNT],
 }
 
 impl SavedFiles {
     pub(crate) fn decode(payload: &[u8], format: RenameJournalFormat) -> Option<Self> {
         let mut files = [const { None }; WRITABLE_FILE_COUNT];
+        let mut directories = [const { None }; DIRECTORY_COUNT];
         let (count, mut rest) = match format {
             RenameJournalFormat::Single => {
                 let (name_len, body) = decode_length(payload)?;
                 let (name, contents) = body.split_at_checked(name_len)?;
-                files[0] = Some(SavedFile::decode(name, contents, format)?);
-                return Some(Self { files });
+                files[0] = Some(SavedFile::decode(
+                    DirectoryId::Root,
+                    name,
+                    contents,
+                    format,
+                )?);
+                return Some(Self { directories, files });
             }
             RenameJournalFormat::Pair => (2, payload),
-            RenameJournalFormat::Snapshot => decode_length(payload)?,
+            RenameJournalFormat::Snapshot | RenameJournalFormat::Tree => decode_length(payload)?,
         };
         if !(1..=files.len()).contains(&count) {
             return None;
         }
+        if format == RenameJournalFormat::Tree {
+            (directories, rest) = decode_directories(rest)?;
+        }
         for index in 0..count {
+            let parent = if format == RenameJournalFormat::Tree {
+                let (&tag, remaining) = rest.split_first()?;
+                rest = remaining;
+                let parent = decode_parent(tag);
+                if let DirectoryId::Child(index) = parent {
+                    directories.get(index)?.as_ref()?;
+                }
+                parent
+            } else {
+                DirectoryId::Root
+            };
             let (name_len, body) = decode_length(rest)?;
             let (content_len, body) = decode_length(body)?;
             let (name, body) = body.split_at_checked(name_len)?;
@@ -81,15 +122,81 @@ impl SavedFiles {
             if files[..index]
                 .iter()
                 .flatten()
-                .any(|file| file.name.as_bytes() == name)
+                .any(|file| file.parent == parent && file.name.as_bytes() == name)
+                || directories
+                    .iter()
+                    .flatten()
+                    .any(|dir| dir.parent == parent && dir.name.as_bytes() == name)
             {
                 return None;
             }
-            files[index] = Some(SavedFile::decode(name, contents, format)?);
+            files[index] = Some(SavedFile::decode(parent, name, contents, format)?);
             rest = remaining;
         }
-        rest.is_empty().then_some(Self { files })
+        rest.is_empty().then_some(Self { directories, files })
     }
+}
+
+fn reserved_root_name(parent: DirectoryId, name: &[u8]) -> bool {
+    parent == DirectoryId::Root && BOOT_FILES.iter().any(|file| file.name == name)
+}
+
+fn decode_parent(tag: u8) -> DirectoryId {
+    usize::from(tag)
+        .checked_sub(1)
+        .map_or(DirectoryId::Root, DirectoryId::Child)
+}
+
+fn encode_parent(parent: DirectoryId) -> u8 {
+    match parent {
+        DirectoryId::Root => 0,
+        DirectoryId::Child(index) => (index + 1) as u8,
+    }
+}
+
+fn decode_directories(mut payload: &[u8]) -> Option<([Option<Directory>; DIRECTORY_COUNT], &[u8])> {
+    let (&count, rest) = payload.split_first()?;
+    payload = rest;
+    let mut directories = [const { None }; DIRECTORY_COUNT];
+    for slot in directories.get_mut(..usize::from(count))? {
+        let (&[tag, length], rest) = payload.split_first_chunk::<DIRECTORY_HEADER_BYTES>()?;
+        let (name, rest) = rest.split_at_checked(usize::from(length))?;
+        payload = rest;
+        if name.is_empty() {
+            if tag != 0 {
+                return None;
+            }
+            continue;
+        }
+        let parent = decode_parent(tag);
+        if reserved_root_name(parent, name) {
+            return None;
+        }
+        *slot = Some(Directory {
+            parent,
+            name: Name::new(name)?,
+        });
+    }
+    for (index, directory) in directories.iter().enumerate() {
+        let Some(directory) = directory else { continue };
+        if directories[..index].iter().flatten().any(|other| {
+            directory.parent == other.parent && directory.name.as_bytes() == other.name.as_bytes()
+        }) {
+            return None;
+        }
+        // Every parent chain must reach the root before it can revisit a slot.
+        let mut parent = directory.parent;
+        for _ in 0..directories.len() {
+            let DirectoryId::Child(index) = parent else {
+                break;
+            };
+            parent = directories.get(index)?.as_ref()?.parent;
+        }
+        if parent != DirectoryId::Root {
+            return None;
+        }
+    }
+    Some((directories, payload))
 }
 
 fn decode_length(bytes: &[u8]) -> Option<(usize, &[u8])> {
@@ -104,7 +211,8 @@ pub(crate) struct EncodedFiles {
 
 impl EncodedFiles {
     pub(super) fn new<'a>(
-        files: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+        fs: &RamFs,
+        files: impl Iterator<Item = FileEntry<'a>> + Clone,
         format: RenameJournalFormat,
     ) -> Self {
         let header_bytes = if format == RenameJournalFormat::Single {
@@ -113,13 +221,27 @@ impl EncodedFiles {
             ENTRY_HEADER_BYTES
         };
         let mut bytes = [0; PAYLOAD_CAPACITY];
-        let mut length = if format == RenameJournalFormat::Snapshot {
+        let mut length = if format.retains_saved_files() {
             LENGTH_BYTES
         } else {
             0
         };
+        if format == RenameJournalFormat::Tree {
+            length += encode_directories(fs, files.clone(), &mut bytes[length..]);
+        }
         let mut count = 0u16;
-        for (name, contents) in files {
+        for FileEntry {
+            parent,
+            name,
+            contents,
+        } in files
+        {
+            if format == RenameJournalFormat::Tree {
+                bytes[length] = encode_parent(parent);
+                length += 1;
+            } else {
+                debug_assert!(parent == DirectoryId::Root);
+            }
             let entry_len = header_bytes + name.len() + contents.len();
             let (header, data) = bytes[length..length + entry_len].split_at_mut(header_bytes);
             header[..LENGTH_BYTES].copy_from_slice(&(name.len() as u16).to_le_bytes());
@@ -132,7 +254,7 @@ impl EncodedFiles {
             length += entry_len;
             count += 1;
         }
-        if format == RenameJournalFormat::Snapshot {
+        if format.retains_saved_files() {
             bytes[..LENGTH_BYTES].copy_from_slice(&count.to_le_bytes());
         }
         Self { bytes, length }
@@ -143,9 +265,52 @@ impl EncodedFiles {
     }
 }
 
+fn encode_directories<'a>(
+    fs: &RamFs,
+    files: impl Iterator<Item = FileEntry<'a>>,
+    bytes: &mut [u8],
+) -> usize {
+    let mut used = [false; DIRECTORY_COUNT];
+    for file in files {
+        let mut parent = file.parent;
+        while let DirectoryId::Child(index) = parent {
+            if used[index] {
+                break;
+            }
+            used[index] = true;
+            parent = fs.directories[index]
+                .as_ref()
+                .expect("saved directory is pinned")
+                .parent;
+        }
+    }
+    let count = used
+        .iter()
+        .rposition(|&used| used)
+        .map_or(0, |last| last + 1);
+    bytes[0] = count as u8;
+    let mut length = 1;
+    for (index, used) in used.into_iter().take(count).enumerate() {
+        let (parent, name) = if used {
+            let directory = fs.directories[index]
+                .as_ref()
+                .expect("saved directory is pinned");
+            (encode_parent(directory.parent), directory.name.as_bytes())
+        } else {
+            (0, &[][..])
+        };
+        bytes[length..length + DIRECTORY_HEADER_BYTES].copy_from_slice(&[parent, name.len() as u8]);
+        length += DIRECTORY_HEADER_BYTES;
+        bytes[length..length + name.len()].copy_from_slice(name);
+        length += name.len();
+    }
+    length
+}
+
 impl RamFs {
     /// Called on the fresh filesystem before the first user task runs.
     pub(crate) fn restore_durable_files(&mut self, saved: SavedFiles) {
+        self.directories = saved.directories;
         for (index, file) in saved.files.into_iter().flatten().enumerate() {
             self.writable[index] = Some(file.restore());
             self.set_durable_file(index, file);
@@ -158,27 +323,55 @@ impl RamFs {
         parent: DirectoryId,
         format: RenameJournalFormat,
     ) -> bool {
-        parent == DirectoryId::Root
-            && (format == RenameJournalFormat::Snapshot
+        (parent == DirectoryId::Root
+            || (format == RenameJournalFormat::Tree && self.can_save_tree_directory(parent)))
+            && (format.retains_saved_files()
                 || self.durable_files.iter().all(Option::is_none)
                 || self.durable_files[index].is_some())
+    }
+
+    fn can_save_tree_directory(&self, mut directory: DirectoryId) -> bool {
+        while let DirectoryId::Child(index) = directory {
+            let Some(entry) = self.directories[index].as_ref() else {
+                return false;
+            };
+            if self
+                .saved_name_owner(entry.parent, entry.name.as_bytes())
+                .is_some()
+            {
+                return false;
+            }
+            directory = entry.parent;
+        }
+        true
     }
 
     pub(super) fn conflicts_with_saved_names(
         &self,
         changes: &[Option<(usize, Name)>; MAX_GOAL_RENAMES],
     ) -> bool {
-        changes.iter().flatten().any(|(_, name)| {
-            self.saved_name_owner(name.as_bytes())
+        changes.iter().flatten().any(|(index, name)| {
+            let parent = self.writable[*index]
+                .as_ref()
+                .expect("validated rename source")
+                .parent;
+            self.saved_name_owner(parent, name.as_bytes())
                 .is_some_and(|owner| !changes.iter().flatten().any(|(index, _)| *index == owner))
         })
     }
 
-    pub(super) fn saved_name_owner(&self, name: &[u8]) -> Option<usize> {
+    pub(super) fn saved_name_owner(&self, parent: DirectoryId, name: &[u8]) -> Option<usize> {
         self.durable_files.iter().position(|file| {
             file.as_ref()
-                .is_some_and(|file| file.name.as_bytes() == name)
+                .is_some_and(|file| file.parent == parent && file.name.as_bytes() == name)
         })
+    }
+
+    pub(super) fn durable_directory_in_use(&self, directory: DirectoryId) -> bool {
+        self.durable_files
+            .iter()
+            .flatten()
+            .any(|file| file.parent == directory)
     }
 
     pub(super) fn capture_durable_file(&mut self, index: usize) {
@@ -186,6 +379,7 @@ impl RamFs {
             .as_ref()
             .expect("validated rename source");
         let saved = SavedFile {
+            parent: file.parent,
             name: file.name.clone(),
             contents: file.contents,
             length: file.length,

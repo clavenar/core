@@ -81,7 +81,7 @@ entries! {
         "  --rename-under <dir>" => "Limit renames to this directory tree",
         "  --rename-limit 1|2" => "Allow up to two renames in one commit (default 1)",
         "  --require-rename-review echo" => "Require echo to review a rename before commit",
-        "  --durable" => "Save one or two root files to a matching journal after echo review",
+        "  --durable" => "Save one or two reviewed files to a matching journal",
         "  --allow-helper <program> | --allow-tool <name@rev>" =>
             "Allow one helper or up to two exact tools (repeat --allow-tool)",
         "  --allow-https-probe" => "Authorize one GET to the native HTTPS fixture",

@@ -271,7 +271,10 @@ impl RamFs {
         else {
             return None;
         };
-        if self.next_entry(directory, 0).is_some() || in_use(directory) {
+        if self.next_entry(directory, 0).is_some()
+            || self.durable_directory_in_use(directory)
+            || in_use(directory)
+        {
             return None;
         }
         self.revision.advance()?;

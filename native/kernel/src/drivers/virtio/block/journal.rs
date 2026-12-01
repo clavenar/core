@@ -8,7 +8,7 @@ pub(super) const HEADER: Sector = padded_sector(b"CLVJNL01");
 const DEMO_PAYLOADS: [&[u8]; 2] = [b"CLVSLOT1", b"CLVSLOT2"];
 
 const RECORD_HEADER_BYTES: usize = 16;
-const MAX_SLOT_BYTES: usize = 3 * SECTOR_BYTES;
+const MAX_SLOT_BYTES: usize = Format::FourSectors.slot_sectors() * SECTOR_BYTES;
 type Slot = [u8; MAX_SLOT_BYTES];
 
 #[derive(Clone, Copy)]
@@ -17,15 +17,12 @@ pub(super) enum Format {
     SingleSector = 1,
     TwoSectors = 2,
     ThreeSectors = 3,
+    FourSectors = 4,
 }
 
 impl Format {
     const fn slot_sectors(self) -> usize {
-        match self {
-            Self::SingleSector => 1,
-            Self::TwoSectors => 2,
-            Self::ThreeSectors => 3,
-        }
+        self as usize
     }
 
     fn slot_bytes(self) -> usize {
@@ -43,7 +40,9 @@ impl Format {
     fn payload_end(self) -> usize {
         match self {
             Self::SingleSector => self.checksum_offset(),
-            Self::TwoSectors | Self::ThreeSectors => self.checksum_offset() - size_of::<u64>(),
+            Self::TwoSectors | Self::ThreeSectors | Self::FourSectors => {
+                self.checksum_offset() - size_of::<u64>()
+            }
         }
     }
 
