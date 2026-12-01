@@ -1,4 +1,5 @@
 use core::num::NonZeroU32;
+use core::ptr;
 use core::slice;
 
 const HEADER_BYTES: usize = 40;
@@ -13,6 +14,41 @@ const END: u32 = 9;
 /// The pointer must be null or refer to the firmware's readable DTB in physical
 /// memory. The firmware supplies the backing bytes named by the header.
 pub(super) unsafe fn timebase_hz(blob: *const u8) -> Option<NonZeroU32> {
+    // SAFETY: The caller supplies the complete firmware DTB.
+    let (structure, strings) = unsafe { sections(blob) }?;
+    let value = property(structure, strings, b"cpus", b"timebase-frequency")?;
+    NonZeroU32::new(u32::from_be_bytes(value.try_into().ok()?))
+}
+
+/// # Safety
+/// Called before paging on QEMU virt with its firmware-owned DTB. The kernel
+/// and DTB must occupy the same contiguous RAM bank.
+pub(crate) unsafe fn boot_payload<'a>(blob: *const u8, capacity: usize) -> Option<&'a [u8]> {
+    // SAFETY: The caller supplies the complete firmware DTB.
+    let (structure, strings) = unsafe { sections(blob) }?;
+    let address = |name| -> Option<usize> {
+        let value = property(structure, strings, b"chosen", name)?;
+        usize::try_from(u64::from_be_bytes(value.try_into().ok()?)).ok()
+    };
+    let start = address(b"linux,initrd-start")?;
+    let end = address(b"linux,initrd-end")?;
+    let length = end.checked_sub(start)?;
+    unsafe extern "C" {
+        static __kernel_end: u8;
+    }
+    if start < (&raw const __kernel_end).addr()
+        || end > blob.addr()
+        || !(1..=capacity).contains(&length)
+    {
+        return None;
+    }
+    // SAFETY: The checked interval lies in QEMU RAM outside the kernel and
+    // DTB. The boot hart reads these bytes before installing page tables.
+    Some(unsafe { slice::from_raw_parts(ptr::with_exposed_provenance(start), length) })
+}
+
+/// The firmware owns a readable DTB covering its declared extent.
+unsafe fn sections<'a>(blob: *const u8) -> Option<(&'a [u8], &'a [u8])> {
     if blob.is_null() || !blob.addr().is_multiple_of(8) {
         return None;
     }
@@ -37,15 +73,20 @@ pub(super) unsafe fn timebase_hz(blob: *const u8) -> Option<NonZeroU32> {
     let structure = bytes
         .get(..strings_start)?
         .get(structure_start..structure_end)?;
-    cpus_timebase(structure, bytes.get(strings_start..strings_end)?)
+    Some((structure, bytes.get(strings_start..strings_end)?))
 }
 
-fn cpus_timebase(mut structure: &[u8], strings: &[u8]) -> Option<NonZeroU32> {
+fn property<'a>(
+    mut structure: &'a [u8],
+    strings: &[u8],
+    node: &[u8],
+    key: &[u8],
+) -> Option<&'a [u8]> {
     let mut depth = 0_usize;
     let mut saw_root = false;
-    let mut saw_cpus = false;
-    let mut in_cpus = false;
-    let mut timebase = None;
+    let mut saw_node = false;
+    let mut in_node = false;
+    let mut found = None;
     loop {
         match take_word(&mut structure)? {
             BEGIN_NODE => {
@@ -59,12 +100,12 @@ fn cpus_timebase(mut structure: &[u8], strings: &[u8]) -> Option<NonZeroU32> {
                 }
                 depth += 1;
                 if depth == 2 {
-                    in_cpus = name == b"cpus";
-                    if in_cpus {
-                        if saw_cpus {
+                    in_node = name == node;
+                    if in_node {
+                        if saw_node {
                             return None;
                         }
-                        saw_cpus = true;
+                        saw_node = true;
                     }
                 }
             }
@@ -75,15 +116,12 @@ fn cpus_timebase(mut structure: &[u8], strings: &[u8]) -> Option<NonZeroU32> {
                 let value = structure.get(..length)?;
                 structure = structure.get(length.checked_next_multiple_of(4)?..)?;
                 let name = string_at(strings, name)?;
-                if depth == 2 && in_cpus && name == b"timebase-frequency" {
-                    if timebase.is_some() {
-                        return None;
-                    }
-                    timebase = Some(NonZeroU32::new(u32::from_be_bytes(value.try_into().ok()?))?);
+                if depth == 2 && in_node && name == key && found.replace(value).is_some() {
+                    return None;
                 }
             }
             NOP => {}
-            END if saw_root && depth == 0 && structure.is_empty() => return timebase,
+            END if saw_root && depth == 0 && structure.is_empty() => return found,
             _ => return None,
         }
     }

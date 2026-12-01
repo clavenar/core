@@ -17,13 +17,16 @@ pub(crate) fn file_tool(id: ToolId) -> Option<(Program, &'static [u8; SHA256_BYT
 
 pub(crate) const INITIAL_TASK_INDEX: usize = task_index(Program::Hello);
 pub(crate) const SHELL_TASK_INDEX: usize = 1;
-const COMMAND_IMAGE_COUNT: usize = PROGRAMS.len() + 1;
+// The built-in commands and shell precede the netd and external images.
+const COMMAND_IMAGE_COUNT: usize = PROGRAMS.len();
 const NETD_IMAGE_INDEX: usize = COMMAND_IMAGE_COUNT;
-pub(crate) const BOOT_IMAGE_COUNT: usize = NETD_IMAGE_INDEX + 1;
+const EXTERNAL_IMAGE_INDEX: usize = NETD_IMAGE_INDEX + 1;
+pub(crate) const BOOT_IMAGE_COUNT: usize = EXTERNAL_IMAGE_INDEX + 1;
 pub(crate) const ECHO_REPORT_TASK_INDEX: usize = COMMAND_IMAGE_COUNT;
 pub(crate) const GOAL_MONITOR_TASK_INDEX: usize = ECHO_REPORT_TASK_INDEX + 1;
 pub(crate) const NETD_TASK_INDEX: usize = GOAL_MONITOR_TASK_INDEX + 1;
-pub(crate) const TASK_COUNT: usize = NETD_TASK_INDEX + 1;
+const EXTERNAL_TASK_INDEX: usize = NETD_TASK_INDEX + 1;
+pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + 1;
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24
@@ -36,7 +39,13 @@ pub(crate) const STACK_PAGE_COUNT: usize = TASK_COUNT - 1 + NETD_STACK_PAGES;
 
 /// The boot shell occupies task 2, between the original hello and echo slots.
 pub(crate) const fn task_index(program: Program) -> usize {
-    let selector = program as usize;
+    if matches!(program, Program::External) {
+        return EXTERNAL_TASK_INDEX;
+    }
+    let mut selector = program as usize;
+    if selector > Program::External as usize {
+        selector -= 1;
+    }
     if selector < SHELL_TASK_INDEX {
         selector
     } else {
@@ -48,6 +57,7 @@ pub(crate) const fn task_image_index(task: usize) -> usize {
     match task {
         ECHO_REPORT_TASK_INDEX | GOAL_MONITOR_TASK_INDEX => task_index(Program::Echo),
         NETD_TASK_INDEX => NETD_IMAGE_INDEX,
+        EXTERNAL_TASK_INDEX => EXTERNAL_IMAGE_INDEX,
         _ => task,
     }
 }
@@ -62,21 +72,22 @@ pub(crate) const fn task_stack_pages(task: usize) -> usize {
 #[derive(Clone, Copy)]
 pub(crate) struct BootImage {
     pub(crate) name: &'static str,
-    pub(crate) elf: &'static [u8],
+    pub(crate) elf: Option<&'static [u8]>,
     pub(crate) max_bytes: usize,
 }
 
 pub(crate) const BOOT_IMAGES: [BootImage; BOOT_IMAGE_COUNT] = {
-    let tools: [&[u8]; PROGRAMS.len()] = include!(concat!(env!("OUT_DIR"), "/program-images.rs"));
+    let tools: [Option<&[u8]>; PROGRAMS.len()] =
+        include!(concat!(env!("OUT_DIR"), "/program-images.rs"));
     let mut images = [BootImage {
         name: "shell",
-        elf: include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
+        elf: Some(include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf"))),
         max_bytes: SHELL_IMAGE_MAX_BYTES,
     }; BOOT_IMAGE_COUNT];
     let mut i = 0;
     while i < PROGRAMS.len() {
         let (program, name) = PROGRAMS[i];
-        images[task_index(program)] = BootImage {
+        images[task_image_index(task_index(program))] = BootImage {
             name,
             elf: tools[i],
             max_bytes: USER_IMAGE_MAX_BYTES,
@@ -85,7 +96,7 @@ pub(crate) const BOOT_IMAGES: [BootImage; BOOT_IMAGE_COUNT] = {
     }
     images[NETD_IMAGE_INDEX] = BootImage {
         name: "netd",
-        elf: include_bytes!(concat!(env!("OUT_DIR"), "/netd.elf")),
+        elf: Some(include_bytes!(concat!(env!("OUT_DIR"), "/netd.elf"))),
         max_bytes: NETD_IMAGE_MAX_BYTES,
     };
     images

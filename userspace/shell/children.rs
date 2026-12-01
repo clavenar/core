@@ -110,7 +110,11 @@ impl Children {
                     self.handles[program as usize] = handle;
                 } else {
                     print(name);
-                    print(b" is already running\r\n");
+                    print(if program == Program::External {
+                        b" could not start\r\n"
+                    } else {
+                        b" is already running\r\n"
+                    });
                 }
             }
             Some(Program::Hello) => {

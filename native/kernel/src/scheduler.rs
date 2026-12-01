@@ -617,6 +617,9 @@ impl Scheduler {
             _ => task_index(program),
         };
         let task = &self.tasks[slot];
+        if task.entry == 0 {
+            return Err(DelegationDenial::UnknownProgram);
+        }
         // Relaunching can discard one's own results, but never another live parent's.
         let other_results = task.launch.as_ref().is_some_and(|previous| {
             previous.parent != parent

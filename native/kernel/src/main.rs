@@ -13,7 +13,8 @@ mod programs;
 mod scheduler;
 mod syscall;
 
-use arch::riscv64::{idle, initialize_timer, trap};
+use arch::riscv64::{boot_payload, idle, initialize_timer, trap};
+use clv_abi::USER_IMAGE_MAX_BYTES;
 use clv_abi::net::NO_UNIX_TIME_OFFSET;
 use console::write_hex;
 use core::panic::PanicInfo;
@@ -64,8 +65,12 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     let bridge = unsafe { Console::discover() };
     // SAFETY: The single boot hart claims the frame pool here once.
     let mut frames = unsafe { FrameAllocator::from_boot_pool() };
-    let images = programs::BOOT_IMAGES.map(|image| load_user_program(&mut frames, image));
-    let pages = images.each_ref().map(|image| image.pages);
+    // SAFETY: QEMU places the supplied payload and DTB in contiguous RAM.
+    let external = unsafe { boot_payload(dtb, USER_IMAGE_MAX_BYTES * 2) };
+    let images = programs::BOOT_IMAGES.map(|image| load_user_program(&mut frames, image, external));
+    let pages = images
+        .each_ref()
+        .map(|image| image.as_ref().map_or([None; _], |image| image.pages));
     let transports = [
         bridge.as_ref().map(Console::base),
         nic.as_ref().map(net::Nic::base),
@@ -84,7 +89,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
             mappings
                 .task_address_space(&mut frames, image, programs::task_stack_pages(task))
                 .expect("boot frame pool cannot hold user mappings"),
-            images[image].entry,
+            images[image].as_ref().map_or(0, |image| image.entry),
         )
     });
     let after_paging = |scheduler: &mut Scheduler, fs: &mut RamFs| {
@@ -259,20 +264,25 @@ fn write_journal_record(action: &[u8], record: &block::JournalRecord) {
 fn load_user_program<'a>(
     frames: &mut FrameAllocator<'a>,
     image: programs::BootImage,
-) -> user_image::LoadedImage<'a> {
+    external: Option<&[u8]>,
+) -> Option<user_image::LoadedImage<'a>> {
     let name = image.name.as_bytes();
-    let Some(loaded) = user_image::load(image.elf, image.max_bytes, frames) else {
+    let bytes = image.elf.or(external)?;
+    let Some(loaded) = user_image::load(bytes, image.max_bytes, frames) else {
         uart::write(b"User ELF load failed for ");
         uart::write(name);
         uart::write(b"\r\n");
-        idle();
+        if image.elf.is_some() {
+            idle();
+        }
+        return None;
     };
     uart::write(b"User ELF loaded entry=");
     write_hex(loaded.entry);
     uart::write(b" program=");
     uart::write(name);
     uart::write(b"\r\n");
-    loaded
+    Some(loaded)
 }
 
 #[panic_handler]

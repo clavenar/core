@@ -1,6 +1,6 @@
 macro_rules! programs {
     ($($variant:ident => $name:literal),+ $(,)?) => {
-        /// A stable selector for a built-in executable.
+        /// A stable selector for a launched executable.
         #[derive(Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
         pub enum Program { $($variant),+ }
@@ -14,6 +14,7 @@ programs! {
     Hello => "hello",
     Echo => "echo",
     Grep => "grep",
+    External => "external",
 }
 
 impl Program {

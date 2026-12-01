@@ -318,6 +318,29 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIn(line, output.splitlines(), f"{command!r} returned {output!r}")
         return output
 
+    def test_boot_and_launch_external_elf(self):
+        with TemporaryDirectory(prefix="clavenar-external-") as directory:
+            path = Path(directory) / "external.elf"
+            run([
+                "rustc", "--edition", "2024", "--target", TARGET, "-C", "panic=abort",
+                "-C", f"link-arg=-T{ROOT / 'userspace/user.ld'}",
+                "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
+                "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
+                "tests/fixtures/external_probe.rs", "-o", str(path),
+            ], cwd=ROOT, check=True)
+            with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
+                self.assertIn(b" program=external", boot)
+                self.assertNotIn(b"external ELF", boot)
+                run_output = self.shell.command("run external")
+                wait_output = self.expect_line("wait external", b"external exited 0x000000000000002a")
+                self.assertIn(b"external ELF", run_output + wait_output)
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+            path.write_bytes(b"not an ELF")
+            with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
+                self.assertIn(b"User ELF load failed for external", boot.splitlines())
+                self.expect_line("run external", b"external could not start")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def test_timer_uses_firmware_timebase(self):
         with TemporaryDirectory(prefix="clavenar-timebase-") as directory:
             dtb = Path(directory) / "virt.dtb"

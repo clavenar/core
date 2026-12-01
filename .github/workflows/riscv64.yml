@@ -36,6 +36,7 @@ jobs:
         env:
           PYTHONPATH: tests
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bundle=$(python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles)
           (cd "$bundle" && sha256sum --strict -c SHA256SUMS)
           python3 -B - "$bundle" <<'PY'

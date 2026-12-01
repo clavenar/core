@@ -165,11 +165,14 @@ timer or device work, the kernel prints `all tasks exited` and idles.
 Unknown call numbers return -1 in `a0`.
 
 Call 15 (`spawn`) takes a program selector in `a0` and a launch mode in `a1`.
-Selectors 0, 1 and 2 choose `hello`, `echo` and `grep`, respectively. Mode 0 is
-a plain launch. Mode 1 attaches [stdin and stdout pipes](#pipes-and-completion-events).
+Selectors 0, 1, 2 and 3 choose `hello`, `echo`, `grep` and `external`,
+respectively. Selector 3 requires a valid ELF supplied through QEMU's boot
+payload. Mode 0 is a plain launch. Mode 1 attaches
+[stdin and stdout pipes](#pipes-and-completion-events).
 The child starts with no RamFS handles or working directory. The call returns
 a fresh, nonzero child handle in `a0` when the task is ready to run and -1 if
-the selector or mode is unknown or the program slot is occupied. Child
+the selector or mode is unknown, the image is unavailable, or the slot is
+occupied. Child
 launches, goals and agents draw distinct handles from one boot-wide sequence.
 RamFS allocates its handles independently.
 

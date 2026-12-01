@@ -7,6 +7,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 [Build and boot the kernel](../README.md#build-and-run-the-rv64-kernel)
 
 - [Boot and shell](#boot-and-shell)
+  - [Launch an independently compiled ELF](#launch-an-independently-compiled-elf)
   - [Wait for UART input at the shell](#wait-for-uart-input-at-the-shell)
   - [Verify the supervisor stack guard](#verify-the-supervisor-stack-guard)
   - [Verify a user stack guard](#verify-a-user-stack-guard)
@@ -108,7 +109,7 @@ Type `help` for the full command reference. It groups commands by task, shows
 their arguments beside short descriptions, and lists options under the command
 that accepts them. Type `goal` or `agent` on its own to see just that section.
 
-The build links the shell, the `netd` service and each registered program
+The build links the shell, the `netd` service and each built-in program
 as separate RV64 ELFs and embeds them in the kernel. To add a shell program,
 put its entry point in `userspace/<name>/main.rs` and append its name to the
 program registry. The build, shell and kernel use that registry for names
@@ -123,7 +124,7 @@ When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
 all frames for the segment's memory size (`p_memsz`) together and zero-fills any
 bytes beyond the file data. Boot reports each program's validated entry
-address. If loading fails, it prints
+address. If an embedded image fails to load, the kernel prints
 `User ELF load failed` with the program name and idles.
 
 The kernel activates the initial `hello` task's Sv39 root and prints
@@ -132,7 +133,8 @@ as task 1 and the shell as task 2. Task 3 runs ordinary `echo` launches,
 including agents and helpers. Task 4 runs `grep`. Task 5 runs `echo` for
 immediate goal observations, delegated resumes and rename reviews. Task 6
 runs `echo` for a background goal monitor. When a NIC initializes, task 7
-runs `netd` with its MAC address. Tasks 3, 5 and 6 share the
+runs `netd` with its MAC address. Task 8 is available for an external ELF
+supplied at boot. Tasks 3, 5 and 6 share the
 read/execute pages of one ELF. Each task receives its ID in `a0` and has
 its own Sv39 root and read/write, non-executable stack. `netd` has a 16 KiB
 stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
@@ -142,9 +144,9 @@ and the stack. The initial stack pointer is at the top of the mapped stack.
 Nonempty syscall buffers must fit within that mapped range. The kernel, UART,
 PLIC registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
-frames per task, seven task stacks and space for the five images at their
-configured limits. The standard build reserves 117 frames of 4 KiB each,
-`http-probe` alone reserves 119, and any build with `tls-probe` reserves 173.
+frames per task, eight task stacks and space for up to six images at their
+configured limits. The standard build reserves 137 frames of 4 KiB each,
+`http-probe` alone reserves 139, and any build with `tls-probe` reserves 193.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 128 KiB supervisor stack and its 4 KiB guard
@@ -155,6 +157,38 @@ shared supervisor page table leaves the page below the stack unmapped.
 OpenSBI timer interrupts drive round-robin scheduling. A `timer switch` line
 shows which task was interrupted and which task will run next. The kernel
 starts a fresh quantum when the timer fires or a stopped task is replaced.
+
+### Launch an independently compiled ELF
+
+From `core`, build the normal RV64 kernel using the quickstart. Compile
+the external fixture separately and supply the resulting ELF via `-initrd`.
+
+```sh
+rustc --edition 2024 --target riscv64gc-unknown-none-elf \
+  -C panic=abort -C "link-arg=-T$PWD/userspace/user.ld" \
+  -C link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536 \
+  -C link-arg=--no-relax -C link-arg=--strip-all \
+  tests/fixtures/external_probe.rs -o target/external.elf
+
+qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
+  -nic none -kernel target/riscv64gc-unknown-none-elf/release/clavenar-kernel \
+  -initrd target/external.elf
+```
+
+QEMU passes the ELF as a raw boot payload. The kernel checks the payload
+range before reading it and accepts a file up to 128 KiB with a single
+read/execute segment up to 64 KiB. It maps the image in its own Sv39 task
+and waits for the boot shell to launch it.
+
+```text
+run external
+wait external
+cat /hello.txt
+```
+
+Expect `external ELF`, `external exited 0x000000000000002a` and
+`Hello from RamFS`. A malformed ELF reports a load failure for
+`external` while the shell still starts. [Kernel quickstart](../README.md#build-and-run-the-rv64-kernel)
 
 ### Wait for UART input at the shell
 

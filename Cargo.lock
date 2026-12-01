@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "clavenar-kernel"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "clv-abi",
  "rustls-pki-types",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "clv-abi"
-version = "0.0.89"
+version = "0.0.90"
 
 [[package]]
 name = "const-oid"

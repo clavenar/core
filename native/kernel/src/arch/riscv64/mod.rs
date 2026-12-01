@@ -1,4 +1,5 @@
 mod devicetree;
+pub(crate) use devicetree::boot_payload;
 mod interrupt;
 pub(super) mod timer;
 pub(crate) mod trap;

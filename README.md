@@ -79,6 +79,10 @@ the Cargo command with `--profile dev`. Pass
 
 [Boot with a read-only VirtIO block image](docs/qemu-walkthroughs.md#probe-a-virtio-block-device) · [Recover a marker after reboot](docs/qemu-walkthroughs.md#recover-a-virtio-block-marker-after-reboot) · [Recover a previous journal record](docs/qemu-walkthroughs.md#recover-a-previous-journal-record)
 
+To launch a separately compiled program on the same kernel, pass its raw
+ELF with QEMU's `-initrd` option and type `run external` at the guest prompt.
+[Independent ELF walkthrough](docs/qemu-walkthroughs.md#launch-an-independently-compiled-elf)
+
 ### Build a distributable RV64 ELF
 
 With Python 3.11 or later and the build prerequisites above, run this from
