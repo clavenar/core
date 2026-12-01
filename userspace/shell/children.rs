@@ -564,6 +564,9 @@ impl Children {
                     agent::AgentLaunchError::CheckpointGenerationMismatch => {
                         b"checkpoint replacement requires the matching completed generation\r\n"
                     }
+                    agent::AgentLaunchError::CheckpointAuthenticationRequired => {
+                        b"native MCP checkpoint requires a bearer token\r\n"
+                    }
                 });
                 return None;
             }

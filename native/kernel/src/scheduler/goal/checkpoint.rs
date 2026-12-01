@@ -753,6 +753,12 @@ impl Scheduler {
             {
                 return Err(Unavailable);
             }
+            if super::https::peer_settings(goal.https_peer)
+                .is_some_and(|(_, bearer_required, _)| bearer_required)
+                && goal.mcp_token.is_none()
+            {
+                return Err(AgentLaunchError::CheckpointAuthenticationRequired);
+            }
             return NativeCheckpoint::prepare(goal, options.reply_bytes, executable)
                 .map(CheckpointLaunch::Native)
                 .ok_or(Unavailable);

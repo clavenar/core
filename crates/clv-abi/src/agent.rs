@@ -372,6 +372,7 @@ pub enum AgentLaunchError {
     ProgramDigestMismatch = 2,
     NativeEgressDenied = 3,
     CheckpointGenerationMismatch = 4,
+    CheckpointAuthenticationRequired = 5,
 }
 
 impl AgentLaunchError {
@@ -381,6 +382,7 @@ impl AgentLaunchError {
             2 => Self::ProgramDigestMismatch,
             3 => Self::NativeEgressDenied,
             4 => Self::CheckpointGenerationMismatch,
+            5 => Self::CheckpointAuthenticationRequired,
             _ => Self::Unavailable,
         }
     }

@@ -928,6 +928,12 @@ when the saved generation is two. The fixture tries a stale generation
 first and verifies zero frames and unchanged storage. The new call writes
 generation three for pending and four for its completed result.
 
+For a peer that requires a bearer token, supply it with `goal mcp-token`
+before the checkpointed launch. The `mcp-modern` fixture checks that a
+missing token leaves the journal empty and the call grant unused. It then
+completes one authenticated call, recovers the saved reply from read-only
+storage and checks that the journal contains no bearer token.
+
 A checkpointed launch can use `goal create --timeout-ms 1000 --reply-bytes 64
 --allow-mcp-call`. The fixture leaves the request unanswered and verifies
 that `wait hello` reports deadline cancellation and the journal retains the

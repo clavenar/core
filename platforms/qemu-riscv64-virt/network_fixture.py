@@ -1553,7 +1553,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     reply_limit = {"short-budget": 13, "max-result": 64,
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case)
     if checkpoint and reply_limit is None:
-        reply_limit = len((profile.result_text or "Hello from MCP").encode()) if case == "complete" else 1
+        reply_limit = len((profile.result_text or "Hello from MCP").encode()) if case in ("complete", "bearer") else 1
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
         allowance=reply_limit,
@@ -2526,6 +2526,7 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     blank = b"CLVCHK01".ljust(1024 * 1024, b"\0")
     journal.write_bytes(blank)
     expected_metadata = ()
+    goal_options = "" if profile.selection is None else f" --https-peer {profile.selection}"
 
     def journal_args(read_only, *, include_worker=True):
         initrd = ("-initrd", str(worker)) if worker is not None and include_worker else ()
@@ -2533,7 +2534,7 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
 
     def no_dispatch(host, guest, log):
         pin = "" if worker_digest is None else f" --agent-sha256 {worker_digest}"
-        created = guest_command(guest, f"goal create --reply-bytes 64 --allow-mcp-call{pin}")
+        created = guest_command(guest, f"goal create --reply-bytes 64 --allow-mcp-call{goal_options}{pin}")
         if b"goal created" not in created:
             raise RuntimeError("Could not create the native checkpoint test goal")
         launch = guest_command(guest, f"agent run --checkpoint {program} --mcp-call")
@@ -2542,6 +2543,16 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
 
     def dispatch(host, guest, log):
         nonlocal expected_metadata
+        if case == "bearer":
+            created = guest_command(guest, f"goal create --reply-bytes 14 --allow-mcp-call{goal_options}")
+            launch = guest_command(guest, f"agent run --checkpoint {program} --mcp-call").splitlines()
+            policy = guest_command(guest, "goal status --https").splitlines()
+            if (b"goal created" not in created or
+                    b"native MCP checkpoint requires a bearer token" not in launch or
+                    f"https_peer={profile.selection} grants=mcp-call".encode() not in policy or
+                    journal.read_bytes() != blank or select([host], [], [], 0.1)[0]):
+                raise RuntimeError("The missing bearer token changed checkpoint or network state")
+            guest_command(guest, "goal close")
         if worker is not None:
             guest_command(guest, "goal create --reply-bytes 64 --allow-mcp-call")
             unpinned = guest_command(guest, "agent run --checkpoint external --mcp-call")
@@ -2610,6 +2621,8 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         raise RuntimeError("The native checkpoint stored the tool's error text")
     if case == "short-budget" and (profile.result_text or "Hello from MCP").encode() in completed:
         raise RuntimeError("The checkpoint stored result bytes outside the agent's reply allowance")
+    if case == "bearer" and MCP_FIXTURE_BEARERS[case].encode() in completed:
+        raise RuntimeError("The checkpoint stored the MCP bearer token")
     boot(image, extra_args=journal_args(True), verify=recover)
     if worker is not None:
         boot(image, extra_args=journal_args(True, include_worker=False), verify=missing_worker)
@@ -2940,6 +2953,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 boot(image, extra_args=args,
                      verify=partial(check_required_mcp_token, credentials=secondary_leaf, profile=secondary))
                 print("Host verified required MCP tokens, zero-frame denials and a regular HTTPS GET", flush=True)
+                check_native_checkpoint(image, files, args, credentials=secondary_leaf,
+                                        profile=secondary, case="bearer")
                 boot(image, extra_args=args,
                      verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary,
                                     bearer=MCP_FIXTURE_BEARERS["bearer"]))
