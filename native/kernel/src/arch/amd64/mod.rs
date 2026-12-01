@@ -50,7 +50,9 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         crate::boot_files::empty()
     });
     let (tasks, digests) = images::prepare(&mut frames, external, &devices);
-    paging::enable_protection();
+    if paging::enable_protection() {
+        serial::write(b"AMD64 supervisor execute protection enabled\r\n");
+    }
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
     if let Some(apic) = apic::LocalApic::get() {

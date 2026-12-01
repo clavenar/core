@@ -203,7 +203,7 @@ impl PageTable {
     }
 }
 
-pub(super) fn enable_protection() {
+pub(super) fn enable_protection() -> bool {
     assert!(
         __cpuid(0x80000000).eax >= 0x80000001 && __cpuid(0x80000001).edx & (1 << 20) != 0,
         "NX required"
@@ -215,6 +215,14 @@ pub(super) fn enable_protection() {
         asm!("mov {tmp}, cr0", "bts {tmp}, 16", "mov cr0, {tmp}",
                  tmp = out(reg) _, options(nostack));
     }
+    let smep = __cpuid(0).eax >= 7 && __cpuid(7).ebx & (1 << 7) != 0;
+    if smep {
+        // Ring-zero instruction fetches must stay in supervisor pages.
+        unsafe {
+            asm!("mov {tmp}, cr4", "bts {tmp}, 20", "mov cr4, {tmp}", tmp = out(reg) _, options(nostack))
+        };
+    }
+    smep
 }
 
 pub(crate) fn activate_root(root: usize) -> bool {
