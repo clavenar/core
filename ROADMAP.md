@@ -5,8 +5,8 @@ parts of the prototype to commands that exercise them. Section 23 of the
 architecture document defines the full exit criteria for each phase and the
 cumulative release gates. Kernel package versions identify individual builds.
 The AMD64 PC boots under QEMU TCG and KVM, with preemptible ring-three ELF
-tasks, the native shell, RamFS and the shared goal scheduler. Native PC device
-drivers and the KVM Goal Machine deployment gates are in progress. [Development roadmap](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#23-development-roadmap)
+tasks, the native shell, RamFS and the shared goal scheduler. VirtIO PCI supplies network, entropy, console and block devices. A leased KVM
+guest can execute a declared goal and stage one file for host review. [Development roadmap](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#23-development-roadmap)
 
 Kernel 0.3.99 verifies the standalone organizer from a reproducible TLS
 bundle. The pinned worker collects an approved native MCP result. An
@@ -18,6 +18,12 @@ Kernel 0.3.199 boots a reproducible RV64 bundle with a pinned native worker
 and four compiled Wasm fixtures. The bundle check combines mounted boot
 assets, read-only RamFS recovery, verified WASI inputs and protected reply
 collection after goal close. [RV64 boot bundle](README.md#build-a-distributable-rv64-elf)
+
+Kernel 0.4.91 adds Goal Machine acceptance to both native bundle verifiers.
+The host checks the boot and goal digests, supervises the guest and broker,
+and exports a committed file after a separate owner decision. Cancelling an
+in-flight model request preserves its outstanding host reservation.
+[Run a disposable goal from a release](docs/qemu-walkthroughs.md#run-a-disposable-goal-from-a-release)
 
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |

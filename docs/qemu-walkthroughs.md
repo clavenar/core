@@ -98,6 +98,41 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Run the organizer with native MCP](#run-the-organizer-with-native-mcp)
 - [Helper accounting and revocation](#helper-accounting-and-revocation)
 
+## Run a disposable goal from a release
+
+From a clean Core checkout on a Linux AMD64 host with QEMU and access to
+`/dev/kvm`, build the package and run the native agent without an interactive
+console. The existing bundle verifier also runs this publication on RV64.
+
+```sh
+bundle=$(python3 -B xtask/native_release.py --arch amd64 --verify-reproducible --bundle-dir "$(mktemp -d)")
+manifest=$(sha256sum "$bundle/SHA256SUMS" | cut -d' ' -f1)
+machine=$(mktemp -d)/job
+bridge=platforms/qemu-riscv64-virt/host_bridge.py
+python3 "$bridge" --bundle "$bundle" --bundle-sha256 "$manifest" --accel kvm \
+  --lease-ms 15000 --machine-dir "$machine" --run-goal publish-note
+python3 "$bridge" --machine-status "$machine"
+```
+
+The boot shell grants eight bytes at `/work/note.txt`, the guest agent stages
+them, and a separate guest process reviews the creation. Check the pending
+candidate before authorizing host export. For a downloaded package, obtain
+the expected manifest digest from the release owner.
+
+```sh
+cat "$machine/candidate.bin"
+digest=$(sha256sum "$machine/candidate.bin" | cut -d' ' -f1)
+python3 "$bridge" --approve-artifact "$machine" --artifact-sha256 "$digest"
+python3 "$bridge" --export-artifact "$machine" --artifact-sha256 "$digest" --output "$machine/note.txt"
+```
+
+`--run-goal private-search` runs the local tool with guest-only egress and
+retains a completion receipt. `host-search` requires `--mcp-port`;
+`model-search` uses `--ollama-model` and optionally `--ollama-port`. Live
+goals write their SQLite ledger to the private machine directory by default.
+Run `--cancel-machine "$machine"` from another terminal to revoke an active
+lease. An unresolved provider request retains its reservation in the ledger.
+
 ## Review one artifact from a disposable Goal Machine
 
 Build the AMD64 release kernel first. In a host shell, choose a new machine
