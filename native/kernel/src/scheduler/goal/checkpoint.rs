@@ -792,6 +792,7 @@ impl Scheduler {
             state,
             guest_only,
             writable: journal.disk.is_writable(),
+            generation: journal.disk.latest_record()?.generation,
         })
     }
 

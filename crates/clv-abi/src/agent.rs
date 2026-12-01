@@ -369,19 +369,34 @@ pub struct CheckpointStatus {
     /// The egress policy stored by local paused and completed records.
     pub guest_only: Option<bool>,
     pub writable: bool,
+    /// Generation of the journal record backing this status.
+    pub generation: u64,
 }
 
 impl CheckpointStatus {
-    pub const fn registers(self) -> (usize, usize, usize) {
+    pub const fn registers(self) -> (usize, usize, usize, usize) {
         let policy = match self.guest_only {
             Some(false) => 0,
             Some(true) => 1,
             None => 2,
         };
-        (self.state as usize, policy, self.writable as usize)
+        (
+            self.state as usize,
+            policy,
+            self.writable as usize,
+            self.generation as usize,
+        )
     }
 
-    pub const fn from_registers(state: usize, policy: usize, writable: usize) -> Option<Self> {
+    pub const fn from_registers(
+        state: usize,
+        policy: usize,
+        writable: usize,
+        generation: usize,
+    ) -> Option<Self> {
+        if generation == 0 {
+            return None;
+        }
         let state = match state {
             0 => CheckpointState::Paused,
             1 => CheckpointState::Completed,
@@ -407,6 +422,7 @@ impl CheckpointStatus {
             state,
             guest_only,
             writable,
+            generation: generation as u64,
         })
     }
 }

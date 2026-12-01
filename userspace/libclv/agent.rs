@@ -288,7 +288,7 @@ pub fn status(agent: usize) -> Option<AgentStatus> {
 
 /// Reads checkpoint metadata when the shell has no open goal.
 pub fn checkpoint_status() -> Option<CheckpointStatus> {
-    let (state, policy, writable, _) = ecall(
+    let (state, policy, writable, generation) = ecall(
         SYS_AGENT_STATUS,
         CURRENT_AGENT,
         AGENT_STATUS_CHECKPOINT,
@@ -296,7 +296,7 @@ pub fn checkpoint_status() -> Option<CheckpointStatus> {
         0,
         0,
     );
-    CheckpointStatus::from_registers(state, policy, writable)
+    CheckpointStatus::from_registers(state, policy, writable, generation)
 }
 
 /// Reads an agent's original launch state and its optional definition pin together.

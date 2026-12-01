@@ -591,7 +591,9 @@ pub(crate) fn dispatch(
         SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT => scheduler
             .checkpoint_status()
             .map_or(SYSCALL_ERROR, |status| {
-                write_status(frame, status.registers())
+                let (state, policy, writable, generation) = status.registers();
+                frame.registers[REG_A3] = generation;
+                write_status(frame, (state, policy, writable))
             }),
         SYS_AGENT_STATUS | SYS_AGENT_STATUS_WITH_DEFINITION => {
             scheduler

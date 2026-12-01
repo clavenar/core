@@ -1046,6 +1046,7 @@ fn print_checkpoint_status() {
         b"unavailable"
     };
     print_line(&[b"checkpoint=", state, policy, b" journal_writes=", writes]);
+    print_line(&[b"checkpoint_generation=", &hex(status.generation as usize)]);
 }
 
 fn print_agent_status(agent_handle: Option<usize>) {

@@ -3523,9 +3523,11 @@ local checkpoint. A writable, paused guest-only journal reports
 A read-only attachment shows `journal_writes=unavailable`. Completed
 records show `checkpoint=completed` and the stored policy. Cancelled and
 legacy consumed records show their terminal state and write availability.
+The next line shows the confirmed `checkpoint_generation`.
 
 After an unconfirmed cancellation, the status shows the last validated state
-and `journal_writes=unavailable` until reboot.
+and generation with `journal_writes=unavailable`. The next boot validates the
+slot again and can recover the attempted generation.
 
 The QEMU suite compares the journal byte for byte after status queries
 on writable and read-only boots. The damaged record case reports

@@ -3266,10 +3266,12 @@ class GuestOnlyShellTest(unittest.TestCase):
                             for line in expected:
                                 self.assertIn(line, recovered.splitlines())
 
-    def expect_checkpoint_status(self, status):
+    def expect_checkpoint_status(self, status, *, generation=None):
         output = self.expect_line("agent status", status)
         self.assertNotIn(HELLO_TEXT, output)
         self.assertNotIn(HOST_SEARCH_TEXT, output)
+        if generation is not None:
+            self.assertIn(f"checkpoint_generation={generation:#018x}".encode(), output.splitlines())
 
     def test_recovered_local_checkpoint_status(self):
         with self.local_checkpoint_journal() as journal:
@@ -3282,6 +3284,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
                         self.expect_checkpoint_status(
                             b"checkpoint=paused egress=guest-only journal_writes=" + writes,
+                            generation=1,
                         )
                         self.expect_line("goal status", b"no current goal")
                     self.assertEqual(journal.read_bytes(), paused, "The status query changed the journal")
@@ -3576,7 +3579,10 @@ class GuestOnlyShellTest(unittest.TestCase):
             )
             self.assertNotIn(b"agent checkpoint cancelled", output.splitlines())
             self.assertNotIn(HELLO_TEXT, output)
-            self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable")
+            self.expect_checkpoint_status(
+                b"checkpoint=paused egress=guest-only journal_writes=unavailable",
+                generation=1,
+            )
             self.expect_checkpoint_unavailable()
 
     def test_recovered_checkpoint_cancellation_write_error(self):
@@ -3603,6 +3609,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(journal, read_only=False) as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
+                self.expect_checkpoint_status(b"checkpoint=cancelled journal_writes=available", generation=2)
                 self.expect_checkpoint_unavailable()
             self.assertEqual(journal.read_bytes(), cancelled, "Cancelled checkpoint requests changed the journal")
 

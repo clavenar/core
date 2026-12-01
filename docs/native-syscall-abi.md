@@ -618,7 +618,7 @@ agent's reply-byte allowance.
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success, `a1` is 1 if this call discarded a staged rename, 0 otherwise. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
-| 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1` and write availability in `a2`. |
+| 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1`, write availability in `a2` and the confirmed generation in `a3`. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
@@ -1494,8 +1494,10 @@ indicate a local paused, completed, cancelled or legacy consumed record.
 Values 4–6 indicate a host pending, completed or cancelled record.
 The policy in `a1` is 0 for grant-controlled, 1 for guest-only or 2 for
 a record without a stored policy. Register `a2` is 1 when journal writes
-are available and 0 otherwise. An unavailable record or unauthorized caller
-gets -1 in `a0`.
+are available and 0 otherwise. Register `a3` holds the nonzero generation
+of the confirmed record. An unconfirmed write leaves this generation in
+place until recovery validates the disk again. An unavailable record or
+unauthorized caller gets -1 in `a0`.
 
 The boot shell can cancel a recovered paused local checkpoint or pending host
 checkpoint with call 37 using `a0=0` and `a1=GOAL_CANCEL_CHECKPOINT` (1)
