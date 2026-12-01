@@ -288,9 +288,10 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py http
 or chunked transfer coding, up to 32 header fields and a five-second
 deadline. Headers and the decoded body are each capped at 1 KiB.
 Chunked bodies have a 1536-byte wire limit, including chunk framing and
-ignored trailers. The fixture splits both response forms across TCP
-segments, checks the exact body, and exercises truncation and a silent
-peer. Each boot checks `cat /hello.txt` and stops QEMU.
+ignored trailers. Up to two informational responses can precede the
+final response within the 1 KiB header limit. The fixture splits the
+responses across TCP segments, checks the body, and exercises truncation
+and a silent peer. Each boot checks `cat /hello.txt` and stops QEMU.
 [HTTP/1.1 message framing](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) · [Chunked transfer coding](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1)
 
 ### Seed TCP with VirtIO RNG
@@ -371,6 +372,8 @@ verifies that a server offering HTTP/2 and HTTP/1.1 selects HTTP/1.1.
 The HTTP parser accepts a `200` response under the same framing limits
 as the plain HTTP probe. The fixture rejects conflicting length and
 transfer headers, an oversized chunk and an invalid chunk delimiter.
+It also rejects body framing on informational responses, a third
+informational response and protocol upgrades.
 One deadline covers DNS resolution, TCP, TLS, the HTTP exchange and
 shutdown. It is five seconds from admission or the goal deadline,
 whichever comes first.
@@ -649,6 +652,8 @@ with comments, an empty priming event and a multiline reply. Server-sent
 event responses use the same 1 KiB decoded-body limit. The guest ignores
 notifications and requires one complete reply. Duplicate or incomplete
 replies and server-initiated requests fail discovery.
+An HTTP informational response cannot supply MCP session metadata. The
+fixture follows two informational responses before each final MCP reply.
 A duplicate `text.search` descriptor in one page or across pages stops
 the exchange before invocation. Expiration fixtures verify one renewal
 after setup expires, a terminal result after repeated expiry, and one

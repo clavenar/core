@@ -229,6 +229,12 @@ def answer_guest_arp(host, peer_ip=host_ip, *, client_ip=guest_ip):
     host.send(ethernet_frame(guest_mac, host_mac, 0x0806, reply))
 
 
+INFORMATIONAL_RESPONSES = (
+    b"HTTP/1.1 103 Early Hints\r\nLink: </probe>; rel=preload\r\n\r\n",
+    b"HTTP/1.1 100 Continue\r\n\r\n",
+)
+
+
 def chunked_response(head, body):
     head += b"Transfer-Encoding: ChUnKeD\r\nConnection: close\r\n\r\n"
     encoded = b"".join(
@@ -280,6 +286,8 @@ def check_http(host, guest, case, response_delay):
     )
     if case in ("chunked", "chunked-truncated"):
         chunks = chunked_response(b"HTTP/1.1 200 OK\r\n", body)
+    if case == "informational":
+        chunks = INFORMATIONAL_RESPONSES + chunks
     if case in ("truncated", "chunked-truncated"):
         chunks = chunks[:-1]
     for index, chunk in enumerate(chunks):
@@ -863,6 +871,9 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             "conflicting-framing": b"netd HTTPS probe invalid response",
             "chunked-too-large": b"netd HTTPS probe invalid response",
             "chunked-bad-delimiter": b"netd HTTPS probe invalid response",
+            "informational-framing": b"netd HTTPS probe invalid response",
+            "too-many-informational": b"netd HTTPS probe invalid response",
+            "unexpected-upgrade": b"netd HTTPS probe invalid response",
             "truncated": b"netd HTTPS probe truncated response",
             "stalled": b"netd HTTPS probe timed out",
             "wrong-body": b"netd HTTPS probe unexpected body",
@@ -891,6 +902,12 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     elif case in ("chunked-too-large", "chunked-bad-delimiter"):
         malformed = b"401\r\n" if case == "chunked-too-large" else b"1\r\nx\n\r"
         chunks = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + malformed,)
+    elif case == "informational-framing":
+        chunks = (b"HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n",)
+    elif case == "too-many-informational":
+        chunks = (INFORMATIONAL_RESPONSES[1],) * 3
+    elif case == "unexpected-upgrade":
+        chunks = (b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: fixture\r\n\r\n",)
     elif case == "wrong-body":
         chunks = chunks[:-1] + (body[5:].upper(),)
 
@@ -1175,6 +1192,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     else:
         head = f"{status_line}Content-Length: {len(reply)}\r\nConnection: close\r\n\r\n".encode()
         chunks = (head, reply) if reply else (head,)
+    if case == "informational":
+        interim = b"HTTP/1.1 103 Early Hints\r\nMCP-Session-Id: provisional\r\n\r\n"
+        chunks = (interim, INFORMATIONAL_RESPONSES[1]) + chunks
     if hold_reply is not None:
         hold_reply(b"".join(chunks))
     else:
@@ -1278,7 +1298,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
-                     "session-restored-list", "session-restored-notification", "max-result"):
+                     "session-restored-list", "session-restored-notification", "informational", "max-result"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1892,7 +1912,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "wrong-schema", "missing-search", "cancelled", "page-limit",
                              "invalid-cursor", "oversized-cursor"),
                 "mcp-call": ("complete", "stateful", "wide-catalog", "duplicate-search",
-                             "paginated", "cross-page-duplicate", "chunked",
+                             "paginated", "cross-page-duplicate", "chunked", "informational",
                              "sse", "sse-duplicate", "sse-incomplete", "sse-notifications", "sse-request",
                              "session-restored-list", "session-expired-list", "session-expired-call",
                              "stateless-not-found",
@@ -1973,7 +1993,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             print(f"Host verified {command!r} wakes when the HTTPS child finishes DNS", flush=True)
 
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
-                     "chunked-too-large", "chunked-bad-delimiter"):
+                     "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
+                     "too-many-informational", "unexpected-upgrade"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)
@@ -2051,9 +2072,9 @@ def main():
         elif mode == "rng":
             check_rng(image)
         else:
-            for case in ("complete", "truncated", "chunked", "chunked-truncated", "silent"):
+            for case in ("complete", "truncated", "chunked", "chunked-truncated", "informational", "silent"):
                 boot(image, http_case=case)
-            print("Host verified HTTP requests, split and chunked responses, truncation and timeout", flush=True)
+            print("Host verified HTTP requests, response framing, informational replies, truncation and timeout", flush=True)
 
 
 if __name__ == "__main__":

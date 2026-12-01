@@ -1,6 +1,7 @@
 use core::ops::Range;
 
 const MAX_HEAD_BYTES: usize = 1024;
+const MAX_INFORMATIONAL_RESPONSES: usize = 2;
 const MAX_BODY_BYTES: usize = 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 128;
 const MAX_CHUNKED_BYTES: usize = MAX_BODY_BYTES + 512;
@@ -124,29 +125,51 @@ fn response_head(
     bytes: &[u8],
     expected: ExpectedResponse,
 ) -> Result<Option<ResponseHead>, ResponseError> {
-    let mut headers = [httparse::EMPTY_HEADER; 32];
-    let mut response = httparse::Response::new(&mut headers);
     let head = &bytes[..bytes.len().min(MAX_HEAD_BYTES)];
-    let end = match response.parse(head) {
-        Ok(httparse::Status::Complete(end)) => end,
-        Ok(httparse::Status::Partial) if head.len() < MAX_HEAD_BYTES => return Ok(None),
-        _ => return Err(InvalidResponse),
-    };
-    if response.version != Some(1) {
-        return Err(InvalidResponse);
+    let mut start = 0;
+    for _ in 0..=MAX_INFORMATIONAL_RESPONSES {
+        let mut headers = [httparse::EMPTY_HEADER; 32];
+        let mut response = httparse::Response::new(&mut headers);
+        let end = match response.parse(&head[start..]) {
+            Ok(httparse::Status::Complete(length)) => start + length,
+            Ok(httparse::Status::Partial) if head.len() < MAX_HEAD_BYTES => return Ok(None),
+            _ => return Err(InvalidResponse),
+        };
+        if response.version != Some(1) {
+            return Err(InvalidResponse);
+        }
+        match response.code {
+            Some(code) if code == expected.status() => {
+                return final_response_head(bytes, end, expected, response.headers).map(Some);
+            }
+            Some(100 | 102..=199) => {
+                if response.headers.iter().any(|header| {
+                    header.name.eq_ignore_ascii_case("Content-Length")
+                        || header.name.eq_ignore_ascii_case("Transfer-Encoding")
+                }) {
+                    return Err(InvalidResponse);
+                }
+                start = end;
+            }
+            Some(404) => return Err(ResponseError::NotFound),
+            _ => return Err(InvalidResponse),
+        }
     }
-    match response.code {
-        Some(code) if code == expected.status() => {}
-        Some(404) => return Err(ResponseError::NotFound),
-        _ => return Err(InvalidResponse),
-    }
+    Err(InvalidResponse)
+}
 
+fn final_response_head(
+    _input: &[u8],
+    end: usize,
+    expected: ExpectedResponse,
+    headers: &[httparse::Header<'_>],
+) -> Result<ResponseHead, ResponseError> {
     let mut framing = None;
     #[cfg(feature = "tls-probe")]
     let mut event_stream = None;
     #[cfg(feature = "tls-probe")]
     let mut session = None;
-    for header in response.headers {
+    for header in headers {
         if header.name.eq_ignore_ascii_case("Transfer-Encoding") {
             if framing.is_some() || !header.value.trim_ascii().eq_ignore_ascii_case(b"chunked") {
                 return Err(InvalidResponse);
@@ -163,7 +186,7 @@ fn response_head(
                 return Err(InvalidResponse);
             }
             // httparse borrows header values from the same buffer.
-            let start = header.value.as_ptr().addr() - bytes.as_ptr().addr();
+            let start = header.value.as_ptr().addr() - _input.as_ptr().addr();
             session = Some(start..start + header.value.len());
         }
         #[cfg(feature = "tls-probe")]
@@ -198,14 +221,14 @@ fn response_head(
     if expected.expects_mcp_reply() && event_stream.is_none() {
         return Err(InvalidResponse);
     }
-    Ok(Some(ResponseHead {
+    Ok(ResponseHead {
         end,
         framing: framing.ok_or(InvalidResponse)?,
         #[cfg(feature = "tls-probe")]
         event_stream: event_stream.unwrap_or(false),
         #[cfg(feature = "tls-probe")]
         session,
-    }))
+    })
 }
 
 #[derive(Default)]
