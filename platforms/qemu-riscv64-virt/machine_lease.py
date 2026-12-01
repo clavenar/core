@@ -12,7 +12,7 @@ from subprocess import PIPE, Popen, TimeoutExpired
 from time import monotonic
 
 from machine_account import accounting
-from machine_artifact import EMPTY_TREE, inspect_scratch
+from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 from machine_resources import Limits, worker_group
 
@@ -63,7 +63,7 @@ def record_readiness(events, record):
 
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
-              cgroup_parent=None, limits=Limits(), base=None):
+              cgroup_parent=None, limits=Limits(), base=None, review_ms=None):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -169,6 +169,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     if artifact_path and artifact is None:
                         code, result = 1, "failed"
                 record.data["storage"] = storage
+                if artifact and review_ms is not None:
+                    artifact.update(review_deadline(review_ms))
                 if artifact_path:
                     record.data["artifact"] = artifact or {"state": "unavailable", "guest_path": artifact_path}
                 # Commit the disposition while the scratch inode still identifies

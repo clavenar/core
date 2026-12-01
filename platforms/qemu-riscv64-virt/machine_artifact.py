@@ -207,6 +207,21 @@ def install_verified(final, data, artifact, mode):
     sync_directory(directory)
 
 
+def review_deadline(milliseconds):
+    return {"expires_unix_ns": time_ns() + milliseconds * 1_000_000}
+
+
+def expire_review(directory, machine):
+    artifact = machine.get("artifact", {})
+    if artifact.get("state") == "pending" and "expires_unix_ns" in artifact and time_ns() >= artifact["expires_unix_ns"]:
+        artifact.update(state="expiring", decision_unix_ns=time_ns())
+        write_state(directory, machine)
+    if artifact.get("state") == "expiring":
+        (directory / "candidate.bin").unlink(missing_ok=True)
+        artifact["state"] = "expired"
+        write_state(directory, machine)
+
+
 def decide_artifact(directory, digest, approve):
     if read_status(directory)["state"] != "finished":
         raise ValueError("machine must finish successfully before artifact review")
@@ -216,6 +231,7 @@ def decide_artifact(directory, digest, approve):
         artifact = machine.get("artifact", {})
         if machine["state"] != "finished" or artifact.get("sha256") != digest:
             raise ValueError("artifact digest differs from the requested review")
+        expire_review(directory, machine)
         goal, intent = ("approved", "approving") if approve else ("rejected", "rejecting")
         if artifact["state"] == goal:
             return machine
@@ -240,6 +256,13 @@ def owner_status(directory):
     machine = read_status(directory)
     artifact = machine.get("artifact", {})
     state = artifact.get("state")
+    if machine["state"] == "finished" and (state == "expiring" or state == "pending" and "expires_unix_ns" in artifact):
+        with (directory / "lease.lock").open("rb") as lock:
+            flock(lock, LOCK_EX)
+            machine = load_state(directory)
+            expire_review(directory, machine)
+        artifact = machine["artifact"]
+        state = artifact["state"]
     if machine["state"] == "finished" and state in ("approving", "rejecting"):
         return decide_artifact(directory, artifact["sha256"], state == "approving")
     return machine

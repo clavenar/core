@@ -518,6 +518,7 @@ def main() -> int:
     lease_options.add_argument("--memory-mib", type=int, help="host memory limit for the VM and broker (default 512 MiB)")
     lease_options.add_argument("--max-tasks", type=int, help="maximum broker and VM threads (default 64 with cgroups)")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
+    lease_options.add_argument("--review-ms", type=int, help="time to approve a retained file after the guest finishes")
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
     lease_options.add_argument("--bundle", type=Path, help="boot a native release bundle")
     lease_options.add_argument("--bundle-sha256", type=digest_argument, help="pin the release SHA256SUMS file")
@@ -642,6 +643,8 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or "search"
+    if args.review_ms is not None and (not args.artifact_path or not 1 <= args.review_ms < 2**43):
+        parser.error("--review-ms requires a retained artifact and a positive duration below 2^43 ms")
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
         parser.error("--artifact-path requires --scratch-tree and --machine-dir")
     if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):
@@ -686,7 +689,8 @@ def main() -> int:
             worker_args.extend(["--journal", str(record.directory / "broker.sqlite3")])
         try:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
-                             scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal, journal=journal,
+                             scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
+                             goal=goal, journal=journal,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100), base=base)
         finally:
