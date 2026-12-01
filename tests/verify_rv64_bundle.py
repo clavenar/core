@@ -29,8 +29,14 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         abi_version = tomllib.load(source)["package"]["version"]
     if metadata["abi_version"] != abi_version:
         raise SystemExit("The bundle differs from the checkout's native ABI version.")
-    if metadata.get("wasm_fixture") != "lookup.wasm" or metadata.get("wasi_stdout_fixture") != "stdout.wasm":
-        raise SystemExit("The bundle does not identify both portable fixtures.")
+    portable_fixtures = {
+        "wasm_fixture": "lookup.wasm",
+        "wasi_stdout_fixture": "stdout.wasm",
+        "wasi_stream_fixture": "stream.wasm",
+        "wasi_stream_input": "stdin.bin",
+    }
+    if any(metadata.get(key) != name for key, name in portable_fixtures.items()):
+        raise SystemExit("The bundle does not identify the portable fixtures and their input.")
     if metadata.get("ramfs_journal_template") != "ramfs-tree.img":
         raise SystemExit("The bundle does not identify the RamFS journal template.")
 
@@ -88,7 +94,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
                 model=ollama_model or "clavenar-fixture", model_port=model_port,
                 mcp_port=tool_port, calls=calls,
             )
-    print(f"RV64 bundle {version} booted and ran independently compiled ELFs and both portable fixtures.")
+    print(f"RV64 bundle {version} booted and ran independently compiled ELFs and the portable fixtures.")
 
 
 def verify_packaged_ramfs_tree(kernel, template, journal):
@@ -125,13 +131,20 @@ def verify_packaged_ramfs_tree(kernel, template, journal):
 
 def verify_packaged_wasm(kernel, worker, bundle, metadata):
     digest = sha256(worker.read_bytes()).hexdigest()
+    stdin_name = metadata["wasi_stream_input"]
+    stdin = (bundle / stdin_name).read_bytes()
+    stdin_pin = metadata.get("wasi_stream_input_sha256")
+    assert stdin == b"AB\n" and sha256(stdin).hexdigest() == stdin_pin
     with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(worker)))) as guest:
         assert b" program=external" in guest.read_prompt("external Wasm worker boot")
         guest.command("mkdir /wasm")
+        guest.command(f"write --hex /wasm/{stdin_name} {stdin.hex()}")
         cases = (
             ("wasm_fixture", "--fuel 16 0", 42, b"", (b"Wasm result 42",)),
             ("wasi_stdout_fixture", "--wasi-stdout --fuel 64 1", 4, b"Hi\x1b\n",
              (b"Wasm result 4", b'Wasm stdout "Hi\\x1b\\n"')),
+            ("wasi_stream_fixture", f"--fuel 96 --wasi-stdin {stdin_name} --stdin-sha256 {stdin_pin} --wasi-stdout",
+             0, stdin, (b"Wasm result 0", b'Wasm stdout "AB\\n"')),
         )
         for fixture, options, value, stdout, expected in cases:
             name = metadata[fixture]
@@ -139,12 +152,13 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
             pin = metadata.get(f"{fixture}_sha256")
             assert sha256(module).hexdigest() == pin, f"build.json digest differs for {name}"
             guest.command(f"write --hex /wasm/{name} {module.hex()}")
+            read_bytes = len(module) + (len(stdin) if fixture == "wasi_stream_fixture" else 0)
             payload = pack("<i", value) + stdout
             reply_bytes = len(payload)
             result_fingerprint = b"result_sha256=" + sha256(payload).hexdigest().encode()
             goal = (
                 f"goal create --agent-sha256 {digest} --read-under /wasm "
-                f"--read-bytes {len(module)} --reply-bytes {reply_bytes}"
+                f"--read-bytes {read_bytes} --reply-bytes {reply_bytes}"
             )
             for _ in range(2):
                 assert b"goal created 0x" in guest.command(goal)
@@ -159,7 +173,7 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
 
                 output = guest.command("recv external").splitlines()
                 assert all(line in output for line in expected), output
-                assert f"read_bytes={len(module)}".encode() in guest.command("goal audit --reads")
+                assert f"read_bytes={read_bytes}".encode() in guest.command("goal audit --reads")
                 budget = f"available=0 reserved=0 spent={reply_bytes}".encode()
                 assert budget in guest.command("goal budget").splitlines()
                 assert b"goal closed" in guest.command("goal close").splitlines()

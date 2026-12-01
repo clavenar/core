@@ -96,6 +96,8 @@ def bundle(image, directory, revision, network, rebuild_verified):
         "target": TARGET,
         "wasm_fixture": "lookup.wasm",
         "wasi_stdout_fixture": "stdout.wasm",
+        "wasi_stream_fixture": "stream.wasm",
+        "wasi_stream_input": "stdin.bin",
         "ramfs_journal_template": "ramfs-tree.img",
     }
     if network is not None:
@@ -110,10 +112,15 @@ def bundle(image, directory, revision, network, rebuild_verified):
         elf = output / f"{name}.elf"
         copyfile(image, elf)
         (output / metadata["ramfs_journal_template"]).write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
-        modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout")}
+        modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout", "stream")}
         module_pins = {name: sha256(module.read_bytes()).hexdigest() for name, module in modules.items()}
+        stream_input = b"AB\n"
+        stream_input_pin = sha256(stream_input).hexdigest()
+        (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
         metadata["wasm_fixture_sha256"] = module_pins["lookup"]
         metadata["wasi_stdout_fixture_sha256"] = module_pins["stdout"]
+        metadata["wasi_stream_fixture_sha256"] = module_pins["stream"]
+        metadata["wasi_stream_input_sha256"] = stream_input_pin
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
                 for fixture, module in modules.items():
@@ -149,6 +156,19 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "recv hello\n"
             "goal close\n"
             '\nExpect Wasm result 4 and Wasm stdout "Hi\\x1b\\n".\n'
+            "\nUse this host command to prepare the pinned stdin-to-stdout demo.\n"
+            "python3 -c \"from pathlib import Path; "
+            "[print('write --hex /wasm/' + name, Path(name).read_bytes().hex()) "
+            "for name in ('stream.wasm', 'stdin.bin')]\"\n"
+            "\nPaste both lines at clsh>, then run these commands.\n"
+            f"goal create --read-under /wasm --read-bytes {modules['stream'].stat().st_size + len(stream_input)} --reply-bytes 7\n"
+            "goal grant-file --directory /wasm\n"
+            f"agent run hello --wasm-file stream.wasm --module-sha256 {module_pins['stream']} --fuel 96 "
+            f"--wasi-stdin stdin.bin --stdin-sha256 {stream_input_pin} --wasi-stdout\n"
+            "wait hello\n"
+            "recv hello\n"
+            "goal close\n"
+            '\nExpect Wasm result 0 and Wasm stdout "AB\\n".\n'
             "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
             "cp ramfs-tree.img ramfs-work.img\n"
             "qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \\\n"
