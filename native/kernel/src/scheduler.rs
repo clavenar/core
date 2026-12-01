@@ -387,6 +387,12 @@ impl Scheduler {
         self.block_current_or_idle(frame, TaskState::WaitingForConsole, true);
     }
 
+    pub(crate) fn all_stopped(&self) -> bool {
+        self.tasks
+            .iter()
+            .all(|task| task.state == TaskState::Stopped)
+    }
+
     pub(crate) fn shell_waits_for_console(&self) -> bool {
         self.tasks[SHELL_TASK_INDEX].state == TaskState::WaitingForConsole
     }

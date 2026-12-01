@@ -312,7 +312,7 @@ fn wait_for_runnable(
     while !scheduler.resume_runnable(frame) {
         let poll_restart = network.needs_timer_poll();
         let timer_armed = timer::arm_idle(next_deadline(scheduler, network), poll_restart);
-        if !timer_armed && !scheduler.shell_waits_for_console() && network.nic.is_none() {
+        if !timer_armed && scheduler.all_stopped() && network.nic.is_none() {
             uart::write(b"all tasks exited\r\n");
             idle();
         }

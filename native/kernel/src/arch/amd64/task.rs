@@ -119,6 +119,14 @@ fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Netwo
 
 fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network, frame: &mut TrapFrame) {
     while !scheduler.resume_runnable(frame) {
+        if scheduler.all_stopped()
+            && network.nic.is_none()
+            && network.restart_deadline().is_none()
+            && !network.needs_timer_poll()
+        {
+            serial::write(b"all tasks exited\r\n");
+            super::idle();
+        }
         timer::arm_idle(
             next_deadline(scheduler, network),
             network.needs_timer_poll(),

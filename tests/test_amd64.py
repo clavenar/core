@@ -602,6 +602,10 @@ class Amd64Boot(unittest.TestCase):
                     self.assertNotEqual(run(export, capture_output=True).returncode, 0)
 
 
+    def test_terminal_idle_after_shell_exit(self):
+        boot_until(None, b"all tasks exited\r\n", interactions=[(b"clsh> ", b"exit\n")])
+
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0 task=")
