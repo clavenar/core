@@ -111,7 +111,7 @@ impl SavedFiles {
             | RenameJournalFormat::Tree
             | RenameJournalFormat::TreeWithDigest => decode_length(payload)?,
         };
-        if !(1..=files.len()).contains(&count) {
+        if count > files.len() || (count == 0 && format != RenameJournalFormat::TreeWithDigest) {
             return None;
         }
         if format.supports_directories() {
@@ -421,6 +421,12 @@ impl RamFs {
             length: file.length,
         };
         self.set_durable_file(index, saved);
+    }
+
+    pub(super) fn remove_durable_file(&mut self, index: usize) {
+        if self.durable_files[index].take().is_some() {
+            self.release(Node::WritableFile(index));
+        }
     }
 
     fn set_durable_file(&mut self, index: usize, file: SavedFile) {

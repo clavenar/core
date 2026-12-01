@@ -5965,6 +5965,27 @@ until a later successful commit or recovery.
 python3 -B -m unittest discover -s tests -v -k durable_tree
 ```
 
+#### Recover a reviewed deletion
+
+Boot with a writable `CLVRNM05` journal. With a saved file at
+`/work/obsolete.txt`, open `goal create --durable --publish-under /work`
+and follow the [reviewed deletion commands](#stage-a-reviewed-file-deletion)
+from `goal stage-delete`. After committing, reboot with the same disk.
+The source remains absent and `goal status --durable` reports the
+confirmed deletion digest. If that was the last saved file, the journal
+recovers an empty tree. Its unsaved directories disappear on reboot.
+
+Run the failure and recovery cases from Linux in `core`.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k durable_deletion
+```
+
+The fixture fails the final sector write of a deletion and replacement.
+It checks the previous files and receipt, then retries the same batch
+and reboots to read the new tree. A read-only boot recovers the empty
+snapshot after the final saved file is deleted.
+
 ### Trace a rename commit to its reviewer
 
 At a fresh `clsh>` prompt, require supervisor review and compare the review

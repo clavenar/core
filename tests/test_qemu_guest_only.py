@@ -4094,6 +4094,83 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_durable_receipt(b"tree-digest", receipt, writable=False, digest=digest)
             self.assertEqual(journal.read_bytes(), image)
 
+    def test_durable_deletion_recovers_prior_and_empty_snapshots(self):
+        directory = "/work/inbox"
+        obsolete = f"{directory}/obsolete.txt"
+        survivor = f"{directory}/survivor.txt"
+
+        def finish_and_review():
+            self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+            summary = self.shell.command("goal diff --digest")
+            digest = re.search(rb"sha256=([0-9a-f]{64})", summary)
+            self.assertIsNotNone(digest, summary)
+            return digest[1]
+
+        def stage_mixed_deletion():
+            self.create_goal(f"--durable --publish-limit 2 --publish-under {directory}")
+            self.expect_line(f"goal stage-delete {obsolete}", b"deletion staged")
+            self.expect_line(f"goal stage-write {survivor} updated", b"replacement staged")
+            return finish_and_review()
+
+        def expect_original_tree():
+            self.expect_line(f"cat {obsolete}", b"obsolete record")
+            self.expect_line(f"cat {survivor}", b"original")
+
+        with TemporaryDirectory(prefix="clavenar-durable-deletion-") as temp:
+            journal = Path(temp) / "tree.img"
+            journal.write_bytes(b"CLVRNM05".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.shell.command("mkdir /work")
+                self.shell.command(f"mkdir {directory}")
+                self.create_goal(f"--durable --publish-limit 2 --publish-under {directory}")
+                self.expect_line('goal stage-create obsolete.txt "obsolete record"', b"creation staged")
+                self.expect_line("goal stage-create survivor.txt original", b"creation staged")
+                initial_digest = finish_and_review()
+                initial = self.expect_durable_commit(b"file changes committed", digest=initial_digest)
+                self.expect_line("goal close", b"goal closed")
+
+            config = journal.with_suffix(".blkdebug")
+            config.write_text('[inject-error]\nevent = "write_aio"\nsector = "8"\nerrno = "5"\n')
+            with self.boot_shell(f"blkdebug:{config}:{journal}"):
+                attempted = stage_mixed_deletion()
+                result = self.shell.command(f"goal commit --digest {attempted.decode()}")
+                self.assertIn(b"durable commit outcome unknown", result)
+                self.expect_durable_receipt(b"tree-digest", initial, writable=False, digest=initial_digest)
+                expect_original_tree()
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename recovered " + initial, boot.splitlines())
+                expect_original_tree()
+                self.assertEqual(stage_mixed_deletion(), attempted)
+                mixed = self.expect_durable_commit(b"file changes committed", digest=attempted)
+                self.assertIn(b"generation=0x0000000000000002", mixed)
+                self.expect_line(f"cat {obsolete}", b"cannot open path")
+                self.expect_line(f"cat {survivor}", b"updated")
+                self.expect_line("goal close", b"goal closed")
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename recovered " + mixed, boot.splitlines())
+                self.expect_line(f"cat {obsolete}", b"cannot open path")
+                self.expect_line(f"cat {survivor}", b"updated")
+                self.create_goal(f"--durable --publish-under {directory}")
+                self.expect_line(f"goal stage-delete {survivor}", b"deletion staged")
+                final_digest = finish_and_review()
+                empty = self.expect_durable_commit(b"deletion committed", digest=final_digest)
+                self.assertIn(b"generation=0x0000000000000003", empty)
+                self.expect_line("goal close", b"goal closed")
+                self.shell.command(f"rmdir {directory}")
+                self.expect_line(f"ls {directory}", b"cannot open path")
+
+            image = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + empty, boot.splitlines())
+                self.expect_durable_receipt(b"tree-digest", empty, writable=False, digest=final_digest)
+                self.expect_line("ls /work", b"cannot open path")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+            self.assertEqual(journal.read_bytes(), image)
+
     def test_goal_replacement_budget_applies_to_the_whole_staged_batch(self):
         def balance(staged, limit, command="goal budget"):
             self.expect_line(

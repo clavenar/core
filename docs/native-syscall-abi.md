@@ -860,7 +860,7 @@ staged file. A missing match blocks the whole batch. Versions 9–11 use a zero
 length and zero padding to omit this postcondition.
 
 Version 9 limits the sum of replacement and creation payload lengths in
-the staged batch. Rename entries contribute zero bytes. A zero limit permits
+the staged batch. Renames and deletions contribute zero bytes. A zero limit permits
 empty contents. Versions 10–11 apply the same limit when bit 18 is set.
 With that bit clear, word 26 must be zero and the staged byte allowance is
 unlimited. `goal create --replacement-bytes N` selects version 9 when no
@@ -878,6 +878,8 @@ a writable journal with flush support. Use the single-file format
 The root snapshot format (`CLVRNM03`) and both tree formats (`CLVRNM04` and
 `CLVRNM05`) support either batch size. The tree formats also accept a rename
 directory below root. The other formats require a root rename scope.
+Durable deletion uses `CLVRNM05`. A successful deletion can leave a
+zero-file snapshot with its own generation, digest and checksum.
 View 3 of call 35 is available to the boot shell with or without an open
 goal. It reports format 1 for single-file, 2 for pair, 3 for root snapshot,
 4 for tree or 5 for tree with batch digest.
@@ -1301,7 +1303,9 @@ publication scope. The goal must name a supervisor reviewer. The file stays
 linked through review. Commit unlinks it at the same revision as other
 approved changes, and discard preserves it. A required text postcondition or
 a requirement to preserve the file blocks approval of its deletion.
-This operation currently applies to volatile RamFS publication.
+Durable deletion requires a tree journal with a batch digest (`CLVRNM05`).
+The journal stores the post-commit tree. Removing the last saved file
+records a valid empty tree. Recovering it requires kernel 0.3.72 or newer.
 [QEMU file deletion walkthrough](qemu-walkthroughs.md#stage-a-reviewed-file-deletion)
 
 The goal owner uses call 74 to read the complete diff in staging order.

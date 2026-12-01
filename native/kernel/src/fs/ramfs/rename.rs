@@ -380,6 +380,9 @@ impl PreparedFileChanges {
         for change in self.files.into_iter().flatten() {
             let Some(name) = change.name else {
                 fs.unlink_writable(change.index);
+                if self.durable_format.is_some() {
+                    fs.remove_durable_file(change.index);
+                }
                 continue;
             };
             let file = fs.writable[change.index]
@@ -614,7 +617,11 @@ impl RamFs {
                 policy.check_replacement_bytes(contents.len())?;
             }
             FileChange::Create(_) => return Err(RenameDenial::InvalidSource),
-            FileChange::Delete if policy.durable.is_some() => {
+            FileChange::Delete
+                if policy.durable.is_some_and(|durable| {
+                    durable.format != RenameJournalFormat::TreeWithDigest
+                }) =>
+            {
                 return Err(RenameDenial::DeletionJournalUnsupported);
             }
             FileChange::Delete => {}
