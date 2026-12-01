@@ -139,6 +139,9 @@ def rank_steps(spec, release):
         ("wait external", b"external exited 0x0000000000000000"),
         ("goal audit --wasm", rb"(?m)\bresult_sha256=(?P<result_sha256>[a-f0-9]{64})\b"),
         ("recv external", rb"(?m)^Wasm result (?P<score>-?[0-9]+)\r?$"),
+        ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
+        ("goal budget", rb"(?m)^available=0 reserved=0 spent=(?P<reply_bytes>4)\r?$"),
+        ("goal budget --cpu-ns", rb"(?m)^cpu_ns=(?P<cpu_ns>[0-9]+) "),
         ("goal close", b"goal closed"),
     )
 
@@ -178,6 +181,7 @@ class MachineGoal:
                         "state": "running", "steps_completed": 0}
 
         if spec["definition"] == "local-rank":
+            self.receipt["module_bytes"] = release["local_rank"]["bytes"]
             self.receipt["fuel_limit"] = spec.get("fuel", 32)
 
     def advance(self, worker, timeout):
@@ -197,6 +201,11 @@ class MachineGoal:
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
             raise ValueError("guest review did not come from a separate launch in this goal")
+        for name in ("cpu_ns", "read_bytes", "reply_bytes"):
+            if name in fields:
+                fields[name] = int(fields[name])
+        if "read_bytes" in fields and fields["read_bytes"] != self.receipt["module_bytes"]:
+            raise ValueError("model read count differs from the admitted module size")
         if "score" in fields:
             score = int(fields["score"])
             if not -(2**31) <= score < 2**31 or sha256(score.to_bytes(4, "little", signed=True)).hexdigest() != self.receipt["result_sha256"]:
