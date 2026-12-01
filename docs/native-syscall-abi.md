@@ -50,10 +50,11 @@ This query produces no console output. `clv::running_abi_version()` checks
 the marker and returns the version when the kernel supports the query.
 Programs can compare the result with their build's `clv_abi::ABI_VERSION`.
 
-For other input values, call 0 prints `task N user probe` and returns 42 in
-`a0`. Call 3 returns 1 in `a0` once the calling task has received a timer
-interrupt and 0 until then. The hello program stores its task ID on its
-stack before waiting for the interrupt. It checks that value and its saved
+For other input values, call 0 returns 42 in `a0`. It prints
+`task N user probe` for ordinary callers and returns silently for guest-only
+members. Call 3 returns 1 in `a0` once the calling task has received a timer
+interrupt and 0 until then. The hello program stores its task ID on its stack
+before waiting for the interrupt. It checks that value and its saved
 registers after resuming.
 
 Call 2 writes to the console. It takes a user source address in `a0` and a byte
@@ -65,8 +66,9 @@ fits in one write stays together when another task prints to the console.
 
 For live members of a guest-only goal, call 2 records a `console-write`
 denial and returns -1 before copying the buffer or writing to the UART,
-including for empty writes. Automatic exit and fault logs for those members
-omit exit status and trap registers. The trusted shell uses
+including for empty writes. The kernel omits switch traces involving those
+launches and redacts exit status and trap registers in automatic logs. The
+trusted shell uses
 `wait --show-protected` to collect the completion detail and
 `recv --show-protected` to display the reply. [Egress denial audit](#egress-denial-audit) · [Serial output walkthrough](qemu-walkthroughs.md#restrict-direct-serial-output)
 

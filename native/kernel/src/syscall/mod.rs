@@ -101,8 +101,10 @@ pub(crate) fn dispatch(
             PROBE_ABI_VERSION
         }
         SYS_PROBE => {
-            write_task(scheduler.current_id());
-            uart::write(b" user probe\r\n");
+            if scheduler.current_guest_only_launch().is_none() {
+                write_task(scheduler.current_id());
+                uart::write(b" user probe\r\n");
+            }
             PROBE_VALUE
         }
         SYS_EXIT => return Outcome::Exit(a0),

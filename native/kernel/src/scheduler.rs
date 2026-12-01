@@ -515,6 +515,13 @@ impl Scheduler {
         self.current + 1
     }
 
+    pub(crate) fn task_has_protected_output(&self, task_id: usize) -> bool {
+        self.tasks[task_id - 1]
+            .launch
+            .as_ref()
+            .is_some_and(|launch| launch.guest_only)
+    }
+
     pub(crate) fn current_frame(&self) -> &TrapFrame {
         &self.tasks[self.current].frame
     }

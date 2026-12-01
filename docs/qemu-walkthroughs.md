@@ -3883,9 +3883,11 @@ wait --show-protected hello
 wait --show-protected hello
 ```
 
-The ordinary run prints `Hello from user mode` and exits with status 0.
-Its egress audit is empty. The guest-only console log shows
-`task 1 user exit`, and the audit reports `operation=console-write`,
+The ordinary run prints `task 1 user probe` and `Hello from user mode` and
+exits with status 0. Its egress audit is empty. The guest-only console log
+shows `task 1 user exit` with the status redacted, and the kernel suppresses
+the probe line and scheduler switch traces for that launch. The audit
+reports `operation=console-write`,
 `denied=guest-only` and `caller=member caller_child=<handle>`.
 Plain `wait hello` reports `hello exited (detail protected)`. Goal status,
 agent status and both observer reports show `exit=<protected>`. Both replies

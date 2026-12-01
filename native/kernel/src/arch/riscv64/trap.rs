@@ -529,6 +529,11 @@ fn switch_task(scheduler: &Scheduler, previous: usize, reason: SwitchReason) {
         uart::write(b"Sv39 task switch failed\r\n");
         idle();
     }
+    let current = scheduler.current_id();
+    if scheduler.task_has_protected_output(previous) || scheduler.task_has_protected_output(current)
+    {
+        return;
+    }
     // Keep routine switch traces off the UART for I/O and network service wakeups.
     let trace: &[u8] = match reason {
         SwitchReason::Fault => b"fault switch ",
@@ -548,7 +553,7 @@ fn switch_task(scheduler: &Scheduler, previous: usize, reason: SwitchReason) {
     uart::write(trace);
     write_task(previous);
     uart::write(b" -> ");
-    write_task(scheduler.current_id());
+    write_task(current);
     uart::write(b"\r\n");
 }
 

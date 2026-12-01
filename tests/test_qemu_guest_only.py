@@ -708,6 +708,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.agent_child_handle(launched)
             waited = self.expect_line("wait hello", b"hello exited 0x0000000000000000")
             self.assertIn(HELLO_GREETING, (launched + waited).splitlines())
+            self.assertIn(b"task 1 user probe", (launched + waited).splitlines())
             self.expect_line("recv hello", b"hello ready")
             self.expect_egress_audit([], overwritten=0)
             self.expect_line("goal close", b"goal closed")
@@ -721,6 +722,10 @@ class GuestOnlyShellTest(unittest.TestCase):
             output = launched + self.expect_protected_wait()
             self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
             self.assertNotIn(b"task 1 user exit status=", output, "UART log printed the protected exit status")
+            self.assertNotIn(b"task 1 user probe", output, "UART log printed the guest-only probe")
+            self.assertNotRegex(
+                output, rb"(?m)^(?:timer|exit|wait) switch (?:task 1\b|task \d+ -> task 1\b)",
+            )
             self.expect_console_write_denial(child)
 
             for command in ("goal status", "agent status", "goal observe echo"):
@@ -781,6 +786,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             child = self.agent_child_handle(launched)
             output = launched + self.expect_line("wait hello", notice)
             self.assertIn(b"task 1 fault", output.splitlines(), output)
+            self.assertNotIn(b"fault switch", output, "UART log printed the guest-only fault switch")
             for register in (b"scause=", b"sepc=", b"stval="):
                 self.assertNotIn(register, output, f"Guest-only UART log printed {register!r}")
 
