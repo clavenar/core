@@ -238,6 +238,10 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata, journal):
             ("wasi_command_fixture", '--wasi-command --wasi-arg "portable demo" --wasi-stdout --fuel 192',
              1, pack("<I", 134) + b"exit!\n", (b"WASI exit status 134", b'Wasm stdout "exit!\\n"')),
         )
+        if "local_rank_model" in metadata:
+            cases += tuple(("local_rank_model", f"--fuel 32 {positive} {negative}", 0,
+                            pack("<i", score), (f"Wasm result {score}".encode(),))
+                           for positive, negative, score in ((4, 1, 9), (0, 3, -9), (2, 2, 0)))
         for fixture, options, worker_status, payload, expected in cases:
             name = metadata[fixture]
             module = (bundle / name).read_bytes()
