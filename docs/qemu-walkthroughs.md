@@ -3538,11 +3538,22 @@ creation. Launch `agent run external2 --plan organize-file@5`, run
 `wait external2`, then review with `goal diff --via external`. Commit with
 the hash from `goal diff --digest`.
 
-Run the isolated QEMU check from the repository root.
+Start the [loopback MCP fixture](#search-a-host-mcp-fixture), then run the
+isolated QEMU check from the repository root.
 
 ```sh
 python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-call
 ```
+
+From a clean checkout, verify routed MCP and independent review using the
+TLS release bundle built from the fixture's temporary profile and CA.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-packaged
+```
+
+This boots the packaged ELF and checks the bundle's checksums, source
+revision, boot version and network input fingerprints.
 
 #### Replay an organizer decision
 

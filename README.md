@@ -153,7 +153,8 @@ command and its console output.
 GitHub Actions runs the same suite for the latest push to `main` or update
 to a pull request in a Debian 13 container. A separate job runs native MCP
 invocation, the reviewed organizer and routed destination checks against
-a loopback MCP SDK server. [RV64 acceptance workflow](.github/workflows/riscv64.yml)
+a loopback MCP SDK server. It also checks routed MCP and independent
+review from the packaged TLS ELF. [RV64 acceptance workflow](.github/workflows/riscv64.yml)
 
 | Area | What the suite checks |
 | --- | --- |

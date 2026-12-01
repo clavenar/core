@@ -1810,6 +1810,23 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         require("goal close", b"goal closed")
 
 
+def check_independent_organizer(image, files, args, *, credentials, profile, version=None):
+    cargo_target = files / "external"
+    stager = build_cargo_example(cargo_target, "stage_rename").read_bytes()
+    reviewer = build_cargo_example(cargo_target, "review_publication").read_bytes()
+    archive = files / "organizer.cpio"
+    archive.write_bytes(newc_archive(((b"external.elf", reviewer), (b"external2.elf", stager))))
+    digests = sha256(stager).hexdigest(), sha256(reviewer).hexdigest()
+
+    def verify(host, guest, log):
+        if version is not None and f"Clavenar kernel booted (v{version})".encode() not in log.splitlines():
+            raise RuntimeError("The booted kernel had a different version than the package")
+        check_native_organizer(host, guest, log, credentials=credentials, profile=profile,
+                               external_digests=digests)
+
+    boot(image, extra_args=args + ("-initrd", archive), verify=verify)
+
+
 class CountingLink:
     def __init__(self, host):
         self.host = host
@@ -2345,7 +2362,7 @@ def check_https_with_journals(image, directory, args, *, credentials, profile):
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
-              restart=False, pin_secondary=False):
+              restart=False, pin_secondary=False, packaged=False):
     def openssl(*args):
         run(["openssl", *args], check=True)
 
@@ -2423,6 +2440,28 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             for peer, _, peer_ca in additional:
                 text += profile_endpoint(f"https_{peer.selection}", peer, peer_ca)
             profile_path.write_text(text)
+        if packaged:
+            bundle = Path(run([
+                sys.executable, "-B", core_root / "xtask/rv64_release.py",
+                "--network-profile", profile_path, "--bundle-dir", files,
+            ], cwd=core_root, check=True, stdout=PIPE, text=True).stdout.strip())
+            run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=bundle, check=True)
+            metadata = json.loads((bundle / "build.json").read_text())
+            revision = run(["git", "rev-parse", "HEAD"], cwd=core_root, check=True,
+                           stdout=PIPE, text=True).stdout.strip()
+            expected = {
+                "profile_sha256": sha256(profile_path.read_bytes()).hexdigest(),
+                "trust_anchor_sha256": {"https": sha256(ca.read_bytes()).hexdigest()},
+            }
+            if (metadata["network_profile"] != expected or metadata["git_revision"] != revision or
+                    metadata["kernel_features"] != ["tls-probe"]):
+                raise RuntimeError("The TLS bundle does not identify its source and network inputs")
+            args = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
+                    "-device", "virtio-rng-device,rng=rng0")
+            check_independent_organizer(bundle / f"{bundle.name}.elf", files, args,
+                                        credentials=valid, profile=profile, version=metadata["kernel_version"])
+            print("Host verified routed MCP and reviewed publication from the packaged TLS ELF", flush=True)
+            return
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
         image = files / "clavenar-kernel"
@@ -2669,13 +2708,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 boot(image, extra_args=system_rng + rtc(now) + ("-initrd", worker),
                      verify=verify_external)
                 print("Host verified native MCP authorization and result for a pinned independent ELF", flush=True)
-                stager = build_cargo_example(cargo_target, "stage_rename").read_bytes()
-                reviewer = build_cargo_example(cargo_target, "review_publication").read_bytes()
-                archive = files / "organizer.cpio"
-                archive.write_bytes(newc_archive(((b"external.elf", reviewer), (b"external2.elf", stager))))
-                boot(image, extra_args=system_rng + rtc(now) + ("-initrd", archive),
-                     verify=partial(check_native_organizer, credentials=valid, profile=profile,
-                                    external_digests=(sha256(stager).hexdigest(), sha256(reviewer).hexdigest())))
+                check_independent_organizer(image, files, system_rng + rtc(now),
+                                            credentials=valid, profile=profile)
                 print("Host verified independent native organizer and reviewer ELF programs", flush=True)
                 boot(organizer_policy_image, extra_args=system_rng + rtc(now),
                      verify=partial(check_native_organizer, credentials=valid, profile=profile, early_attempts=True))
@@ -2851,7 +2885,7 @@ def main():
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
                         choices=("ethernet", "http", "rng", "rtc", "tls", "mcp", "mcp-list", "mcp-call",
-                                 "mcp-routed", "mcp-peers", "mcp-modern", "netd-restart"),
+                                 "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
     if mode == "ethernet":
@@ -2869,6 +2903,8 @@ def main():
         check_tls(restart=True)
     elif mode == "mcp-routed":
         check_tls(mcp_operation="mcp-call", profile=routed_https)
+    elif mode == "mcp-packaged":
+        check_tls(profile=routed_https, packaged=True)
     elif mode == "mcp-peers":
         check_tls(mcp_operation="mcp-call", profile=routed_https, secondary=secondary_https,
                   extra_peers=(tertiary_https, quaternary_https))

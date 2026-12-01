@@ -95,3 +95,5 @@ jobs:
           fi
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-call
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-routed
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-packaged
