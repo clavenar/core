@@ -1,10 +1,13 @@
 """Drive one bounded native goal through the boot shell of a leased machine."""
 
-from host_json import decode_json
-
+from hashlib import sha256
+import json
 import os
 import re
 from select import select
+import stat
+
+from host_json import decode_json
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
 HANDLE = rb"0x[0-9a-f]{16}"
@@ -13,15 +16,17 @@ LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r
 
 
 def read_goal(path):
-    with path.open("rb") as source:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("expected a regular goal specification")
         data = source.read(4097)
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
-    return MachineGoal(decode_json(data))
+    return MachineGoal(decode_json(data), source=data)
 
 
 class MachineGoal:
-    def __init__(self, spec=None):
+    def __init__(self, spec=None, *, source=None):
         spec = spec if spec is not None else {"schema": 1, "definition": "publish-note",
                                                "name": "note.txt", "text": "approved"}
         if (not isinstance(spec, dict) or set(spec) != {"schema", "definition", "name", "text"}
@@ -49,7 +54,10 @@ class MachineGoal:
         )
         self.index = 0
         self.buffer = bytearray()
-        self.receipt = {"definition": "publish-note", "state": "running", "steps_completed": 0}
+        if source is None:
+            source = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("ascii")
+        self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
+                        "state": "running", "steps_completed": 0}
 
     def advance(self, worker, timeout):
         if self.receipt["state"] != "running" or not select([worker.stdout], [], [], timeout)[0]:

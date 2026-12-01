@@ -507,6 +507,7 @@ def main() -> int:
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=("publish-note",), help="execute a native goal unattended")
+    lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
@@ -567,6 +568,8 @@ def main() -> int:
         print(json.dumps(read_status(args.machine_status), sort_keys=True))
         return 0
     goal = None
+    if args.goal_sha256 and not (args.run_goal or args.goal_spec):
+        parser.error("--goal-sha256 requires a goal")
     if args.run_goal or args.goal_spec:
         if args.machine_dir is None:
             parser.error("--run-goal requires --machine-dir for the result")
@@ -574,6 +577,8 @@ def main() -> int:
             goal = read_goal(args.goal_spec) if args.goal_spec else MachineGoal()
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
+        if args.goal_sha256 and goal.receipt["spec_sha256"] != args.goal_sha256:
+            parser.error("goal specification SHA-256 mismatch")
         args.scratch_tree = True
         args.artifact_path = args.artifact_path or goal.output_path
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):

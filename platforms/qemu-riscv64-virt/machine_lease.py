@@ -89,7 +89,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 worker_events.close()
                 try:
                     if record:
-                        record.update("booting")
+                        record.update("booting", **({"goal": goal.receipt} if goal else {}))
                     while stopped is None:
                         if cancellation_requested(control, record):
                             stopped = SIGTERM
