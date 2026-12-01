@@ -20,15 +20,16 @@ use clv_abi::budget::{
     REPLACEMENT_BYTES_BUDGET,
 };
 use clv_abi::goal::{
-    COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction,
-    EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT,
-    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
-    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind,
-    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
-    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_REPLACEMENT,
-    STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
-    STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
+    DISCARDED_CREATION, DISCARDED_REPLACEMENT, DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST,
+    FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
+    GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
+    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, RENAME_DELEGATION_MAX_BYTES,
+    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
+    ReviewToken, STAGE_FILE_CREATION, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_FILE_PAIR,
+    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -302,6 +303,12 @@ pub(crate) fn dispatch(
                 })
                 .unwrap_or(SYSCALL_ERROR)
         }
+        SYS_GOAL_STAGE_RENAME if frame.registers[REG_A4] == STAGE_FILE_CREATION => scheduler
+            .stage_goal_creation(a0, fs, a2, frame.registers[REG_A5], |name, contents| {
+                memory.copy_from_user(a1, name)
+                    && (contents.is_empty() || memory.copy_from_user(a3, contents))
+            })
+            .unwrap_or(SYSCALL_ERROR),
         SYS_GOAL_STAGE_RENAME if frame.registers[REG_A4] == 0 => scheduler
             .stage_goal_rename(a0, fs, a1, a3, |name| memory.copy_from_user(a2, name))
             .unwrap_or(SYSCALL_ERROR),
@@ -389,8 +396,8 @@ pub(crate) fn dispatch(
         SYS_GOAL_DISCARD => {
             scheduler
                 .discard_goal_rename(a0, fs)
-                .map_or(SYSCALL_ERROR, |(result, replacement)| {
-                    frame.registers[REG_A1] = usize::from(replacement);
+                .map_or(SYSCALL_ERROR, |(result, flags)| {
+                    frame.registers[REG_A1] = flags;
                     result as usize
                 })
         }
@@ -579,14 +586,15 @@ pub(crate) fn dispatch(
                 )
             })
             .map_or(SYSCALL_ERROR, |()| 0),
-        SYS_GOAL_REVOKE_FILE => scheduler.revoke_goal_file(a0, fs).map_or(
-            SYSCALL_ERROR,
-            |(rename_discarded, replacement)| {
-                frame.registers[REG_A1] = usize::from(rename_discarded);
-                frame.registers[REG_A2] = usize::from(replacement);
-                0
-            },
-        ),
+        SYS_GOAL_REVOKE_FILE => {
+            scheduler
+                .revoke_goal_file(a0, fs)
+                .map_or(SYSCALL_ERROR, |(rename_discarded, flags)| {
+                    frame.registers[REG_A1] = usize::from(rename_discarded);
+                    frame.registers[REG_A2] = flags;
+                    0
+                })
+        }
         SYS_GOAL_STATUS if a1 == GOAL_STATUS_GUEST_ONLY => scheduler
             .goal_guest_only(a0)
             .map_or(SYSCALL_ERROR, usize::from),
@@ -663,7 +671,9 @@ pub(crate) fn dispatch(
         SYS_GOAL_CANCEL => match scheduler.cancel_goal(a0, fs) {
             Ok(Poll::Ready(outcome)) => {
                 frame.registers[REG_A1] = usize::from(outcome.rename_discarded);
-                frame.registers[REG_A3] = usize::from(outcome.replacement_discarded);
+                frame.registers[REG_A3] = usize::from(outcome.replacement_discarded)
+                    * DISCARDED_REPLACEMENT
+                    | usize::from(outcome.creation_discarded) * DISCARDED_CREATION;
                 outcome.execution as usize
             }
             Ok(Poll::Pending) => {

@@ -6,9 +6,10 @@ use clv_abi::audit::{
     RenameDenial, RenameRecord, ReplacementRecord,
 };
 use clv_abi::goal::{
-    CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FileChange, GoalDeadline,
-    GoalStatus, MAX_GOAL_RENAMES, PublicationError, RenameJournalStatus, RenameReviewReceipt,
-    ReviewToken, TimedRenameReview, TimedReviewToken,
+    CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FILE_REPLACEMENT_MAX_BYTES,
+    FileChange, FileChangeCounts, FileChangeKind, GoalDeadline, GoalStatus, MAX_GOAL_RENAMES,
+    PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview,
+    TimedReviewToken,
 };
 use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -105,10 +106,12 @@ fn review_with_goal_deadline(
 }
 
 impl Goal {
-    pub(super) fn has_staged_replacement(&self) -> bool {
+    pub(super) fn staged_change_counts(&self) -> FileChangeCounts {
         self.rename
             .as_ref()
-            .is_some_and(|pending| pending.changes.change_counts().1 != 0)
+            .map_or_else(FileChangeCounts::default, |pending| {
+                pending.changes.change_counts()
+            })
     }
 
     pub(in crate::scheduler) fn bind_rename_reviewer(
@@ -161,7 +164,7 @@ impl Goal {
         self.add_file_change(fs, change)
     }
 
-    fn check_replacement_staging(&self) -> Result<(), RenameDenial> {
+    fn check_file_staging(&self) -> Result<(), RenameDenial> {
         if self.guest_only {
             return Err(RenameDenial::GuestOnly);
         }
@@ -250,14 +253,15 @@ impl Goal {
         &mut self,
         outcome: PublicationOutcome,
         reviewer: Option<PublicationReviewer>,
-        (renames, replacements): (usize, usize),
+        counts: FileChangeCounts,
     ) {
         self.publication_report = Some(PublicationObservation {
             goal: self.handle,
             outcome,
             reviewer,
-            renames,
-            replacements,
+            renames: counts.renames,
+            replacements: counts.replacements,
+            creations: counts.creations,
             budget: self.budget(),
         });
     }
@@ -322,13 +326,43 @@ impl Scheduler {
     ) -> Option<usize> {
         self.shell_goal(handle)?;
         let goal = self.goal.as_mut()?;
-        let staged = goal.check_replacement_staging().and_then(|()| {
+        let staged = goal.check_file_staging().and_then(|()| {
             self.tasks[self.current]
                 .fs
                 .stage_replacement(fs, fd, length, &goal.rename_policy, copy)
         });
         let outcome = goal.record_replacement(fs, LaunchParent::Shell, Some(length), staged);
-        self.file_stage_result(LaunchParent::Shell, GrantedFileChange::Replace, outcome)
+        self.file_stage_result(LaunchParent::Shell, FileChangeKind::Replace, outcome)
+    }
+
+    pub(crate) fn stage_goal_creation(
+        &mut self,
+        handle: usize,
+        fs: &mut RamFs,
+        name_len: usize,
+        contents_len: usize,
+        copy: impl FnOnce(&mut [u8], &mut [u8]) -> bool,
+    ) -> Option<usize> {
+        self.shell_goal(handle)?;
+        let goal = self.goal.as_mut()?;
+        let caller = LaunchParent::Shell;
+        let outcome = goal.check_file_staging().and_then(|()| {
+            let mut basename = [0; PATH_MAX_BYTES];
+            let mut contents = [0; FILE_REPLACEMENT_MAX_BYTES];
+            let name = basename
+                .get_mut(..name_len)
+                .filter(|name| !name.is_empty())
+                .ok_or(RenameDenial::InvalidBasename)?;
+            let data = contents
+                .get_mut(..contents_len)
+                .ok_or(RenameDenial::InvalidBuffer)?;
+            if !copy(name, data) {
+                return Err(RenameDenial::InvalidBuffer);
+            }
+            let change = fs.stage_file_creation(name, data, &goal.rename_policy, caller)?;
+            goal.add_file_change(fs, change)
+        });
+        self.file_stage_result(caller, FileChangeKind::Create, outcome)
     }
 
     pub(crate) fn stage_agent_rename(
@@ -352,7 +386,7 @@ impl Scheduler {
         let (_, member, _) = self.current_agent_member()?;
         let child = member.handle;
         let goal = self.goal.as_mut()?;
-        let staged = goal.check_replacement_staging().and_then(|()| {
+        let staged = goal.check_file_staging().and_then(|()| {
             self.tasks[self.current].fs.stage_granted_replacement(
                 fs,
                 fd,
@@ -365,7 +399,7 @@ impl Scheduler {
         });
         let caller = LaunchParent::Agent(child);
         let outcome = goal.record_replacement(fs, caller, length, staged);
-        self.file_stage_result(caller, GrantedFileChange::Replace, outcome)
+        self.file_stage_result(caller, FileChangeKind::Replace, outcome)
     }
 
     pub(crate) fn agent_file_change_preview(&self, fd: usize) -> Option<(FileChange<'_>, u64)> {
@@ -402,7 +436,7 @@ impl Scheduler {
             Err(reason) => {
                 goal.audit
                     .record_exact_file_stage(caller, first.change, Err(reason));
-                return self.file_stage_result(caller, operations[0], Err(reason));
+                return self.file_stage_result(caller, first.change.kind(), Err(reason));
             }
         };
         let mut batch = StagedFileChanges::new(staged);
@@ -418,7 +452,7 @@ impl Scheduler {
             .record_exact_file_stage(caller, second.change, outcome);
         if outcome.is_err() {
             batch.discard(fs);
-            return self.file_stage_result(caller, operations[1], outcome);
+            return self.file_stage_result(caller, second.change.kind(), outcome);
         }
         goal.install_file_changes(batch);
         Some(0)
@@ -456,13 +490,13 @@ impl Scheduler {
             }
             .encode(),
         );
-        self.file_stage_result(caller, GrantedFileChange::Rename, outcome)
+        self.file_stage_result(caller, FileChangeKind::Rename, outcome)
     }
 
     fn file_stage_result(
         &mut self,
         caller: LaunchParent,
-        operation: GrantedFileChange,
+        operation: FileChangeKind,
         outcome: Result<(), RenameDenial>,
     ) -> Option<usize> {
         if let Err(reason) = outcome {
@@ -569,13 +603,13 @@ impl Scheduler {
         &mut self,
         handle: usize,
         fs: &mut RamFs,
-    ) -> Option<(DiscardResult, bool)> {
+    ) -> Option<(DiscardResult, usize)> {
         self.shell_goal(handle)?;
         let goal = self.goal.as_mut()?;
-        let replacement = goal.has_staged_replacement();
+        let kinds = goal.staged_change_counts().discard_flags();
         let result = goal.discard_rename(fs, Some(PublicationOutcome::Discarded));
         self.wake_goal_monitor();
-        Some((result, replacement))
+        Some((result, kinds))
     }
 
     pub(crate) fn commit_goal(

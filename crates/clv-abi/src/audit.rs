@@ -17,8 +17,8 @@ pub use rename::{
     GOAL_AUDIT_REPLACEMENTS, RenameDenial, RenameRecord, ReplacementRecord,
 };
 
-use crate::agent::{GrantedFileChange, SHA256_BYTES};
-use crate::goal::DenialAction;
+use crate::agent::SHA256_BYTES;
+use crate::goal::{DenialAction, FileChangeKind};
 use crate::tool::ToolId;
 use crate::{LaunchParent, NO_CHILD_HANDLE};
 
@@ -397,7 +397,7 @@ pub enum DenialDetail {
     Egress(EgressRecord),
     FileStage {
         caller: LaunchParent,
-        operation: GrantedFileChange,
+        operation: FileChangeKind,
         reason: RenameDenial,
     },
 }
@@ -413,6 +413,7 @@ impl DenialEvent {
     const GUEST_ONLY_EGRESS: u64 = 4;
     const RENAME_STAGE: u64 = 5;
     const REPLACEMENT_STAGE: u64 = 6;
+    const CREATION_STAGE: u64 = 7;
 
     pub fn encode(self) -> EncodedDenialEvent {
         let [caller, argument, code] = match self.detail {
@@ -442,8 +443,9 @@ impl DenialEvent {
                 reason,
             } => {
                 let code = match operation {
-                    GrantedFileChange::Rename => Self::RENAME_STAGE,
-                    GrantedFileChange::Replace => Self::REPLACEMENT_STAGE,
+                    FileChangeKind::Rename => Self::RENAME_STAGE,
+                    FileChangeKind::Replace => Self::REPLACEMENT_STAGE,
+                    FileChangeKind::Create => Self::CREATION_STAGE,
                 };
                 [
                     encode_caller(caller),
@@ -467,15 +469,17 @@ impl DenialEvent {
                 argument,
                 (EgressDenial::GuestOnly as u64).to_le_bytes(),
             ])?),
-            code @ (Self::RENAME_STAGE | Self::REPLACEMENT_STAGE) => DenialDetail::FileStage {
-                caller: decode_caller(caller)?,
-                operation: if code == Self::RENAME_STAGE {
-                    GrantedFileChange::Rename
-                } else {
-                    GrantedFileChange::Replace
-                },
-                reason: RenameDenial::from_code(u64::from_le_bytes(argument))?,
-            },
+            code @ (Self::RENAME_STAGE | Self::REPLACEMENT_STAGE | Self::CREATION_STAGE) => {
+                DenialDetail::FileStage {
+                    caller: decode_caller(caller)?,
+                    operation: match code {
+                        Self::RENAME_STAGE => FileChangeKind::Rename,
+                        Self::REPLACEMENT_STAGE => FileChangeKind::Replace,
+                        _ => FileChangeKind::Create,
+                    },
+                    reason: RenameDenial::from_code(u64::from_le_bytes(argument))?,
+                }
+            }
             code => DenialDetail::ByteRequest {
                 child: u64::from_le_bytes(caller).try_into().ok()?,
                 requested: u64::from_le_bytes(argument).try_into().ok()?,

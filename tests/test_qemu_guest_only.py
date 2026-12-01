@@ -2299,7 +2299,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             f"goal audit {selection}--{view}",
             b"goal=%s entries=%d overwritten=0" % (goal, entries),
         )
-        rows = [line for line in output.splitlines() if line.startswith((b"name=", b"source="))]
+        rows = [line for line in output.splitlines() if line.startswith((b"name=", b"source=", b"target="))]
         self.assertEqual(len(rows), entries, output)
         return rows
 
@@ -3732,6 +3732,122 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(f"cat {edit}", b"approved edit")
             self.expect_line(f"cat {final}", b"approved source")
             self.expect_line("goal close", b"goal closed")
+
+    def test_staged_creation_and_rename_publish_as_one_reviewed_batch(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/source.txt approved original")
+            goal = self.create_goal(
+                "--publish-under /work --publish-limit 2 --require-rename-review echo "
+                "--replacement-bytes 8 --require-text approved --preserve-file /work/source.txt"
+            )
+            self.expect_line("goal stage-create ../escape approved", b"cannot stage creation")
+            self.expect_line("goal stage-create source.txt approved", b"cannot stage creation")
+            self.expect_line("goal stage-create report.txt approved", b"creation staged")
+            self.expect_line("goal stage-create report.txt approved", b"cannot stage creation")
+            self.expect_line("goal stage-rename /work/source.txt report.txt", b"cannot stage rename")
+            self.expect_line("goal stage-write /work/source.txt x", b"cannot stage replacement")
+            self.expect_line(
+                "goal budget",
+                b"replacement_staged_bytes=8 replacement_limit_bytes=8 replacement_remaining_bytes=0",
+            )
+            self.expect_line("goal stage-rename /work/source.txt approved.txt", b"rename staged")
+            self.expect_line("cat /work/report.txt", b"cannot open path")
+            self.assertNotIn(b"report.txt", self.shell.command("ls /work").splitlines())
+            self.assertIn(b"goal monitor=0x", self.shell.command("goal observe --on-publication echo"))
+            self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+            diff = self.expect_line("goal diff --via echo", b'create /work/report.txt with "approved"')
+            self.assertIn(b"rename /work/source.txt -> approved.txt", diff.splitlines())
+            self.assertIn(b"ready to commit", diff)
+            self.expect_line("goal commit", b"\x1b[32mfile changes committed\x1b[0m")
+            self.expect_line("cat /work/report.txt", b"approved")
+            self.expect_line("cat /work/approved.txt", b"approved original")
+            self.expect_line("cat /work/source.txt", b"cannot open path")
+            self.expect_line("cat /escape", b"cannot open path")
+            report = self.shell.command("goal observe --collect")
+            self.assertIn(b"outcome=published renames=1 creations=1", report)
+            rows = self.expect_transaction_audit(goal, "publication-digest", 2)
+            self.assertIn(b'target="/work/report.txt" creation_bytes=8', rows[0])
+            self.assertIn(b'source="/work/source.txt" new_name="approved.txt"', rows[1])
+            revisions = [re.search(rb"base=(\d+) revision=(\d+)", row).groups() for row in rows]
+            self.assertEqual(revisions[0], revisions[1])
+            self.assertEqual(int(revisions[0][0]) + 1, int(revisions[0][1]))
+            self.expect_line("goal close", b"goal closed")
+            self.assertEqual(self.expect_transaction_audit(goal, "publication-digest", 2, last_closed=True), rows)
+
+    def test_staged_creation_releases_its_file_slot_on_discard(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.create_goal("--publish-under /work --require-rename-review echo")
+            self.expect_line("goal stage-create report.txt pending", b"creation staged")
+            self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+            self.shell.command("write /work/report.txt concurrent")
+            self.expect_line("goal commit", b"\x1b[31mcommit conflict\x1b[0m")
+            self.expect_line("goal discard", b"file changes discarded")
+            self.expect_line("cat /work/report.txt", b"concurrent")
+            self.expect_line("goal close", b"goal closed")
+
+            for index in range(3):
+                self.shell.command(f"write /work/full-{index}.txt occupied")
+                self.expect_line(f"cat /work/full-{index}.txt", b"occupied")
+            self.create_goal("--publish-under /work")
+            self.expect_line("goal stage-create new.txt pending", b"cannot stage creation")
+            self.expect_line(
+                "goal observe --replay-file-stage",
+                b"first retained match operation=creation denied=no-file-slots caller=shell",
+            )
+            self.shell.command("rm /work/full-2.txt")
+            self.expect_line("cat /work/full-2.txt", b"cannot open path")
+            self.expect_line('goal stage-create new.txt ""', b"creation staged")
+            self.expect_line("goal cancel", b"staged file changes discarded")
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line("cat /work/new.txt", b"cannot open path")
+            self.shell.command("write /work/full-2.txt reused")
+            self.expect_line("cat /work/full-2.txt", b"reused")
+
+            self.create_goal("--publish-under /work --egress guest-only")
+            self.expect_line("goal stage-create hidden.txt protected", b"cannot stage creation")
+            self.expect_line(
+                "goal observe --replay-file-stage",
+                b"first retained match operation=creation denied=guest-only caller=shell",
+            )
+            self.expect_line("goal close", b"goal closed")
+
+    def test_durable_creation_recovers_contents_and_batch_digest(self):
+        with TemporaryDirectory(prefix="clavenar-durable-creation-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM05".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.shell.command("mkdir /work")
+                self.shell.command("mkdir /work/output")
+                self.create_goal("--durable --publish-under /work/output --require-rename-review echo")
+                self.expect_line('goal stage-create report.txt "new output"', b"creation staged")
+                self.expect_line("cat /work/output/report.txt", b"cannot open path")
+                self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+                self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+                self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+                output = self.shell.command("goal diff --digest")
+                match = re.search(rb"file batch base=(\d+) entries=1 sha256=([0-9a-f]{64})", output)
+                self.assertIsNotNone(match, output)
+                target = b"/work/output/report.txt"
+                contents = b"new output"
+                prefix = b"clavenar:file-batch:v1\0" + pack("<QQ", int(match[1]), 1)
+                entry = pack("<HH", len(target), 0x4000 | len(contents)) + target + contents
+                digest = sha256(prefix + entry).hexdigest().encode()
+                self.assertEqual(match[2], digest)
+                receipt = self.expect_durable_commit(b"creation committed", digest=digest)
+                self.expect_durable_receipt(b"tree-digest", receipt, writable=True, digest=digest)
+                self.expect_line("cat /work/output/report.txt", contents)
+                self.expect_line("goal close", b"goal closed")
+            image = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True):
+                self.expect_line("cat /work/output/report.txt", contents)
+                self.expect_durable_receipt(b"tree-digest", receipt, writable=False, digest=digest)
+            self.assertEqual(journal.read_bytes(), image)
 
     def test_goal_replacement_budget_applies_to_the_whole_staged_batch(self):
         def balance(staged, limit, command="goal budget"):

@@ -16,6 +16,7 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressOperation,
     EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
+use clv_abi::goal::{DISCARDED_CREATION, DISCARDED_REPLACEMENT, FileChangeCounts};
 use clv_abi::net::HttpsRequest;
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
@@ -32,7 +33,7 @@ pub(super) struct CurrentGoal {
     pub(super) handle: usize,
     agent: Option<usize>,
     review: Option<ReviewToken>,
-    reviewed_changes: (usize, usize),
+    reviewed_changes: FileChangeCounts,
     require_rename_review: bool,
     has_read_scope: bool,
 }
@@ -81,7 +82,8 @@ pub(super) fn command(
         }),
         (Subcommand::GrantFile, arguments) => grant_file(handle, arguments),
         (Subcommand::StageRename, arguments) => stage_rename(handle, arguments),
-        (Subcommand::StageWrite, arguments) => with_current(current, |goal| stage_replacement(goal, arguments)),
+        (Subcommand::StageWrite, arguments) => with_current(current, |goal| stage_contents(goal, arguments, false)),
+        (Subcommand::StageCreate, arguments) => with_current(current, |goal| stage_contents(goal, arguments, true)),
         (Subcommand::Diff, b"--digest") => with_current(current, |goal| show_diff_digest(goal.handle)),
         (Subcommand::Diff, arguments) => {
             let reviewer = match split_word(arguments) {
@@ -264,13 +266,16 @@ fn with_goal_file(
 }
 
 fn revoke_file(goal: &mut CurrentGoal) {
-    let Some((rename_discarded, replacement)) = goal::revoke_file_with_changes(goal.handle) else {
+    let Some((rename_discarded, flags)) = goal::revoke_file_with_flags(goal.handle) else {
         return print(b"cannot revoke file\r\n");
     };
     print(b"file revoked\r\n");
     if rename_discarded {
         goal.review = None;
-        print(if replacement { b"staged replacement discarded\r\n" } else { b"staged rename discarded\r\n" });
+        print(staged_discard_message(
+            flags & DISCARDED_CREATION != 0,
+            flags & DISCARDED_REPLACEMENT != 0,
+        ));
     }
 }
 
@@ -291,23 +296,33 @@ fn stage_rename(goal: Option<usize>, arguments: &[u8]) {
     }
 }
 
-fn stage_replacement(current: &mut CurrentGoal, arguments: &[u8]) {
+fn stage_contents(current: &mut CurrentGoal, arguments: &[u8], create: bool) {
+    let entry = if create { Entry::StageCreate } else { Entry::StageWrite };
     let Some((path, rest)) = split_literal(arguments) else {
-        return Entry::StageWrite.usage();
+        return entry.usage();
     };
     let Some((contents, b"")) = split_literal(rest) else {
-        return Entry::StageWrite.usage();
+        return entry.usage();
     };
-    if let Some(staged) = with_goal_file(Some(current.handle), path, |goal, fd| {
-        goal::stage_replacement(goal, fd, contents)
-    }) {
-        if staged {
-            current.review = None;
-            print(b"replacement staged\r\n");
-        } else {
-            print(b"cannot stage replacement\r\n");
-        }
+    let staged = if create {
+        goal::stage_creation(current.handle, path, contents)
+    } else {
+        let Some(staged) = with_goal_file(Some(current.handle), path, |goal, fd| {
+            goal::stage_replacement(goal, fd, contents)
+        }) else {
+            return;
+        };
+        staged
+    };
+    if staged {
+        current.review = None;
     }
+    print(match (create, staged) {
+        (true, true) => b"creation staged\r\n",
+        (true, false) => b"cannot stage creation\r\n",
+        (false, true) => b"replacement staged\r\n",
+        (false, false) => b"cannot stage replacement\r\n",
+    });
 }
 
 #[inline(never)]
@@ -321,8 +336,7 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
     else {
         return print(b"cannot read goal diff\r\n");
     };
-    let replacements = changes.iter().flatten().filter(|change| matches!(change.change, FileChange::Replace(_))).count();
-    goal.reviewed_changes = (changes.iter().flatten().count() - replacements, replacements);
+    goal.reviewed_changes = FileChangeCounts::count(changes.iter().flatten().map(|change| change.change.kind()));
     if changes[0].is_none() {
         goal.review = None;
         return print(b"no staged changes\r\n");
@@ -330,9 +344,13 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
     for change in changes.into_iter().flatten() {
         match change.change {
             FileChange::Rename(name) => print_line(&[b"rename ", change.source, b" -> ", name]),
-            FileChange::Replace(contents) => {
+            FileChange::Replace(contents) | FileChange::Create(contents) => {
                 let mut line = ConsoleLine::new();
-                line.write(b"replace ");
+                line.write(if matches!(change.change, FileChange::Create(_)) {
+                    b"create "
+                } else {
+                    b"replace "
+                });
                 line.write(change.source);
                 line.write(b" with ");
                 line.quoted(contents);
@@ -417,8 +435,9 @@ fn commit(goal: &mut CurrentGoal, digest: Option<&[u8; SHA256_BYTES]>) {
     });
     match outcome.map(|outcome| outcome.result) {
         Some(CommitResult::Committed) => color::print_line(color::GREEN, match goal.reviewed_changes {
-            (_, 0) => b"rename committed",
-            (0, 1) => b"replacement committed",
+            FileChangeCounts { renames: 0, replacements: 0, creations: 1 } => b"creation committed",
+            FileChangeCounts { replacements: 0, creations: 0, .. } => b"rename committed",
+            FileChangeCounts { renames: 0, replacements: 1, creations: 0 } => b"replacement committed",
             _ => b"file changes committed",
         }),
         Some(CommitResult::Conflict) => color::print_line(color::RED, b"commit conflict"),
@@ -460,12 +479,13 @@ fn commit(goal: &mut CurrentGoal, digest: Option<&[u8; SHA256_BYTES]>) {
 }
 
 fn discard(goal: &mut CurrentGoal) {
-    let Some((result, replacement)) = goal::discard_with_changes(goal.handle) else {
+    let Some((result, flags)) = goal::discard_with_flags(goal.handle) else {
         return print(b"cannot discard goal changes\r\n");
     };
     goal.review = None;
     print(match result {
-        DiscardResult::Discarded if replacement => b"replacement discarded\r\n",
+        DiscardResult::Discarded if flags & DISCARDED_CREATION != 0 => b"file changes discarded\r\n",
+        DiscardResult::Discarded if flags & DISCARDED_REPLACEMENT != 0 => b"replacement discarded\r\n",
         DiscardResult::Discarded => b"rename discarded\r\n",
         DiscardResult::Empty => b"no staged changes\r\n",
     });
@@ -482,11 +502,17 @@ fn cancel(goal: &mut CurrentGoal) {
         CancelResult::AlreadyFinished => b"goal already finished\r\n",
     });
     if outcome.rename_discarded {
-        print(if outcome.replacement_discarded {
-            b"staged replacement discarded\r\n"
-        } else {
-            b"staged rename discarded\r\n"
-        });
+        print(staged_discard_message(outcome.creation_discarded, outcome.replacement_discarded));
+    }
+}
+
+fn staged_discard_message(creation: bool, replacement: bool) -> &'static [u8] {
+    if creation {
+        b"staged file changes discarded\r\n"
+    } else if replacement {
+        b"staged replacement discarded\r\n"
+    } else {
+        b"staged rename discarded\r\n"
     }
 }
 
@@ -518,7 +544,7 @@ fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {
                 handle,
                 agent: None,
                 review: None,
-                reviewed_changes: (0, 0),
+                reviewed_changes: FileChangeCounts::default(),
                 require_rename_review: options.require_rename_review || options.durable,
                 has_read_scope: options.read_under.is_some(),
             });
@@ -843,6 +869,10 @@ pub(super) fn print_publication_observation(bytes: &[u8]) {
     if snapshot.replacements != 0 {
         line.write(b" replacements=");
         line.write(decimal(snapshot.replacements, &mut [0; DIGITS]));
+    }
+    if snapshot.creations != 0 {
+        line.write(b" creations=");
+        line.write(decimal(snapshot.creations, &mut [0; DIGITS]));
     }
     line.write(b" reviewer=");
     line.write(reviewer);
@@ -1173,7 +1203,7 @@ pub(super) fn agent_command(
                 handle,
                 agent: Some(launch.agent),
                 review: None,
-                reviewed_changes: (0, 0),
+                reviewed_changes: FileChangeCounts::default(),
                 require_rename_review: false,
                 // Resumed checkpoints carry the read budget without a directory scope.
                 has_read_scope: false,

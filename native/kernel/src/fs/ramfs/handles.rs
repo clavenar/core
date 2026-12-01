@@ -54,9 +54,10 @@ impl FileGrantMode {
     }
 
     pub(crate) fn exact_file_change(&self) -> Option<GrantedFileChange> {
-        self.exact_change().map(|change| match change {
-            FileChange::Rename(_) => GrantedFileChange::Rename,
-            FileChange::Replace(_) => GrantedFileChange::Replace,
+        self.exact_change().and_then(|change| match change {
+            FileChange::Rename(_) => Some(GrantedFileChange::Rename),
+            FileChange::Replace(_) => Some(GrantedFileChange::Replace),
+            FileChange::Create(_) => None,
         })
     }
 

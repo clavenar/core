@@ -69,10 +69,10 @@ pub const READ_BYTES_BUDGET: usize = 3;
 /// Selects the HTTPS receive balance in SYS_GOAL_BUDGET.
 pub const HTTPS_RX_BUDGET: usize = 4;
 
-/// Selects the staged replacement byte balance in SYS_GOAL_BUDGET.
+/// Selects the staged replacement and creation byte balance in SYS_GOAL_BUDGET.
 pub const REPLACEMENT_BYTES_BUDGET: usize = 5;
 
-/// Bytes currently held in a goal's private replacement batch.
+/// Content bytes currently held in a goal's private file batch.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReplacementBudget {
     pub limit: Option<usize>,

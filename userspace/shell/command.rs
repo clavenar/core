@@ -49,6 +49,7 @@ keywords!(Subcommand {
     GrantFile => "grant-file",
     StageRename => "stage-rename",
     StageWrite => "stage-write",
+    StageCreate => "stage-create",
     Diff => "diff",
     Commit => "commit",
     Discard => "discard",

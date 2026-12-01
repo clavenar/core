@@ -4,14 +4,14 @@ use crate::{
     help::Entry,
 };
 use clv::goal;
-use clv_abi::agent::{GrantedFileChange, SHA256_BYTES};
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
     EgressDenial, EgressOperation, EgressRecord, PublicationAuditView, PublicationOutcome, PublicationRecord,
     PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
     ReplacementRecord, ReplyRecord,
 };
-use clv_abi::goal::DenialAction;
+use clv_abi::goal::{DenialAction, FileChangeKind};
 use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithTiming};
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
@@ -341,6 +341,7 @@ fn staging_decision_label(outcome: Result<(), RenameDenial>) -> &'static [u8] {
         Err(RenameDenial::ReplacementTooLarge) => b" denied=replacement-too-large",
         Err(RenameDenial::BatchAborted) => b" denied=batch-aborted",
         Err(RenameDenial::ReplacementBudgetExceeded) => b" denied=replacement-budget-exceeded",
+        Err(RenameDenial::NoFileSlots) => b" denied=no-file-slots",
     }
 }
 
@@ -407,7 +408,11 @@ fn print_publication(
     digest: Option<&[u8; SHA256_BYTES]>,
 ) {
     let mut line = ConsoleLine::new();
-    line.write(b"source=");
+    line.write(if matches!(entry.change, PublishedFileChange::Create { .. }) {
+        b"target="
+    } else {
+        b"source="
+    });
     line.quoted(entry.source);
     match entry.change {
         PublishedFileChange::Rename(name) => {
@@ -416,6 +421,10 @@ fn print_publication(
         }
         PublishedFileChange::Replace { length } => {
             line.write(b" replacement_bytes=");
+            line.write(decimal(length, &mut [0; DIGITS]));
+        }
+        PublishedFileChange::Create { length } => {
+            line.write(b" creation_bytes=");
             line.write(decimal(length, &mut [0; DIGITS]));
         }
     }
@@ -523,8 +532,9 @@ pub(super) fn write_denial_detail(line: &mut ConsoleLine, detail: DenialDetail) 
         DenialDetail::Egress(record) => write_egress(line, record),
         DenialDetail::FileStage { caller, operation, reason } => {
             line.write(match operation {
-                GrantedFileChange::Rename => b"operation=rename",
-                GrantedFileChange::Replace => b"operation=replacement",
+                FileChangeKind::Rename => b"operation=rename",
+                FileChangeKind::Replace => b"operation=replacement",
+                FileChangeKind::Create => b"operation=creation",
             });
             let mut child = [0; 18];
             let (caller, identity) = caller_fields(caller, &mut child);

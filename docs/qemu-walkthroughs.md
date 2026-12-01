@@ -120,7 +120,7 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The kernel build allows 76 KiB for `clsh`, 208 KiB for `netd` with
+The kernel build allows 80 KiB for `clsh`, 208 KiB for `netd` with
 `tls-probe` and the standard 64 KiB from `clv-abi` for other images.
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
@@ -6177,6 +6177,37 @@ failure on the final sector of a mixed write. Both original files stay
 visible, and reboot recovers the prior generation. Retrying the same
 proposal confirms the generation and checksum reported by the failed
 attempt.
+
+#### Stage a new file for review
+
+The goal owner can stage a new file directly in the directory named by
+`--publish-under`. Give the command a basename and up to 256 content bytes.
+An empty quoted literal stages an empty file. Existing names and names
+containing a slash are rejected.
+
+```text
+mkdir /work
+goal create --publish-under /work --require-text approved --require-rename-review echo
+goal stage-create report.txt "approved result"
+cat /work/report.txt
+goal run echo
+wait echo
+goal diff --via echo
+goal commit
+cat /work/report.txt
+goal audit --publication-digest
+goal close
+```
+
+The first `cat` reports `cannot open path`. The diff shows
+`create /work/report.txt with "approved result"`. After commit, the second
+`cat` prints `approved result` and the audit identifies the target, byte
+count and reviewer.
+
+Use `goal discard` in place of `goal commit` to release the pending file
+slot. For reboot recovery, attach a
+[tree journal](#persist-a-reviewed-workspace-rename) and add `--durable`
+to the goal creation command.
 
 #### Give one agent both file grants
 

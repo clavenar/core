@@ -6,8 +6,8 @@ use clv_abi::audit::{
 };
 use clv_abi::goal::{
     FILE_BATCH_DIGEST_DOMAIN, FILE_CHANGE_DIFF_MAX_BYTES, FILE_REPLACEMENT_MAX_BYTES, FileChange,
-    FileChangeDiff, MAX_GOAL_RENAMES, PublicationError, RENAME_DIFF_MAX_BYTES, RenameOptions,
-    RenameText,
+    FileChangeCounts, FileChangeDiff, FileChangeKind, MAX_GOAL_RENAMES, PublicationError,
+    RENAME_DIFF_MAX_BYTES, RenameOptions, RenameText,
 };
 use sha2::{Digest, Sha256};
 
@@ -134,10 +134,37 @@ pub(crate) struct StagedFileChange {
     bytes: [u8; DIFF_CAPACITY],
     source_len: usize,
     payload_len: usize,
-    replacement: bool,
+    kind: FileChangeKind,
 }
 
 impl StagedFileChange {
+    fn new(
+        fs: &RamFs,
+        file_index: usize,
+        file: &WritableFile,
+        change: FileChange<'_>,
+        caller: LaunchParent,
+    ) -> Option<Self> {
+        let payload = change.payload();
+        let mut bytes = [0; DIFF_CAPACITY];
+        let (path, destination) = bytes.split_at_mut(DIFF_CAPACITY - payload.len());
+        destination.copy_from_slice(payload);
+        // absolute_path writes backwards so the source directly precedes the payload.
+        let source_len = fs
+            .absolute_path(file.parent, Some(file.name.as_bytes()), path)?
+            .len();
+        Some(Self {
+            file_index,
+            caller,
+            parent: file.parent,
+            base: fs.revision,
+            bytes,
+            source_len,
+            payload_len: payload.len(),
+            kind: change.kind(),
+        })
+    }
+
     pub(crate) fn from_file_grant(&self) -> bool {
         matches!(self.caller, LaunchParent::Agent(_))
     }
@@ -150,12 +177,8 @@ impl StagedFileChange {
         self.base.0
     }
 
-    pub(crate) fn is_replacement(&self) -> bool {
-        self.replacement
-    }
-
     fn replacement_bytes(&self) -> usize {
-        if self.replacement {
+        if self.kind != FileChangeKind::Rename {
             self.payload_len
         } else {
             0
@@ -165,10 +188,10 @@ impl StagedFileChange {
     pub(crate) fn diff(&self) -> FileChangeDiff<'_> {
         let length = self.source_len + self.payload_len;
         let (source, payload) = self.bytes[self.bytes.len() - length..].split_at(self.source_len);
-        let change = if self.replacement {
-            FileChange::Replace(payload)
-        } else {
-            FileChange::Rename(payload)
+        let change = match self.kind {
+            FileChangeKind::Rename => FileChange::Rename(payload),
+            FileChangeKind::Replace => FileChange::Replace(payload),
+            FileChangeKind::Create => FileChange::Create(payload),
         };
         FileChangeDiff { source, change }
     }
@@ -189,6 +212,9 @@ impl StagedFileChange {
                 FileChange::Replace(bytes) => PublishedFileChange::Replace {
                     length: bytes.len(),
                 },
+                FileChange::Create(bytes) => PublishedFileChange::Create {
+                    length: bytes.len(),
+                },
             },
         }
         .encode_with_stager(self.caller)
@@ -199,15 +225,27 @@ impl StagedFileChange {
         fs.release(Node::WritableFile(self.file_index));
     }
 
+    fn basename(&self) -> &[u8] {
+        let source = self.diff().source;
+        source.rsplit(|&byte| byte == b'/').next().unwrap_or(source)
+    }
+
     fn checked_file<'a>(&self, fs: &'a RamFs) -> Result<&'a WritableFile, PublicationError> {
-        let old_name = self
-            .diff()
-            .source
-            .rsplit(|&byte| byte == b'/')
-            .next()
-            .ok_or(PublicationError::Unavailable)?;
+        if fs.revision != self.base {
+            return Err(PublicationError::Conflict);
+        }
+        let found = fs.lookup(self.parent, self.basename());
+        if self.kind == FileChangeKind::Create {
+            if found.is_some() {
+                return Err(PublicationError::Conflict);
+            }
+            return fs.writable[self.file_index]
+                .as_ref()
+                .filter(|file| !file.linked)
+                .ok_or(PublicationError::Unavailable);
+        }
         let source = Node::WritableFile(self.file_index);
-        if fs.revision != self.base || fs.lookup(self.parent, old_name) != Some(source) {
+        if found != Some(source) {
             return Err(PublicationError::Conflict);
         }
         fs.rename_source(source)
@@ -219,6 +257,7 @@ impl StagedFileChange {
         match self.diff().change {
             FileChange::Rename(name) => Some(name),
             FileChange::Replace(_) => None,
+            FileChange::Create(_) => Some(self.basename()),
         }
     }
 }
@@ -320,6 +359,8 @@ impl PreparedFileChanges {
                 file.contents = replacement.contents;
                 file.length = replacement.length;
             }
+            // A creation's reserved slot joins the visible directory at publication.
+            file.linked = true;
             if self.durable_format.is_some() {
                 fs.capture_durable_file(change.index);
             }
@@ -343,9 +384,8 @@ impl StagedFileChanges {
         1 + usize::from(self.second.is_some())
     }
 
-    pub(crate) fn change_counts(&self) -> (usize, usize) {
-        let replacements = self.iter().filter(|change| change.is_replacement()).count();
-        (self.len() - replacements, replacements)
+    pub(crate) fn change_counts(&self) -> FileChangeCounts {
+        FileChangeCounts::count(self.iter().map(|change| change.kind))
     }
 
     pub(crate) fn replacement_bytes(&self) -> usize {
@@ -437,7 +477,7 @@ impl StagedFileChanges {
                     let name = Name::new(name).ok_or(PublicationError::Unavailable)?;
                     (name, None, original)
                 }
-                FileChange::Replace(contents) => {
+                FileChange::Replace(contents) | FileChange::Create(contents) => {
                     let mut bytes = [0; FILE_REPLACEMENT_MAX_BYTES];
                     bytes[..contents.len()].copy_from_slice(contents);
                     let replacement = PreparedReplacement {
@@ -513,50 +553,77 @@ impl RamFs {
         if !policy.allows(self, index, file.parent) {
             return Err(RenameDenial::OutsideRenameScope);
         }
-        let (payload, replacement) = match change {
+        match change {
             FileChange::Rename(new_name) => {
                 if !Name::valid(new_name) {
                     return Err(RenameDenial::InvalidBasename);
                 }
-                let saved_conflict = policy.durable.is_some_and(|durable| {
-                    durable.format.retains_saved_files()
-                        && durable.count == 1
-                        && self
-                            .saved_name_owner(file.parent, new_name)
-                            .is_some_and(|owner| owner != index)
-                });
-                if saved_conflict || self.lookup(file.parent, new_name).is_some() {
+                if self.destination_taken(file.parent, new_name, index, policy) {
                     return Err(RenameDenial::DestinationExists);
                 }
-                (new_name, false)
             }
             FileChange::Replace(contents) => {
                 if contents.len() > FILE_REPLACEMENT_MAX_BYTES {
                     return Err(RenameDenial::InvalidBuffer);
                 }
                 policy.check_replacement_bytes(contents.len())?;
-                (contents, true)
             }
-        };
-        let mut bytes = [0; DIFF_CAPACITY];
-        let parent = file.parent;
-        let (path, destination) = bytes.split_at_mut(DIFF_CAPACITY - payload.len());
-        destination.copy_from_slice(payload);
-        // absolute_path writes backwards so the source directly precedes the payload.
-        let source_len = self
-            .absolute_path(parent, Some(file.name.as_bytes()), path)
-            .ok_or(RenameDenial::InvalidSource)?
-            .len();
+            FileChange::Create(_) => return Err(RenameDenial::InvalidSource),
+        }
+        let staged = StagedFileChange::new(self, index, file, change, caller)
+            .ok_or(RenameDenial::InvalidSource)?;
         self.retain(source);
-        Ok(StagedFileChange {
-            file_index: index,
-            caller,
-            parent,
-            base: self.revision,
-            bytes,
-            source_len,
-            payload_len: payload.len(),
-            replacement,
-        })
+        Ok(staged)
+    }
+
+    pub(crate) fn stage_file_creation(
+        &mut self,
+        basename: &[u8],
+        contents: &[u8],
+        policy: &RenamePolicy,
+        caller: LaunchParent,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        if contents.len() > FILE_REPLACEMENT_MAX_BYTES {
+            return Err(RenameDenial::InvalidBuffer);
+        }
+        policy.check_replacement_bytes(contents.len())?;
+        let parent = policy.directory;
+        let mut file =
+            WritableFile::new(parent, basename, false).ok_or(RenameDenial::InvalidBasename)?;
+        let index = self
+            .writable
+            .iter()
+            .position(Option::is_none)
+            .ok_or(RenameDenial::NoFileSlots)?;
+        if self.destination_taken(parent, basename, index, policy) {
+            return Err(RenameDenial::DestinationExists);
+        }
+        if !policy.allows(self, index, parent) {
+            return Err(RenameDenial::OutsideRenameScope);
+        }
+        let staged =
+            StagedFileChange::new(self, index, &file, FileChange::Create(contents), caller)
+                .ok_or(RenameDenial::InvalidBasename)?;
+        file.linked = false;
+        file.references = 1;
+        self.writable[index] = Some(file);
+        Ok(staged)
+    }
+
+    fn destination_taken(
+        &self,
+        parent: DirectoryId,
+        basename: &[u8],
+        index: usize,
+        policy: &RenamePolicy,
+    ) -> bool {
+        self.lookup(parent, basename).is_some()
+            || policy.durable.is_some_and(|durable| {
+                durable.format.retains_saved_files()
+                    && durable.count == 1
+                    && self
+                        .saved_name_owner(parent, basename)
+                        .is_some_and(|owner| owner != index)
+            })
     }
 }

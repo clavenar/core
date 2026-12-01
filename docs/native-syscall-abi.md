@@ -673,7 +673,7 @@ agent's reply-byte allowance.
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
 | 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). View 4 takes the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1` and CRC-32 in `a2`, or -1 on failure. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
-| 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged proposal, and `a3` is 1 if it discarded a replacement. On error, `a2` carries the cancellation reason. |
+| 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged batch, and `a3` holds its discarded content flags. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
 | 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1`, write availability in `a2` and the confirmed generation in `a3`. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
@@ -693,16 +693,16 @@ agent's reply-byte allowance.
 | 54 `agent_delegate_with_file_arg` | `a0` agent handle, `a1` program selector, `a2` reply bytes, `a3` argument address, `a4` argument length | Fresh helper handle with the delegated read-only file and an `Argument` request |
 | 55 `goal_read_audit` | `a0`–`a2` as in call 50, with `a3` selecting the [history view](#read-audit) (0 or 1) and `a4` selecting the read-denial total (0 or 2–5) | Retained read entry count (0–4), overwritten count in `a1`, lifetime bytes delivered in `a2` and selected denial total in `a3`, or -1 on failure |
 | 56 `agent_run_with_request` | `a0` goal, `a1` program, `a2` flags, `a3` optional agent reply allowance, `a4` request address, `a5` request length | Fresh agent handle, with its child launch handle in `a1`. On -1, `a1` is 0 for a generic launch failure or 1 for a guest-only host checkpoint denial. |
-| 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, and `a2` is 1 if it discarded a replacement. |
+| 57 `goal_revoke_file` | `a0` goal handle | `a0` is 0 for an owned goal, including a repeat call, or -1 for an invalid handle or caller. On success, `a1` is 1 if this call discarded a batch that used the grant, and `a2` holds its discarded content flags. |
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
-| 61 `goal_stage_rename` | `a0` goal handle and `a1` owner's file handle. Mode 0 in `a4` takes the new basename at `a2` and its length (1–64) in `a3`. Mode 1 takes replacement bytes at `a2` and their length (0–256) in `a5`, with `a3=0`. | 0 when staged, or -1 on rejection |
+| 61 `goal_stage_rename` | `a0` goal handle, `a4` staging mode. Mode 0 takes the owner's file handle in `a1` and the new basename address and length (1–64) in `a2` and `a3`. Mode 1 takes the owner's file handle in `a1`, replacement address in `a2`, zero in `a3` and length (0–256) in `a5`. Mode 2 takes the new file's basename address and length (1–64) in `a1` and `a2`, and its contents address and length (0–256) in `a3` and `a5`. | 0 when staged, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token. With `a4=1`, `a2` points to the expected SHA-256 digest and `a3` is its length (32). | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, 11 on a digest mismatch, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement, 2 combined denials) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
-| 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending change was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal. `a1` is 1 if a replacement was discarded. |
+| 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending batch was discarded, 1 when the diff was empty, or -1 for an invalid caller or goal. `a1` holds the discarded content flags on success. |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
 | 68 `goal_observe` | `a0` observer's writable user destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
@@ -848,7 +848,7 @@ Version 9 appends one word to version 8.
 | 16 | Total HTTPS receive bytes when flag bit 15 is set, otherwise zero (version 7 onward) |
 | 17 | Required publication text length, 1–64 bytes in version 8 and 0–64 bytes in version 9 |
 | 18–25 | Required text bytes followed by zero padding (version 8 onward) |
-| 26 | Total replacement bytes allowed in one staged batch (version 9) |
+| 26 | Total replacement and creation bytes allowed in one staged batch (version 9) |
 
 The kernel retains the optional literal with the goal. RamFS checks for
 the exact byte sequence in the contents that would be published for each
@@ -1049,7 +1049,8 @@ exists cancels the waiting monitor.
 Call 68 delivers and queues a `PublicationObserved` reply. It contains
 eight little-endian RV64 words. The first four are the goal handle, the
 [publication outcome code](#publication-audit), the reviewer register and
-the number of renames. For a commit, the reviewer is the one whose approval
+the packed change counts. Bits 0–31 hold renames, bits 32–47 hold
+replacements and bits 48–63 hold creations. For a commit, the reviewer is the one whose approval
 was consumed. For a discard, it identifies any approval still attached to
 the batch. The reviewer register is zero when absent, all ones for an owner
 review, or the supervisor launch handle. The last four words contain the
@@ -1085,7 +1086,7 @@ caller, including caller zero for a shell request.
 
 #### File staging denial watch
 
-Trigger 16 counts rejected rename and replacement staging calls from the
+Trigger 16 counts rejected rename, replacement and file creation calls from the
 owner or its authenticated agent. An atomic pair contributes one event for
 the failed operation. A rejected launch or an unmatched startup grant pair
 ends before the staging check. The alert carries the attempted operation,
@@ -1239,22 +1240,32 @@ Call 61 requires a free staging slot in a ready or running goal. Each rename
 stays in the source directory. The kernel rejects an occupied name, `.`, `..`,
 and names containing a slash or NUL. Goals have one slot by default. Bit 6
 of the goal creation flags allows two slots. All staged changes share one
-base revision and use distinct sources. Rename destinations must be distinct. A rejected
+base revision. Existing file changes use distinct sources. Rename and creation
+destinations must be distinct. A rejected
 staging attempt preserves the existing diff.
 
 Call 61 mode 1 stages a replacement under the goal's publication
 directory. It uses the owner's existing file descriptor and retains the
-same file identity and name on commit. The goal can use its staging slots
-for either kind of change. The replacement bytes stay private until
+same file identity and name on commit. The replacement bytes stay private until
 publication. A zero length stages an empty file. The required text check
 applies to the proposed contents, and a preserved file must retain its
 captured bytes. [QEMU replacement walkthrough](qemu-walkthroughs.md#stage-a-reviewed-file-replacement)
 
+Call 61 mode 2 stages a new ordinary file directly in the goal's publication
+directory. It uses the same basename validation as rename. The kernel reserves
+a writable file slot without linking it into the directory. Review checks that
+the target name is still free and the proposed bytes satisfy the text
+postcondition. Publication links the slot, and discard releases it. New file
+contents count toward the same byte allowance as replacements.
+[QEMU file creation walkthrough](qemu-walkthroughs.md#stage-a-new-file-for-review)
+
 The goal owner uses call 74 to read the complete diff in staging order.
 Each entry begins with two little-endian 16-bit lengths for the absolute
-source path and change payload. The path is followed by the payload. Bit 15
-of the second length marks replacement bytes. When that bit is clear, the
-payload is a destination basename. The result in `a1` gives the number of
+path and change payload. The path is followed by the payload. Bit 15
+of the second length marks replacement bytes. Bit 14 marks new file
+contents and the absolute path names the target. When both bits are clear,
+the payload is a rename destination basename. The two bits are mutually exclusive.
+The result in `a1` gives the number of
 entries, and `FILE_CHANGE_BATCH_MAX_BYTES` covers the full buffer. An empty
 diff accepts zero capacity and returns zero lengths. A short buffer or an invalid
 destination range fails before copying any bytes.
@@ -1307,8 +1318,9 @@ issues a fresh token. The goal deadline stays fixed. A blocked verdict
 returns -1 before checking the changes or altering their token. Preview
 mode preserves the existing review state.
 Discard, cancellation, goal expiry, successful close and owner exit invalidate the token.
-Revoking a file grant discards the whole batch if a rename depended on that
-grant and invalidates its token.
+Revoking a file grant discards the whole batch if a change depended on that
+grant and invalidates its token. The discarded content flags in calls 37,
+57 and 66 use bit 0 for a replacement and bit 1 for a file creation.
 
 Call 62 checks the caller, goal state, token and any requirement for
 supervisor approval. The optional digest check compares the caller's
@@ -2019,7 +2031,7 @@ An invalid scope, handle or caller returns -1. The shell command
 
 View 5 returns a zero flag and zero limit for an unlimited goal, or
 a flag of one and the configured limit in `a1`. The count in `a2` covers
-replacement bytes held by the current private batch. A rename contributes
+replacement and creation bytes held by the current private batch. A rename contributes
 zero, and a failed staging attempt leaves the count unchanged. A successful
 commit, discard or close releases the staged bytes. Scope 1 therefore
 reports the most recently closed goal's configured limit and zero staged
@@ -2058,6 +2070,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 15 | `plan-required` — the model-backed organizer has yet to collect a valid `search` decision |
 | 16 | `host-tool-required` — the combined organizer has yet to collect a nonempty host tool reply |
 | 19 | `batch-aborted` — the file passed its staging checks but the second file failed in the same atomic staging call |
+| 21 | `no-file-slots` — RamFS has no free writable slot for a new file |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and
@@ -2091,7 +2104,8 @@ close, `goal audit --last-closed --replacements` reads the retained snapshot.
 
 View 2 records each file staging denial in call order, including when a
 watch is absent. Each 32-byte row uses the same event format as the file
-staging watch. An aborted pair records only the operation that failed.
+staging watch. Event codes 5, 6 and 7 identify rename, replacement and creation
+respectively. An aborted pair records only the operation that failed.
 The retained and overwritten counts sum to the total denials, saturating
 at the largest RV64 unsigned count. This view has its own four-row history
 and survives goal close in the saved snapshot.
@@ -2126,8 +2140,9 @@ revision and reviewer.
 Each 552-byte row starts with five little-endian 64-bit words giving the
 outcome, base revision, observed revision, source path length and destination
 basename length. For a rename, the remaining 512 bytes contain the two names
-followed by zero padding. Bit 63 of the fifth header word marks a replacement and
-the remaining bits give its byte count. That row stores the source path and
+followed by zero padding. Bit 63 of the fifth header word marks a replacement.
+Bit 62 marks a creation. Either bit changes the remaining length to a content
+byte count. The row stores the absolute source or creation target path and
 zero padding. With bit 2 set in `a4`, the 560-byte row appends a little-endian
 word containing the original agent launch that staged that file change.
 Zero identifies shell staging. The shell quotes and escapes names and prints

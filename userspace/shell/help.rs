@@ -82,7 +82,7 @@ entries! {
         "  --publish-under <dir>" => "Limit staged file changes to this directory tree",
         "  --rename-under <dir>" => "Alias for --publish-under",
         "  --publish-limit 1|2" => "Limit staged file changes in one commit (default 1)",
-        "  --replacement-bytes N" => "Limit total replacement bytes in the staged batch",
+        "  --replacement-bytes N" => "Limit total staged replacement and creation bytes",
         "  --rename-limit 1|2" => "Alias for --publish-limit",
         "  --require-rename-review echo" => "Require echo to review staged file changes before commit",
         "  --durable" => "Save one or two reviewed files to a matching journal",
@@ -149,15 +149,16 @@ entries! {
     },
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },
     StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
+    StageCreate { "goal stage-create <basename> <literal>" => "Stage a new file in the approved publication directory" },
     GoalDiff {
         "goal diff [--via echo]" => "Review staged file changes directly or through a supervisor",
         "goal diff --digest" => "Show the SHA-256 digest and base revision of the staged batch",
     },
     GoalActions {
         "goal commit [--digest SHA256]" => "Publish reviewed changes with an optional batch digest check",
-        "goal discard" => "Drop the staged rename",
+        "goal discard" => "Drop the staged file changes",
         "goal status [--https|--durable]" => "Show goal state, HTTPS settings or rename journal status",
-        "goal budget [--last-closed]" => "Show reply, HTTPS traffic, CPU and read budgets",
+        "goal budget [--last-closed]" => "Show reply, HTTPS, CPU, read and staged content budgets",
     },
     Audit {
         "goal audit [--replies | --reads | --renames | --replacements | --publication | --egress | --https | --reflexes]" =>

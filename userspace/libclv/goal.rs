@@ -19,13 +19,13 @@ pub use clv_abi::budget::{
     ReplyBudget,
 };
 use clv_abi::goal::{
-    COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate,
-    FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
-    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
-    decode_rename_batch,
+    COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DISCARDED_CREATION,
+    DISCARDED_REPLACEMENT, EncodedGoalCreate, FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT,
+    GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
+    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
+    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_CREATION,
+    STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    decode_file_changes, decode_rename_batch,
 };
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitReceipt,
@@ -285,9 +285,15 @@ pub fn revoke_file_with_outcome(goal: usize) -> Option<bool> {
 
 /// Reports whether revocation discarded a proposal and whether it was a replacement.
 pub fn revoke_file_with_changes(goal: usize) -> Option<(bool, bool)> {
+    revoke_file_with_flags(goal)
+        .map(|(discarded, flags)| (discarded, flags & DISCARDED_REPLACEMENT != 0))
+}
+
+/// Reports whether revocation discarded a batch and which content changes it held.
+pub fn revoke_file_with_flags(goal: usize) -> Option<(bool, usize)> {
     match ecall(SYS_GOAL_REVOKE_FILE, goal, 0, 0, 0, 0) {
-        (0, 0, ..) => Some((false, false)),
-        (0, 1, replacement, _) => Some((true, replacement == 1)),
+        (0, 0, ..) => Some((false, 0)),
+        (0, 1, flags, _) => Some((true, flags)),
         _ => None,
     }
 }
@@ -308,6 +314,20 @@ pub fn stage_replacement(goal: usize, fd: usize, contents: &[u8]) -> bool {
         contents.as_ptr().expose_provenance(),
         0,
         STAGE_FILE_REPLACEMENT,
+        contents.len(),
+    )
+    .0 == 0
+}
+
+/// Stages a new file within the owner's approved publication directory.
+pub fn stage_creation(goal: usize, basename: &[u8], contents: &[u8]) -> bool {
+    super::ecall6(
+        SYS_GOAL_STAGE_RENAME,
+        goal,
+        basename.as_ptr().expose_provenance(),
+        basename.len(),
+        contents.as_ptr().expose_provenance(),
+        STAGE_FILE_CREATION,
         contents.len(),
     )
     .0 == 0
@@ -473,12 +493,15 @@ pub fn discard(goal: usize) -> Option<DiscardResult> {
 
 /// Reports the discard result and whether the discarded proposal was a replacement.
 pub fn discard_with_changes(goal: usize) -> Option<(DiscardResult, bool)> {
-    let (result, replacement, ..) = ecall(SYS_GOAL_DISCARD, goal, 0, 0, 0, 0);
+    discard_with_flags(goal).map(|(result, flags)| (result, flags & DISCARDED_REPLACEMENT != 0))
+}
+
+/// Reports the discard result and which content changes the batch held.
+pub fn discard_with_flags(goal: usize) -> Option<(DiscardResult, usize)> {
+    let (result, flags, ..) = ecall(SYS_GOAL_DISCARD, goal, 0, 0, 0, 0);
     match result {
-        n if n == DiscardResult::Discarded as usize => {
-            Some((DiscardResult::Discarded, replacement == 1))
-        }
-        n if n == DiscardResult::Empty as usize => Some((DiscardResult::Empty, false)),
+        n if n == DiscardResult::Discarded as usize => Some((DiscardResult::Discarded, flags)),
+        n if n == DiscardResult::Empty as usize => Some((DiscardResult::Empty, 0)),
         _ => None,
     }
 }
@@ -536,7 +559,7 @@ pub fn read_budget(goal: usize, scope: GoalBudgetScope) -> Option<(ReadBudget, R
     Some((read(ReadLimitScope::Goal)?, read(ReadLimitScope::Helper)?))
 }
 
-/// Reads the limit and current byte count of the goal's private replacement batch.
+/// Reads the limit and current count of replacement and creation bytes staged by a goal.
 pub fn replacement_budget(goal: usize, scope: GoalBudgetScope) -> Option<ReplacementBudget> {
     let (flags, limit, staged, _) = ecall(
         SYS_GOAL_BUDGET,
@@ -1239,11 +1262,13 @@ pub fn cancel_with_outcome(goal: usize) -> Option<CancelOutcome> {
 
 /// Cancels the goal and reports journal errors for a live checkpoint.
 pub fn try_cancel_with_outcome(goal: usize) -> Result<CancelOutcome, CheckpointCancelError> {
-    let (execution, rename_discarded, reason, replacement) =
-        ecall(SYS_GOAL_CANCEL, goal, 0, 0, 0, 0);
+    let (execution, rename_discarded, reason, flags) = ecall(SYS_GOAL_CANCEL, goal, 0, 0, 0, 0);
     CancelOutcome::from_registers(execution, rename_discarded)
         .map(|mut outcome| {
-            outcome.replacement_discarded = outcome.rename_discarded && replacement == 1;
+            if outcome.rename_discarded {
+                outcome.replacement_discarded = flags & DISCARDED_REPLACEMENT != 0;
+                outcome.creation_discarded = flags & DISCARDED_CREATION != 0;
+            }
             outcome
         })
         .ok_or_else(|| CheckpointCancelError::from_raw(reason))

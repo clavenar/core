@@ -658,10 +658,13 @@ impl Scheduler {
         &mut self,
         handle: usize,
         fs: &mut RamFs,
-    ) -> Option<(bool, bool)> {
-        let replacement = self.shell_goal(handle)?.has_staged_replacement();
+    ) -> Option<(bool, usize)> {
+        let kinds = self
+            .shell_goal(handle)?
+            .staged_change_counts()
+            .discard_flags();
         let discarded = self.revoke_current_goal_files(fs).rename_discarded;
-        Some((discarded, discarded && replacement))
+        Some((discarded, if discarded { kinds } else { 0 }))
     }
 
     fn preview_current_goal_file_revocation(&self) -> GoalFileRevocation {
@@ -1131,14 +1134,15 @@ impl Scheduler {
         };
         // Stopping the members closed their descriptors. A ready goal can still hold its pins.
         goal.release_files(fs);
-        let replacement_discarded = goal.has_staged_replacement();
+        let counts = goal.staged_change_counts();
         let discarded = goal.release_transaction(fs, Some(outcome));
         self.revoke_denial_watch(fs);
         self.wake_goal_monitor();
         Some(CancelOutcome {
             execution,
             rename_discarded: discarded == DiscardResult::Discarded,
-            replacement_discarded,
+            replacement_discarded: counts.replacements != 0,
+            creation_discarded: counts.creations != 0,
         })
     }
 
