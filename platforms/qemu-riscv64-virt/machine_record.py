@@ -1,9 +1,13 @@
 """Durable owner-side state for one leased Goal Machine."""
 
 from contextlib import contextmanager
+from fcntl import LOCK_EX, LOCK_NB, flock
 import json
 import os
 import socket
+import stat
+from shutil import rmtree
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from time import monotonic, sleep, time_ns
 from uuid import uuid4
@@ -13,38 +17,98 @@ class MachineRecord:
     def __init__(self, directory, architecture, accelerator, lease_ms):
         self.directory = Path(directory).absolute()
         self.directory.mkdir(mode=0o700)
+        self.lock = (self.directory / "lease.lock").open("xb")
+        flock(self.lock, LOCK_EX)
         self.data = {
             "schema": 1, "machine_id": uuid4().hex, "architecture": architecture,
             "accelerator": accelerator, "lease_ms": lease_ms, "created_unix_ns": time_ns(),
         }
         self.update("starting")
+        sync_directory(self.directory.parent)
+
+    def close(self):
+        self.lock.close()
 
     def update(self, state, **values):
         self.data.update(state=state, **values)
-        temporary = self.directory / ".machine.json.tmp"
-        with temporary.open("w") as out:
-            json.dump(self.data, out, sort_keys=True)
-            out.write("\n")
-            out.flush()
-            os.fsync(out.fileno())
-        temporary.replace(self.directory / "machine.json")
-        fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        write_state(self.directory, self.data)
 
     def finish(self, state, code):
         self.update(state, exit_status=code, finished_unix_ns=time_ns())
 
 
-def read_status(directory):
+ACTIVE = {"starting", "booting", "running"}
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_state(directory, data):
+    temporary = directory / ".machine.json.tmp"
+    with temporary.open("w") as out:
+        json.dump(data, out, sort_keys=True)
+        out.write("\n")
+        out.flush()
+        os.fsync(out.fileno())
+    temporary.replace(directory / "machine.json")
+    sync_directory(directory)
+
+
+def load_state(directory):
     data = json.loads((directory / "machine.json").read_bytes())
     if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("state"), str):
         raise ValueError("unrecognized machine record")
     return data
 
-ACTIVE = {"starting", "booting", "running"}
+
+def clear_runtime(directory):
+    path = directory / "runtime"
+    if path.is_dir() and not path.is_symlink():
+        rmtree(path)
+    control = directory / "control.sock"
+    if control.exists() and stat.S_ISSOCK(control.lstat().st_mode):
+        control.unlink()
+
+
+def read_status(directory):
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError("expected a private, owner-controlled machine directory")
+    data = load_state(directory)
+    lock = directory / "lease.lock"
+    if data["state"] not in ACTIVE or not lock.exists():
+        return data
+    with lock.open("rb") as owner:
+        try:
+            flock(owner, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            return data
+        # The owner may have completed between the initial read and the lock.
+        data = load_state(directory)
+        if data["state"] in ACTIVE:
+            clear_runtime(directory)
+            data.update(state="interrupted", exit_status=None, reconciled_unix_ns=time_ns())
+            write_state(directory, data)
+        return data
+
+
+@contextmanager
+def runtime_directory(record):
+    if record is None:
+        with TemporaryDirectory(prefix="clavenar-machine-") as directory:
+            yield directory
+        return
+    runtime = record.directory / "runtime"
+    runtime.mkdir(mode=0o700)
+    try:
+        yield str(runtime)
+    finally:
+        rmtree(runtime)
 
 
 @contextmanager

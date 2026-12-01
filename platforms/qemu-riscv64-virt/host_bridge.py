@@ -542,7 +542,11 @@ def main() -> int:
             parser.error("--lease-ms requires a positive 63-bit duration")
         _, worker_args = lease_options.parse_known_args()
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
-        return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record)
+        try:
+            return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record)
+        finally:
+            if record:
+                record.close()
     if args.accel == "kvm" and args.arch != "amd64":
         parser.error("--accel kvm requires --arch amd64")
     if args.kernel is None:

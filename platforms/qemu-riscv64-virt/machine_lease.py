@@ -7,10 +7,9 @@ import sys
 import socket
 from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import Popen, TimeoutExpired
-from tempfile import TemporaryDirectory
 from time import monotonic
 
-from machine_record import cancellation_requested, control_endpoint
+from machine_record import cancellation_requested, control_endpoint, runtime_directory
 
 
 def owned_command(command):
@@ -73,7 +72,7 @@ def supervise(command, milliseconds, record=None):
         # broker is stopped in the middle of a host request.
         owner_events, worker_events = socket.socketpair(type=socket.SOCK_DGRAM)
         with (owner_events, worker_events, control_endpoint(record) as control,
-              TemporaryDirectory(prefix="clavenar-machine-") as directory):
+              runtime_directory(record) as directory):
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             descriptors = (worker_events.fileno(),) if record else ()
             if record:

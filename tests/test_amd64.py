@@ -351,6 +351,25 @@ class Amd64Boot(unittest.TestCase):
             self.assertEqual(first.stdout, again.stdout)
             self.assertIn(b"Hello from RamFS", guests[1].command("cat /hello.txt"))
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux machine owner recovery")
+    def test_reconcile_interrupted_machine(self):
+        bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+        with TemporaryDirectory() as directory:
+            record = Path(directory) / "machine"
+            args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "12000", "--machine-dir", record]
+            with closing(QemuShell(broker_args=args)) as guest:
+                guest.read_prompt("boot")
+                note = record / "owner-note"
+                note.write_text("retain")
+                self.assertTrue((record / "runtime").is_dir())
+                guest.guest.kill()
+                guest.guest.wait(timeout=3)
+            status = run([sys.executable, bridge, "--machine-status", record], check=True, capture_output=True)
+            self.assertEqual(json.loads(status.stdout)["state"], "interrupted")
+            self.assertEqual(note.read_text(), "retain")
+            self.assertFalse((record / "runtime").exists())
+            self.assertFalse((record / "control.sock").exists())
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")
