@@ -7,10 +7,11 @@ use clv_abi::audit::{
     EncodedPublicationRecordWithStager, EncodedReadDecision, EncodedReadRecordWithLimit,
     EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord,
     EncodedReplyRecord, GOAL_AUDIT_DELETIONS, GOAL_AUDIT_EGRESS, GOAL_AUDIT_FILE_STAGE_DENIALS,
-    GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
-    HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_DIGEST, PUBLICATION_AUDIT_WITH_STAGER,
-    PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
-    ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
+    GOAL_AUDIT_HTTPS, GOAL_AUDIT_HTTPS_DENIALS, GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS,
+    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_DIGEST,
+    PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView, PublicationObservation,
+    PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord, ReadRecordWithLimit,
+    ReplyRecord,
 };
 use clv_abi::budget::{
     CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
@@ -788,6 +789,16 @@ pub fn https_audit_with_timing(
         HTTPS_AUDIT_WITH_TIMING,
         records,
     )?;
+    Some((rows, overwritten))
+}
+
+/// Reads local HTTPS admission denials from the open or last closed goal.
+pub fn https_denial_rows(
+    goal: usize,
+    records: &mut [clv_abi::net::EncodedHttpsDenial; AUDIT_CAPACITY],
+) -> Option<(&[clv_abi::net::EncodedHttpsDenial], usize)> {
+    let (rows, overwritten, _) =
+        audit_rows(SYS_GOAL_AUDIT, goal, GOAL_AUDIT_HTTPS_DENIALS, records)?;
     Some((rows, overwritten))
 }
 

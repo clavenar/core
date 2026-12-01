@@ -219,6 +219,42 @@ impl HttpsStatus {
     }
 }
 
+pub type EncodedHttpsDenial = [[u8; 8]; 4];
+
+/// A live agent's request that ended before an HTTPS exchange was admitted.
+pub struct HttpsDenial {
+    pub child: usize,
+    pub operation: HttpsRequest,
+    pub peer: HttpsPeer,
+    pub status: HttpsStatus,
+}
+
+impl HttpsDenial {
+    pub fn encode(self) -> EncodedHttpsDenial {
+        [
+            self.child as u64,
+            self.operation as u64,
+            self.peer as u64,
+            self.status as u64,
+        ]
+        .map(u64::to_le_bytes)
+    }
+
+    pub fn decode(record: &EncodedHttpsDenial) -> Option<Self> {
+        let [child, operation, peer, status] = record.map(u64::from_le_bytes);
+        let status = HttpsStatus::from_raw(usize::try_from(status).ok()?)?;
+        if child == 0 || status == HttpsStatus::Complete {
+            return None;
+        }
+        Some(Self {
+            child: usize::try_from(child).ok()?,
+            operation: HttpsRequest::from_raw(usize::try_from(operation).ok()?)?,
+            peer: HttpsPeer::from_selector(peer)?,
+            status,
+        })
+    }
+}
+
 pub type EncodedHttpsAuditRecord = [[u8; 8]; 5];
 pub type EncodedHttpsAuditWithTraffic = [[u8; 8]; 7];
 pub type EncodedHttpsAuditWithTiming = [[u8; 8]; 8];

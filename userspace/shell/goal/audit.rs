@@ -12,7 +12,7 @@ use clv_abi::audit::{
     ReplacementRecord, ReplyRecord,
 };
 use clv_abi::goal::{DenialAction, FileChangeKind};
-use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithTiming};
+use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithTiming, HttpsDenial};
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -22,6 +22,7 @@ enum View {
     Delegations,
     Egress,
     Https,
+    HttpsDenials,
     Reflexes,
     Replies,
     Reads,
@@ -41,6 +42,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         b"" => View::Delegations,
         b"--egress" => View::Egress,
         b"--https" => View::Https,
+        b"--https-denials" => View::HttpsDenials,
         b"--reflexes" => View::Reflexes,
         b"--replies" => View::Replies,
         b"--reads" => View::Reads,
@@ -160,6 +162,22 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 rows.iter().map(HttpsAuditWithTiming::decode),
                 print_https,
             )
+        }
+        View::HttpsDenials => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::https_denial_rows(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(HttpsDenial::decode), |denial| {
+                print_line(&[
+                    b"child=",
+                    &hex(denial.child),
+                    b" operation=",
+                    EgressOperation::from(denial.operation).name(),
+                    b" peer=",
+                    denial.peer.name(),
+                    b" status=",
+                    https_status_label(denial.status),
+                ]);
+            })
         }
         View::Reflexes => {
             let mut records = [Default::default(); AUDIT_CAPACITY];

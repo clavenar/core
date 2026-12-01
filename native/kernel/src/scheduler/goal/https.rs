@@ -2,8 +2,8 @@ use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V5};
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTiming, HttpsAuditWithTraffic, HttpsPeer,
-    HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
+    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTiming, HttpsAuditWithTraffic, HttpsDenial,
+    HttpsPeer, HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 
@@ -127,6 +127,31 @@ impl Scheduler {
             .definition
             .and_then(DefinitionPin::decode)
             .is_some_and(|pin| pin.id == ORGANIZE_FILE_V5);
+        let result = self.admit_https(fs, kind, network_available, launch, native_organizer);
+        if let Err(status) = result
+            && let Some(goal) = self.goal.as_mut()
+        {
+            goal.audit.https_denials.record(
+                HttpsDenial {
+                    child: launch,
+                    operation: kind,
+                    peer: goal.https_peer,
+                    status,
+                }
+                .encode(),
+            );
+        }
+        result
+    }
+
+    fn admit_https(
+        &mut self,
+        fs: &RamFs,
+        kind: HttpsRequest,
+        network_available: bool,
+        launch: usize,
+        native_organizer: bool,
+    ) -> Result<usize, HttpsStatus> {
         let service_ready = self.netd_ready();
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
         if goal.guest_only {

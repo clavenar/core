@@ -3521,7 +3521,8 @@ goal close
 
 The delegation audit identifies the local `text.search@1` helper. A
 successful native exchange adds an `operation=mcp-call` row for the organizer
-launch. The original path remains visible until commit. A local miss ends
+launch. `goal audit --https-denials` shows any locally refused call and its
+authenticated launch. The original path remains visible until commit. A local miss ends
 the run with an empty diff and sends zero Ethernet frames. A missing call
 grant or a tool error leaves the diff empty and gives an explanation in
 `recv hello`. An edit to the source while the HTTPS request is in

@@ -1206,6 +1206,11 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
         guest, label + b" denied by guest-only egress policy",
         allowance=allowance, expected_denial=expected_denial, program=program,
     )
+    local_denials = guest_command(guest, "goal audit --https-denials --last-closed")
+    peer = profile.selection or "primary"
+    expected_status = f" operation={operation} peer={peer} status=denied by guest-only egress policy".encode()
+    if b"child=" + launch[1] + expected_status not in local_denials.splitlines():
+        raise RuntimeError("The admission audit did not record the guest-only denial")
     require_transmit_balance(budget, 0, tx_limit)
     require_receive_balance(budget, 0)
     if select([host], [], [], 0.1)[0]:
@@ -1773,6 +1778,14 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
                 peer.require_shutdown()
         require(f"wait {worker}", f"{worker} exited 0x{status:016x}".encode())
         require("goal audit", b"caller_child=" + child + b" tool=text.search@1")
+        denial = b"local search required" if early_attempts else (
+            b"grant required" if case == "missing-grant" else None
+        )
+        if denial is None:
+            require("goal audit --https-denials", b"entries=0 overwritten=0")
+        else:
+            row = b"child=" + child + b" operation=mcp-call peer=primary status=" + denial
+            require("goal audit --https-denials", b"entries=1 overwritten=0", row)
         if case in ("local-miss", "missing-grant"):
             if select([host], [], [], 0.1)[0]:
                 raise RuntimeError(f"The native organizer used the network in the {case} case")
@@ -1808,6 +1821,8 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         else:
             require("goal diff", b"no staged changes")
         require("goal close", b"goal closed")
+        if denial is not None:
+            require("goal audit --https-denials --last-closed", b"entries=1 overwritten=0", row)
 
 
 def check_independent_organizer(image, files, args, *, credentials, profile, version=None):

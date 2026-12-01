@@ -693,7 +693,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges). In view 1, `a4` selects an operation (0 for all). In view 3, `a4` selects the [HTTPS row layout](#https-exchange-audit). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges, 4 for HTTPS admission denials). In view 1, `a4` selects an operation (0 for all). In view 3, `a4` selects the [HTTPS row layout](#https-exchange-audit). Set `a4=0` in view 4. | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), overwritten count in `a1` and total denied charges in `a2`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -2039,6 +2039,13 @@ and caller when available.
 [Egress denial replay](qemu-walkthroughs.md#replay-an-egress-denial-rule)
 
 ### HTTPS exchange audit
+
+The boot shell can also select view 4 to read the four most recent HTTPS
+admission denials, including after goal close. Each row has four little-endian
+64-bit words for the authenticated child launch, operation selector, peer
+selector and refusal status. These denials have no request ID and use no
+Ethernet budget. The shell displays them with `goal audit --https-denials`.
+
 
 View 3 of call 50 records an admitted exchange when it receives a terminal
 [HTTPS status](#goal-authorized-https) or its caller is cancelled. The

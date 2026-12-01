@@ -10,7 +10,7 @@ use clv_abi::audit::{
     StagedDeletion,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
-use clv_abi::net::EncodedHttpsAuditWithTiming;
+use clv_abi::net::{EncodedHttpsAuditWithTiming, EncodedHttpsDenial};
 
 use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
 use crate::scheduler::Scheduler;
@@ -21,6 +21,7 @@ pub(super) struct GoalAudit {
     pub(super) delegations: AuditHistory<EncodedRecordWithTool>,
     egress: EgressHistory,
     pub(super) https: AuditHistory<EncodedHttpsAuditWithTiming>,
+    pub(super) https_denials: AuditHistory<EncodedHttpsDenial>,
     pub(super) reflexes: AuditHistory<EncodedReflexRecord>,
     pub(super) replies: ReplyHistory,
     pub(super) renames: AuditHistory<EncodedRenameRecord>,
@@ -336,6 +337,14 @@ impl Scheduler {
             HTTPS_AUDIT_WITH_TIMING => history.read(copy),
             _ => None,
         }
+    }
+
+    pub(crate) fn goal_https_denials(
+        &self,
+        handle: usize,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize)> {
+        self.shell_audit(handle)?.https_denials.read(copy)
     }
 
     pub(crate) fn goal_reply_audit(
