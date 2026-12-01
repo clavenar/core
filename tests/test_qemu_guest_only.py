@@ -411,10 +411,22 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_external_elf_evaluates_a_wasm_constant(self):
         with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
             worker = build_cargo_example(Path(directory), "wasm_const")
+            digest = sha256(worker.read_bytes()).hexdigest()
             with self.boot_shell(qemu_args=("-initrd", str(worker))):
                 self.shell.command("run external")
                 self.expect_line("wait external", b"external exited 0x000000000000002a")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+                self.shell.command("mkdir /code")
+                self.shell.command(f"write --hex /code/module.wasm {WASM_CONSTANT_MODULE}")
+                self.create_goal(f"--agent-sha256 {digest} --read-under /code --read-bytes 36 --reply-bytes 4")
+                self.expect_line("goal grant-file --directory /code", b"file granted")
+                self.agent_child_handle(self.shell.command("agent run external --wasm-file module.wasm"))
+                self.expect_line("wait external", b"external exited 0x0000000000000000")
+                self.expect_line("recv external", b"Wasm result 42")
+                self.expect_line("goal audit --reads", b"read_bytes=36")
+                self.expect_line("goal budget", b"available=0 reserved=0 spent=4")
+                self.expect_line("goal close", b"goal closed")
 
     def test_agent_wasm_result_is_charged_to_its_reply_budget(self):
         module = WASM_CONSTANT_MODULE

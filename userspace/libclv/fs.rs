@@ -63,6 +63,13 @@ pub fn read(handle: usize, buffer: &mut [u8]) -> Option<&[u8]> {
     read_with_options(handle, buffer, false).ok()
 }
 
+/// Reads at most one buffer and releases the owned file handle.
+pub fn read_and_close(handle: usize, buffer: &mut [u8]) -> Option<&[u8]> {
+    let bytes = read(handle, buffer);
+    close(handle);
+    bytes
+}
+
 /// Reads file bytes or reports that the shell needs to opt in to the read.
 pub fn read_with_options(
     handle: usize,

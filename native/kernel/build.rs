@@ -48,7 +48,12 @@ fn main() {
     }
     build_library("clv_abi", &root.join("crates/clv-abi/src"), &output, &[]);
     build_library("clv_wasm", &root.join("crates/clv-wasm/src"), &output, &[]);
-    build_library("clv", &userspace.join("libclv"), &output, &["clv_abi"]);
+    build_library(
+        "clv",
+        &userspace.join("libclv"),
+        &output,
+        &["clv_abi", "clv_wasm"],
+    );
     let linker_script = userspace.join("user.ld");
     println!("cargo:rerun-if-changed={}", linker_script.display());
     let mut images = String::from("[\n");
@@ -169,7 +174,7 @@ fn build_program(source: &Path, linker_script: &Path, output: &Path, name: &str)
     } else {
         USER_IMAGE_MAX_BYTES
     };
-    let status = target_rustc(output, &["clv_abi", "clv", "clv_wasm"])
+    let status = target_rustc(output, &["clv_abi", "clv"])
         .arg(format!("--crate-name=clavenar_{name}"))
         .arg("-Clto=fat")
         .args(user_linker_args(linker_script, max_bytes))

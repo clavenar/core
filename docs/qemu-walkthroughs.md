@@ -337,6 +337,11 @@ grant or a read allowance below the file size leaves the read balance
 untouched. A guest-only module needs a guest-only goal and explicit result
 collection with `recv --show-protected hello`.
 
+The independent `wasm_const` ELF uses the same `clv::wasm` request handler
+as `hello`. With that ELF boot-loaded, add `--agent-sha256 SHA256` when
+creating the goal and use `agent run external --wasm-file constant.wasm`.
+`wait external` and `recv external` report the same outcome and byte counts.
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256

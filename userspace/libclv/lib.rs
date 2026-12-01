@@ -10,6 +10,7 @@ pub mod goal;
 pub mod mcp;
 pub mod net;
 pub mod pipe;
+pub mod wasm;
 
 use clv_abi::agent::{RECV_PROTECTED, RECV_SHOW_PROTECTED};
 use clv_abi::{
