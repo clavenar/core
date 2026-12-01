@@ -5,12 +5,12 @@ pub use clv_abi::net::{
     unix_nanos,
 };
 
-use clv_abi::SYS_NET_FRAME;
 use clv_abi::net::{
     ACK_NETD_READY, COMPLETE_HTTPS_PROBE, FrameOperation, HTTPS_RESULT_BODY, HTTPS_RESULT_WAIT,
-    NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME, SET_MCP_TOKEN, SUBMIT_HTTPS_PROBE,
-    TAKE_HTTPS_PROBE,
+    MCP_INIT_REPLY, MCP_LIST_REPLY, NO_RECEIVE_DEADLINE, POLL_HTTPS_PROBE, READ_UNIX_TIME,
+    SET_MCP_TOKEN, SUBMIT_HTTPS_PROBE, TAKE_HTTPS_PROBE,
 };
+use clv_abi::{ReplyKind, RequestKind, SYS_NET_FRAME};
 
 use super::{ecall, syscall, syscall_result};
 
@@ -82,6 +82,36 @@ pub fn request_https(kind: HttpsRequest, output: &mut [u8]) -> Result<&[u8], Htt
         HttpsStatus::Complete => Ok(&[]),
         status => Err(status),
     }
+}
+
+/// Runs a native network launch request and forwards its typed result to the owner.
+pub fn reply_to_https_request(request: RequestKind) -> Option<usize> {
+    let (operation, fixed_reply, failure) = match request {
+        RequestKind::HttpsProbe => (HttpsRequest::Probe, None, ReplyKind::HttpsFailed),
+        RequestKind::McpInit => (
+            HttpsRequest::McpInit,
+            Some(MCP_INIT_REPLY),
+            ReplyKind::McpInitFailed,
+        ),
+        RequestKind::McpList => (
+            HttpsRequest::McpList,
+            Some(MCP_LIST_REPLY),
+            ReplyKind::McpListFailed,
+        ),
+        RequestKind::McpCall => (HttpsRequest::McpCall, None, ReplyKind::McpCallFailed),
+        _ => return None,
+    };
+    let mut buffer = [0; MESSAGE_MAX_BYTES];
+    Some(match request_https(operation, &mut buffer) {
+        Ok(text) => usize::from(!super::send_reply(
+            ReplyKind::Matches,
+            fixed_reply.unwrap_or(text),
+        )),
+        Err(status) => {
+            super::send_reply(failure, &[status as u8]);
+            1
+        }
+    })
 }
 
 pub struct HttpsProbe {

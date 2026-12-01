@@ -881,6 +881,16 @@ goal close
 The server logs one `tools/call text.search`. The guest prints the
 server's `Hello from MCP`, reports `available=0 reserved=0 spent=14`
 and shows `entries=0 overwritten=0` in the egress audit.
+
+The fixture also runs the independently compiled `read_grant` ELF through
+the native transport. For an interactive run, supply that ELF with
+`-initrd`, add `--agent-sha256 SHA256` to the goal, then use
+`agent run external --mcp-call`, `wait external` and `recv external`.
+The fixture verifies the same reply and HTTPS audit for that worker.
+A missing grant and a guest-only goal both stop the request before any
+network frames leave the guest.
+[Build the independent worker](#build-a-rust-program-with-libclv)
+
 The other boots check unconfigured peer slots, the separate grant,
 the pinned tool schema, the 64-byte result limit and reply accounting.
 The fixture checks that a Unicode result reaches the shell and charges its

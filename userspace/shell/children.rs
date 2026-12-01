@@ -771,9 +771,14 @@ fn agent_run_args(
     } else {
         let (name, args) = split_word(rest);
         let flag = GoalFlag::parse(name);
-        if program != Program::Hello
-            && !(program.external_slot().is_some() && matches!(flag, GoalFlag::Mock | GoalFlag::Plan | GoalFlag::StageRename | GoalFlag::StageWrite | GoalFlag::StageCreate | GoalFlag::StageDelete | GoalFlag::StageFilePair))
-        {
+        let external_request = program.external_slot().is_some()
+            && matches!(
+                flag,
+                GoalFlag::Mock | GoalFlag::Plan | GoalFlag::StageRename | GoalFlag::StageWrite
+                    | GoalFlag::StageCreate | GoalFlag::StageDelete | GoalFlag::StageFilePair
+                    | GoalFlag::HttpsProbe | GoalFlag::McpInit | GoalFlag::McpList | GoalFlag::McpCall
+            );
+        if program != Program::Hello && !external_request {
             return None;
         }
         Some(match flag {

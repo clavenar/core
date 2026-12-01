@@ -642,7 +642,8 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
-                     allowance=None, peer=None, tx_limit=None, rx_limit=None, guest_only=False, bearer=None):
+                     allowance=None, peer=None, tx_limit=None, rx_limit=None, guest_only=False,
+                     bearer=None, program="hello", agent_digest=None):
     if allowance is None:
         allowance = {"https-probe": 24, "mcp-init": 16, "mcp-list": 12, "mcp-call": 14}[operation]
     command = f"goal create --reply-bytes {allowance}"
@@ -660,6 +661,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         command += " --egress guest-only"
     if timeout_ms is not None:
         command += f" --timeout-ms {timeout_ms}"
+    if agent_digest is not None:
+        command += f" --agent-sha256 {agent_digest}"
     created = guest_command(guest, command)
     if b"goal created" not in created:
         raise RuntimeError("Could not create the HTTPS goal")
@@ -680,7 +683,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         if b"goal monitor=0x" not in armed:
             raise RuntimeError("Could not arm the HTTPS goal's egress denial watch")
         log.extend(armed)
-    launched = guest_command(guest, f"agent run hello --{operation}")
+    launched = guest_command(guest, f"agent run {program} --{operation}")
     if b"child=0x" not in launched:
         raise RuntimeError("Could not launch the HTTPS goal")
     log.extend(launched)
@@ -695,14 +698,15 @@ def https_audit_lines(guest, *, last_closed=False):
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
                       expected_denial=None, https_status=(), https_outcome=None, https_elapsed=None,
-                      log=None):
+                      log=None, program="hello"):
     guest_only = expected_denial is not None
-    status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
+    collect = "--show-protected " if guest_only else ""
+    status = guest_command(guest, f"wait {collect}{program}")
     if guest_only:
-        withheld = guest_command(guest, "recv hello")
+        withheld = guest_command(guest, f"recv {program}")
         if b"protected reply pending" not in withheld or expected in withheld.splitlines():
             raise RuntimeError("Unexpected result from the protected HTTPS reply check")
-    reply = guest_command(guest, "recv --show-protected hello" if guest_only else "recv hello")
+    reply = guest_command(guest, f"recv {collect}{program}")
     budget = guest_command(guest, "goal budget")
     if https_status:
         lines = guest_command(guest, "goal status --https").splitlines()
@@ -750,9 +754,9 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
     if completed is not None and completed != https_audit_lines(guest, last_closed=True):
         raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
     if cancel_reason is None:
-        outcome = f"hello exited 0x{exit_status:016x}".encode()
+        outcome = f"{program} exited 0x{exit_status:016x}".encode()
     else:
-        outcome = f"hello cancelled reason={cancel_reason}".encode()
+        outcome = f"{program} cancelled reason={cancel_reason}".encode()
     if (outcome not in status.splitlines() or expected not in reply.splitlines() or
             f"available={allowance - spent} reserved=0 spent={spent}".encode() not in budget or
             b"goal closed" not in closed):
@@ -1182,10 +1186,12 @@ def check_https_authority(host, guest, log, *, grant, profile=default_https, cac
         raise RuntimeError("An ungranted or expired goal sent network traffic")
 
 
-def check_guest_only_https(host, guest, log, *, operation, profile=default_https, tx_limit=None):
+def check_guest_only_https(host, guest, log, *, operation, profile=default_https, tx_limit=None,
+                           program="hello", agent_digest=None):
     log_start = len(log)
     allowance = start_https_goal(
         guest, log, operation=operation, peer=profile.selection, tx_limit=tx_limit, guest_only=True,
+        program=program, agent_digest=agent_digest,
     )
     launch = re.search(rb"^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", log[log_start:], re.MULTILINE)
     if launch is None:
@@ -1196,7 +1202,7 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
     label = b"HTTPS probe" if operation == "https-probe" else operation.replace("mcp-", "MCP ").encode()
     budget = finish_https_goal(
         guest, label + b" denied by guest-only egress policy",
-        allowance=allowance, expected_denial=expected_denial,
+        allowance=allowance, expected_denial=expected_denial, program=program,
     )
     require_transmit_balance(budget, 0, tx_limit)
     require_receive_balance(budget, 0)
@@ -1508,9 +1514,10 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
-                   profile=default_https, cached=False, tx_limit=None):
+                   profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None):
     if case == "guest-only":
-        return check_guest_only_https(host, guest, log, operation=operation, profile=profile, tx_limit=tx_limit)
+        return check_guest_only_https(host, guest, log, operation=operation, profile=profile,
+                                      tx_limit=tx_limit, program=program, agent_digest=agent_digest)
 
     allowance = start_https_goal(
         guest, log, operation=operation, grant=case != "missing-grant",
@@ -1518,6 +1525,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case), peer=profile.selection,
         tx_limit=tx_limit,
         bearer=MCP_FIXTURE_BEARERS.get(case),
+        program=program, agent_digest=agent_digest,
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -1658,7 +1666,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     https_outcome = None if result is None else (operation, profile.selection or "primary", result)
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
                                cancel_reason=cancel_reason, https_status=https_status,
-                               https_outcome=https_outcome, log=log)
+                               https_outcome=https_outcome, log=log, program=program)
     bearer = MCP_FIXTURE_BEARERS.get(case)
     if bearer is not None and bearer.encode() in log:
         raise RuntimeError("The guest console displayed the MCP credential")
@@ -1673,7 +1681,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
-                       operation=operation, profile=profile, cached=True)
+                       operation=operation, profile=profile, cached=True, program=program,
+                       agent_digest=agent_digest)
     elif select([host], [], [], 0.1)[0]:
         raise RuntimeError("Unexpected guest traffic after the MCP result")
     return budget
@@ -2527,6 +2536,25 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if mcp_operation == "mcp-call":
                 boot(image, extra_args=system_rng + rtc(now), verify=check_unconfigured_peer)
                 print("Host verified goal creation rejects unconfigured peer slots", flush=True)
+                cargo_target = files / "external"
+                run([
+                    "cargo", "rustc", "--locked", "-p", "clv", "--example", "read_grant",
+                    "--target", target_triple, "--target-dir", cargo_target, "--release", "--",
+                    "-C", f"link-arg=-T{core_root / 'userspace' / 'user.ld'}",
+                    "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
+                    "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
+                ], cwd=core_root, check=True)
+                worker = cargo_target / target_triple / "release" / "examples" / "read_grant"
+                digest = sha256(worker.read_bytes()).hexdigest()
+
+                def verify_external(host, guest, log):
+                    for case in ("missing-grant", "guest-only", "complete"):
+                        check_mcp_peer(host, guest, log, credentials=valid, case=case, operation=mcp_operation,
+                                       program="external", agent_digest=digest)
+
+                boot(image, extra_args=system_rng + rtc(now) + ("-initrd", worker),
+                     verify=verify_external)
+                print("Host verified native MCP authorization and result for a pinned independent ELF", flush=True)
             cases = {
                 "mcp-init": ("complete", "session-restored-notification", "missing-grant", "wrong-id", "wrong-version",
                              "cancelled", "nonempty-accepted", "duplicate-session", "session-changed",

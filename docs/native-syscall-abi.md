@@ -1578,10 +1578,10 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1–4 selects the corresponding `organize-file` definition for `hello`. |
 | Bit 4 only | `StageRename` (tag 7) | 1–64 bytes for a proposed basename, or zero bytes to use the exact basename bound to the grant. The agent calls 64 with its startup file descriptor. |
 | Bit 5 only | `StageRenamePair` (tag 11) | One byte with the first basename's length, followed by both basenames in grant order. Each basename is 1–64 bytes. The request length determines the second length. |
-| Bit 7 only | `HttpsProbe` (tag 16) | Empty request for `hello`. It asks call 77 to admit the [goal's HTTPS operation](#goal-authorized-https). |
-| Bit 8 only | `McpInit` (tag 17) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP initialization](#goal-authorized-https). |
-| Bit 9 only | `McpList` (tag 18) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool discovery](#goal-authorized-https). |
-| Bit 10 only | `McpCall` (tag 19) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool call](#goal-authorized-https). |
+| Bit 7 only | `HttpsProbe` (tag 16) | Empty request for `hello`, `external` or `external2`. It asks call 77 to admit the [goal's HTTPS operation](#goal-authorized-https). |
+| Bit 8 only | `McpInit` (tag 17) | Empty request for `hello`, `external` or `external2`. It asks call 77 to admit the [goal's MCP initialization](#goal-authorized-https). |
+| Bit 9 only | `McpList` (tag 18) | Empty request for `hello`, `external` or `external2`. It asks call 77 to admit the [goal's MCP tool discovery](#goal-authorized-https). |
+| Bit 10 only | `McpCall` (tag 19) | Empty request for `hello`, `external` or `external2`. It asks call 77 to admit the [goal's MCP tool call](#goal-authorized-https). |
 | Bit 11 only | `StageReplacement` (tag 20) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 3 to stage the replacement already bound to its file grant. |
 | Bit 12 only | `ProposeReplacement` (tag 21) | 0–64 proposed replacement bytes for `hello`, `external` or `external2`. The agent uses call 64 mode 5 with a size-limited grant. |
 | Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello`, `external` or `external2`, with the operation mask described below. |

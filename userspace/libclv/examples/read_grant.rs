@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use clv::{LaunchRequest, agent, bridge};
+use clv::{LaunchRequest, agent, bridge, net};
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
@@ -13,7 +13,7 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
         clv::exit(3);
     }
     if grant != GrantKind::Directory as usize {
-        run_requested_search();
+        run_request();
     }
 
     let file = match grant {
@@ -33,12 +33,15 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
     clv::exit(usize::from(!clv::send_reply(ReplyKind::FileData, bytes)));
 }
 
-fn run_requested_search() {
+fn run_request() {
     let mut request = [0; 2];
     let Some(LaunchRequest::Received { kind, bytes, .. }) = clv::receive_request(&mut request)
     else {
         return;
     };
+    if let Some(code) = net::reply_to_https_request(kind) {
+        clv::exit(code);
+    }
     match agent::DefinitionId::from_request(kind, bytes) {
         Some(agent::FIND_GREETING_V2) => search_granted_file(),
         Some(agent::FIND_GREETING_V7) => search_host_tool(),

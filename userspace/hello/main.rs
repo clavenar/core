@@ -1,9 +1,8 @@
 #![no_std]
 #![no_main]
 
-use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, mcp, pipe};
+use clv::{ChildReply, ChildStatus, LaunchRequest, agent, bridge, fs, mcp, net, pipe};
 use clv_abi::agent::{LAUNCH_REQUEST_MAX_BYTES, decode_granted_file_pair, decode_rename_pair};
-use clv_abi::net::{HttpsRequest, MCP_INIT_REPLY, MCP_LIST_REPLY};
 use clv_abi::{
     GrantKind, MESSAGE_MAX_BYTES, PROBE_VALUE, ReplyKind, RequestKind, SYS_EXIT, SYS_PROBE,
     SYS_TIMER_FIRED, SYS_WRITE_CONSOLE, SYSCALL_ERROR,
@@ -89,21 +88,9 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             ..
         }) => run_plan(kind, bytes, handle, grant_kind),
         Some(LaunchRequest::Received {
-            kind: RequestKind::HttpsProbe,
+            kind: kind @ (RequestKind::HttpsProbe | RequestKind::McpInit | RequestKind::McpList | RequestKind::McpCall),
             ..
-        }) => run_https(HttpsRequest::Probe),
-        Some(LaunchRequest::Received {
-            kind: RequestKind::McpInit,
-            ..
-        }) => run_https(HttpsRequest::McpInit),
-        Some(LaunchRequest::Received {
-            kind: RequestKind::McpList,
-            ..
-        }) => run_https(HttpsRequest::McpList),
-        Some(LaunchRequest::Received {
-            kind: RequestKind::McpCall,
-            ..
-        }) => run_https(HttpsRequest::McpCall),
+        }) => net::reply_to_https_request(kind).unwrap_or(1),
         _ if grant_kind == GrantKind::File as usize && extra != 0 => {
             let status = copy_file(handle, |bytes| pipe::write(extra, bytes));
             pipe::close(extra);
@@ -138,26 +125,6 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             clv::send_reply(ReplyKind::Echo, b"hello ready");
             // The assembly entry continues with the ordinary greeting or granted file.
             SYSCALL_ERROR
-        }
-    }
-}
-
-fn run_https(request: HttpsRequest) -> usize {
-    let (fixed_reply, failure): (Option<&[u8]>, ReplyKind) = match request {
-        HttpsRequest::Probe => (None, ReplyKind::HttpsFailed),
-        HttpsRequest::McpInit => (Some(MCP_INIT_REPLY), ReplyKind::McpInitFailed),
-        HttpsRequest::McpList => (Some(MCP_LIST_REPLY), ReplyKind::McpListFailed),
-        HttpsRequest::McpCall => (None, ReplyKind::McpCallFailed),
-    };
-    let mut output = [0; MESSAGE_MAX_BYTES];
-    match clv::net::request_https(request, &mut output) {
-        Ok(text) => usize::from(!clv::send_reply(
-            ReplyKind::Matches,
-            fixed_reply.unwrap_or(text),
-        )),
-        Err(status) => {
-            clv::send_reply(failure, &[status as u8]);
-            1
         }
     }
 }

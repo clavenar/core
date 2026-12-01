@@ -1187,24 +1187,24 @@ fn run_requested_agent(
     }
 
     let length = frame.registers[REG_A5];
-    let empty_hello = program == PROGRAM_HELLO && length == 0;
-    let staging_agent = program == PROGRAM_HELLO
+    let hello_or_external = program == PROGRAM_HELLO
         || Program::from_raw(program).is_some_and(|program| program.external_slot().is_some());
+    let empty_agent_request = hello_or_external && length == 0;
     let kind = match flags & !(RUN_SUSPENDED | RUN_REPLY_LIMIT | RUN_CHECKPOINT) {
         0 => RequestKind::DelegateWithFile,
         RUN_PLAN_INTENT => RequestKind::PlanIntent,
         RUN_PLAN_DEFINITION => RequestKind::PlanDefinition,
         RUN_STAGE_RENAME => RequestKind::StageRename,
         RUN_STAGE_RENAME_PAIR => RequestKind::StageRenamePair,
-        RUN_STAGE_REPLACEMENT if staging_agent && length == 0 => RequestKind::StageReplacement,
-        RUN_PROPOSE_REPLACEMENT if staging_agent => RequestKind::ProposeReplacement,
-        RUN_STAGE_GRANTED_FILE_PAIR if staging_agent => RequestKind::StageGrantedFilePair,
-        RUN_STAGE_CREATION if staging_agent && length == 0 => RequestKind::StageCreation,
-        RUN_STAGE_DELETION if staging_agent && length == 0 => RequestKind::StageDeletion,
-        RUN_HTTPS_PROBE if empty_hello => RequestKind::HttpsProbe,
-        RUN_MCP_INIT if empty_hello => RequestKind::McpInit,
-        RUN_MCP_LIST if empty_hello => RequestKind::McpList,
-        RUN_MCP_CALL if empty_hello => RequestKind::McpCall,
+        RUN_STAGE_REPLACEMENT if empty_agent_request => RequestKind::StageReplacement,
+        RUN_PROPOSE_REPLACEMENT if hello_or_external => RequestKind::ProposeReplacement,
+        RUN_STAGE_GRANTED_FILE_PAIR if hello_or_external => RequestKind::StageGrantedFilePair,
+        RUN_STAGE_CREATION if empty_agent_request => RequestKind::StageCreation,
+        RUN_STAGE_DELETION if empty_agent_request => RequestKind::StageDeletion,
+        RUN_HTTPS_PROBE if empty_agent_request => RequestKind::HttpsProbe,
+        RUN_MCP_INIT if empty_agent_request => RequestKind::McpInit,
+        RUN_MCP_LIST if empty_agent_request => RequestKind::McpList,
+        RUN_MCP_CALL if empty_agent_request => RequestKind::McpCall,
         _ => return Err(AgentLaunchError::Unavailable),
     };
     let request = copy_request(scheduler, kind, frame.registers[REG_A4], length)
