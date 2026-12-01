@@ -342,6 +342,7 @@ fn staging_decision_label(outcome: Result<(), RenameDenial>) -> &'static [u8] {
         Err(RenameDenial::BatchAborted) => b" denied=batch-aborted",
         Err(RenameDenial::ReplacementBudgetExceeded) => b" denied=replacement-budget-exceeded",
         Err(RenameDenial::NoFileSlots) => b" denied=no-file-slots",
+        Err(RenameDenial::NoCreationGrant) => b" denied=no-creation-grant",
     }
 }
 

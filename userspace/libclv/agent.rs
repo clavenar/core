@@ -2,8 +2,9 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT,
     RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
     RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
-    RUN_REPLY_LIMIT, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, encode_granted_file_pair, encode_rename_pair,
+    RUN_REPLY_LIMIT, RUN_STAGE_CREATION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME,
+    RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, encode_granted_file_pair,
+    encode_rename_pair,
 };
 pub use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
@@ -14,8 +15,9 @@ pub use clv_abi::agent::{
     ORGANIZE_FILE_V4, PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::{
-    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, STAGE_GRANTED_FILE_PAIR,
-    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
+    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, STAGE_GRANTED_CREATION,
+    STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
+    STAGE_PROPOSED_REPLACEMENT,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
@@ -93,6 +95,7 @@ pub enum RunRequest<'a> {
     StageRename(&'a [u8]),
     StageRenamePair([&'a [u8]; 2]),
     StageReplacement,
+    StageCreation,
     ProposeReplacement(&'a [u8]),
     StageGrantedFilePair([GrantedFileChange; 2]),
     HttpsProbe,
@@ -163,6 +166,10 @@ pub fn try_launch(
         }
         RunRequest::StageReplacement => {
             flags |= RUN_STAGE_REPLACEMENT;
+            &[]
+        }
+        RunRequest::StageCreation => {
+            flags |= RUN_STAGE_CREATION;
             &[]
         }
         RunRequest::ProposeReplacement(contents) => {
@@ -242,6 +249,11 @@ pub fn stage_proposed_replacement(fd: usize, contents: &[u8]) -> bool {
         0,
     )
     .0 == 0
+}
+
+/// Stages the exact basename and contents held by the agent's creation grant.
+pub fn stage_granted_creation() -> bool {
+    ecall(SYS_AGENT_STAGE_RENAME, 0, 0, 0, STAGE_GRANTED_CREATION, 0).0 == 0
 }
 
 /// Stages both exact file effects together in startup grant order.

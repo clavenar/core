@@ -181,6 +181,7 @@ pub enum RequestKind {
     StageReplacement = 20,
     ProposeReplacement = 21,
     StageGrantedFilePair = 22,
+    StageCreation = 23,
 }
 
 impl RequestKind {
@@ -213,6 +214,7 @@ impl RequestKind {
             value if value == Self::StageGrantedFilePair as usize => {
                 Some(Self::StageGrantedFilePair)
             }
+            value if value == Self::StageCreation as usize => Some(Self::StageCreation),
             _ => None,
         }
     }

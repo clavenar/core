@@ -42,6 +42,8 @@ pub const PREVIEW_GRANTED_RENAME: usize = 2;
 pub const STAGE_FILE_REPLACEMENT: usize = 1;
 /// Stages a new file in the approved publication directory through call 61.
 pub const STAGE_FILE_CREATION: usize = 2;
+/// Attaches an exact creation grant to the ready goal through call 61.
+pub const GRANT_FILE_CREATION: usize = 3;
 /// Output flag set when a discarded batch included a replacement.
 pub const DISCARDED_REPLACEMENT: usize = 1;
 /// Output flag set when a discarded batch included a file creation.
@@ -58,6 +60,8 @@ pub const PREVIEW_GRANTED_REPLACEMENT: usize = 4;
 pub const STAGE_PROPOSED_REPLACEMENT: usize = 5;
 /// Stages both exact startup grants together in call 64.
 pub const STAGE_GRANTED_FILE_PAIR: usize = 6;
+/// Stages the exact new file authorized by the goal's creation grant in call 64.
+pub const STAGE_GRANTED_CREATION: usize = 7;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 

@@ -750,7 +750,7 @@ fn agent_run_args(
         let (name, args) = split_word(rest);
         let flag = GoalFlag::parse(name);
         if program != Program::Hello
-            && !(program == Program::External && matches!(flag, GoalFlag::StageRename | GoalFlag::StageWrite | GoalFlag::StageFilePair))
+            && !(program == Program::External && matches!(flag, GoalFlag::StageRename | GoalFlag::StageWrite | GoalFlag::StageCreate | GoalFlag::StageFilePair))
         {
             return None;
         }
@@ -772,6 +772,7 @@ fn agent_run_args(
             }
             GoalFlag::StageRename if args.is_empty() => agent::RunRequest::StageRename(&[]),
             GoalFlag::StageWrite if args.is_empty() => agent::RunRequest::StageReplacement,
+            GoalFlag::StageCreate if args.is_empty() => agent::RunRequest::StageCreation,
             GoalFlag::StageWrite => {
                 let (contents, b"") = split_literal(args)? else { return None; };
                 agent::RunRequest::ProposeReplacement(contents)

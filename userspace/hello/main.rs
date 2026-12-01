@@ -59,6 +59,11 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             ..
         }) => usize::from(!agent::stage_granted_replacement(handle)),
         Some(LaunchRequest::Received {
+            kind: RequestKind::StageCreation,
+            bytes: b"",
+            ..
+        }) => usize::from(!agent::stage_granted_creation()),
+        Some(LaunchRequest::Received {
             kind: RequestKind::ProposeReplacement,
             bytes,
             ..

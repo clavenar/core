@@ -212,7 +212,7 @@ impl<const N: usize> GrantBytes<N> {
         })
     }
 
-    fn as_bytes(&self) -> &[u8] {
+    pub(super) fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.length]
     }
 }

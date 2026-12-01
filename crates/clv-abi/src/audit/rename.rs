@@ -30,6 +30,7 @@ pub enum RenameDenial {
     BatchAborted = 19,
     ReplacementBudgetExceeded = 20,
     NoFileSlots = 21,
+    NoCreationGrant = 22,
 }
 
 impl RenameDenial {
@@ -56,6 +57,7 @@ impl RenameDenial {
             19 => Self::BatchAborted,
             20 => Self::ReplacementBudgetExceeded,
             21 => Self::NoFileSlots,
+            22 => Self::NoCreationGrant,
             _ => return None,
         })
     }

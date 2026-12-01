@@ -54,6 +54,7 @@ impl MessageKind {
                 | RequestKind::ResumeAgent
                 | RequestKind::ReviewRename
                 | RequestKind::StageReplacement
+                | RequestKind::StageCreation
                 | RequestKind::HttpsProbe
                 | RequestKind::McpInit
                 | RequestKind::McpList

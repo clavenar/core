@@ -24,6 +24,11 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
             ..
         }) => stage_replacement_and_reply(file, None),
         Some(LaunchRequest::Received {
+            kind: RequestKind::StageCreation,
+            bytes: b"",
+            ..
+        }) => clv::agent::stage_granted_creation().then_some(()).ok_or(1),
+        Some(LaunchRequest::Received {
             kind: RequestKind::ProposeReplacement,
             bytes,
             ..

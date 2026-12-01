@@ -697,10 +697,10 @@ agent's reply-byte allowance.
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
-| 61 `goal_stage_rename` | `a0` goal handle, `a4` staging mode. Mode 0 takes the owner's file handle in `a1` and the new basename address and length (1–64) in `a2` and `a3`. Mode 1 takes the owner's file handle in `a1`, replacement address in `a2`, zero in `a3` and length (0–256) in `a5`. Mode 2 takes the new file's basename address and length (1–64) in `a1` and `a2`, and its contents address and length (0–256) in `a3` and `a5`. | 0 when staged, or -1 on rejection |
+| 61 `goal_stage_rename` | `a0` goal handle, `a4` staging mode. Mode 0 takes the owner's file handle in `a1` and the new basename address and length (1–64) in `a2` and `a3`. Mode 1 takes the owner's file handle in `a1`, replacement address in `a2`, zero in `a3` and length (0–256) in `a5`. Modes 2 and 3 take the new file's basename address and length (1–64) in `a1` and `a2`, and its contents address and length (0–256) in `a3` and `a5`. Mode 2 stages the file. Mode 3 grants creation to the goal agent. | 0 when staged or granted, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token. With `a4=1`, `a2` points to the expected SHA-256 digest and `a3` is its length (32). | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, 11 on a digest mismatch, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. | 0 when the ready goal receives the grant, or -1 on rejection |
-| 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
+| 64 `agent_stage_rename` | `a0` granted file handle in modes 0–6. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. Mode 7 takes zeros in `a0`–`a2` and stages the goal's exact creation grant. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement, 2 combined denials) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending batch was discarded, 1 when the diff was empty, or -1 for an invalid caller or goal. `a1` holds the discarded content flags on success. |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
@@ -1259,6 +1259,15 @@ postcondition. Publication links the slot, and discard releases it. New file
 contents count toward the same byte allowance as replacements.
 [QEMU file creation walkthrough](qemu-walkthroughs.md#stage-a-new-file-for-review)
 
+Call 61 mode 3 attaches one exact creation grant to a ready goal, bound to
+the current RamFS revision and the publication directory. The goal's
+direct, unpinned agent invokes call 64 mode 7. The kernel checks the live
+grant, captured revision, target name and batch allowances. A successful
+stage consumes the grant and attributes the pending file to the agent's
+launch. File-grant revocation removes unused authority and discards a
+batch staged with the grant. Cancellation and close release it.
+[QEMU agent creation walkthrough](qemu-walkthroughs.md#grant-an-agent-one-new-file)
+
 The goal owner uses call 74 to read the complete diff in staging order.
 Each entry begins with two little-endian 16-bit lengths for the absolute
 path and change payload. The path is followed by the payload. Bit 15
@@ -1500,6 +1509,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | Bit 11 only | `StageReplacement` (tag 20) | Empty request for `hello` or `external`. The agent uses call 64 mode 3 to stage the replacement already bound to its file grant. |
 | Bit 12 only | `ProposeReplacement` (tag 21) | 0–64 proposed replacement bytes for `hello` or `external`. The agent uses call 64 mode 5 with a size-limited grant. |
 | Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello` or `external`. Bit 0 selects exact replacement for the first grant and bit 1 selects exact replacement for the second. A clear bit selects an exact rename. Bits 2–7 must be zero. |
+| Bit 14 only | `StageCreation` (tag 23) | Empty request for `hello` or `external`. The agent uses call 64 mode 7 to stage the exact new file. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the
@@ -2071,6 +2081,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 16 | `host-tool-required` — the combined organizer has yet to collect a nonempty host tool reply |
 | 19 | `batch-aborted` — the file passed its staging checks but the second file failed in the same atomic staging call |
 | 21 | `no-file-slots` — RamFS has no free writable slot for a new file |
+| 22 | `no-creation-grant` — the calling agent has no live creation grant |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and

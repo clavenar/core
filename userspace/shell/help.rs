@@ -150,6 +150,7 @@ entries! {
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },
     StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
     StageCreate { "goal stage-create <basename> <literal>" => "Stage a new file in the approved publication directory" },
+    GrantCreate { "goal grant-create <basename> <literal>" => "Give the agent one exact new file to stage" },
     GoalDiff {
         "goal diff [--via echo]" => "Review staged file changes directly or through a supervisor",
         "goal diff --digest" => "Show the SHA-256 digest and base revision of the staged batch",
@@ -179,6 +180,7 @@ entries! {
         "  --checkpoint" => "Pause at a durable checkpoint for find-greeting@2 or @7",
         "  --stage-rename [<new-name>]" => "Use the granted name or supply one (repeat with names for two files)",
         "  --stage-write [<literal>]" => "Use the exact grant or propose bytes within a size-limited grant",
+        "  --stage-create" => "Stage the new file authorized by goal grant-create",
         "  --stage-file-pair <rename|write> <rename|write>" => "Use two exact grants in grant order",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
         "  --mock organize-file@1" => "Stage a granted name when the file contains Hello",

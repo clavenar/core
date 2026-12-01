@@ -32,6 +32,27 @@ fn review_is_live(review: TimedReviewToken, now_ns: u64) -> bool {
     (issued_at_ns..review.deadline_ns).contains(&now_ns)
 }
 
+fn with_creation_input<T>(
+    name_len: usize,
+    contents_len: usize,
+    copy: impl FnOnce(&mut [u8], &mut [u8]) -> bool,
+    apply: impl FnOnce(&[u8], &[u8]) -> Result<T, RenameDenial>,
+) -> Result<T, RenameDenial> {
+    let mut basename = [0; PATH_MAX_BYTES];
+    let mut contents = [0; FILE_REPLACEMENT_MAX_BYTES];
+    let name = basename
+        .get_mut(..name_len)
+        .filter(|name| !name.is_empty())
+        .ok_or(RenameDenial::InvalidBasename)?;
+    let data = contents
+        .get_mut(..contents_len)
+        .ok_or(RenameDenial::InvalidBuffer)?;
+    if !copy(name, data) {
+        return Err(RenameDenial::InvalidBuffer);
+    }
+    apply(name, data)
+}
+
 fn journal_receipt(record: JournalRecord) -> CommitReceipt {
     CommitReceipt {
         generation: NonZeroU64::new(record.generation).expect("journal generation is nonzero"),
@@ -285,6 +306,7 @@ impl Goal {
         fs: &mut RamFs,
         outcome: Option<PublicationOutcome>,
     ) -> DiscardResult {
+        self.creation_grant = None;
         let discarded = self.discard_rename(fs, outcome);
         self.rename_policy.release_inputs(fs);
         discarded
@@ -347,20 +369,49 @@ impl Scheduler {
         let goal = self.goal.as_mut()?;
         let caller = LaunchParent::Shell;
         let outcome = goal.check_file_staging().and_then(|()| {
-            let mut basename = [0; PATH_MAX_BYTES];
-            let mut contents = [0; FILE_REPLACEMENT_MAX_BYTES];
-            let name = basename
-                .get_mut(..name_len)
-                .filter(|name| !name.is_empty())
-                .ok_or(RenameDenial::InvalidBasename)?;
-            let data = contents
-                .get_mut(..contents_len)
-                .ok_or(RenameDenial::InvalidBuffer)?;
-            if !copy(name, data) {
-                return Err(RenameDenial::InvalidBuffer);
-            }
-            let change = fs.stage_file_creation(name, data, &goal.rename_policy, caller)?;
-            goal.add_file_change(fs, change)
+            with_creation_input(name_len, contents_len, copy, |name, data| {
+                let change = fs.stage_file_creation(name, data, &goal.rename_policy, caller)?;
+                goal.add_file_change(fs, change)
+            })
+        });
+        self.file_stage_result(caller, FileChangeKind::Create, outcome)
+    }
+
+    pub(crate) fn grant_goal_creation(
+        &mut self,
+        handle: usize,
+        fs: &RamFs,
+        name_len: usize,
+        contents_len: usize,
+        copy: impl FnOnce(&mut [u8], &mut [u8]) -> bool,
+    ) -> Option<usize> {
+        let goal = self.shell_goal(handle)?;
+        if goal.status() != GoalStatus::Ready || goal.guest_only || goal.creation_grant.is_some() {
+            return None;
+        }
+        let goal = self.goal.as_mut()?;
+        let grant = with_creation_input(name_len, contents_len, copy, |name, data| {
+            fs.grant_file_creation(name, data, &goal.rename_policy)
+        })
+        .ok()?;
+        goal.creation_grant = Some(grant);
+        Some(0)
+    }
+
+    pub(crate) fn stage_agent_creation(&mut self, fs: &mut RamFs) -> Option<usize> {
+        let (_, member, binding) = self.current_agent_member()?;
+        let caller = LaunchParent::Agent(member.handle);
+        let goal = self.goal.as_mut()?;
+        let outcome = goal.check_file_staging().and_then(|()| {
+            let grant = goal
+                .creation_grant
+                .as_ref()
+                .filter(|_| binding.definition.is_none())
+                .ok_or(RenameDenial::NoCreationGrant)?;
+            let change = grant.stage(fs, &goal.rename_policy, caller)?;
+            goal.add_file_change(fs, change)?;
+            goal.creation_grant = None;
+            Ok(())
         });
         self.file_stage_result(caller, FileChangeKind::Create, outcome)
     }

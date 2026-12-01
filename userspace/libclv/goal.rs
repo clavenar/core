@@ -22,7 +22,7 @@ use clv_abi::goal::{
     COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DISCARDED_CREATION,
     DISCARDED_REPLACEMENT, EncodedGoalCreate, FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT,
     GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
-    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
+    GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
     RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_CREATION,
     STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
     decode_file_changes, decode_rename_batch,
@@ -321,13 +321,22 @@ pub fn stage_replacement(goal: usize, fd: usize, contents: &[u8]) -> bool {
 
 /// Stages a new file within the owner's approved publication directory.
 pub fn stage_creation(goal: usize, basename: &[u8], contents: &[u8]) -> bool {
+    submit_creation(goal, basename, contents, STAGE_FILE_CREATION)
+}
+
+/// Authorizes the direct agent to stage one exact new file.
+pub fn grant_file_creation(goal: usize, basename: &[u8], contents: &[u8]) -> bool {
+    submit_creation(goal, basename, contents, GRANT_FILE_CREATION)
+}
+
+fn submit_creation(goal: usize, basename: &[u8], contents: &[u8], mode: usize) -> bool {
     super::ecall6(
         SYS_GOAL_STAGE_RENAME,
         goal,
         basename.as_ptr().expose_provenance(),
         basename.len(),
         contents.as_ptr().expose_provenance(),
-        STAGE_FILE_CREATION,
+        mode,
         contents.len(),
     )
     .0 == 0

@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 use super::durable::{EncodedFiles, FileEntry, RenameJournalFormat};
 use super::{
-    CWD_PATH_CAPACITY, DirectoryId, NAME_LIMIT, Name, Node, RamFs, Revision, TaskFs,
-    WRITABLE_FILE_CAPACITY, WritableFile,
+    CWD_PATH_CAPACITY, DirectoryId, GrantReplacement, NAME_LIMIT, Name, Node, RamFs, Revision,
+    TaskFs, WRITABLE_FILE_CAPACITY, WritableFile,
 };
 
 const SOURCE_CAPACITY: usize = CWD_PATH_CAPACITY + 1 + NAME_LIMIT;
@@ -36,6 +36,31 @@ pub(crate) struct RenamePolicy {
     required_text: Option<RenameText>,
     replacement_limit: Option<usize>,
     durable: Option<DurableRename>,
+}
+
+pub(crate) struct FileCreationGrant {
+    basename: Name,
+    contents: GrantReplacement,
+    base: Revision,
+}
+
+impl FileCreationGrant {
+    pub(crate) fn stage(
+        &self,
+        fs: &mut RamFs,
+        policy: &RenamePolicy,
+        caller: LaunchParent,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        if fs.revision != self.base {
+            return Err(RenameDenial::BaseChanged);
+        }
+        fs.stage_file_creation(
+            self.basename.as_bytes(),
+            self.contents.as_bytes(),
+            policy,
+            caller,
+        )
+    }
 }
 
 impl RenamePolicy {
@@ -583,13 +608,46 @@ impl RamFs {
         policy: &RenamePolicy,
         caller: LaunchParent,
     ) -> Result<StagedFileChange, RenameDenial> {
-        if contents.len() > FILE_REPLACEMENT_MAX_BYTES {
+        let index = self.creation_slot(basename, contents.len(), policy)?;
+        let mut file = WritableFile::new(policy.directory, basename, false)
+            .expect("validated creation basename");
+        let staged =
+            StagedFileChange::new(self, index, &file, FileChange::Create(contents), caller)
+                .ok_or(RenameDenial::InvalidBasename)?;
+        file.linked = false;
+        file.references = 1;
+        self.writable[index] = Some(file);
+        Ok(staged)
+    }
+
+    pub(crate) fn grant_file_creation(
+        &self,
+        basename: &[u8],
+        contents: &[u8],
+        policy: &RenamePolicy,
+    ) -> Result<FileCreationGrant, RenameDenial> {
+        self.creation_slot(basename, contents.len(), policy)?;
+        Ok(FileCreationGrant {
+            basename: Name::new(basename).expect("validated creation basename"),
+            contents: GrantReplacement::from_bytes(contents).expect("validated creation length"),
+            base: self.revision,
+        })
+    }
+
+    fn creation_slot(
+        &self,
+        basename: &[u8],
+        length: usize,
+        policy: &RenamePolicy,
+    ) -> Result<usize, RenameDenial> {
+        if length > FILE_REPLACEMENT_MAX_BYTES {
             return Err(RenameDenial::InvalidBuffer);
         }
-        policy.check_replacement_bytes(contents.len())?;
+        policy.check_replacement_bytes(length)?;
+        if !Name::valid(basename) {
+            return Err(RenameDenial::InvalidBasename);
+        }
         let parent = policy.directory;
-        let mut file =
-            WritableFile::new(parent, basename, false).ok_or(RenameDenial::InvalidBasename)?;
         let index = self
             .writable
             .iter()
@@ -601,13 +659,7 @@ impl RamFs {
         if !policy.allows(self, index, parent) {
             return Err(RenameDenial::OutsideRenameScope);
         }
-        let staged =
-            StagedFileChange::new(self, index, &file, FileChange::Create(contents), caller)
-                .ok_or(RenameDenial::InvalidBasename)?;
-        file.linked = false;
-        file.references = 1;
-        self.writable[index] = Some(file);
-        Ok(staged)
+        Ok(index)
     }
 
     fn destination_taken(

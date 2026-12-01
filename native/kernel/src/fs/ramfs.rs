@@ -7,7 +7,8 @@ use clv_abi::agent::SHA256_BYTES;
 pub(crate) use durable::{RenameJournalFormat, SavedFiles};
 pub(crate) use handles::{FileGrant, FileGrantMode, GrantArgument, GrantReplacement, TaskFs};
 pub(crate) use rename::{
-    DurableRename, PreparedFileChanges, RenamePolicy, StagedFileChange, StagedFileChanges,
+    DurableRename, FileCreationGrant, PreparedFileChanges, RenamePolicy, StagedFileChange,
+    StagedFileChanges,
 };
 
 const WRITABLE_FILE_COUNT: usize = 4;

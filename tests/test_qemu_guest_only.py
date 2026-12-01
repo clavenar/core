@@ -3817,6 +3817,59 @@ class GuestOnlyShellTest(unittest.TestCase):
             )
             self.expect_line("goal close", b"goal closed")
 
+    def test_agent_creation_grant_is_exact_revision_bound_and_revocable(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/base.txt original")
+            for case in ("missing", "stale", "revoked-before", "revoked-after", "published"):
+                with self.subTest(case=case):
+                    goal = self.create_goal(
+                        "--publish-under /work --replacement-bytes 8 --require-rename-review echo"
+                    )
+                    if case != "missing":
+                        self.expect_line("goal grant-create ../outside approved", b"cannot grant creation")
+                        self.expect_line("goal grant-create base.txt approved", b"cannot grant creation")
+                        self.expect_line("goal grant-create too-large.txt too-large", b"cannot grant creation")
+                        self.expect_line("goal grant-create report.txt approved", b"creation granted")
+                        self.expect_line("goal grant-create other.txt other", b"cannot grant creation")
+                    if case == "stale":
+                        self.shell.command("write /work/base.txt changed")
+                    if case == "revoked-before":
+                        launch = self.shell.command("agent run --suspended hello --stage-create")
+                        child = self.agent_child_handle(launch)
+                        self.expect_line("goal revoke-file", b"file revoked")
+                        self.expect_line("agent resume", b"agent resumed")
+                    else:
+                        child = self.launch_agent("--stage-create")
+                    self.expect_line("cat /work/report.txt", b"cannot open path")
+                    self.expect_line("cat /work/other.txt", b"cannot open path")
+                    if case in ("revoked-after", "published"):
+                        self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                        diff = self.expect_line("goal diff --via echo", b'create /work/report.txt with "approved"')
+                        self.assertIn(b"ready to commit", diff)
+                        if case == "revoked-after":
+                            self.expect_line("goal revoke-file", b"staged file changes discarded")
+                            self.expect_line("goal diff", b"no staged changes")
+                            self.expect_line("cat /work/report.txt", b"cannot open path")
+                            decision = b"outcome=discarded-by-revoke"
+                        else:
+                            self.expect_line("goal commit", b"\x1b[32mcreation committed\x1b[0m")
+                            self.expect_line("cat /work/report.txt", b"approved")
+                            decision = b"outcome=published"
+                        row, = self.expect_transaction_audit(goal, "publication", 1)
+                        self.assertIn(decision, row)
+                        self.assertTrue(row.endswith(b" staged_by=" + child), row)
+                    else:
+                        self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                        self.expect_line("goal diff", b"no staged changes")
+                        reason = b"base-changed" if case == "stale" else b"no-creation-grant"
+                        self.expect_line(
+                            "goal observe --replay-file-stage",
+                            b"first retained match operation=creation denied=%s caller=agent caller_child=%s"
+                            % (reason, child),
+                        )
+                    self.expect_line("goal close", b"goal closed")
+
     def test_durable_creation_recovers_contents_and_batch_digest(self):
         with TemporaryDirectory(prefix="clavenar-durable-creation-") as directory:
             journal = Path(directory) / "tree.img"

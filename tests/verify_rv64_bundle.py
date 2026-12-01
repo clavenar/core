@@ -240,13 +240,42 @@ def verify_external_publication(kernel, program, journal):
         assert len(published) == 2, audit
         assert all(b"reviewer=" + reviewer[1] in row and row.endswith(digest_field) for row in published), audit
 
+        assert b"goal closed" in guest.command("goal close").splitlines()
+        created = guest.command("goal create --durable --publish-under /work")
+        assert b"goal created 0x" in created, created
+        grant = guest.command('goal grant-create report.txt "approved output"').splitlines()
+        assert b"creation granted" in grant, grant
+        launch = guest.command("agent run external --stage-create")
+        child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
+        assert child, launch
+        assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+        assert b"cannot open path" in guest.command("cat /work/report.txt").splitlines()
+        reviewed = guest.command("goal diff --via echo")
+        assert b'create /work/report.txt with "approved output"' in reviewed and b"ready to commit" in reviewed, reviewed
+        staged = guest.command("goal diff --digest")
+        digest_match = re.search(rb"(?m)^file batch base=\d+ entries=1 sha256=([0-9a-f]{64})\r?$", staged)
+        assert digest_match, staged
+        digest = digest_match[1]
+        result = guest.command(f"goal commit --digest {digest.decode()}")
+        assert b"creation committed" in result, result
+        receipt = re.search(rb"(?m)^durable commit (generation=0x0+2 checksum=0x[0-9a-f]{16})\r?$", result)
+        assert receipt, result
+        confirmed = receipt[1] + b" batch_sha256=" + digest
+        audit = guest.command("goal audit --publication-digest").splitlines()
+        assert any(
+            row.startswith(b'target="/work/report.txt" creation_bytes=15 ')
+            and b"outcome=published" in row and b" staged_by=" + child[1] in row
+            and row.endswith(b" batch_sha256=" + digest)
+            for row in audit
+        ), audit
+
     durable_image = journal.read_bytes()
     with closing(QemuShell(journal, read_only=True, kernel=kernel)) as guest:
         boot = guest.read_prompt("read-only publication recovery").splitlines()
         assert b"durable rename recovered " + receipt[1] in boot, boot
         status = guest.command("goal status --durable").splitlines()
         assert b"durable_format=tree-digest journal_writes=unavailable " + confirmed in status, status
-        for name, contents in (("final-a.txt", b"alpha"), ("final-b.txt", b"beta")):
+        for name, contents in (("final-a.txt", b"alpha"), ("final-b.txt", b"beta"), ("report.txt", b"approved output")):
             result = guest.command(f"cat /work/{name}").splitlines()
             assert contents in result, result
     assert journal.read_bytes() == durable_image, "The read-only boot changed the journal."

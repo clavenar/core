@@ -47,7 +47,8 @@ use super::{
 };
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{
-    DirectoryId, DurableRename, FileGrant, FileGrantMode, RamFs, RenamePolicy, TaskFs,
+    DirectoryId, DurableRename, FileCreationGrant, FileGrant, FileGrantMode, RamFs, RenamePolicy,
+    TaskFs,
 };
 use crate::ipc::{Message, MessageKind};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
@@ -153,6 +154,7 @@ pub(super) struct Goal {
     checkpoint_child: Option<usize>,
     cancel_reason: GoalCancelReason,
     file_grants: [Option<FileGrant>; MAX_GOAL_RENAMES],
+    creation_grant: Option<FileCreationGrant>,
     rename_policy: RenamePolicy,
     require_rename_review: bool,
     rename_limit: usize,
@@ -221,6 +223,7 @@ impl Goal {
             checkpoint_child: None,
             cancel_reason: GoalCancelReason::Unspecified,
             file_grants: [const { None }; MAX_GOAL_RENAMES],
+            creation_grant: None,
             rename_policy,
             require_rename_review: policy.require_rename_review || policy.durable,
             rename_limit: policy.rename_limit,
@@ -690,6 +693,7 @@ impl Scheduler {
             .expect("revocation requires the current goal");
         let handle = goal.handle;
         goal.release_files(fs);
+        goal.creation_grant = None;
         let rename_discarded = goal.discard_granted_rename(fs);
         // A full goal has released its pins. Issued handles still carry the goal ID.
         let revoked_descriptors = self

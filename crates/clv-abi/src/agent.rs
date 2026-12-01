@@ -29,6 +29,8 @@ pub const RUN_STAGE_REPLACEMENT: usize = 2048;
 pub const RUN_PROPOSE_REPLACEMENT: usize = 4096;
 /// Selects two operations that use the exact contents of file grants.
 pub const RUN_STAGE_GRANTED_FILE_PAIR: usize = 8192;
+/// Selects an empty request to stage the new file authorized by a creation grant.
+pub const RUN_STAGE_CREATION: usize = 16384;
 /// Selects an owner read of the completed checkpoint in reply receive.
 pub const RECV_CHECKPOINT: usize = 1;
 /// Allows the boot shell to receive a protected reply.

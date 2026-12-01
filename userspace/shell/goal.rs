@@ -81,6 +81,7 @@ pub(super) fn command(
             });
         }),
         (Subcommand::GrantFile, arguments) => grant_file(handle, arguments),
+        (Subcommand::GrantCreate, arguments) => with_current(current, |goal| grant_creation(goal.handle, arguments)),
         (Subcommand::StageRename, arguments) => stage_rename(handle, arguments),
         (Subcommand::StageWrite, arguments) => with_current(current, |goal| stage_contents(goal, arguments, false)),
         (Subcommand::StageCreate, arguments) => with_current(current, |goal| stage_contents(goal, arguments, true)),
@@ -298,10 +299,7 @@ fn stage_rename(goal: Option<usize>, arguments: &[u8]) {
 
 fn stage_contents(current: &mut CurrentGoal, arguments: &[u8], create: bool) {
     let entry = if create { Entry::StageCreate } else { Entry::StageWrite };
-    let Some((path, rest)) = split_literal(arguments) else {
-        return entry.usage();
-    };
-    let Some((contents, b"")) = split_literal(rest) else {
+    let Some((path, contents)) = file_and_contents(arguments) else {
         return entry.usage();
     };
     let staged = if create {
@@ -323,6 +321,23 @@ fn stage_contents(current: &mut CurrentGoal, arguments: &[u8], create: bool) {
         (false, true) => b"replacement staged\r\n",
         (false, false) => b"cannot stage replacement\r\n",
     });
+}
+
+fn grant_creation(goal: usize, arguments: &[u8]) {
+    let Some((basename, contents)) = file_and_contents(arguments) else {
+        return Entry::GrantCreate.usage();
+    };
+    print(if goal::grant_file_creation(goal, basename, contents) {
+        b"creation granted\r\n"
+    } else {
+        b"cannot grant creation\r\n"
+    });
+}
+
+fn file_and_contents(arguments: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (path, rest) = split_literal(arguments)?;
+    let (contents, b"") = split_literal(rest)? else { return None };
+    Some((path, contents))
 }
 
 #[inline(never)]

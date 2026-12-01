@@ -4,9 +4,9 @@ use clv_abi::agent::{
     AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError,
     NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_GRANTED_FILE_PAIR,
-    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES,
-    decode_granted_file_pair, decode_rename_pair,
+    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
+    RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT,
+    RUN_SUSPENDED, SHA256_BYTES, decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
@@ -23,13 +23,14 @@ use clv_abi::goal::{
     COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
     DISCARDED_CREATION, DISCARDED_REPLACEMENT, DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST,
     FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
-    GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
-    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
-    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, RENAME_DELEGATION_MAX_BYTES,
-    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
-    ReviewToken, STAGE_FILE_CREATION, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_FILE_PAIR,
-    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION,
+    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind,
+    GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
+    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
+    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_CREATION,
+    STAGE_FILE_REPLACEMENT, STAGE_GRANTED_CREATION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
+    STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -303,12 +304,24 @@ pub(crate) fn dispatch(
                 })
                 .unwrap_or(SYSCALL_ERROR)
         }
-        SYS_GOAL_STAGE_RENAME if frame.registers[REG_A4] == STAGE_FILE_CREATION => scheduler
-            .stage_goal_creation(a0, fs, a2, frame.registers[REG_A5], |name, contents| {
+        SYS_GOAL_STAGE_RENAME
+            if matches!(
+                frame.registers[REG_A4],
+                STAGE_FILE_CREATION | GRANT_FILE_CREATION
+            ) =>
+        {
+            let copy = |name: &mut [u8], contents: &mut [u8]| {
                 memory.copy_from_user(a1, name)
                     && (contents.is_empty() || memory.copy_from_user(a3, contents))
-            })
-            .unwrap_or(SYSCALL_ERROR),
+            };
+            let length = frame.registers[REG_A5];
+            if frame.registers[REG_A4] == GRANT_FILE_CREATION {
+                scheduler.grant_goal_creation(a0, fs, a2, length, copy)
+            } else {
+                scheduler.stage_goal_creation(a0, fs, a2, length, copy)
+            }
+            .unwrap_or(SYSCALL_ERROR)
+        }
         SYS_GOAL_STAGE_RENAME if frame.registers[REG_A4] == 0 => scheduler
             .stage_goal_rename(a0, fs, a1, a3, |name| memory.copy_from_user(a2, name))
             .unwrap_or(SYSCALL_ERROR),
@@ -338,6 +351,9 @@ pub(crate) fn dispatch(
             .and_then(|mask| decode_granted_file_pair(&[mask]))
             .and_then(|operations| scheduler.stage_agent_file_pair(fs, [a0, a1], operations))
             .unwrap_or(SYSCALL_ERROR),
+        SYS_AGENT_STAGE_RENAME if a3 == STAGE_GRANTED_CREATION && a0 == 0 && a1 == 0 && a2 == 0 => {
+            scheduler.stage_agent_creation(fs).unwrap_or(SYSCALL_ERROR)
+        }
         SYS_AGENT_STAGE_RENAME
             if a3 == STAGE_PROPOSED_REPLACEMENT
                 || (a3 == STAGE_GRANTED_REPLACEMENT && a1 == 0 && a2 == 0) =>
@@ -1087,6 +1103,7 @@ fn run_requested_agent(
         RUN_STAGE_REPLACEMENT if staging_agent && length == 0 => RequestKind::StageReplacement,
         RUN_PROPOSE_REPLACEMENT if staging_agent => RequestKind::ProposeReplacement,
         RUN_STAGE_GRANTED_FILE_PAIR if staging_agent => RequestKind::StageGrantedFilePair,
+        RUN_STAGE_CREATION if staging_agent && length == 0 => RequestKind::StageCreation,
         RUN_HTTPS_PROBE if empty_hello => RequestKind::HttpsProbe,
         RUN_MCP_INIT if empty_hello => RequestKind::McpInit,
         RUN_MCP_LIST if empty_hello => RequestKind::McpList,

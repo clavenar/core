@@ -6209,6 +6209,29 @@ slot. For reboot recovery, attach a
 [tree journal](#persist-a-reviewed-workspace-rename) and add `--durable`
 to the goal creation command.
 
+#### Grant an agent one new file
+
+The owner supplies the exact name and contents while the goal is ready.
+The grant applies to the direct agent at the current RamFS revision.
+
+```text
+mkdir /work
+goal create --publish-under /work --require-rename-review echo
+goal grant-create report.txt "approved result"
+agent run hello --stage-create
+wait hello
+goal diff --via echo
+goal commit
+goal audit --publication
+cat /work/report.txt
+goal close
+```
+
+The publication audit attributes the creation to the agent's launch.
+Use `goal revoke-file` to revoke the grant or discard the batch it staged.
+A RamFS change between grant and staging causes a `base-changed` denial.
+Inspect the reason with `goal observe --replay-file-stage`.
+
 #### Give one agent both file grants
 
 Run this in a fresh guest. Grant the edits in the order the agent should
