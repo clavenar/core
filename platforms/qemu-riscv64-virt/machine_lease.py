@@ -30,7 +30,7 @@ def exec_child(parent, command):
     os.execvp(command[0], command)
 
 
-def supervise(command, milliseconds):
+def supervise(command, milliseconds, record=None):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -47,19 +47,25 @@ def supervise(command, milliseconds):
         # The supervisor owns temporary boot inputs and sockets even if the
         # broker is stopped in the middle of a host request.
         with TemporaryDirectory(prefix="clavenar-machine-") as directory:
-            with Popen(owned_command(command), start_new_session=True, env={**os.environ, "TMPDIR": directory,
-                                                                     "CLV_LEASED_WORKER": "1"}) as worker:
+            env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
+            with Popen(owned_command(command), start_new_session=True, env=env) as worker:
                 try:
+                    if record:
+                        record.update("booting")
                     while stopped is None:
                         remaining = deadline - monotonic()
                         if remaining <= 0:
-                            return 124
+                            code, result = 124, "expired"
+                            break
                         try:
                             code = worker.wait(timeout=min(remaining, 0.1))
-                            return 128 - code if code < 0 else code
                         except TimeoutExpired:
                             continue
-                    return 128 + stopped
+                        code = 128 - code if code < 0 else code
+                        result = "finished" if code == 0 else "failed"
+                        break
+                    else:
+                        code, result = 128 + stopped, "cancelled"
                 finally:
                     try:
                         os.killpg(worker.pid, SIGKILL)
@@ -72,6 +78,13 @@ def supervise(command, milliseconds):
                                 os.waitpid(-worker.pid, 0)
                             except ChildProcessError:
                                 break
+        if record:
+            record.finish(result, code)
+        return code
+    except OSError:
+        if record:
+            record.finish("failed", 1)
+        raise
     finally:
         for sig, previous in handlers.items():
             signal(sig, previous)

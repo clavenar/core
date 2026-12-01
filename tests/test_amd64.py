@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, closing
 from hashlib import sha256
+import json
 import os
 import re
 import sqlite3
@@ -303,6 +304,25 @@ class Amd64Boot(unittest.TestCase):
             self.assertRegex(status, r"(?m)^Seccomp:\s+2$")
             self.assertRegex(status, r"(?m)^NoNewPrivs:\s+1$")
             self.assertIn(b"Hello from RamFS", guest.command("cat /hello.txt"))
+
+    def test_machine_record_survives_expiry(self):
+        with TemporaryDirectory() as directory:
+            record = Path(directory) / "machine"
+            args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "1800", "--machine-dir", record]
+            with closing(QemuShell(broker_args=args)) as guest:
+                self.assertIn(b"host bridge ready", guest.read_prompt("recorded boot"))
+                started = json.loads((record / "machine.json").read_text())
+                self.assertEqual(started["state"], "booting")
+                self.assertEqual(guest.guest.wait(timeout=4), 124)
+            bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+            finished = json.loads(run([sys.executable, bridge, "--machine-status", record],
+                                      check=True, capture_output=True).stdout)
+            self.assertEqual(finished["machine_id"], started["machine_id"])
+            self.assertEqual((finished["state"], finished["exit_status"]), ("expired", 124))
+            self.assertGreater(finished["finished_unix_ns"], started["created_unix_ns"])
+            retry = run([sys.executable, bridge, *args], capture_output=True)
+            self.assertNotEqual(retry.returncode, 0)
+            self.assertEqual(json.loads((record / "machine.json").read_text()), finished)
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
