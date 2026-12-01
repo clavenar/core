@@ -10,7 +10,6 @@ const FIRST_INTERRUPT: u32 = 1;
 
 const MAGIC_VALUE: u32 = 0x7472_6976;
 const MODERN_VERSION: u32 = 2;
-const VERSION_1_HIGH_BIT: u32 = 1; // VIRTIO_F_VERSION_1 is feature bit 32.
 
 const MAGIC: usize = 0x000;
 const VERSION: usize = 0x004;
@@ -33,36 +32,8 @@ const QUEUE_DEVICE: usize = 0x0a0;
 const CONFIG_GENERATION: usize = 0x0fc;
 const CONFIG: usize = 0x100;
 
-const ACKNOWLEDGE: u32 = 1;
-const DRIVER: u32 = 2;
-const DRIVER_OK: u32 = 4;
-const FEATURES_OK: u32 = 8;
-const DEVICE_NEEDS_RESET: u32 = 64;
-const FAILED: u32 = 128;
 const USED_BUFFER_INTERRUPT: u32 = 1;
 const CONFIG_CHANGE_INTERRUPT: u32 = 2;
-
-#[derive(Clone, Copy)]
-pub(super) struct DeviceStatus(u32);
-
-impl DeviceStatus {
-    fn has(self, required: u32) -> bool {
-        self.0 & (required | DEVICE_NEEDS_RESET | FAILED) == required
-    }
-
-    pub(super) fn operational(self) -> bool {
-        self.has(FEATURES_OK | DRIVER_OK)
-    }
-
-    pub(super) fn reset_requested(self) -> bool {
-        self.0 & (DEVICE_NEEDS_RESET | FAILED) == DEVICE_NEEDS_RESET
-    }
-
-    #[cfg(feature = "qemu-netd-restart-test")]
-    pub(super) fn with_reset_request(self) -> Self {
-        Self(self.0 | DEVICE_NEEDS_RESET)
-    }
-}
 
 pub(super) struct Device {
     base: usize,
@@ -106,46 +77,6 @@ impl Device {
         if pending != 0 {
             self.write(INTERRUPT_ACK, pending);
         }
-    }
-
-    pub(super) fn reset(&self, deadline: u64) -> bool {
-        self.request_reset();
-        loop {
-            if self.reset_acknowledged() {
-                return true;
-            }
-            if monotonic_nanos() >= deadline {
-                return false;
-            }
-            core::hint::spin_loop();
-        }
-    }
-
-    pub(super) fn request_reset(&self) {
-        self.write(STATUS, 0);
-    }
-
-    pub(super) fn reset_acknowledged(&self) -> bool {
-        self.read(STATUS) == 0
-    }
-
-    pub(super) fn negotiate(&self, supported_features: u32) -> Option<u32> {
-        self.write(STATUS, ACKNOWLEDGE);
-        self.write(STATUS, ACKNOWLEDGE | DRIVER);
-
-        self.write(DEVICE_FEATURES_SEL, 0);
-        let features = self.read(DEVICE_FEATURES) & supported_features;
-        self.write(DEVICE_FEATURES_SEL, 1);
-        if self.read(DEVICE_FEATURES) & VERSION_1_HIGH_BIT == 0 {
-            return None;
-        }
-        // Accept VERSION_1 and the device-specific features supported by the driver.
-        self.write(DRIVER_FEATURES_SEL, 0);
-        self.write(DRIVER_FEATURES, features);
-        self.write(DRIVER_FEATURES_SEL, 1);
-        self.write(DRIVER_FEATURES, VERSION_1_HIGH_BIT);
-        self.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
-        self.status().has(FEATURES_OK).then_some(features)
     }
 
     /// # Safety
@@ -204,19 +135,6 @@ impl Device {
         self.read(QUEUE_READY) == 1
     }
 
-    pub(super) fn start(&self) -> bool {
-        self.write(STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
-        self.operational()
-    }
-
-    pub(super) fn operational(&self) -> bool {
-        self.status().operational()
-    }
-
-    pub(super) fn status(&self) -> DeviceStatus {
-        DeviceStatus(self.read(STATUS))
-    }
-
     pub(super) fn notify(&self, index: u32) {
         self.write(QUEUE_NOTIFY, index);
     }
@@ -240,5 +158,22 @@ impl Device {
         let address = without_provenance_mut::<u32>(self.base + register);
         // SAFETY: The selected transport exposes aligned 32-bit registers.
         unsafe { address.write_volatile(value.to_le()) };
+    }
+}
+
+impl super::control::Control for Device {
+    fn read_status(&self) -> u8 {
+        self.read(STATUS) as u8
+    }
+    fn write_status(&self, value: u8) {
+        self.write(STATUS, u32::from(value));
+    }
+    fn device_features(&self, bank: u32) -> u32 {
+        self.write(DEVICE_FEATURES_SEL, bank);
+        self.read(DEVICE_FEATURES)
+    }
+    fn accept_features(&self, bank: u32, bits: u32) {
+        self.write(DRIVER_FEATURES_SEL, bank);
+        self.write(DRIVER_FEATURES, bits);
     }
 }

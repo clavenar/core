@@ -1,3 +1,4 @@
+use super::control::Control;
 use clv_abi::bridge::MAX_WIRE_BYTES as BUFFER_BYTES;
 
 use super::mmio::Device;

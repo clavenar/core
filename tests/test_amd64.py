@@ -152,6 +152,7 @@ class Amd64Boot(unittest.TestCase):
                 ])
                 self.assertIn(b"PCI virtio 00:06.0 type=4\r\n", output)
                 self.assertIn(b"PCI virtio type=4 version1=1", output)
+                self.assertIn(b"PCI entropy features accepted", output)
                 self.assertRegex(output, rb"PCI modern transport capabilities present common=0x[1-9a-f][0-9a-f]+ notify=0x[1-9a-f][0-9a-f]+")
 
     def test_native_abi(self):

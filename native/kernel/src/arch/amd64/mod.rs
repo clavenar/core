@@ -54,6 +54,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         "AMD64 TSC frequency={hz} Hz, uptime={} ns\r\n",
         timer::monotonic_nanos()
     );
+    devices.check_entropy_transport();
     let root = space.root_address();
     let _ = write!(
         serial::Writer,

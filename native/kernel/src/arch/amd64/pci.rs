@@ -1,6 +1,7 @@
 //! PCI configuration mechanism one on the reference PC's root bus.
 use super::io::{read_u32, write_u16, write_u32};
 use super::{pvh::BootInfo, serial};
+use crate::drivers::virtio::control::Control;
 use clavenar_kernel_portable::frame::FRAME_SIZE;
 use clavenar_kernel_portable::virtio_pci::Region;
 use core::fmt::Write;
@@ -183,14 +184,6 @@ impl Transport {
         .into_iter()
         .flatten()
     }
-
-    fn feature_high(self) -> u32 {
-        // The capability parser checked the common configuration size and alignment.
-        unsafe {
-            (self.common.base as *mut u32).write_volatile(1);
-            ((self.common.base + 4) as *const u32).read_volatile()
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -247,13 +240,49 @@ impl Devices {
     pub(super) fn enable_memory(&self) {
         for dev in self.iter() {
             dev.function.set_command(dev.function.read32(4) as u16 | 2);
-            let high = dev.transport.feature_high();
+            let high = dev.transport.device_features(1);
             let _ = write!(
                 serial::Writer,
                 "PCI virtio type={} version1={}\r\n",
                 dev.kind,
                 high & 1
             );
+        }
+    }
+}
+
+impl Control for Transport {
+    fn read_status(&self) -> u8 {
+        unsafe { ((self.common.base + 20) as *const u8).read_volatile() }
+    }
+    fn write_status(&self, value: u8) {
+        unsafe { ((self.common.base + 20) as *mut u8).write_volatile(value) };
+    }
+    fn device_features(&self, bank: u32) -> u32 {
+        // The common configuration capability provides these aligned fields.
+        unsafe {
+            (self.common.base as *mut u32).write_volatile(bank);
+            ((self.common.base + 4) as *const u32).read_volatile()
+        }
+    }
+    fn accept_features(&self, bank: u32, bits: u32) {
+        unsafe {
+            ((self.common.base + 8) as *mut u32).write_volatile(bank);
+            ((self.common.base + 12) as *mut u32).write_volatile(bits);
+        }
+    }
+}
+
+impl Devices {
+    pub(super) fn check_entropy_transport(&self) {
+        for dev in self.iter().filter(|dev| dev.kind == 4) {
+            let deadline = super::timer::monotonic_nanos().saturating_add(500_000_000);
+            if dev.transport.reset(deadline)
+                && dev.transport.negotiate(0).is_some()
+                && dev.transport.reset(deadline)
+            {
+                serial::write(b"PCI entropy features accepted\r\n");
+            }
         }
     }
 }

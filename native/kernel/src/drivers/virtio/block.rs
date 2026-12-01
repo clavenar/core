@@ -1,3 +1,4 @@
+use super::control::Control;
 mod journal;
 
 use super::mmio::Device;
