@@ -54,10 +54,11 @@ gdt_pointer:
 .section .data,"aw"
 .balign 4096
 pml4:
-    .quad pdpt + 3
+    .quad bootstrap_pdpt + 3
     .zero 4088
 .balign 4096
-pdpt:
+.global bootstrap_pdpt
+bootstrap_pdpt:
     .quad directory + 3
     .zero 4088
 .balign 4096

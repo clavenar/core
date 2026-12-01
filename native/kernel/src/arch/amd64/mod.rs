@@ -1,3 +1,4 @@
+mod paging;
 mod pvh;
 mod serial;
 
@@ -16,6 +17,10 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let map = unsafe { pvh::MemoryMap::from_loader(start_info) }.expect("invalid PVH memory map");
     let bytes = map.usable_bytes().expect("invalid PVH RAM size");
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
+    // SAFETY: Only this CPU enters here, before any tasks start.
+    let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
+    let root = paging::install_root(&mut frames).expect("no frame for PML4");
+    let _ = write!(serial::Writer, "AMD64 kernel page table={root:#x}\r\n");
     idle()
 }
 

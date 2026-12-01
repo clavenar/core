@@ -53,6 +53,18 @@ impl MemoryMap {
         Some(Self(regions))
     }
 
+    pub(super) fn contains_ram(&self, start: usize, end: usize) -> bool {
+        let (start, end) = (start as u64, end as u64);
+        start < end
+            && self
+                .0
+                .iter()
+                .any(|r| r.kind == 1 && r.start <= start && end <= r.start + r.length)
+            && !self.0.iter().any(|r| {
+                r.kind != 1 && r.length != 0 && r.start < end && start < r.start + r.length
+            })
+    }
+
     pub(super) fn usable_bytes(&self) -> Option<u64> {
         self.0
             .iter()
