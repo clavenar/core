@@ -490,8 +490,9 @@ or queueing an exchange.
 Admission consumes the operation's grant and binds the operation and peer
 to the calling agent's live goal and boot-unique child launch. The GET uses the launch handle
 as its request ID. Each MCP operation receives a fresh request ID for the
-whole exchange. The deadline is the earlier of five seconds after submission
-and the goal deadline.
+whole exchange. The deadline is the earlier of the peer's configured
+timeout from admission and the goal deadline. The default timeout is
+five seconds.
 
 | Operation in `a0` | Caller and arguments | Result |
 | --- | --- | --- |
@@ -555,7 +556,7 @@ discovery attempt and defaults to three.
 
 Since 0.1.49, the kernel records a timeout at the exchange deadline even
 if `netd` has yet to complete it. An earlier goal deadline still cancels
-the goal. Since 0.1.51, a request that stays queued to its five-second
+the goal. Since 0.1.51, a request that stays queued to its exchange
 deadline reports timeout and triggers bounded `netd` recovery. Operation 5
 refuses an expired claim. Cancelling a still-queued request before its
 deadline drops it and preserves the restart allowance.

@@ -147,8 +147,9 @@ requests, and missed startup, HTTPS claim or cleanup deadlines share one
 acknowledge its initialized interface and sockets. The kernel admits
 HTTPS and reports a successful restart after that acknowledgement.
 The kernel reports an HTTPS timeout at the exchange deadline. An unclaimed
-request triggers recovery at five seconds. An earlier goal expiry or
-cancellation drops the queued request and preserves the restart allowance.
+request triggers recovery at its exchange deadline, five seconds by default.
+An earlier goal expiry or cancellation drops the queued request and preserves
+the restart allowance.
 For claimed work, the goal keeps its transmit charges and `netd` gets 250 ms
 to clean up its DNS and TCP state before a restart.
 Restart uses an attached VirtIO-net device and fresh entropy.
@@ -188,6 +189,7 @@ ipv4 = "198.51.100.8"
 port = 9444
 ca_der = "other.der"
 https_path = "/diagnostics/ready"
+https_timeout_ms = 1500
 mcp_path = "/api/v1/search-mcp/"
 ```
 
@@ -220,6 +222,10 @@ its Streamable HTTP endpoint. They default to `/probe` and `/mcp`,
 respectively. Both accept an absolute path of up to 128 ASCII bytes
 using letters, digits, `/`, `-`, `.`, `_` or `~`, without dot segments
 or a leading double slash. [HTTP request targets](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.1)
+
+Set `https_timeout_ms` from 1 to 5000 to bound each HTTPS GET or MCP
+exchange with this peer. The default is 5000 ms from admission. An
+earlier goal deadline takes precedence.
 
 Set `mcp_version = "2026-07-28"` in a peer section to select
 per-request MCP. The default is `2025-11-25`. With the newer revision,

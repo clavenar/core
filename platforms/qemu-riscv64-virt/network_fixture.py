@@ -71,6 +71,7 @@ class HttpsFixture(NamedTuple):
     mcp_pattern: str = "Hello"
     mcp_catalog_pages: int | None = None
     https_path: str = "/probe"
+    https_timeout_ms: int | None = None
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -81,7 +82,7 @@ routed_https = HttpsFixture(
 secondary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.8"), hostname="mcp2.lab.clavenar.test",
     port=9444, selection="secondary", result_text="Hello from Lab", mcp_path="/api/v1/search-mcp/",
-    https_path="/diagnostics/ready",
+    https_path="/diagnostics/ready", https_timeout_ms=1500,
 )
 modern_https = secondary_https._replace(mcp_version="2026-07-28")
 authenticated_https = modern_https._replace(mcp_bearer_required=True)
@@ -1095,13 +1096,18 @@ def check_tls_prerequisite(host, guest, log, *, reason):
     finish_https_goal(guest, b"HTTPS probe unavailable")
 
 
-def check_https_authority(host, guest, log, *, grant):
-    start_https_goal(guest, log, grant=grant, timeout_ms=600 if grant else None)
+def check_https_authority(host, guest, log, *, grant, profile=default_https, cached=False):
+    start_https_goal(guest, log, grant=grant, timeout_ms=600 if grant else None, peer=profile.selection)
     if grant:
-        answer_guest_arp(host)
-        read_dns_query(host)
+        if not cached:
+            answer_guest_arp(host, profile.gateway_ip or profile.resolver_ip, client_ip=profile.client_ip)
+        read_dns_query(host, profile)
         start = monotonic()
-        finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline")
+        finish_https_goal(
+            guest, b"no message", spent=0, cancel_reason="deadline",
+            https_outcome=("https-probe", profile.selection or "primary", "cancelled reason=deadline"),
+            log=log,
+        )
         if monotonic() - start > 2:
             raise RuntimeError("The probe did not stop at the earlier goal deadline")
     else:
@@ -2021,6 +2027,7 @@ def check_unconfigured_peer(host, guest, _log):
 
 def profile_endpoint(section, profile, ca):
     https_path = "" if profile.https_path == "/probe" else f'https_path = "{profile.https_path}"\n'
+    timeout = "" if profile.https_timeout_ms is None else f"https_timeout_ms = {profile.https_timeout_ms}\n"
     path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
     version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
@@ -2029,7 +2036,7 @@ def profile_endpoint(section, profile, ca):
     pages = "" if profile.mcp_catalog_pages is None else f"mcp_catalog_pages = {profile.mcp_catalog_pages}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n{https_path}{path}{version}{bearer}{pin}{pattern}{pages}'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n{https_path}{timeout}{path}{version}{bearer}{pin}{pattern}{pages}'
     )
 
 
@@ -2271,6 +2278,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 check_tls_peer(host, guest, bytearray(), credentials=valid,
                                profile=profile, case="complete", cached=True)
                 print("Host verified the primary and secondary GETs use their own HTTPS paths", flush=True)
+                started = monotonic()
+                check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
+                               profile=secondary, case="stalled", cached=True)
+                elapsed = monotonic() - started
+                if not 1 <= elapsed < 3:
+                    raise RuntimeError(f"Expected the secondary request to time out after 1.5 s, took {elapsed:.2f} s")
+                check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
+                               profile=secondary, case="complete", cached=True)
+                check_https_authority(host, guest, bytearray(), grant=True, profile=secondary, cached=True)
+                print("Host verified the secondary HTTPS deadline and recovery on the same link", flush=True)
                 for peer, credentials, _ in additional:
                     if peer.mcp_catalog_pages == 1:
                         check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,

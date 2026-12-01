@@ -1,4 +1,4 @@
-use clv_abi::net::{HTTPS_PROBE_IPV4, HttpsPeer, MAX_MCP_CATALOG_PAGES};
+use clv_abi::net::{HTTPS_PROBE_IPV4, HTTPS_PROBE_TIMEOUT_NS, HttpsPeer, MAX_MCP_CATALOG_PAGES};
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
 use std::env;
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 // embedded-tls's rustpki verifier stores the hostname in a fixed-size buffer.
 const TLS_HOSTNAME_MAX_BYTES: usize = 64;
 const HTTPS_PATH_MAX_BYTES: usize = 128;
+const HTTPS_TIMEOUT_MAX_MS: u64 = HTTPS_PROBE_TIMEOUT_NS / 1_000_000;
 const MCP_PATTERN_MAX_BYTES: usize = 64;
 
 struct PeerSection {
@@ -57,6 +58,7 @@ struct Peer {
     ca_der: PathBuf,
     leaf_sha256: Option<LeafFingerprints>,
     https_path: Option<String>,
+    https_timeout_ms: Option<u64>,
     mcp_path: Option<String>,
     mcp_pattern: Option<String>,
     mcp_catalog_pages: Option<usize>,
@@ -180,6 +182,11 @@ impl Peer {
                 "network profile {field}.{name} must be an absolute path of up to {HTTPS_PATH_MAX_BYTES} bytes using letters, digits, /, -, ., _ or ~, with no dot segments"
             );
         }
+        assert!(
+            self.https_timeout_ms
+                .is_none_or(|timeout| (1..=HTTPS_TIMEOUT_MAX_MS).contains(&timeout)),
+            "network profile {field}.https_timeout_ms must be between 1 and {HTTPS_TIMEOUT_MAX_MS}"
+        );
         if let Some(pattern) = &self.mcp_pattern {
             assert!(
                 (1..=MCP_PATTERN_MAX_BYTES).contains(&pattern.len())
@@ -233,8 +240,12 @@ impl Peer {
         )
     }
 
-    fn kernel_settings(&self) -> ([u8; 4], bool) {
-        (self.ipv4.octets(), self.mcp_bearer_required)
+    fn kernel_settings(&self) -> ([u8; 4], bool, u64) {
+        (
+            self.ipv4.octets(),
+            self.mcp_bearer_required,
+            self.https_timeout_ms.unwrap_or(HTTPS_TIMEOUT_MAX_MS) * 1_000_000,
+        )
     }
 }
 
@@ -286,7 +297,8 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
         println!("cargo:rerun-if-env-changed=CLV_TLS_CA_DER");
         let mut settings = [None; HttpsPeer::COUNT];
         let mut roots = [const { None }; HttpsPeer::COUNT];
-        settings[HttpsPeer::Primary as usize] = Some((HTTPS_PROBE_IPV4, false));
+        settings[HttpsPeer::Primary as usize] =
+            Some((HTTPS_PROBE_IPV4, false, HTTPS_PROBE_TIMEOUT_NS));
         roots[HttpsPeer::Primary as usize] = env::var_os("CLV_TLS_CA_DER").map(PathBuf::from);
         (default_source, settings, roots)
     };

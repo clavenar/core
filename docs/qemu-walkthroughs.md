@@ -392,8 +392,8 @@ fixture returns HTTP 307 for a different host during a bearer-authorized
 call. Both report `redirect denied` with no follow-up traffic.
 [HTTP redirection](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)
 One deadline covers DNS resolution, TCP, TLS, the HTTP exchange and
-shutdown. It is five seconds from admission or the goal deadline,
-whichever comes first.
+shutdown. The peer's `https_timeout_ms` starts at admission and defaults
+to five seconds. An earlier goal deadline takes precedence.
 [WebPKI name verification](https://docs.rs/rustls-webpki/latest/webpki/struct.EndEntityCert.html#method.verify_is_valid_for_subject_name)
 
 Run this command at the Linux prompt in `core` with OpenSSL 3 and Python 3
@@ -809,6 +809,9 @@ A fresh goal succeeds when the same peer returns a complete first page.
 The fixture exercises calls to all four peers and HTTPS GETs to the primary
 and secondary in one VM. The primary uses the default `/probe` and the
 secondary sends its GET to `/diagnostics/ready` from `https_path`.
+A silent secondary request times out after the configured 1500 ms and a
+fresh GET succeeds on the same service. A separate goal cancels its caller
+at an earlier goal deadline.
 A primary MCP call succeeds with a 32,768-byte transmit allowance. The
 fixture compares the kernel's sent count with the Ethernet bytes it receives.
 With a warm gateway entry, a secondary goal with a 192-byte allowance sends

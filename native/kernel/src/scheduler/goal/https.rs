@@ -1,8 +1,8 @@
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HTTPS_PROBE_TIMEOUT_NS, HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTraffic, HttpsPeer,
-    HttpsRequest, HttpsStatus, McpToken, valid_mcp_token,
+    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithTraffic, HttpsPeer, HttpsRequest,
+    HttpsStatus, McpToken, valid_mcp_token,
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 
@@ -11,7 +11,9 @@ use super::Goal;
 use crate::arch::monotonic_nanos;
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
-const PEER_SETTINGS: [Option<([u8; 4], bool)>; HttpsPeer::COUNT] =
+type PeerSettings = ([u8; 4], bool, u64);
+
+const PEER_SETTINGS: [Option<PeerSettings>; HttpsPeer::COUNT] =
     include!(concat!(env!("OUT_DIR"), "/https-peer-settings.rs"));
 const HTTPS_CLEANUP_GRACE_NS: u64 = 250_000_000;
 
@@ -20,7 +22,7 @@ pub(crate) enum HttpsServiceTimeout {
     Cleanup,
 }
 
-pub(super) fn peer_settings(peer: HttpsPeer) -> Option<([u8; 4], bool)> {
+pub(super) fn peer_settings(peer: HttpsPeer) -> Option<PeerSettings> {
     PEER_SETTINGS[peer as usize]
 }
 
@@ -119,7 +121,8 @@ impl Scheduler {
             self.record_guest_only_egress(Some(launch), kind.into());
             return Err(HttpsStatus::EgressDenied);
         }
-        let (ipv4, bearer_required) = peer_settings(goal.https_peer).ok_or(HttpsStatus::Denied)?;
+        let (ipv4, bearer_required, timeout_ns) =
+            peer_settings(goal.https_peer).ok_or(HttpsStatus::Denied)?;
         let address = goal.https_peer.address_register(ipv4);
         let grant = kind.grant_bit();
         if goal.https_grants & grant == 0 {
@@ -129,7 +132,7 @@ impl Scheduler {
             return Err(HttpsStatus::AuthenticationRequired);
         }
         let now = monotonic_nanos();
-        let limit = now.saturating_add(HTTPS_PROBE_TIMEOUT_NS);
+        let limit = now.saturating_add(timeout_ns);
         let deadline = match goal.deadline {
             GoalDeadline::Unlimited => limit,
             GoalDeadline::At(at) if at > now => limit.min(at),
