@@ -1,12 +1,13 @@
 //! A bounded interpreter for import-free WebAssembly integer functions.
 //!
-//! The profile accepts a single exported `run` function of type
-//! `() -> i32` with constants and basic integer arithmetic. Binary encodings follow the
+//! The profile accepts a single exported `run` function with integer
+//! parameters and an `i32` result. Binary encodings follow the
 //! [WebAssembly specification](https://webassembly.github.io/spec/core/binary/modules.html).
 
 #![no_std]
 
 pub const MAX_MODULE_BYTES: usize = 256;
+pub const MAX_PARAMETERS: usize = 4;
 const MAX_INSTRUCTIONS: usize = 64;
 const MAX_OPERANDS: usize = 8;
 const MAX_LOCALS: usize = 8;
@@ -18,6 +19,7 @@ pub enum Error {
     UnsupportedModule,
     LimitExceeded,
     Trap,
+    ArgumentCount,
 }
 
 /// Evaluates the validated module's `run` export.
@@ -25,10 +27,16 @@ pub fn eval_i32(bytes: &[u8]) -> Result<i32, Error> {
     Module::parse(bytes)?.run_i32()
 }
 
+/// Evaluates the validated module's `run` export with typed arguments.
+pub fn eval_i32_with_args(bytes: &[u8], arguments: &[i32]) -> Result<i32, Error> {
+    Module::parse(bytes)?.run_i32_with_args(arguments)
+}
+
 /// A validated, allocation-free module that can be run more than once.
 pub struct Module {
     instructions: [Instruction; MAX_INSTRUCTIONS],
     length: usize,
+    parameters: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -56,9 +64,17 @@ impl Module {
         );
 
         let mut types = module.section(1)?;
-        if types.leb32(false)? != 1
-            || types.byte()? != 0x60
-            || types.leb32(false)? != 0
+        if types.leb32(false)? != 1 || types.byte()? != 0x60 {
+            return Err(Error::UnsupportedModule);
+        }
+        let parameters = types.leb32(false)? as usize;
+        if parameters > MAX_PARAMETERS {
+            return Err(Error::LimitExceeded);
+        }
+        if types
+            .take(parameters)?
+            .iter()
+            .any(|&value_type| value_type != 0x7f)
             || types.leb32(false)? != 1
             || types.byte()? != 0x7f
         {
@@ -88,13 +104,21 @@ impl Module {
         }
         let mut body = Reader(code.vector()?);
         code.finish()?;
-        let locals = parse_locals(&mut body)?;
-        parse_body(body, locals)
+        let locals = parameters + parse_locals(&mut body)?;
+        parse_body(body, locals, parameters)
     }
 
     pub fn run_i32(&self) -> Result<i32, Error> {
+        self.run_i32_with_args(&[])
+    }
+
+    pub fn run_i32_with_args(&self, arguments: &[i32]) -> Result<i32, Error> {
+        if arguments.len() != self.parameters {
+            return Err(Error::ArgumentCount);
+        }
         let mut operands = [0i32; MAX_OPERANDS];
-        let mut locals = [0i32; MAX_LOCALS];
+        let mut locals = [0i32; MAX_PARAMETERS + MAX_LOCALS];
+        locals[..arguments.len()].copy_from_slice(arguments);
         let mut depth = 0usize;
         // Parsing checked the stack height at every instruction.
         for &instruction in &self.instructions[..self.length] {
@@ -157,7 +181,7 @@ fn parse_locals(body: &mut Reader<'_>) -> Result<usize, Error> {
     Ok(total)
 }
 
-fn parse_body(mut body: Reader<'_>, locals: usize) -> Result<Module, Error> {
+fn parse_body(mut body: Reader<'_>, locals: usize, parameters: usize) -> Result<Module, Error> {
     let mut instructions = [Instruction::Nop; MAX_INSTRUCTIONS];
     let mut depth = 0usize;
     for length in 0..=MAX_INSTRUCTIONS {
@@ -168,6 +192,7 @@ fn parse_body(mut body: Reader<'_>, locals: usize) -> Result<Module, Error> {
                 .then_some(Module {
                     instructions,
                     length,
+                    parameters,
                 })
                 .ok_or(Error::InvalidModule);
         }
@@ -346,6 +371,13 @@ mod tests {
         bytes
     }
 
+    fn with_parameters(mut module: Vec<u8>, parameter_types: &[u8]) -> Vec<u8> {
+        module[9] += parameter_types.len() as u8;
+        module[12] = parameter_types.len() as u8;
+        module.splice(13..13, parameter_types.iter().copied());
+        module
+    }
+
     #[test]
     fn evaluates_signed_constants() {
         assert_eq!(eval_i32(&module(&[0x41, 42, 0x0b])), Ok(42));
@@ -507,6 +539,30 @@ mod tests {
         assert_eq!(eval_i32(&overflow), Err(Error::LimitExceeded));
         let wrong_type = module_with_locals(&[1, 1, 0x7e], &[0x20, 0, 0x0b]);
         assert_eq!(eval_i32(&wrong_type), Err(Error::UnsupportedModule));
+    }
+
+    #[test]
+    fn binds_typed_arguments_before_locals() {
+        let subtract = with_parameters(module(&[0x20, 0, 0x20, 1, 0x6b, 0x0b]), &[0x7f; 2]);
+        let compiled = Module::parse(&subtract).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[42, 7]), Ok(35));
+        assert_eq!(compiled.run_i32_with_args(&[7, 42]), Ok(-35));
+        assert_eq!(compiled.run_i32(), Err(Error::ArgumentCount));
+        assert_eq!(
+            compiled.run_i32_with_args(&[1, 2, 3]),
+            Err(Error::ArgumentCount)
+        );
+
+        let local = module_with_locals(&[1, 1, 0x7f], &[0x20, 1, 0x0b]);
+        let local = with_parameters(local, &[0x7f]);
+        assert_eq!(eval_i32_with_args(&local, &[7]), Ok(0));
+        let wrong_type = with_parameters(module(&[0x20, 0, 0x0b]), &[0x7e]);
+        assert_eq!(
+            eval_i32_with_args(&wrong_type, &[7]),
+            Err(Error::UnsupportedModule)
+        );
+        let overflow = with_parameters(module(&[0x20, 0, 0x0b]), &[0x7f; MAX_PARAMETERS + 1]);
+        assert_eq!(eval_i32(&overflow), Err(Error::LimitExceeded));
     }
 
     #[test]

@@ -294,11 +294,13 @@ status 1. The directory grant issues read-only handles.
 Use the Cargo command above with `--example wasm_const` and pass
 `target/riscv64gc-unknown-none-elf/release/examples/wasm_const` to QEMU's
 `-initrd`. At `clsh>`, run `run external` and then `wait external`.
-The exit status is `0x000000000000002a`, the module's result of 42.
+The example passes 1 to an exported function that adds 41. The module's
+result of 42 appears as exit status `0x000000000000002a`.
 
 The example links the allocation-free `clv-wasm` library into the worker.
 The profile accepts an import-free module of up to 256 bytes with one
-`run` export of type `() -> i32`. It supports constants, addition,
+`run` export with up to four `i32` arguments and one `i32` result.
+It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and
 bitwise and bit-counting operations. Shift and rotation counts use the low
 five bits of their operand. `drop` removes an operand and `select` chooses
@@ -313,7 +315,7 @@ each run, and access them with `local.get`, `local.set` and `local.tee`.
 execution. SDK callers can reuse the validated `Module` for another run.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
-Run the same module with the built-in agent at `clsh>`.
+Run a constant module with the built-in agent at `clsh>`.
 
 ```text
 goal create --reply-bytes 4
