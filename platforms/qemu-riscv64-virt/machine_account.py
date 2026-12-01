@@ -1,0 +1,29 @@
+"""Read the host's reservation ledger after a leased broker exits."""
+
+from contextlib import closing
+import sqlite3
+
+
+def accounting(path, machine_id, session):
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        with db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT session_id FROM machine_leases WHERE machine_id = ?", (machine_id,)).fetchone()
+            if row != (session,):
+                raise ValueError("service journal does not belong to the recorded machine")
+            total, denied, pending, reserved = db.execute("""
+                SELECT count(*), count(*) FILTER (WHERE state='denied'),
+                       count(*) FILTER (WHERE state='in_flight'),
+                       coalesce(sum(max_units) FILTER (WHERE state='in_flight'), 0)
+                FROM requests WHERE session_id=?
+            """, (session,)).fetchone()
+            prompt, generated = db.execute("""
+                SELECT coalesce(sum(prompt_tokens), 0), coalesce(sum(generation_tokens), 0)
+                FROM token_usage WHERE session_id=?
+            """, (session,)).fetchone()
+            calls, = db.execute("""
+                SELECT coalesce(sum(used_units), 0) FROM mcp_calls JOIN requests USING (session_id, request_id)
+                WHERE session_id=?
+            """, (session,)).fetchone()
+    return {"requests": total, "denied": denied, "in_flight": pending, "reserved_units": reserved,
+            "prompt_tokens": prompt, "generation_tokens": generated, "tool_calls": calls}

@@ -6,10 +6,12 @@ import os
 from pathlib import Path
 import sys
 import socket
+import sqlite3
 from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import PIPE, Popen, TimeoutExpired
 from time import monotonic
 
+from machine_account import accounting
 from machine_artifact import EMPTY_TREE, inspect_scratch
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 
@@ -56,7 +58,7 @@ def record_readiness(events, record):
         record.update("running", **json.loads(message))
 
 
-def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None):
+def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -129,6 +131,14 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                 os.waitpid(-worker.pid, 0)
                             except ChildProcessError:
                                 break
+            if record and journal and record.data.get("broker_session"):
+                try:
+                    record.data["accounting"] = accounting(journal, record.data["machine_id"],
+                                                           record.data["broker_session"])
+                except (sqlite3.Error, ValueError):
+                    record.data["accounting"] = {"state": "unconfirmed"}
+                    if result == "finished":
+                        code, result = 1, "failed"
             if goal and record:
                 if result != "finished":
                     goal.receipt["state"] = result

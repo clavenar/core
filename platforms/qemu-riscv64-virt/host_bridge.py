@@ -604,11 +604,16 @@ def main() -> int:
             parser.error("--lease-ms requires a positive 63-bit duration")
         _, worker_args = lease_options.parse_known_args()
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
-        if record and args.journal is None and args.mode not in (*PROBE_REPLIES, "recover"):
+        journal = None
+        if record and args.mode not in (*PROBE_REPLIES, "recover", "replay"):
+            journal = args.journal or record.directory / "broker.sqlite3"
+            if args.journal is None:
+                worker_args.extend(["--journal", str(journal)])
+        elif record and args.mode == "replay" and args.journal is None:
             worker_args.extend(["--journal", str(record.directory / "broker.sqlite3")])
         try:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
-                             scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal)
+                             scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal, journal=journal)
         finally:
             if record:
                 record.close()
