@@ -36,3 +36,12 @@ pub(super) fn write(bytes: &[u8]) {
         output(0, byte);
     }
 }
+
+pub(super) struct Writer;
+
+impl core::fmt::Write for Writer {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        write(text.as_bytes());
+        Ok(())
+    }
+}

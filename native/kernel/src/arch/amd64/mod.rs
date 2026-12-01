@@ -1,15 +1,21 @@
+mod pvh;
 mod serial;
 
 use core::arch::{asm, global_asm};
+use core::fmt::Write;
 use core::panic::PanicInfo;
 
 global_asm!(include_str!("entry.S"));
 
 // SAFETY: The PVH stub calls this symbol with paging and a SysV stack.
 #[unsafe(no_mangle)]
-extern "C" fn amd64_main(_start_info: usize) -> ! {
+extern "C" fn amd64_main(start_info: usize) -> ! {
     serial::initialize();
     serial::write(crate::BOOT_BANNER.as_bytes());
+    // SAFETY: The assembly entry preserves EBX until Rust takes ownership.
+    let map = unsafe { pvh::MemoryMap::from_loader(start_info) }.expect("invalid PVH memory map");
+    let bytes = map.usable_bytes().expect("invalid PVH RAM size");
+    let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
     idle()
 }
 
