@@ -109,8 +109,9 @@ python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles
 In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
-Add `--verify-reproducible` to compare the ELF's SHA-256 with a build in
-a fresh target directory. CI requires the hashes to match before
+The bundle includes `lookup.wasm` with instructions in `BOOT.txt`.
+Add `--verify-reproducible` to compare the ELF and Wasm module with
+independent builds. CI requires the hashes to match before
 uploading its default RV64 bundle.
 Successful `main` runs attach a bundle under **Artifacts** after QEMU boots
 its ELF and checks independently compiled programs for relaunch and typed

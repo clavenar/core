@@ -15,6 +15,8 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64gc-unknown-none-elf"
+sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
+from qemu_artifacts import build_wasm_lookup
 
 
 def build(target_dir, profile, network):
@@ -92,6 +94,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         "kernel_version": version,
         "rust_toolchain": toolchain,
         "target": TARGET,
+        "wasm_fixture": "lookup.wasm",
     }
     if network is not None:
         metadata["kernel_features"] = ["tls-probe"]
@@ -104,6 +107,12 @@ def bundle(image, directory, revision, network, rebuild_verified):
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
+        module = build_wasm_lookup(output)
+        if rebuild_verified:
+            with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
+                second = build_wasm_lookup(Path(rebuild_dir))
+                if module.read_bytes() != second.read_bytes():
+                    raise SystemExit("The lookup module differs from an independent release build.")
         (output / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
         instructions = (
             "Run these commands from this directory on a host with QEMU and OpenSBI.\n\n"
@@ -112,6 +121,17 @@ def bundle(image, directory, revision, network, rebuild_verified):
             f"  -nic none -kernel {elf.name}\n\n"
             f"Expect Clavenar kernel booted (v{version}) and the clsh> prompt.\n"
             "Type help for shell commands. Press Ctrl+a, then x, to exit QEMU.\n"
+            "\nUse this host command to print the line that loads the lookup module.\n"
+            "python3 -c \"from pathlib import Path; print('write --hex /wasm/lookup.wasm', "
+            "Path('lookup.wasm').read_bytes().hex())\"\n"
+            "\nAt clsh>, run mkdir /wasm and paste the printed line. Then run these commands.\n"
+            f"goal create --read-under /wasm --read-bytes {module.stat().st_size} --reply-bytes 4\n"
+            "goal grant-file --directory /wasm\n"
+            "agent run hello --wasm-file lookup.wasm --fuel 16 0\n"
+            "wait hello\n"
+            "recv hello\n"
+            "goal close\n"
+            "\nExpect Wasm result 42.\n"
         )
         if network is not None:
             instructions += (
@@ -134,7 +154,7 @@ def main():
     parser.add_argument("--bundle-dir", type=Path, help="directory for the versioned boot bundle")
     parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
     parser.add_argument("--verify-reproducible", action="store_true",
-                        help="compare the ELF with a second build in a fresh target directory")
+                        help="compare the ELF and any bundled Wasm module with independent builds")
     args = parser.parse_args()
     revision = source_revision() if args.bundle_dir else None
     profile = args.network_profile.absolute() if args.network_profile is not None else None
