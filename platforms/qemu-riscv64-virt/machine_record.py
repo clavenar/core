@@ -14,6 +14,7 @@ from time import monotonic, sleep, time_ns
 from uuid import uuid4
 
 
+from machine_resources import recover_group
 from machine_account import accounting
 
 
@@ -90,7 +91,8 @@ def read_status(directory):
     data = load_state(directory)
     lock = directory / "lease.lock"
     leftovers = (directory / "runtime").exists() or (directory / "control.sock").exists()
-    if not lock.exists() or (data["state"] not in ACTIVE and not leftovers):
+    active_group = data.get("cgroup", {}).get("state") == "active"
+    if not lock.exists() or (data["state"] not in ACTIVE and not leftovers and not active_group):
         return data
     with lock.open("rb") as owner:
         try:
@@ -99,6 +101,8 @@ def read_status(directory):
             return data
         # The owner may have completed between the initial read and the lock.
         data = load_state(directory)
+        if recover_group(data):
+            write_state(directory, data)
         if data["state"] in ACTIVE:
             clear_runtime(directory)
             journal = directory / "broker.sqlite3"

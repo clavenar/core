@@ -60,6 +60,31 @@ def drain(group):
         sleep(0.01)
 
 
+def node_id(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino]
+
+
+def recover_group(machine):
+    domain = machine.get("cgroup", {})
+    if domain.get("state") != "active":
+        return False
+    parent = Path(domain["parent"])
+    group = parent / ("clavenar-" + machine["machine_id"])
+    if not parent.is_dir() or node_id(parent) != domain["parent_id"]:
+        domain["state"] = "parent-changed"
+        return True
+    if group.exists():
+        if node_id(group) != domain["id"]:
+            domain["state"] = "identity-changed"
+            return True
+        drain(group)
+        machine["resource_usage"] = final_usage(group)
+        group.rmdir()
+    domain["state"] = "released"
+    return True
+
+
 @contextmanager
 def worker_group(parent, record, limits):
     if parent is None:
@@ -81,6 +106,8 @@ def worker_group(parent, record, limits):
         (group / "memory.swap.max").write_text("0")
         (group / "memory.oom.group").write_text("1")
         if record:
+            record.data["cgroup"] = {"state": "active", "parent": str(parent),
+                                     "parent_id": node_id(parent), "id": node_id(group)}
             record.update(record.data["state"], resources={"pids_max": limits.tasks, "memory_bytes": memory_bytes,
                                                           "swap_bytes": 0, "cpu_percent": limits.cpu_percent})
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:
@@ -92,3 +119,6 @@ def worker_group(parent, record, limits):
                     record.update(record.data["state"], resource_usage=final_usage(group))
     finally:
         group.rmdir()
+        if record and "cgroup" in record.data:
+            record.data["cgroup"]["state"] = "released"
+            record.update(record.data["state"])
