@@ -926,10 +926,11 @@ fn wasm_arguments(mut input: &[u8]) -> Option<agent::WasmArguments> {
     agent::WasmArguments::new(&values[..length])
 }
 
-fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &[u8]) -> Option<agent::RunRequest<'a>> {
+fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Option<agent::RunRequest<'a>> {
     let mut fuel = None;
     let mut capture_stdout = false;
     let mut expected_sha256 = None;
+    let mut stdin_path = None;
     loop {
         let (option, rest) = split_word(options);
         match option {
@@ -951,18 +952,24 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &[u8]) -> Option<a
                 expected_sha256 = Some(super::goal::parse_digest(digest)?);
                 options = remaining;
             }
-            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" => return None,
+            b"--wasi-stdin" if file && stdin_path.is_none() => {
+                let (path, remaining) = split_literal(rest)?;
+                stdin_path = Some(path);
+                options = remaining;
+            }
+            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" | b"--wasi-stdin" => return None,
             _ => break,
         }
     }
 
     let arguments = wasm_arguments(options)?;
-    if fuel.is_some() || capture_stdout || expected_sha256.is_some() {
+    if fuel.is_some() || capture_stdout || expected_sha256.is_some() || stdin_path.is_some() {
         let request = agent::MeteredWasm {
             fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
             arguments,
             capture_stdout,
             expected_sha256,
+            stdin_path,
         };
         Some(if file {
             agent::RunRequest::WasmFileMetered(input, request)
@@ -1131,6 +1138,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::WasmTrapped => print(b"Wasm execution trapped\r\n"),
         ReplyKind::WasmFuelExhausted => print(b"Wasm execution limit reached\r\n"),
         ReplyKind::WasmDigestMismatch => print(b"Wasm module digest mismatch\r\n"),
+        ReplyKind::WasmInputFailed => print(b"cannot read Wasm stdin\r\n"),
         ReplyKind::HttpsFailed
         | ReplyKind::McpInitFailed
         | ReplyKind::McpListFailed

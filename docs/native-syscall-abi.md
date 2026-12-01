@@ -338,6 +338,7 @@ queued reply.
 | 22 `WasmFuelExhausted` | Empty | A WebAssembly evaluation exhausted its instruction allowance. |
 | 23 `WasmOutput` | 4–64 bytes | Signed little-endian `i32` result followed by captured WASI stdout. |
 | 24 `WasmDigestMismatch` | Empty | The authorized file's bytes differ from the expected module SHA-256. |
+| 25 `WasmInputFailed` | Empty | The WASI stdin file could not be read within the grant, read balance or size limit. |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0
@@ -1648,7 +1649,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 19 only | `WasmWithArgs` (tag 27) | A one-byte argument count from 1 to 4, that many little-endian `i32` arguments and 1–64 module bytes. |
 | Bit 20 only | `WasmFileWithArgs` (tag 28) | The same count and `i32` arguments followed by a relative path of 1–64 bytes. Admission requires a directory grant. |
 | Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout and the lower bits holding fuel 0–1024. A count of 0–4 `i32` arguments, those arguments in little-endian order and 1–64 module bytes follow. |
-| Bit 22 only | `WasmFileMetered` (tag 30) | The same options and argument fields followed by a relative path of 1–64 bytes. Bit 14 of the options word inserts a 32-byte expected module SHA-256 before the argument count. Admission requires a directory grant. |
+| Bit 22 only | `WasmFileMetered` (tag 30) | The same options and argument fields followed by a relative path of 1–64 bytes. Bit 14 adds a 32-byte module SHA-256 after the options word. Bit 13 adds a one-byte stdin path length followed by 1–64 relative path bytes, after the optional digest and before the argument count. Admission requires a directory grant. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
 length fail before admission. For tag 6 the kernel also verifies that the

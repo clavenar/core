@@ -201,6 +201,7 @@ entries! {
         "  --wasm HEX [--fuel N] [I32 ...]" => "Evaluate an inline WebAssembly module of up to 64 bytes",
         "  --wasm-file <path> [--fuel N] [I32 ...]" => "Evaluate a module under the goal's directory grant",
         "  --wasi-stdout" => "Capture WASI stdout in a Wasm reply",
+        "  --wasi-stdin <path>" => "Read WASI stdin under the module's directory grant",
         "  --module-sha256 <hex>" => "Verify a file-backed Wasm module before evaluation",
         "  --stage-file-pair <rename|write|delete> <rename|write|delete>" => "Use two exact grants in grant order",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",

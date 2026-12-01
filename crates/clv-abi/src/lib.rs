@@ -273,6 +273,7 @@ pub enum ReplyKind {
     WasmFuelExhausted = 22,
     WasmOutput = 23,
     WasmDigestMismatch = 24,
+    WasmInputFailed = 25,
 }
 
 impl ReplyKind {
@@ -305,6 +306,7 @@ impl ReplyKind {
             value if value == Self::WasmFuelExhausted as usize => Some(Self::WasmFuelExhausted),
             value if value == Self::WasmOutput as usize => Some(Self::WasmOutput),
             value if value == Self::WasmDigestMismatch as usize => Some(Self::WasmDigestMismatch),
+            value if value == Self::WasmInputFailed as usize => Some(Self::WasmInputFailed),
             _ => None,
         }
     }

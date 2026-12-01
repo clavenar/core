@@ -65,8 +65,10 @@ pub const RESUME_WAIT_FOR_RECEIPT: usize = 1;
 
 pub const DELEGATION_HEADER_BYTES: usize = 16;
 pub const DELEGATION_REQUEST_MAX_BYTES: usize = DELEGATION_HEADER_BYTES + MESSAGE_MAX_BYTES;
-/// The largest launch request carries a length byte and two basenames.
-pub const LAUNCH_REQUEST_MAX_BYTES: usize = 1 + 2 * PATH_MAX_BYTES;
+pub const RENAME_PAIR_MAX_BYTES: usize = 1 + 2 * PATH_MAX_BYTES;
+/// The largest launch request carries a metered Wasm file and its stdin path.
+pub const LAUNCH_REQUEST_MAX_BYTES: usize = crate::wasm::MAX_METERED_BYTES;
+const _: () = assert!(LAUNCH_REQUEST_MAX_BYTES >= RENAME_PAIR_MAX_BYTES);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

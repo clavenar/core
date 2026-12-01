@@ -240,6 +240,7 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
             ReplyKind::WasmTrapped => b"trapped",
             ReplyKind::WasmFuelExhausted => b"fuel-exhausted",
             ReplyKind::WasmDigestMismatch => b"digest-mismatch",
+            ReplyKind::WasmInputFailed => b"stdin-failed",
             ReplyKind::ReadFailed => b"read-failed",
             _ => b"unknown",
         };

@@ -1,16 +1,18 @@
 use crate::agent::SHA256_BYTES;
-use crate::{CompletionKind, MESSAGE_MAX_BYTES, ReplyKind};
+use crate::{CompletionKind, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind};
 
 pub const MAX_ARGUMENTS: usize = 4;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
 pub const MAX_FUEL: u16 = 1_024;
 pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
-pub const MAX_METERED_BYTES: usize = 2 + SHA256_BYTES + MAX_REQUEST_BYTES;
+pub const MAX_METERED_BYTES: usize = 2 + SHA256_BYTES + 1 + PATH_MAX_BYTES + MAX_REQUEST_BYTES;
 pub const RESULT_BYTES: usize = size_of::<i32>();
 pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
+pub const MAX_STDIN_BYTES: usize = 64;
 const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
+const BIND_STDIN: u16 = 1 << 13;
 pub const GOAL_AUDIT_WASM: usize = 6;
 
 pub type EncodedLaunchAudit = [[u8; 8]; 12];
@@ -45,7 +47,8 @@ impl EvaluationReply {
             | ReplyKind::WasmRejected
             | ReplyKind::WasmTrapped
             | ReplyKind::WasmFuelExhausted
-            | ReplyKind::WasmDigestMismatch => bytes == 0,
+            | ReplyKind::WasmDigestMismatch
+            | ReplyKind::WasmInputFailed => bytes == 0,
             _ => false,
         };
         valid.then_some(Self {
@@ -264,25 +267,38 @@ impl Arguments {
 }
 
 #[derive(Clone, Copy)]
-pub struct Metered {
+pub struct Metered<'a> {
     pub fuel: u16,
     pub arguments: Arguments,
     pub capture_stdout: bool,
     pub expected_sha256: Option<[u8; SHA256_BYTES]>,
+    pub stdin_path: Option<&'a [u8]>,
 }
 
-impl Metered {
-    pub fn encode<'a>(&self, input: &[u8], output: &'a mut [u8]) -> Option<&'a [u8]> {
+impl<'a> Metered<'a> {
+    pub fn encode<'out>(&self, input: &[u8], output: &'out mut [u8]) -> Option<&'out [u8]> {
         if self.fuel > MAX_FUEL {
             return None;
         }
         let (prefix, body) = output.split_at_mut_checked(2)?;
-        let (body, extra, pin) = if let Some(expected) = &self.expected_sha256 {
+        let (body, mut extra, pin) = if let Some(expected) = &self.expected_sha256 {
             let (digest, rest) = body.split_at_mut_checked(SHA256_BYTES)?;
             digest.copy_from_slice(expected);
             (rest, SHA256_BYTES, PIN_MODULE)
         } else {
             (body, 0, 0)
+        };
+        let (body, stdin) = if let Some(path) = self.stdin_path {
+            if !(1..=PATH_MAX_BYTES).contains(&path.len()) {
+                return None;
+            }
+            let (field, rest) = body.split_at_mut_checked(1 + path.len())?;
+            field[0] = path.len() as u8;
+            field[1..].copy_from_slice(path);
+            extra += field.len();
+            (rest, BIND_STDIN)
+        } else {
+            (body, 0)
         };
         let length = self.arguments.encode_body(input, body)?.len();
         let flags = if self.capture_stdout {
@@ -290,20 +306,31 @@ impl Metered {
         } else {
             0
         };
-        prefix.copy_from_slice(&(self.fuel | flags | pin).to_le_bytes());
+        prefix.copy_from_slice(&(self.fuel | flags | pin | stdin).to_le_bytes());
         Some(&output[..2 + extra + length])
     }
 
-    pub fn decode(bytes: &[u8]) -> Option<(Self, &[u8])> {
+    pub fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
         let (prefix, body) = bytes.split_first_chunk::<2>()?;
         let options = u16::from_le_bytes(*prefix);
-        let fuel = options & !(CAPTURE_STDOUT | PIN_MODULE);
+        let fuel = options & !(CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN);
         if fuel > MAX_FUEL {
             return None;
         }
         let (digest, body) = if options & PIN_MODULE != 0 {
             let (digest, rest) = body.split_first_chunk::<SHA256_BYTES>()?;
             (Some(*digest), rest)
+        } else {
+            (None, body)
+        };
+        let (stdin_path, body) = if options & BIND_STDIN != 0 {
+            let (&length, rest) = body.split_first()?;
+            let length = usize::from(length);
+            if !(1..=PATH_MAX_BYTES).contains(&length) {
+                return None;
+            }
+            let (path, rest) = rest.split_at_checked(length)?;
+            (Some(path), rest)
         } else {
             (None, body)
         };
@@ -315,6 +342,7 @@ impl Metered {
                 arguments,
                 capture_stdout,
                 expected_sha256: digest,
+                stdin_path,
             },
             input,
         ))
@@ -392,12 +420,14 @@ mod tests {
                 arguments: Arguments::new(values).unwrap(),
                 capture_stdout: !values.is_empty(),
                 expected_sha256: (!values.is_empty()).then_some([7; SHA256_BYTES]),
+                stdin_path: (!values.is_empty()).then_some(b"stdin.txt"),
             };
             let bytes = request.encode(b"module", &mut buffer).unwrap();
             let (decoded, input) = Metered::decode(bytes).unwrap();
             assert_eq!(decoded.fuel, 42);
             assert_eq!(decoded.capture_stdout, request.capture_stdout);
             assert_eq!(decoded.expected_sha256, request.expected_sha256);
+            assert_eq!(decoded.stdin_path, request.stdin_path);
             assert_eq!(decoded.arguments.values(), values);
             assert_eq!(input, b"module");
         }

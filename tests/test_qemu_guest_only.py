@@ -630,6 +630,33 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
                 self.expect_line("goal close", b"goal closed")
 
+    def test_wasi_stdin_is_read_under_the_module_directory_grant(self):
+        with TemporaryDirectory(prefix="clavenar-wasm-stdin-") as directory:
+            module = build_wasm_fixture(Path(directory), "stdin").read_bytes()
+        self.assertLessEqual(len(module), 256)
+        size = len(module)
+        cases = (
+            ("0", size, 1, b"Wasm module rejected", size),
+            ("--wasi-stdin input.bin 0", size + 4, 0, b"Wasm result 69", size + 4),
+            ("--wasi-stdin input.bin 0", size + 3, 1, b"cannot read Wasm stdin", size),
+            ("--wasi-stdin ../outside.bin 0", size + 4, 1, b"cannot read Wasm stdin", size),
+            ("--wasi-stdin large.bin 0", size + 65, 1, b"cannot read Wasm stdin", size + 65),
+        )
+        with self.boot_shell():
+            self.shell.command("mkdir /code")
+            self.shell.command(f"write --hex /code/stdin.wasm {module.hex()}")
+            self.shell.command("write --hex /code/input.bin 41424344")
+            self.shell.command("write --hex /outside.bin 41424344")
+            self.shell.command("write --hex /code/large.bin " + "41" * 65)
+            for arguments, limit, code, result, read in cases:
+                self.create_goal(f"--read-under /code --read-bytes {limit} --reply-bytes 4")
+                self.expect_line("goal grant-file --directory /code", b"file granted")
+                self.launch_agent(f"--wasm-file stdin.wasm --fuel 64 {arguments}")
+                self.expect_line("wait hello", f"hello exited 0x{code:016x}".encode())
+                self.expect_line("recv hello", result)
+                self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
+                self.expect_line("goal close", b"goal closed")
+
     def test_closed_wasm_audit_tracks_only_authorized_reply_collection(self):
         queued = b"reply=value reply_bytes=4 queued=yes collected=no"
         with self.boot_shell():

@@ -2,7 +2,7 @@ pub(crate) mod pipe;
 
 use clv_abi::agent::{
     DELEGATION_HEADER_BYTES, DELEGATION_REQUEST_MAX_BYTES, EncodedResumeReceipt,
-    LAUNCH_REQUEST_MAX_BYTES,
+    LAUNCH_REQUEST_MAX_BYTES, RENAME_PAIR_MAX_BYTES,
 };
 use clv_abi::audit::{EncodedDenialAlert, EncodedPublicationObservation};
 use clv_abi::goal::{
@@ -58,7 +58,7 @@ impl MessageKind {
             }
             Self::Request(RequestKind::StageRename) => length <= PATH_MAX_BYTES,
             Self::Request(RequestKind::StageRenamePair) => {
-                (3..=LAUNCH_REQUEST_MAX_BYTES).contains(&length)
+                (3..=RENAME_PAIR_MAX_BYTES).contains(&length)
             }
             Self::Request(
                 RequestKind::ObserveGoal
@@ -107,7 +107,8 @@ impl MessageKind {
                 | ReplyKind::WasmRejected
                 | ReplyKind::WasmTrapped
                 | ReplyKind::WasmFuelExhausted
-                | ReplyKind::WasmDigestMismatch,
+                | ReplyKind::WasmDigestMismatch
+                | ReplyKind::WasmInputFailed,
             ) => length == 0,
         }
     }

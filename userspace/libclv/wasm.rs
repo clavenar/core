@@ -1,24 +1,29 @@
 use crate::{fs, net, send_reply};
 use clv_abi::agent::SHA256_BYTES;
-use clv_abi::wasm::{Arguments, MAX_ARGUMENTS, MAX_FUEL, MAX_STDOUT_BYTES, Metered, RESULT_BYTES};
+use clv_abi::wasm::{
+    Arguments, MAX_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered, RESULT_BYTES,
+};
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
 const DEFAULT_FUEL: usize = clv_wasm::MAX_EXECUTION_STEPS;
 const _: () = assert!(MAX_FUEL as usize == DEFAULT_FUEL);
 const _: () = assert!(MAX_STDOUT_BYTES == clv_wasm::MAX_STDOUT_BYTES);
+const _: () = assert!(MAX_STDIN_BYTES == clv_wasm::MAX_STDIN_BYTES);
 
 #[derive(Clone, Copy)]
-struct Evaluation {
+struct Evaluation<'a> {
     fuel: usize,
     capture_stdout: bool,
     expected_sha256: Option<[u8; SHA256_BYTES]>,
+    stdin_path: Option<&'a [u8]>,
 }
 
-const DEFAULT: Evaluation = Evaluation {
+const DEFAULT: Evaluation<'static> = Evaluation {
     fuel: DEFAULT_FUEL,
     capture_stdout: false,
     expected_sha256: None,
+    stdin_path: None,
 };
 
 /// Evaluates a WebAssembly launch request and queues its typed reply.
@@ -28,7 +33,7 @@ pub fn reply_to_request(
     directory: Option<usize>,
 ) -> Option<usize> {
     match kind {
-        RequestKind::Wasm => Some(reply_value(bytes, &[], DEFAULT)),
+        RequestKind::Wasm => Some(reply_value(bytes, &[], DEFAULT, None)),
         RequestKind::WasmFile => Some(reply_from_file(directory, bytes, &[], DEFAULT)),
         RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs => {
             let Some((arguments, input)) = Arguments::decode(bytes) else {
@@ -43,7 +48,7 @@ pub fn reply_to_request(
                     DEFAULT,
                 ))
             } else {
-                Some(reply_value(input, arguments.values(), DEFAULT))
+                Some(reply_value(input, arguments.values(), DEFAULT, None))
             }
         }
         RequestKind::WasmMetered | RequestKind::WasmFileMetered => {
@@ -56,34 +61,38 @@ pub fn reply_to_request(
                 fuel: usize::from(metered.fuel),
                 capture_stdout: metered.capture_stdout,
                 expected_sha256: metered.expected_sha256,
+                stdin_path: metered.stdin_path,
             };
             if kind == RequestKind::WasmFileMetered {
                 Some(reply_from_file(directory, input, arguments, evaluation))
-            } else if evaluation.expected_sha256.is_some() {
+            } else if evaluation.expected_sha256.is_some() || evaluation.stdin_path.is_some() {
                 send_reply(ReplyKind::WasmRejected, &[]);
                 Some(1)
             } else {
-                Some(reply_value(input, arguments, evaluation))
+                Some(reply_value(input, arguments, evaluation, None))
             }
         }
         _ => None,
     }
 }
 
-fn reply_value(module: &[u8], arguments: &[i32], evaluation: Evaluation) -> usize {
+fn reply_value(
+    module: &[u8],
+    arguments: &[i32],
+    evaluation: Evaluation<'_>,
+    stdin: Option<&[u8]>,
+) -> usize {
     let mut reply = [0; MESSAGE_MAX_BYTES];
     let result = clv_wasm::Fuel::new(evaluation.fuel).and_then(|mut fuel| {
-        if evaluation.capture_stdout {
-            clv_wasm::Module::parse_with_wasi_stdout(module)?.run_i32_with_stdout(
-                arguments,
-                &mut fuel,
-                &mut reply[RESULT_BYTES..],
-            )
-        } else {
-            clv_wasm::Module::parse(module)?
-                .run_i32_metered(arguments, &mut fuel)
-                .map(|value| (value, 0))
-        }
+        let bindings = clv_wasm::WasiBindings {
+            stdin: stdin.is_some(),
+            stdout: evaluation.capture_stdout,
+        };
+        let stdout = evaluation
+            .capture_stdout
+            .then_some(&mut reply[RESULT_BYTES..]);
+        clv_wasm::Module::parse_with_wasi(module, bindings)?
+            .run_i32_with_wasi(arguments, &mut fuel, stdin, stdout)
     });
     match result {
         Ok((value, written)) => {
@@ -113,24 +122,36 @@ fn reply_from_file(
     directory: Option<usize>,
     path: &[u8],
     arguments: &[i32],
-    evaluation: Evaluation,
+    evaluation: Evaluation<'_>,
 ) -> usize {
     // An extra byte keeps a longer file from being evaluated as a truncated module.
     let mut buffer = [0; clv_wasm::MAX_MODULE_BYTES + 1];
-    let module = directory
-        .and_then(|directory| fs::open_at(directory, path))
-        .ok_or(FileReadError::Unavailable)
-        .and_then(|handle| {
-            if let Some(expected) = &evaluation.expected_sha256 {
-                let result = fs::read_verified(handle, &mut buffer, expected);
-                fs::close(handle);
-                result
-            } else {
-                fs::read_and_close(handle, &mut buffer).ok_or(FileReadError::Unavailable)
-            }
-        });
+    let mut input_buffer = [0; MAX_STDIN_BYTES + 1];
+    let module = read_granted_file(
+        directory,
+        path,
+        &mut buffer,
+        evaluation.expected_sha256.as_ref(),
+    );
     let status = match module {
-        Ok(module) => reply_value(module, arguments, evaluation),
+        Ok(module) => {
+            let input = evaluation
+                .stdin_path
+                .map(|path| {
+                    let bytes = read_granted_file(directory, path, &mut input_buffer, None)?;
+                    (bytes.len() <= MAX_STDIN_BYTES)
+                        .then_some(bytes)
+                        .ok_or(FileReadError::Unavailable)
+                })
+                .transpose();
+            match input {
+                Ok(stdin) => reply_value(module, arguments, evaluation, stdin),
+                Err(_) => {
+                    send_reply(ReplyKind::WasmInputFailed, &[]);
+                    1
+                }
+            }
+        }
         Err(error) => {
             let reply = if error == FileReadError::DigestMismatch {
                 ReplyKind::WasmDigestMismatch
@@ -142,5 +163,23 @@ fn reply_from_file(
         }
     };
     net::erase_secret(&mut buffer);
+    net::erase_secret(&mut input_buffer);
     status
+}
+
+fn read_granted_file<'a>(
+    directory: Option<usize>,
+    path: &[u8],
+    buffer: &'a mut [u8],
+    digest: Option<&[u8; SHA256_BYTES]>,
+) -> Result<&'a [u8], FileReadError> {
+    let handle = directory
+        .and_then(|directory| fs::open_at(directory, path))
+        .ok_or(FileReadError::Unavailable)?;
+    let result = match digest {
+        Some(expected) => fs::read_verified(handle, buffer, expected),
+        None => fs::read_with_options(handle, buffer, false),
+    };
+    fs::close(handle);
+    result
 }

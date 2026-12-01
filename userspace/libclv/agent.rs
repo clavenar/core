@@ -125,8 +125,8 @@ pub enum RunRequest<'a> {
     WasmFile(&'a [u8]),
     WasmWithArgs(&'a [u8], WasmArguments),
     WasmFileWithArgs(&'a [u8], WasmArguments),
-    WasmMetered(&'a [u8], MeteredWasm),
-    WasmFileMetered(&'a [u8], MeteredWasm),
+    WasmMetered(&'a [u8], MeteredWasm<'a>),
+    WasmFileMetered(&'a [u8], MeteredWasm<'a>),
 }
 
 /// Launches an agent with an optional typed request in its mailbox.
