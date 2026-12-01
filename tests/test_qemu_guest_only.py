@@ -3252,6 +3252,59 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("goal diff", b"no staged changes")
                     self.expect_line("goal close", b"goal closed")
 
+    def test_pinned_organizer_stages_after_a_local_mcp_match(self):
+        definition = ROOT / "userspace/hello/definitions/organize-file-v3.toml"
+        pin = b"definition=organize-file@3 sha256=" + sha256(definition.read_bytes()).hexdigest().encode()
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            for case, contents, argument, status in (
+                ("argument", "Hello from work", "Bye", 1),
+                ("budget", "Hello from work", "Hello", 2),
+                ("no-match", "ordinary note", "Hello", 0),
+                ("match", "Hello from work", "Hello", 0),
+            ):
+                with self.subTest(case=case):
+                    source = "/work/source.txt"
+                    self.shell.command(f"write {source} {contents}")
+                    size = len(contents) + 2
+                    limit = size - 1 if case == "budget" else size
+                    spent = 0 if case in ("argument", "budget") else size
+                    self.create_goal(
+                        "--children 2 --allow-tool text.search@1 --reply-bytes 1042 "
+                        f"--read-under /work --read-bytes {limit} --rename-under /work "
+                        f"--preserve-file {source} --require-rename-review echo"
+                    )
+                    self.expect_line(
+                        "goal grant-file --stage-rename --destination final.txt "
+                        f"--delegate-to grep --argument {argument} {source}",
+                        b"file granted",
+                    )
+                    child = self.launch_agent("--mock organize-file@3")
+                    self.expect_line("agent status", pin)
+                    self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                    audit = self.shell.command("goal audit")
+                    self.assertIn(b"tool=text.search@1", audit)
+                    self.assertIn(b"caller_child=" + child, audit)
+                    if case == "argument":
+                        self.assertIn(b"denied=argument-not-allowed", audit)
+                        self.expect_line("recv hello", b"cannot delegate child")
+                    elif case == "budget":
+                        self.expect_line("recv hello", b"cannot read requested file")
+                    self.expect_line(
+                        "goal budget",
+                        f"read_bytes={spent} read_limit_bytes={limit} read_remaining_bytes={limit - spent}".encode(),
+                    )
+                    self.expect_line(f"cat {source}", contents.encode())
+                    self.expect_line("cat /work/final.txt", b"cannot open path")
+                    if case == "match":
+                        self.expect_line("goal audit --renames", b'name="final.txt" staged caller=agent caller_child=' + child)
+                        self.expect_line("goal diff --via echo", b"rename /work/source.txt -> final.txt")
+                        self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                        self.expect_line("cat /work/final.txt", contents.encode())
+                    else:
+                        self.expect_line("goal diff", b"no staged changes")
+                    self.expect_line("goal close", b"goal closed")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

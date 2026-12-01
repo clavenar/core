@@ -162,6 +162,11 @@ pub const ORGANIZE_FILE_V2: DefinitionId = DefinitionId {
     revision: 2,
 };
 
+pub const ORGANIZE_FILE_V3: DefinitionId = DefinitionId {
+    intent: PlanIntent::OrganizeFile,
+    revision: 3,
+};
+
 impl DefinitionId {
     pub const fn encode(self) -> [u8; 2] {
         [self.intent as u8, self.revision]

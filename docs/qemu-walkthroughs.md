@@ -3326,6 +3326,31 @@ The helper receives a separate read-only handle. The QEMU check uses
 `find-greeting@4` to exercise local MCP with this grant and verifies
 that a different literal receives `argument-not-allowed`.
 
+#### Run the organizer with local MCP
+
+`organize-file@3` invokes the pinned `text.search@1` tool through a
+local stdio MCP session. A nonempty match stages the granted basename.
+The result stays in the agent and the owner reviews any resulting rename.
+[Revision 3 definition](../userspace/hello/definitions/organize-file-v3.toml)
+
+```text
+mkdir /work
+write /work/source.txt Hello from work
+goal create --children 2 --allow-tool text.search@1 --reply-bytes 1042 --read-under /work --read-bytes 64 --rename-under /work --preserve-file /work/source.txt --require-rename-review echo
+goal grant-file --stage-rename --destination final.txt --delegate-to grep --argument Hello /work/source.txt
+agent run hello --mock organize-file@3
+wait hello
+goal audit
+goal audit --renames
+goal diff --via echo
+goal commit
+cat /work/final.txt
+goal close
+```
+
+The tool reserves 1,024 reply bytes for the MCP exchange. An incompatible
+helper argument, a read-budget denial or an empty result leaves the diff empty.
+
 #### Run the organizer with a host model
 
 Start the local Ollama broker in `ollama` mode and use its guest prompt.

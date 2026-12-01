@@ -215,6 +215,15 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
                 include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v2.action")),
             )
         }
+        Some(agent::ORGANIZE_FILE_V3) => {
+            let Some(request) = agent::FileToolInvocation::decode(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/organize-file-v3.action"
+            ))) else {
+                return delegation_failed();
+            };
+            organize_with_mcp(file, grant, &request)
+        }
         _ => delegation_failed(),
     }
 }
@@ -243,15 +252,22 @@ fn plan_search() -> Result<(), bridge::BridgeFailure> {
     }
 }
 
+fn organize_with_mcp(file: usize, grant: usize, invocation: &agent::FileToolInvocation<'_>) -> usize {
+    if grant != GrantKind::File as usize {
+        return delegation_failed();
+    }
+    let mut matches = [0; MESSAGE_MAX_BYTES];
+    match mcp_client::search(invocation, &mut matches) {
+        Ok(length) => usize::from(length != 0 && !agent::stage_granted_rename(file)),
+        Err(kind) => report_mcp_failure(kind),
+    }
+}
+
 fn run_mcp_search(invocation: &agent::FileToolInvocation<'_>, include_host: bool) -> usize {
     let mut matches = [0; MESSAGE_MAX_BYTES];
     let length = match mcp_client::search(invocation, &mut matches) {
         Ok(length) => length,
-        Err(ReplyKind::DelegationFailed) => return delegation_failed(),
-        Err(kind) => {
-            clv::send_reply(kind, &[]);
-            return 2;
-        }
+        Err(kind) => return report_mcp_failure(kind),
     };
     if !include_host {
         return send_matches(&matches[..length]);
@@ -272,6 +288,14 @@ fn run_mcp_search(invocation: &agent::FileToolInvocation<'_>, include_host: bool
     }
     destination[separator..].copy_from_slice(text);
     send_matches(&matches[..end])
+}
+
+fn report_mcp_failure(kind: ReplyKind) -> usize {
+    if kind == ReplyKind::DelegationFailed {
+        return delegation_failed();
+    }
+    clv::send_reply(kind, &[]);
+    2
 }
 
 fn send_matches(text: &[u8]) -> usize {

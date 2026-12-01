@@ -2,6 +2,7 @@ use clv_abi::agent::{
     DELEGATION_REQUEST_MAX_BYTES, DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2,
     FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7,
     FIND_GREETING_V8, FileDelegation, FileToolInvocation, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
+    ORGANIZE_FILE_V3,
 };
 use clv_abi::tool::{FileTool, HOST_TEXT_SEARCH_NAME};
 use clv_abi::{MESSAGE_MAX_BYTES, Program};
@@ -22,6 +23,8 @@ struct Definition {
     host_tool: Option<String>,
     delegate_with_file: Option<Delegation>,
     rename_when_contains: Option<String>,
+    #[serde(default)]
+    stage_on_local_match: bool,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +63,11 @@ pub(super) fn build(directory: &Path, output: &Path, id: DefinitionId) {
         matches!(id, FIND_GREETING_V7 | FIND_GREETING_V8).then_some(HOST_TEXT_SEARCH_NAME),
         "wrong host tool for {stem}"
     );
+    assert_eq!(
+        definition.stage_on_local_match,
+        id == ORGANIZE_FILE_V3,
+        "wrong publication action for {stem}"
+    );
     match (
         id,
         definition.delegate_with_file,
@@ -91,7 +99,11 @@ fn build_delegation(output: &Path, stem: &str, id: DefinitionId, step: Delegatio
             id == FIND_GREETING_V3,
             matches!(
                 id,
-                FIND_GREETING_V4 | FIND_GREETING_V5 | FIND_GREETING_V6 | FIND_GREETING_V8
+                FIND_GREETING_V4
+                    | FIND_GREETING_V5
+                    | FIND_GREETING_V6
+                    | FIND_GREETING_V8
+                    | ORGANIZE_FILE_V3
             )
         ),
         "wrong transport for {stem}"
@@ -108,7 +120,7 @@ fn build_delegation(output: &Path, stem: &str, id: DefinitionId, step: Delegatio
         .encode(&mut buffer),
         (
             FIND_GREETING_V2 | FIND_GREETING_V3 | FIND_GREETING_V4 | FIND_GREETING_V5
-            | FIND_GREETING_V6 | FIND_GREETING_V8,
+            | FIND_GREETING_V6 | FIND_GREETING_V8 | ORGANIZE_FILE_V3,
             None,
             Some(name),
         ) => FileToolInvocation {
