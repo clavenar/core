@@ -182,6 +182,7 @@ pub enum HttpsStatus {
     McpRpcError = 17,
     McpInputRequired = 18,
     McpCatalogLimit = 19,
+    ForbiddenByPeer = 20,
 }
 
 impl HttpsStatus {
@@ -206,6 +207,7 @@ impl HttpsStatus {
             17 => Some(Self::McpRpcError),
             18 => Some(Self::McpInputRequired),
             19 => Some(Self::McpCatalogLimit),
+            20 => Some(Self::ForbiddenByPeer),
             _ => None,
         }
     }

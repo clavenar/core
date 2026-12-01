@@ -900,6 +900,7 @@ pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static 
         McpRpcError => b"RPC error",
         McpInputRequired => b"input required",
         McpCatalogLimit => b"catalog page limit reached",
+        ForbiddenByPeer => b"forbidden by peer",
     }
 }
 

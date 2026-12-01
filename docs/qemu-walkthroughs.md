@@ -382,6 +382,9 @@ as the plain HTTP probe. The fixture rejects conflicting length and
 transfer headers, an oversized chunk and an invalid chunk delimiter.
 It also rejects body framing on informational responses, a third
 informational response and protocol upgrades.
+An authenticated HTTP 403 finishes the exchange with `forbidden by peer`.
+QEMU checks the outcome and audit for a GET and a bearer-authorized
+MCP call. The private denial body stays out of the reply and console.
 An authenticated HTTP 429 reaches the goal as a rate-limit failure. The
 fixture sends a `Retry-After` header and sees a single attempt at the
 throttled GET, MCP discovery or MCP tool call.

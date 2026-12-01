@@ -515,7 +515,8 @@ out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired, 12 authentication required, 13 receive budget
 exhausted, 14 rate limited, 15 redirect denied, 16 MCP tool failed,
-17 MCP RPC error, 18 MCP input required and 19 MCP catalog page limit.
+17 MCP RPC error, 18 MCP input required, 19 MCP catalog page limit and
+20 forbidden by peer.
 Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
@@ -525,6 +526,10 @@ authenticated peer can return HTTP 401 with a nonempty
 `WWW-Authenticate` header. Both end the request. The local check leaves
 the operation's grant available and sends zero frames.
 [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)
+
+An authenticated HTTP 403 returns status 20 and ends either the HTTPS GET
+or the MCP operation. The agent receives the status without the peer's
+response body.
 
 An authenticated HTTP 429 response returns status 14 and ends the
 operation. A later request requires another grant.

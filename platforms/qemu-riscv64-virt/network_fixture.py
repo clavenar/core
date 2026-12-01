@@ -44,6 +44,11 @@ AUTHENTICATION_CHALLENGE = (
     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"fixture\"\r\n"
     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
 )
+FORBIDDEN_DETAIL = b"private peer policy detail"
+FORBIDDEN_RESPONSE = (
+    f"HTTP/1.1 403 Forbidden\r\nContent-Length: {len(FORBIDDEN_DETAIL)}\r\n"
+    "Connection: close\r\n\r\n"
+).encode() + FORBIDDEN_DETAIL
 RATE_LIMIT_RESPONSE = (
     b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\n"
     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -52,6 +57,7 @@ MCP_FIXTURE_BEARERS = {
     "bearer": "clavenar-qemu-fixture.".ljust(127, "x") + "=",
     "token-in-result": "clavenar-qemu-private-token",
     "redirected-call": "clavenar-qemu-redirect-token",
+    "forbidden-call": "clavenar-qemu-forbidden-token",
 }
 
 
@@ -957,6 +963,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             "unexpected-upgrade": b"netd HTTPS probe invalid response",
             "large-record": b"netd HTTPS probe invalid response",
             "authentication-required": b"netd HTTPS authentication required",
+            "forbidden": b"netd HTTPS forbidden by peer",
             "rate-limited": b"netd HTTPS rate limited",
             "redirect-denied": b"netd HTTPS redirect denied",
             "missing-challenge": b"netd HTTPS probe invalid response",
@@ -1001,6 +1008,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         chunks = (AUTHENTICATION_CHALLENGE,)
     elif case == "rate-limited":
         chunks = (RATE_LIMIT_RESPONSE,)
+    elif case == "forbidden":
+        chunks = (FORBIDDEN_RESPONSE,)
     elif case == "redirect-denied":
         chunks = (b"HTTP/1.1 302 Found\r\nLocation: /another-path\r\nContent-Length: 0\r\n\r\n",)
     elif case == "missing-challenge":
@@ -1071,13 +1080,15 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     reply = {
         "complete": b"Hello from native HTTPS",
         "authentication-required": b"HTTPS probe authentication required",
+        "forbidden": b"HTTPS probe forbidden by peer",
         "rate-limited": b"HTTPS probe rate limited",
         "redirect-denied": b"HTTPS probe redirect denied",
         "stalled": b"HTTPS probe timed out",
         "rejected": b"HTTPS probe TLS failed",
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
-    result = {"complete": "complete", "redirect-denied": "redirect denied", "stalled": "timed out"}.get(case)
+    result = {"complete": "complete", "redirect-denied": "redirect denied",
+              "forbidden": "forbidden by peer", "stalled": "timed out"}.get(case)
     https_outcome = None if result is None else (*audit, result)
     https_status = (
         f"https_peer={audit[1]} grants=none".encode(),
@@ -1085,8 +1096,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     ) if complete else ()
     budget = finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
                                https_outcome=https_outcome, https_status=https_status, log=log)
-    if case == "redirect-denied" and select([host], [], [], 0.1)[0]:
-        raise RuntimeError("Unexpected traffic after the HTTPS redirect was denied")
+    if case in ("redirect-denied", "forbidden") and select([host], [], [], 0.1)[0]:
+        raise RuntimeError(f"Unexpected traffic after terminal HTTPS result {case}")
+    if case == "forbidden" and FORBIDDEN_DETAIL in log:
+        raise RuntimeError("The guest console displayed the HTTPS denial body")
     return budget
 
 
@@ -1279,6 +1292,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         return True
     if method == MCP_RATE_LIMITS.get(case):
         server.write(RATE_LIMIT_RESPONSE)
+        return True
+    if case == "forbidden-call" and method == "tools/call":
+        server.write(FORBIDDEN_RESPONSE)
         return True
     if case == "redirected-call" and method == "tools/call":
         server.write(b"HTTP/1.1 307 Temporary Redirect\r\n"
@@ -1519,6 +1535,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "rate-limited-list": b"netd HTTPS rate limited",
                 "rate-limited-call": b"netd HTTPS rate limited",
                 "redirected-call": b"netd HTTPS redirect denied",
+                "forbidden-call": b"netd HTTPS forbidden by peer",
             }.get(case) if last else None
             respond = partial(relay_mcp, method=method, case=case, page=page, attempt=attempt, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
@@ -1551,6 +1568,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" rate limited", 1
         elif case == "redirected-call":
             reply, spent = label + b" redirect denied", 1
+        elif case == "forbidden-call":
+            reply, spent = label + b" forbidden by peer", 1
         elif case == "tool-error":
             reply, spent = label + b" tool failed", 1
         elif case == "input-required":
@@ -1579,6 +1598,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             f"https_timeout_ms={profile.https_timeout_ms or 5000}".encode(),
         )
     result = {"complete": "complete", "tool-error": "tool failed",
+              "forbidden-call": "forbidden by peer",
               "cancelled": "cancelled reason=requested", "late-response": "cancelled reason=requested",
               "catalog-budget": "catalog page limit reached"}.get(case)
     https_outcome = None if result is None else (operation, profile.selection or "primary", result)
@@ -1594,6 +1614,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         raise RuntimeError("The guest console displayed the MCP RPC error content")
     if case.startswith("input-required") and MCP_INPUT_STATE.encode() in log:
         raise RuntimeError("The guest console displayed the MCP continuation state")
+    if case == "forbidden-call" and FORBIDDEN_DETAIL in log:
+        raise RuntimeError("The guest console displayed the MCP denial body")
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -2338,6 +2360,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     ("mcp-call", "invalid-pattern-header"), ("mcp-call", "bearer"),
                     ("mcp-call", "token-in-result"), ("mcp-call", "rate-limited-call"),
                     ("mcp-call", "redirected-call"),
+                    ("mcp-call", "forbidden-call"),
                     ("mcp-call", "tool-error"),
                     ("mcp-init", "rpc-error-discover"), ("mcp-call", "rpc-error-call"),
                 ):
@@ -2384,7 +2407,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                              "session-restored-list", "session-expired-list", "session-expired-call",
                              "stateless-not-found", "authentication-required-list", "authentication-required-call",
                              "rate-limited-list", "rate-limited-call",
-                             "bearer", "token-in-result", "redirected-call",
+                             "bearer", "token-in-result", "redirected-call", "forbidden-call",
                              "rpc-error-list", "rpc-error-call", "rpc-error-wrong-id", "rpc-error-malformed",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "tool-error-bad-content", "max-result", "oversized", "control-text",
@@ -2489,7 +2512,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
                      "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
                      "too-many-informational", "unexpected-upgrade", "large-record",
-                     "authentication-required", "missing-challenge", "rate-limited", "redirect-denied"):
+                     "authentication-required", "missing-challenge", "rate-limited", "redirect-denied", "forbidden"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)

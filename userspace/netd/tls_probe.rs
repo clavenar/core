@@ -64,6 +64,7 @@ enum Failure {
     HttpNotFound,
     SessionExpired,
     AuthenticationRequired,
+    ForbiddenByPeer,
     RateLimited,
     RedirectDenied,
     McpToolFailed,
@@ -165,6 +166,10 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
         Err(Failure::AuthenticationRequired) => (
             HttpsStatus::AuthenticationRequired,
             b"netd HTTPS authentication required\r\n",
+        ),
+        Err(Failure::ForbiddenByPeer) => (
+            HttpsStatus::ForbiddenByPeer,
+            b"netd HTTPS forbidden by peer\r\n",
         ),
         Err(Failure::RateLimited) => (HttpsStatus::RateLimited, b"netd HTTPS rate limited\r\n"),
         Err(Failure::RedirectDenied) => (
@@ -494,6 +499,7 @@ fn read_response(
                     ResponseError::InvalidResponse => Failure::InvalidResponse,
                     ResponseError::NotFound => Failure::HttpNotFound,
                     ResponseError::AuthenticationRequired => Failure::AuthenticationRequired,
+                    ResponseError::Forbidden => Failure::ForbiddenByPeer,
                     ResponseError::RateLimited => Failure::RateLimited,
                     ResponseError::RedirectDenied => Failure::RedirectDenied,
                 })?

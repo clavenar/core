@@ -15,6 +15,8 @@ pub(super) enum ResponseError {
     #[cfg(feature = "tls-probe")]
     AuthenticationRequired,
     #[cfg(feature = "tls-probe")]
+    Forbidden,
+    #[cfg(feature = "tls-probe")]
     RateLimited,
     #[cfg(feature = "tls-probe")]
     RedirectDenied,
@@ -168,6 +170,8 @@ fn response_head(
             {
                 return Err(ResponseError::AuthenticationRequired);
             }
+            #[cfg(feature = "tls-probe")]
+            Some(403) => return Err(ResponseError::Forbidden),
             Some(404) => return Err(ResponseError::NotFound),
             #[cfg(feature = "tls-probe")]
             Some(429) => return Err(ResponseError::RateLimited),
