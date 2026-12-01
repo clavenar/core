@@ -106,7 +106,7 @@ def read_status(directory):
         if data["state"] in ACTIVE:
             clear_runtime(directory)
             journal = Path(data.get("journal_path", directory / "broker.sqlite3"))
-            if journal.is_file():
+            if journal.is_file() or data.get("broker_session") is not None:
                 try:
                     usage = accounting(journal, data["machine_id"], data.get("broker_session"), data.get("journal_id"))
                     data.update(broker_session=usage["broker_session"], accounting=usage)
