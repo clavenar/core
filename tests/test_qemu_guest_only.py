@@ -4156,6 +4156,66 @@ class GuestOnlyShellTest(unittest.TestCase):
                 ])
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM requests").fetchone(), (3,))
 
+    def test_replay_a_recorded_organizer_decision_in_a_fresh_guest(self):
+        source_session = "4" * 32
+        max_tokens = host_bridge.MAX_TOKENS
+        with TemporaryDirectory(prefix="clavenar-organizer-replay-") as directory:
+            path = Path(directory)
+            source = path / "source.sqlite3"
+            cases = ((1, 2, 3, bridge.SEARCH_GREETING), (4, 5, 6, bridge.SKIP))
+            with closing(sqlite3.connect(source, isolation_level=None)) as db:
+                journal = host_bridge.Journal(db)
+                journal.create_session(source_session, max_tokens + 4, "fixture", None)
+                for goal, launch, request, action in cases:
+                    reply = bridge.Reply(action)
+                    result = host_bridge.RequestResult(reply, host_bridge.TokenUsage(3, 1))
+                    service = host_bridge.Service(lambda _, result=result: result, max_tokens)
+                    wire = bridge.HostRequest(request, bridge.ORGANIZER_PLAN, goal, launch)
+                    self.assertEqual(journal.handle_request(source_session, wire, service), reply)
+            original = source.read_bytes()
+
+            for source_goal, _, source_request, action in cases:
+                with self.subTest(action=action):
+                    target = path / f"replay-{source_goal}.sqlite3"
+                    replay = host_bridge.load_goal_replay(source, source_session, f"{source_goal:x}")
+                    wrong = bridge.HostRequest(99, bridge.COMBINED_PLAN, 20, 30)
+                    records = []
+                    self.assertEqual(
+                        replay.reply(wrong, record=lambda *args: records.append(args)),
+                        bridge.Reply(bridge.SERVICE_UNAVAILABLE),
+                    )
+                    self.assertFalse(records)
+                    args = ("--mode", "replay", "--journal", str(target), "--replay-journal", str(source),
+                            "--replay-session", source_session, "--replay-goal", f"{source_goal:x}")
+                    with self.boot_shell(broker_args=args):
+                        for _ in range(source_goal):
+                            self.create_goal("")
+                            self.expect_line("goal close", b"goal closed")
+                        self.shell.command("write /source.txt Hello replay")
+                        goal = self.create_goal("--require-rename-review echo --preserve-file /source.txt")
+                        self.expect_line("goal grant-file --stage-rename --destination final.txt /source.txt",
+                                         b"file granted")
+                        child = self.launch_agent("--plan organize-file@2")
+                        if action == bridge.SEARCH_GREETING:
+                            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                            self.expect_line("goal diff --via echo", b"rename /source.txt -> final.txt")
+                            self.expect_line("goal discard", b"rename discarded")
+                        else:
+                            self.expect_line("recv hello", b"host plan skipped the search")
+                            self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+                            self.expect_line("goal diff", b"no staged changes")
+                        self.expect_line("cat /source.txt", b"Hello replay")
+                        self.expect_line("cat /final.txt", b"cannot open path")
+                        self.expect_line("goal close", b"goal closed")
+                    with closing(sqlite3.connect(target)) as db:
+                        rows = db.execute(
+                            "SELECT goal_id, launch_id, source_request_id, stage, reply, result FROM replay_receipts"
+                        ).fetchall()
+                        self.assertEqual(rows, [
+                            (goal[2:].decode(), child[2:].decode(), f"{source_request:016x}", "model", action, b"")
+                        ])
+            self.assertEqual(source.read_bytes(), original)
+
     def test_host_bridge_wait_delayed_plan(self):
         with TemporaryDirectory(prefix="clavenar-host-wait-") as directory:
             trace = Path(directory) / "interrupts.log"

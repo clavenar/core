@@ -396,11 +396,11 @@ and records both requests under the same goal and agent launch.
 
 ### Replay a recorded goal offline
 
-After recording a combined run, use `--mode replay` with the journal,
-recorded session and goal. A saved model decision can skip the searches or
-run the local MCP search under the guest's grants and budgets. Replay then
-serves the recorded host MCP result or budget refusal for a search.
-[Replay a combined goal offline](docs/qemu-walkthroughs.md#replay-a-combined-goal-offline)
+Use `--mode replay` with the recorded journal, session and goal. A combined
+goal replays its model decision and any host MCP result. An organizer goal
+replays its model decision and evaluates the local file under the new
+guest's grants and budgets.
+[Replay a combined goal offline](docs/qemu-walkthroughs.md#replay-a-combined-goal-offline) · [Replay an organizer decision](docs/qemu-walkthroughs.md#replay-an-organizer-decision)
 
 ## Limit file reads to a directory
 

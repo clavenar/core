@@ -1,4 +1,4 @@
-"""Serve and journal the recorded host replies for one combined greeting goal."""
+"""Serve and journal the recorded host replies for one goal."""
 
 from collections.abc import Callable
 from contextlib import closing
@@ -9,7 +9,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from bridge_protocol import (
-    BUDGET_EXHAUSTED, COMBINED_PLAN, COMBINED_TOOL, HostRequest, Reply, SEARCH_GREETING,
+    BUDGET_EXHAUSTED, COMBINED_PLAN, COMBINED_TOOL, ORGANIZER_PLAN, HostRequest, Reply, SEARCH_GREETING,
     SERVICE_UNAVAILABLE, SKIP, TOOL_OK, TOOL_RESULT_BYTES, valid_tool_text,
 )
 from ollama_backend import MAX_GENERATION_TOKENS, MAX_PROMPT_TOKENS, MAX_TOKENS
@@ -22,11 +22,13 @@ class RecordedReply(NamedTuple):
 
 class GoalReplay:
     def __init__(
-        self, session: str, goal: str, launch: str, plan: RecordedReply, tool: RecordedReply | None
+        self, session: str, goal: str, launch: str, plan_selector: int,
+        plan: RecordedReply, tool: RecordedReply | None
     ):
         self.session = session
         self.goal = goal
         self.launch = launch
+        self.plan_selector = plan_selector
         self.plan = plan
         self.tool = tool
         self.plan_request: HostRequest | None = None
@@ -38,7 +40,7 @@ class GoalReplay:
         plan_request = self.plan_request
         if request == plan_request:
             return self.plan.reply
-        if plan_request is None and request.selector == COMBINED_PLAN:
+        if plan_request is None and request.selector == self.plan_selector:
             record(request, self.plan)
             self.plan_request = request
             return self.plan.reply
@@ -156,13 +158,13 @@ def load_goal_replay(path: Path, session: str, goal: str) -> GoalReplay:
         # Track result presence separately from the bounded payload projection.
         rows = db.execute(f"""
             SELECT o.request_id, o.launch_id, r.state, r.max_units, r.used_units, r.reply,
-                   {selector} AS selector,
+                   {selector} AS selector, mcp_budgets.budget_calls,
                    t.prompt_tokens, t.generation_tokens, c.goal_id AS tool_goal,
                    c.result IS NOT NULL AS has_result,
                    CASE WHEN length(c.result) <= ? THEN c.result END AS result
             FROM request_owners AS o
             JOIN model_sessions USING (session_id)
-            JOIN mcp_budgets USING (session_id)
+            LEFT JOIN mcp_budgets USING (session_id)
             LEFT JOIN requests AS r USING (session_id, request_id)
             LEFT JOIN token_usage AS t USING (session_id, request_id)
             LEFT JOIN mcp_calls AS c USING (session_id, request_id)
@@ -172,18 +174,26 @@ def load_goal_replay(path: Path, session: str, goal: str) -> GoalReplay:
         """, (TOOL_RESULT_BYTES, session, goal)).fetchall()
 
     if len(rows) not in (1, 2):
-        raise ValueError("replay goal must have one or two recorded combined requests")
+        raise ValueError("replay goal must have one or two recorded host requests")
     plan, *remaining = rows
     launch = plan["launch_id"]
     plan_id = recorded_id(plan["request_id"])
     if not int(goal, 16) < recorded_id(launch) < plan_id:
         raise ValueError("replay requests have inconsistent ownership or order")
 
-    plan_reply = RecordedReply(plan["request_id"], recorded_plan_reply(plan))
+    plan_selector, reply = recorded_plan_reply(plan)
+    plan_reply = RecordedReply(plan["request_id"], reply)
+    if plan_selector == ORGANIZER_PLAN:
+        if remaining:
+            raise ValueError("an organizer goal must have a single model decision")
+        return GoalReplay(session, goal, launch, plan_selector, plan_reply, None)
+
+    if plan["budget_calls"] is None:
+        raise ValueError("combined replay requires a recorded MCP budget")
     if plan_reply.reply.status == SKIP:
         if remaining:
             raise ValueError("a recorded skip must be the only request for its goal")
-        return GoalReplay(session, goal, launch, plan_reply, None)
+        return GoalReplay(session, goal, launch, plan_selector, plan_reply, None)
 
     if not remaining:
         raise ValueError("a recorded search requires a host MCP request")
@@ -191,11 +201,12 @@ def load_goal_replay(path: Path, session: str, goal: str) -> GoalReplay:
     if launch != tool["launch_id"] or recorded_id(tool["request_id"]) <= plan_id:
         raise ValueError("replay requests have inconsistent ownership or order")
     tool_reply = RecordedReply(tool["request_id"], recorded_tool_reply(tool, goal))
-    return GoalReplay(session, goal, launch, plan_reply, tool_reply)
+    return GoalReplay(session, goal, launch, plan_selector, plan_reply, tool_reply)
 
 
-def recorded_plan_reply(plan: sqlite3.Row) -> Reply:
-    if plan["selector"] not in (None, COMBINED_PLAN):
+def recorded_plan_reply(plan: sqlite3.Row) -> tuple[int, Reply]:
+    selector = COMBINED_PLAN if plan["selector"] is None else plan["selector"]
+    if selector not in (COMBINED_PLAN, ORGANIZER_PLAN):
         raise ValueError("recorded model request has the wrong service selector")
     if plan["state"] != "settled":
         raise ValueError("replay requires a settled model request")
@@ -211,7 +222,7 @@ def recorded_plan_reply(plan: sqlite3.Row) -> Reply:
         and plan["used_units"] == prompt + generated
     ):
         raise ValueError("first replay request must contain a settled search or skip decision")
-    return Reply(status)
+    return selector, Reply(status)
 
 
 def recorded_tool_reply(tool: sqlite3.Row, goal: str) -> Reply:

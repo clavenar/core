@@ -3334,6 +3334,23 @@ The kernel checks the collected decision during staging. A test worker
 that attempts to stage before collecting `search` receives
 `denied=plan-required` in the rename audit.
 
+#### Replay an organizer decision
+
+Select the session and goal IDs from a settled `organize-file@2` model
+request. Run the replay broker with those IDs and a fresh receipt database.
+[Replay broker command](#replay-a-combined-goal-offline)
+
+In the fresh guest, recreate the workspace and exact grant, then run
+`agent run hello --plan organize-file@2` again. The broker supplies the
+recorded decision. A recorded `search` still checks the local file under
+the new goal's limits and stages the granted name only on a match.
+Use `goal diff --via echo` and `goal discard` to inspect and discard that
+proposal. A recorded `skip` leaves an empty diff.
+
+The broker records the fresh goal and launch and the source request ID in
+the replay receipt database. The source journal opens read-only, and the
+replay broker contacts no model or MCP provider.
+
 ### Inspect a pinned agent definition
 
 The build compiles the helper request from the TOML definition and records
