@@ -431,10 +431,12 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_agent_wasm_result_is_charged_to_its_reply_budget(self):
         module = WASM_CONSTANT_MODULE
         arithmetic = module[:-16] + "0a09010700412841026a0b"
+        compare = module[:-16] + "0a09010700417f41004b0b"
         with self.boot_shell():
             cases = (
                 (module, 4, 0, b"Wasm result 42", 4),
                 (arithmetic, 4, 0, b"Wasm result 42", 4),
+                (compare, 4, 0, b"Wasm result 1", 4),
                 (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
                 ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
                 (module, 3, 1, b"no message", 0),

@@ -89,13 +89,28 @@ fn eval_body(mut body: Reader<'_>) -> Result<i32, Error> {
                 *next = body.leb32(true)? as i32;
                 depth += 1;
             }
-            0x6a..=0x6c => {
+            0x45 => {
+                let top = depth.checked_sub(1).ok_or(Error::InvalidModule)?;
+                operands[top] = i32::from(operands[top] == 0);
+            }
+            0x46..=0x4f | 0x6a..=0x6c => {
                 let left = depth.checked_sub(2).ok_or(Error::InvalidModule)?;
                 let (lhs, rhs) = (operands[left], operands[left + 1]);
                 operands[left] = match opcode {
+                    0x46 => i32::from(lhs == rhs),
+                    0x47 => i32::from(lhs != rhs),
+                    0x48 => i32::from(lhs < rhs),
+                    0x49 => i32::from((lhs as u32) < (rhs as u32)),
+                    0x4a => i32::from(lhs > rhs),
+                    0x4b => i32::from((lhs as u32) > (rhs as u32)),
+                    0x4c => i32::from(lhs <= rhs),
+                    0x4d => i32::from((lhs as u32) <= (rhs as u32)),
+                    0x4e => i32::from(lhs >= rhs),
+                    0x4f => i32::from((lhs as u32) >= (rhs as u32)),
                     0x6a => lhs.wrapping_add(rhs),
                     0x6b => lhs.wrapping_sub(rhs),
-                    _ => lhs.wrapping_mul(rhs),
+                    0x6c => lhs.wrapping_mul(rhs),
+                    _ => unreachable!("matched above"),
                 };
                 depth -= 1;
             }
@@ -252,6 +267,17 @@ mod tests {
         assert_eq!(eval_i32(&bytes), Ok(78));
         let bytes = module(&[0x41, 0xff, 0xff, 0xff, 0xff, 7, 0x41, 1, 0x6a, 0x0b]);
         assert_eq!(eval_i32(&bytes), Ok(i32::MIN));
+    }
+
+    #[test]
+    fn distinguishes_signed_and_unsigned_comparisons() {
+        for (opcode, expected) in (0x46..=0x4f).zip([0, 1, 1, 0, 0, 1, 1, 0, 0, 1]) {
+            let bytes = module(&[0x41, 0x7f, 0x41, 0, opcode, 0x0b]);
+            assert_eq!(eval_i32(&bytes), Ok(expected), "opcode {opcode:#x}");
+        }
+        assert_eq!(eval_i32(&module(&[0x41, 0, 0x45, 0x0b])), Ok(1));
+        assert_eq!(eval_i32(&module(&[0x41, 0x7f, 0x45, 0x0b])), Ok(0));
+        assert_eq!(eval_i32(&module(&[0x45, 0x0b])), Err(Error::InvalidModule));
     }
 
     #[test]
