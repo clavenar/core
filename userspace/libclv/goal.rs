@@ -11,9 +11,12 @@ use clv_abi::audit::{
     PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
     ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
 };
-use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
+use clv_abi::budget::{
+    CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
+};
 pub use clv_abi::budget::{
-    CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplyBudget,
+    CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplacementBudget,
+    ReplyBudget,
 };
 use clv_abi::goal::{
     COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate,
@@ -531,6 +534,19 @@ pub fn read_budget(goal: usize, scope: GoalBudgetScope) -> Option<(ReadBudget, R
         ReadBudget::from_registers(flags, limit, spent)
     };
     Some((read(ReadLimitScope::Goal)?, read(ReadLimitScope::Helper)?))
+}
+
+/// Reads the limit and current byte count of the goal's private replacement batch.
+pub fn replacement_budget(goal: usize, scope: GoalBudgetScope) -> Option<ReplacementBudget> {
+    let (flags, limit, staged, _) = ecall(
+        SYS_GOAL_BUDGET,
+        goal,
+        REPLACEMENT_BYTES_BUDGET,
+        scope as usize,
+        0,
+        0,
+    );
+    ReplacementBudget::from_registers(flags, limit, staged)
 }
 
 pub struct AuditSnapshot<Record = DelegationRecord> {

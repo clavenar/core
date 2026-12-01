@@ -85,6 +85,10 @@ impl RenamePolicy {
                 .is_none_or(|durable| fs.can_save_file(index, parent, durable.format))
     }
 
+    pub(crate) fn replacement_limit(&self) -> Option<usize> {
+        self.replacement_limit
+    }
+
     fn check_replacement_bytes(&self, bytes: usize) -> Result<(), RenameDenial> {
         if self.replacement_limit.is_some_and(|limit| bytes > limit) {
             return Err(RenameDenial::ReplacementBudgetExceeded);
@@ -344,7 +348,7 @@ impl StagedFileChanges {
         (self.len() - replacements, replacements)
     }
 
-    fn replacement_bytes(&self) -> usize {
+    pub(crate) fn replacement_bytes(&self) -> usize {
         self.iter().map(StagedFileChange::replacement_bytes).sum()
     }
 

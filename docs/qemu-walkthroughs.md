@@ -6162,9 +6162,12 @@ can retry with the same live review.
 
 Add `--replacement-bytes 13` to the goal creation command to cap the total
 replacement data at 13 bytes. `approved edit` uses that allowance, and the
-rename contributes zero bytes. A replacement that would exceed the limit
-is rejected at staging. `goal audit --replacements` reports
-`replacement-budget-exceeded` for that attempt.
+rename contributes zero bytes. Before publication, `goal budget` reports
+`replacement_staged_bytes=13 replacement_limit_bytes=13 replacement_remaining_bytes=0`.
+A replacement that would exceed the limit is rejected at staging.
+`goal audit --replacements` reports `replacement-budget-exceeded` for that
+attempt. Committing or discarding the batch restores the allowance.
+`goal budget --last-closed` shows the saved limit and zero staged bytes.
 
 For durable publication, attach a [tree journal](#persist-a-reviewed-workspace-rename)
 and add `--durable` to the mixed goal. The successful commit reports a

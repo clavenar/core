@@ -28,7 +28,8 @@ use clv_abi::audit::{
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
-    CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplyBudget,
+    CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplacementBudget,
+    ReplyBudget,
 };
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CreateOptions, CreatePolicy,
@@ -169,6 +170,7 @@ pub(crate) struct GoalBudgets {
     pub(crate) helper_cpu: CpuTimeBudget,
     pub(crate) read: ReadBudget,
     pub(crate) helper_read: ReadBudget,
+    pub(crate) replacement: ReplacementBudget,
 }
 
 pub(super) struct ClosedGoalAudit {
@@ -287,6 +289,13 @@ impl Goal {
             helper_cpu: self.helper_cpu.balance(),
             read,
             helper_read,
+            replacement: ReplacementBudget {
+                limit: self.rename_policy.replacement_limit(),
+                staged: self
+                    .rename
+                    .as_ref()
+                    .map_or(0, PendingRenames::replacement_bytes),
+            },
         }
     }
 

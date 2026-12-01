@@ -689,6 +689,16 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
         print_read_budget(b"", read);
         print_read_budget(b"helper_", helpers);
     }
+    if let Some(replacement) = goal::replacement_budget(handle, scope) {
+        print_line(&[
+            b"replacement_staged_bytes=",
+            decimal(replacement.staged, &mut [0; DIGITS]),
+            b" replacement_limit_bytes=",
+            amount(replacement.limit, &mut [0; DIGITS]),
+            b" replacement_remaining_bytes=",
+            amount(replacement.remaining(), &mut [0; DIGITS]),
+        ]);
+    }
 }
 
 fn print_read_budget(prefix: &[u8], budget: ReadBudget) {

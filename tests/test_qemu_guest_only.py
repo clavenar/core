@@ -3734,6 +3734,13 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal close", b"goal closed")
 
     def test_goal_replacement_budget_applies_to_the_whole_staged_batch(self):
+        def balance(staged, limit, command="goal budget"):
+            self.expect_line(
+                command,
+                f"replacement_staged_bytes={staged} replacement_limit_bytes={limit} "
+                f"replacement_remaining_bytes={limit - staged}".encode(),
+            )
+
         with self.boot_shell():
             self.shell.command("mkdir /work")
             self.shell.command("write /work/first.txt original first")
@@ -3741,20 +3748,25 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.create_goal(
                 "--publish-under /work --publish-limit 2 --replacement-bytes 7 --require-text ok --require-rename-review echo"
             )
+            balance(0, 7)
             self.expect_line("goal stage-write /work/first.txt okay", b"replacement staged")
             self.expect_line("goal stage-write /work/second.txt looks", b"cannot stage replacement")
+            balance(4, 7)
             self.expect_line(
                 "goal audit --replacements",
                 b"replacement_bytes=5 denied=replacement-budget-exceeded caller=shell",
             )
             self.expect_line("goal stage-write /work/second.txt ok!", b"replacement staged")
+            balance(7, 7)
             self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
             self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
             self.expect_line("goal commit", b"\x1b[32mfile changes committed\x1b[0m")
+            balance(0, 7)
             self.expect_line("cat /work/first.txt", b"okay")
             self.expect_line("cat /work/second.txt", b"ok!")
             self.expect_line("goal close", b"goal closed")
+            balance(0, 7, "goal budget --last-closed")
 
             self.create_goal("--publish-under /work --publish-limit 2 --replacement-bytes 7")
             self.expect_line("goal grant-file --stage-write new1 /work/first.txt", b"file granted")
@@ -3762,6 +3774,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             child = self.launch_agent("--stage-file-pair write write")
             self.expect_line("wait hello", b"hello exited 0x0000000000000001")
             self.expect_line("goal diff", b"no staged changes")
+            balance(0, 7)
             audit = self.expect_line(
                 "goal audit --replacements",
                 b"replacement_bytes=4 denied=replacement-budget-exceeded caller=agent caller_child=" + child,
@@ -3773,8 +3786,24 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal stage-write /work/first.txt x", b"cannot stage replacement")
             self.expect_line('goal stage-write /work/first.txt ""', b"replacement staged")
             self.expect_line("goal stage-rename /work/second.txt final.txt", b"rename staged")
+            balance(0, 0)
             self.expect_line("goal discard", b"replacement discarded")
+            balance(0, 0)
             self.expect_line("goal close", b"goal closed")
+
+            self.create_goal("--publish-under /work")
+            self.expect_line("goal stage-write /work/first.txt pending", b"replacement staged")
+            self.expect_line(
+                "goal budget",
+                b"replacement_staged_bytes=7 replacement_limit_bytes=unlimited "
+                b"replacement_remaining_bytes=unlimited",
+            )
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line(
+                "goal budget --last-closed",
+                b"replacement_staged_bytes=0 replacement_limit_bytes=unlimited "
+                b"replacement_remaining_bytes=unlimited",
+            )
 
     def test_file_batch_digest_binds_order_base_and_payload(self):
         with self.boot_shell():

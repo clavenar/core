@@ -69,6 +69,39 @@ pub const READ_BYTES_BUDGET: usize = 3;
 /// Selects the HTTPS receive balance in SYS_GOAL_BUDGET.
 pub const HTTPS_RX_BUDGET: usize = 4;
 
+/// Selects the staged replacement byte balance in SYS_GOAL_BUDGET.
+pub const REPLACEMENT_BYTES_BUDGET: usize = 5;
+
+/// Bytes currently held in a goal's private replacement batch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReplacementBudget {
+    pub limit: Option<usize>,
+    pub staged: usize,
+}
+
+impl ReplacementBudget {
+    pub fn remaining(self) -> Option<usize> {
+        self.limit.map(|limit| limit.saturating_sub(self.staged))
+    }
+
+    pub fn registers(self) -> (usize, usize, usize) {
+        (
+            usize::from(self.limit.is_some()),
+            self.limit.unwrap_or(0),
+            self.staged,
+        )
+    }
+
+    pub fn from_registers(flags: usize, limit: usize, staged: usize) -> Option<Self> {
+        let limit = match flags {
+            0 if limit == 0 => None,
+            1 if staged <= limit => Some(limit),
+            _ => return None,
+        };
+        Some(Self { limit, staged })
+    }
+}
+
 /// RamFS bytes delivered to the goal or its delegated helpers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReadBudget {

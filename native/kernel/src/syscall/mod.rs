@@ -17,6 +17,7 @@ use clv_abi::audit::{
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
 use clv_abi::budget::{
     CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET,
+    REPLACEMENT_BYTES_BUDGET,
 };
 use clv_abi::goal::{
     COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction,
@@ -423,6 +424,12 @@ pub(crate) fn dispatch(
                     let (flags, limit, spent) = budget.registers();
                     frame.registers[REG_A1] = limit;
                     frame.registers[REG_A2] = spent;
+                    flags
+                }
+                REPLACEMENT_BYTES_BUDGET => {
+                    let (flags, limit, staged) = budgets.replacement.registers();
+                    frame.registers[REG_A1] = limit;
+                    frame.registers[REG_A2] = staged;
                     flags
                 }
                 _ => {

@@ -58,6 +58,10 @@ pub(super) struct PendingRenames {
 }
 
 impl PendingRenames {
+    pub(super) fn replacement_bytes(&self) -> usize {
+        self.changes.replacement_bytes()
+    }
+
     fn check_review(
         &self,
         fs: &RamFs,
