@@ -433,45 +433,47 @@ impl Scheduler {
         self.durable_disk = disk;
     }
 
-    pub(crate) fn journal_disk(&self) -> Option<&JournalDisk> {
+    pub(crate) fn journal_disks(&self) -> impl Iterator<Item = &JournalDisk> {
         self.durable_disk
-            .as_ref()
-            .or_else(|| self.checkpoint_disk.as_ref().map(|journal| &journal.disk))
+            .iter()
+            .chain(self.checkpoint_disk.iter().map(|journal| &journal.disk))
     }
 
     pub(crate) fn journal_save_deadline(&self) -> Option<u64> {
-        self.journal_disk()?.save_deadline()
+        self.journal_disks()
+            .filter_map(JournalDisk::save_deadline)
+            .min()
     }
 
     pub(crate) fn wait_for_journal_save(&mut self, frame: &mut TrapFrame) {
         self.block_current_or_idle(frame, TaskState::WaitingForJournalSave, true);
     }
 
-    pub(crate) fn wake_journal_save(&mut self, check_queue: bool, fs: &mut RamFs) {
-        let Some(disk) = self.durable_disk.as_mut().or_else(|| {
-            self.checkpoint_disk
+    pub(crate) fn wake_journal_saves(&mut self, source: Option<u32>, fs: &mut RamFs) {
+        let mut completed = false;
+        if let Some(disk) = &mut self.durable_disk
+            && let Poll::Ready(saved) = disk.poll_save(source == Some(disk.interrupt_source()))
+        {
+            let commit = self
+                .durable_commit
                 .as_mut()
-                .map(|journal| &mut journal.disk)
-        }) else {
-            return;
-        };
-        let Some(deadline) = disk.save_deadline() else {
-            return;
-        };
-        if !check_queue && monotonic_nanos() < deadline {
-            return;
-        }
-        let Poll::Ready(saved) = disk.poll_save() else {
-            return;
-        };
-        if let Some(commit) = &mut self.durable_commit {
+                .expect("pending durable commit");
             commit.saved = Some(saved);
-        } else {
-            self.finish_checkpoint_write(saved, fs);
+            completed = true;
         }
-        self.tasks[SHELL_TASK_INDEX]
-            .state
-            .wake_from(TaskState::WaitingForJournalSave);
+        if let Some(journal) = &mut self.checkpoint_disk
+            && let Poll::Ready(saved) = journal
+                .disk
+                .poll_save(source == Some(journal.disk.interrupt_source()))
+        {
+            self.finish_checkpoint_write(saved, fs);
+            completed = true;
+        }
+        if completed {
+            self.tasks[SHELL_TASK_INDEX]
+                .state
+                .wake_from(TaskState::WaitingForJournalSave);
+        }
     }
 
     pub(crate) fn host_request_pending(&self) -> bool {

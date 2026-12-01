@@ -85,6 +85,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Persist two renames in one commit](#persist-two-renames-in-one-commit)
     - [Verify a durable rename interrupted between sectors](#verify-a-durable-rename-interrupted-between-sectors)
     - [Verify abrupt stops during a durable rename](#verify-abrupt-stops-during-a-durable-rename)
+    - [Use both durable journals in one boot](#use-both-durable-journals-in-one-boot)
     - [Verify a durable commit wait](#verify-a-durable-commit-wait)
   - [Trace a rename commit to its reviewer](#trace-a-rename-commit-to-its-reviewer)
   - [Publish two renames in one commit](#publish-two-renames-in-one-commit)
@@ -973,6 +974,8 @@ With several block devices, boot scans the modern transports for a known
 Clavenar disk format. It resets an unformatted device before reusing its
 queue memory. The QEMU suite attaches an unformatted disk before a
 durable journal, commits a rename batch and recovers it after reboot.
+Boot can attach one rename journal and one agent checkpoint journal,
+each with its own VirtIO queue and interrupt.
 
 ```text
 virtio block sectors=0x0000000000000800 sector0=0x434c56424c4b3031
@@ -5022,6 +5025,20 @@ both sector writes complete. It stops the QEMU process with the host
 running and observes both sectors in the backing image. A read-only
 boot recovers the newer generation and both new names together.
 [QEMU block breakpoints](https://www.qemu.org/docs/master/devel/testing/blkdebug.html#suspend-and-resume)
+
+#### Use both durable journals in one boot
+
+Attach a rename image and a checkpoint image to two modern VirtIO block
+devices with distinct drive IDs. The QEMU check uses the two-file rename
+format and a local search checkpoint.
+
+```sh
+python3 -B -m unittest discover -s tests -v -k durable_and_checkpoint_journals_share_a_boot
+```
+
+The fixture commits a rename batch and pauses a search in the same boot.
+After reboot, the read-only rename disk recovers both names. The writable
+checkpoint disk lets the shell resume the search and collect its reply.
 
 #### Verify a durable commit wait
 

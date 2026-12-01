@@ -13,6 +13,7 @@ pub(crate) use journal::{JournalLoadError, JournalProbe, JournalRecord, JournalU
 const BLOCK_DEVICE: u32 = 2;
 const BLOCK_READ_ONLY: u32 = 1 << 5;
 const BLOCK_FLUSH: u32 = 1 << 9;
+const JOURNAL_TYPES: usize = 2;
 const REQUEST_QUEUE: u32 = 0;
 const IO_TIMEOUT_NS: u64 = 500_000_000;
 const SECTOR_BYTES: usize = 512;
@@ -82,20 +83,22 @@ struct BlockMemory {
 }
 
 // Keep this memory reserved even if a device does not acknowledge reset.
-static mut DMA: BlockMemory = BlockMemory {
-    queue: RingMemory::empty(),
-    request: RequestMemory {
-        header: RequestHeader::new(READ, 0),
-        data: BLANK_SECTOR,
-        status: u8::MAX,
-    },
-};
+static mut DMA: [BlockMemory; JOURNAL_TYPES] = [const {
+    BlockMemory {
+        queue: RingMemory::empty(),
+        request: RequestMemory {
+            header: RequestHeader::new(READ, 0),
+            data: BLANK_SECTOR,
+            status: u8::MAX,
+        },
+    }
+}; JOURNAL_TYPES];
 
 pub(crate) struct Probe {
     pub(crate) sectors: u64,
     pub(crate) prefix: [u8; 8],
     pub(crate) scratch: Option<ScratchProbe>,
-    pub(crate) durable_disk: Option<JournalDevice>,
+    pub(crate) journal: Option<JournalDevice>,
 }
 
 pub(crate) enum ScratchProbe {
@@ -278,8 +281,16 @@ impl JournalDisk {
         self.append.as_ref().map(|_| self.block.deadline)
     }
 
-    pub(crate) fn poll_save(&mut self) -> Poll<Result<JournalRecord, JournalSaveError>> {
-        let append = self.append.as_mut().expect("journal append has started");
+    pub(crate) fn poll_save(
+        &mut self,
+        check_queue: bool,
+    ) -> Poll<Result<JournalRecord, JournalSaveError>> {
+        let Some(append) = &mut self.append else {
+            return Poll::Pending;
+        };
+        if !check_queue && monotonic_nanos() < self.block.deadline {
+            return Poll::Pending;
+        }
         let Poll::Ready(outcome) = self.journal.poll_append(&mut self.block, append) else {
             return Poll::Pending;
         };
@@ -310,20 +321,27 @@ fn io_deadline() -> u64 {
 /// # Safety
 /// Call once on the boot hart before paging on QEMU RV64 virt, with its MMIO
 /// windows and the DMA storage accessible at their physical addresses. Keep
-/// the retained device's window and DMA storage mapped while it is in use.
-pub(crate) unsafe fn probe() -> Option<Result<Probe, ProbeError>> {
+/// the retained devices' windows and DMA storage mapped while they are in use.
+pub(crate) unsafe fn probe() -> [Option<Result<Probe, ProbeError>>; JOURNAL_TYPES] {
     // SAFETY: The boot caller guarantees access to the virt transport windows.
     let devices = unsafe { Device::matching(BLOCK_DEVICE) };
-    let memory = &raw mut DMA;
+    let dma = (&raw mut DMA).cast::<BlockMemory>();
+    let mut selected = [None, None];
+    let mut assigned = 0;
     let mut fallback = None;
     for device in devices {
+        if assigned == JOURNAL_TYPES {
+            break;
+        }
         let deadline = io_deadline();
         if !device.reset(deadline) {
             fallback.get_or_insert(Err(ProbeError::Timeout));
             continue;
         }
-        // SAFETY: All devices previously assigned this DMA storage acknowledged reset.
+        // SAFETY: The slot is in bounds and past any retained queue. Any prior
+        // device using this slot acknowledged reset before the scan continued.
         let mut block = unsafe {
+            let memory = dma.add(assigned);
             Block {
                 device,
                 queue: Ring::new(&raw mut (*memory).queue, REQUEST_QUEUE),
@@ -333,23 +351,33 @@ pub(crate) unsafe fn probe() -> Option<Result<Probe, ProbeError>> {
                 deadline,
             }
         };
-        let report = match block.start().and_then(|()| block.inspect()) {
+        let report = match block.start().and_then(|()| block.inspect(assigned == 0)) {
             Ok((mut probe, Some(kind))) => {
-                probe.durable_disk = Some(JournalDevice { block, kind });
-                return Some(Ok(probe));
+                let slot = usize::from(matches!(kind, JournalKind::Checkpoint(_)));
+                if selected[slot].is_none() {
+                    probe.journal = Some(JournalDevice { block, kind });
+                    selected[slot] = Some(Ok(probe));
+                    assigned += 1;
+                    continue;
+                }
+                Ok(probe)
             }
             report => report.map(|(probe, _)| probe),
         };
         // An unacknowledged reset leaves the DMA storage reserved for that device.
         if !block.device.reset(deadline) {
-            return Some(Err(ProbeError::Timeout));
+            fallback = Some(Err(ProbeError::Timeout));
+            break;
         }
         if report.as_ref().is_ok_and(|probe| probe.scratch.is_some()) {
-            return Some(report);
+            return [Some(report), None];
         }
         fallback.get_or_insert(report);
     }
-    fallback
+    if assigned == 0 {
+        selected[0] = fallback;
+    }
+    selected
 }
 
 impl Block {
@@ -370,11 +398,11 @@ impl Block {
         Ok(())
     }
 
-    fn inspect(&mut self) -> Result<(Probe, Option<JournalKind>), ProbeError> {
+    fn inspect(&mut self, run_scratch: bool) -> Result<(Probe, Option<JournalKind>), ProbeError> {
         let first = self.read_sector(0)?;
         let scratch = match first {
-            DEMO_HEADER => Some(ScratchProbe::Marker(self.persist_marker())),
-            journal::HEADER => Some(ScratchProbe::Journal(journal::run(self))),
+            DEMO_HEADER if run_scratch => Some(ScratchProbe::Marker(self.persist_marker())),
+            journal::HEADER if run_scratch => Some(ScratchProbe::Journal(journal::run(self))),
             _ => None,
         };
         Ok((
@@ -382,7 +410,7 @@ impl Block {
                 sectors: self.sectors,
                 prefix: *first.first_chunk().expect("a sector holds eight bytes"),
                 scratch,
-                durable_disk: None,
+                journal: None,
             },
             match first {
                 DURABLE_HEADER => Some(JournalKind::Renames(Format::Single)),

@@ -282,7 +282,7 @@ pub(crate) unsafe fn start(
     if let Some(port) = scheduler.host_bridge_port() {
         plic::enable(port.interrupt_source());
     }
-    if let Some(disk) = scheduler.journal_disk() {
+    for disk in scheduler.journal_disks() {
         disk.enable_interrupt();
     }
     if let Some(nic) = &state.network.nic {
@@ -467,12 +467,16 @@ fn service_interrupts(
     network: &mut Network,
 ) {
     if pending & interrupt::EXTERNAL != 0 {
+        let source = plic::claim();
+        let journal = scheduler
+            .journal_disks()
+            .find(|disk| disk.interrupt_source() == source);
         match (
-            plic::claim(),
+            source,
             &network.nic,
             scheduler.host_bridge_port(),
             network.restart_rng(),
-            scheduler.journal_disk(),
+            journal,
         ) {
             (0, ..) => {}
             (plic::UART_SOURCE, ..) => {
@@ -497,17 +501,17 @@ fn service_interrupts(
                 plic::complete(source);
                 network.poll_restart(scheduler);
             }
-            (source, .., Some(disk)) if source == disk.interrupt_source() => {
+            (source, .., Some(disk)) => {
                 disk.acknowledge_interrupt();
                 plic::complete(source);
-                scheduler.wake_journal_save(true, fs);
+                scheduler.wake_journal_saves(Some(source), fs);
             }
             (source, ..) => plic::complete(source),
         }
     }
     if pending & interrupt::TIMER != 0 {
         scheduler.wake_host_reply(false);
-        scheduler.wake_journal_save(false, fs);
+        scheduler.wake_journal_saves(None, fs);
         network.poll_timer(scheduler, fs);
     }
 }

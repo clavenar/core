@@ -44,7 +44,8 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     write_hex(hz as usize);
     uart::write(b" Hz\r\n");
 
-    let journal = probe_block();
+    // SAFETY: The boot hart probes the block transports before paging.
+    let journals = unsafe { block::probe() }.map(|result| result.and_then(report_block_probe));
     // SAFETY: QEMU virt supplies the MMIO windows, and paging is still disabled.
     let nic = unsafe { net::Nic::attach() };
     let (entropy, net_seeds, unix_time_offset) = if nic.is_some() {
@@ -67,14 +68,14 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     let pages = images.each_ref().map(|image| image.pages);
     let transports = [
         bridge.as_ref().map(Console::base),
-        journal.as_ref().map(block::JournalDevice::base),
         nic.as_ref().map(net::Nic::base),
         entropy.as_ref().map(rng::Rng::base),
     ];
     let windows = [uart::BASE]
         .into_iter()
         .chain(plic::MMIO_PAGES)
-        .chain(transports.into_iter().flatten());
+        .chain(transports.into_iter().flatten())
+        .chain(journals.iter().flatten().map(block::JournalDevice::base));
     let mappings = sv39::BootMappings::new(&mut frames, pages, windows)
         .expect("could not build supervisor mappings");
     let tasks = core::array::from_fn(|task| {
@@ -87,7 +88,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
         )
     });
     let after_paging = |scheduler: &mut Scheduler, fs: &mut RamFs| {
-        if let Some(disk) = journal {
+        for disk in journals.into_iter().flatten() {
             if disk.is_checkpoint() {
                 scheduler.attach_checkpoint_disk(disk);
             } else {
@@ -164,9 +165,9 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
     Some(journal)
 }
 
-fn probe_block() -> Option<block::JournalDevice> {
-    // SAFETY: This is called once on the boot hart, before enabling paging.
-    let result = unsafe { block::probe() }?;
+fn report_block_probe(
+    result: Result<block::Probe, block::ProbeError>,
+) -> Option<block::JournalDevice> {
     match result {
         Ok(probe) => {
             uart::write(b"virtio block sectors=");
@@ -197,7 +198,7 @@ fn probe_block() -> Option<block::JournalDevice> {
                 }),
                 None => {}
             }
-            probe.durable_disk
+            probe.journal
         }
         Err(error) => {
             uart::write(block_error_message(error));
