@@ -3424,6 +3424,15 @@ The broker records the fresh goal and launch and the source request ID in
 the replay receipt database. The source journal opens read-only, and the
 replay broker contacts no model or MCP provider.
 
+The same broker command can replay `organize-file@4`. Choose its recorded
+goal and reproduce the dual-tool policy and exact file grant from the
+[combined organizer](#run-the-organizer-with-both-mcp-searches). Launch
+`organize-file@4` in the fresh guest. The guest runs local MCP again, using
+its current file and budget. A fresh match can request the recorded host
+tool receipt under the same launch that received the recorded model
+decision. A missing tool receipt produces a refusal and leaves the diff
+empty. The fresh supervisor can review or discard a new proposal.
+
 ### Inspect a pinned agent definition
 
 The build compiles the helper request from the TOML definition and records

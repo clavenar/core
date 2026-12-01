@@ -9,10 +9,13 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from bridge_protocol import (
-    BUDGET_EXHAUSTED, COMBINED_PLAN, COMBINED_TOOL, ORGANIZER_PLAN, HostRequest, Reply, SEARCH_GREETING,
-    SERVICE_UNAVAILABLE, SKIP, TOOL_OK, TOOL_RESULT_BYTES, valid_tool_text,
+    BUDGET_EXHAUSTED, COMBINED_PLAN, COMBINED_TOOL, ORGANIZER_MCP_PLAN, ORGANIZER_MCP_TOOL,
+    ORGANIZER_PLAN, HostRequest, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
+    TOOL_RESULT_BYTES, valid_tool_text,
 )
 from ollama_backend import MAX_GENERATION_TOKENS, MAX_PROMPT_TOKENS, MAX_TOKENS
+
+TOOL_FOR_PLAN = {COMBINED_PLAN: COMBINED_TOOL, ORGANIZER_MCP_PLAN: ORGANIZER_MCP_TOOL}
 
 
 class RecordedReply(NamedTuple):
@@ -55,7 +58,7 @@ class GoalReplay:
         # goal and launch that actually received the first reply.
         if (
             self.tool_request is None
-            and request.selector == COMBINED_TOOL
+            and request.selector == TOOL_FOR_PLAN[self.plan_selector]
             and request.goal_id == plan_request.goal_id
             and request.launch_id == plan_request.launch_id
             and request.request_id > plan_request.request_id
@@ -196,17 +199,21 @@ def load_goal_replay(path: Path, session: str, goal: str) -> GoalReplay:
         return GoalReplay(session, goal, launch, plan_selector, plan_reply, None)
 
     if not remaining:
+        # A local miss can finish the organizer before it asks the broker for a tool.
+        if plan_selector == ORGANIZER_MCP_PLAN:
+            return GoalReplay(session, goal, launch, plan_selector, plan_reply, None)
         raise ValueError("a recorded search requires a host MCP request")
     (tool,) = remaining
     if launch != tool["launch_id"] or recorded_id(tool["request_id"]) <= plan_id:
         raise ValueError("replay requests have inconsistent ownership or order")
-    tool_reply = RecordedReply(tool["request_id"], recorded_tool_reply(tool, goal))
+    tool_selector = TOOL_FOR_PLAN[plan_selector]
+    tool_reply = RecordedReply(tool["request_id"], recorded_tool_reply(tool, goal, tool_selector))
     return GoalReplay(session, goal, launch, plan_selector, plan_reply, tool_reply)
 
 
 def recorded_plan_reply(plan: sqlite3.Row) -> tuple[int, Reply]:
     selector = COMBINED_PLAN if plan["selector"] is None else plan["selector"]
-    if selector not in (COMBINED_PLAN, ORGANIZER_PLAN):
+    if selector not in (COMBINED_PLAN, ORGANIZER_PLAN, ORGANIZER_MCP_PLAN):
         raise ValueError("recorded model request has the wrong service selector")
     if plan["state"] != "settled":
         raise ValueError("replay requires a settled model request")
@@ -225,8 +232,10 @@ def recorded_plan_reply(plan: sqlite3.Row) -> tuple[int, Reply]:
     return selector, Reply(status)
 
 
-def recorded_tool_reply(tool: sqlite3.Row, goal: str) -> Reply:
-    if tool["selector"] not in (None, COMBINED_TOOL):
+def recorded_tool_reply(tool: sqlite3.Row, goal: str, expected_selector: int) -> Reply:
+    selector = tool["selector"]
+    legacy_combined = selector is None and expected_selector == COMBINED_TOOL
+    if selector != expected_selector and not legacy_combined:
         raise ValueError("recorded MCP request has the wrong service selector")
     state = tool["state"]
     if state not in ("settled", "denied"):

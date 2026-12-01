@@ -4442,6 +4442,89 @@ class GuestOnlyShellTest(unittest.TestCase):
                         ])
             self.assertEqual(source.read_bytes(), original)
 
+    def test_replay_an_organizer_with_recorded_mcp_receipts(self):
+        session = "5" * 32
+        max_tokens = host_bridge.MAX_TOKENS
+        plan_reply = bridge.Reply(bridge.SEARCH_GREETING)
+        tool_reply = bridge.Reply(bridge.TOOL_OK, HOST_SEARCH_TEXT)
+        plan = host_bridge.Service(
+            lambda _: host_bridge.RequestResult(plan_reply, host_bridge.TokenUsage(3, 1)), max_tokens,
+        )
+        search = host_bridge.Service(lambda _: host_bridge.RequestResult(tool_reply, 1), 1)
+        with TemporaryDirectory(prefix="clavenar-organizer-mcp-replay-") as directory:
+            path = Path(directory)
+            source = path / "source.sqlite3"
+            with closing(sqlite3.connect(source, isolation_level=None)) as db:
+                journal = host_bridge.Journal(db)
+                journal.create_session(session, max_tokens + 4, "fixture", 1)
+                for goal in (0x40, 0x50):
+                    wire = bridge.HostRequest(goal + 2, bridge.ORGANIZER_MCP_PLAN, goal, goal + 1)
+                    self.assertEqual(journal.handle_request(session, wire, plan), plan_reply)
+                tool = bridge.HostRequest(0x43, bridge.ORGANIZER_MCP_TOOL, 0x40, 0x41)
+                self.assertEqual(journal.handle_request(session, tool, search), tool_reply)
+
+                update_selector = "UPDATE requests SET selector = ? WHERE request_id = '0000000000000043'"
+                db.execute(update_selector, (bridge.COMBINED_TOOL,))
+                with self.assertRaisesRegex(ValueError, "wrong service selector"):
+                    host_bridge.load_goal_replay(source, session, "40")
+                db.execute(update_selector, (bridge.ORGANIZER_MCP_TOOL,))
+            original = source.read_bytes()
+
+            replay = host_bridge.load_goal_replay(source, session, "40")
+            records = []
+            new_plan = bridge.HostRequest(3, bridge.ORGANIZER_MCP_PLAN, 1, 2)
+            self.assertEqual(replay.reply(new_plan, record=lambda *args: records.append(args)), plan_reply)
+            wrong = bridge.HostRequest(4, bridge.COMBINED_TOOL, 1, 2)
+            self.assertEqual(replay.reply(wrong, record=lambda *args: records.append(args)),
+                             bridge.Reply(bridge.SERVICE_UNAVAILABLE))
+            self.assertEqual(len(records), 1)
+
+            cases = (("matching", 0x40, "Hello replay"), ("local-miss", 0x40, "ordinary note"),
+                     ("unrecorded-tool", 0x50, "Hello replay"))
+            for case, source_goal, local in cases:
+                with self.subTest(case=case):
+                    target = path / f"replay-{case}.sqlite3"
+                    args = ("--mode", "replay", "--journal", target, "--replay-journal", source,
+                            "--replay-session", session, "--replay-goal", f"{source_goal:x}")
+                    with self.boot_shell(broker_args=args):
+                        self.shell.command(f"write /source.txt {local}")
+                        goal = self.create_goal(
+                            "--children 2 --allow-tool text.search@1 --allow-tool host.text.search@1 "
+                            "--reply-bytes 1042 --read-bytes 64 --require-rename-review echo "
+                            "--preserve-file /source.txt"
+                        )
+                        self.expect_line(
+                            "goal grant-file --stage-rename --destination final.txt "
+                            "--delegate-to grep --argument Hello /source.txt", b"file granted",
+                        )
+                        child = self.launch_agent("--plan organize-file@4")
+                        status = 2 if case == "unrecorded-tool" else 0
+                        self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                        self.assertIn(b" caller_child=" + child + b" tool=text.search@1",
+                                      self.shell.command("goal audit"))
+                        if case == "matching":
+                            self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                            self.expect_line("goal diff --via echo", b"rename /source.txt -> final.txt")
+                            self.expect_line("goal discard", b"rename discarded")
+                        else:
+                            self.expect_line("goal diff", b"no staged changes")
+                            if status:
+                                self.expect_line("recv hello", b"host MCP tool unavailable")
+                        self.expect_line("cat /source.txt", local.encode())
+                        self.expect_line("cat /final.txt", b"cannot open path")
+                        self.expect_line("goal close", b"goal closed")
+                    owner = (goal[2:].decode(), child[2:].decode())
+                    expected = [(*owner, f"{source_goal + 2:016x}", "model", bridge.SEARCH_GREETING, b"")]
+                    if case == "matching":
+                        expected.append((*owner, f"{source_goal + 3:016x}", "tool", bridge.TOOL_OK, HOST_SEARCH_TEXT))
+                    with closing(sqlite3.connect(target)) as db:
+                        rows = db.execute(
+                            "SELECT goal_id, launch_id, source_request_id, stage, reply, result "
+                            "FROM replay_receipts ORDER BY request_id"
+                        ).fetchall()
+                        self.assertEqual(rows, expected)
+            self.assertEqual(source.read_bytes(), original)
+
     def test_host_bridge_wait_delayed_plan(self):
         with TemporaryDirectory(prefix="clavenar-host-wait-") as directory:
             trace = Path(directory) / "interrupts.log"
