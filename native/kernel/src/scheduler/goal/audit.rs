@@ -1,17 +1,18 @@
 use clv_abi::LaunchParent;
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedDenialEvent, EncodedEgressRecord, EncodedPublicationRecordWithDigest,
-    EncodedPublicationRecordWithStager, EncodedRecordWithTool, EncodedReflexRecord,
-    EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
-    GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
-    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome, PublicationReviewer,
-    RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord,
+    AUDIT_CAPACITY, DeletionRecord, DenialDetail, DenialEvent, EgressDenial, EgressOperation,
+    EgressRecord, EncodedDeletionRecord, EncodedDenialEvent, EncodedEgressRecord,
+    EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, EncodedRecordWithTool,
+    EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
+    GOAL_AUDIT_DELETIONS, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS,
+    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome,
+    PublicationReviewer, RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord,
+    StagedDeletion,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
 use clv_abi::net::EncodedHttpsAuditWithTiming;
 
-use crate::fs::ramfs::{RamFs, StagedFileChanges};
+use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
 use crate::scheduler::Scheduler;
 
 /// Histories retained together on close. `GoalReads` records file reads alongside their charges.
@@ -24,15 +25,33 @@ pub(super) struct GoalAudit {
     pub(super) replies: ReplyHistory,
     pub(super) renames: AuditHistory<EncodedRenameRecord>,
     pub(super) replacements: AuditHistory<EncodedReplacementRecord>,
+    deletions: AuditHistory<EncodedDeletionRecord>,
     pub(super) file_stage_denials: AuditHistory<EncodedDenialEvent>,
     pub(super) publication: PublicationHistory,
 }
 
 impl GoalAudit {
+    pub(super) fn record_deletion(
+        &mut self,
+        caller: LaunchParent,
+        outcome: Result<&StagedFileChange, RenameDenial>,
+    ) {
+        let outcome = outcome.map(|stage| StagedDeletion {
+            base_revision: stage.base_revision(),
+            source: stage.diff().source,
+        });
+        self.deletions.record(
+            DeletionRecord { caller, outcome }
+                .encode()
+                .expect("staged deletion source fits the audit row"),
+        );
+    }
+
     pub(super) fn record_exact_file_stage(
         &mut self,
         caller: LaunchParent,
         change: FileChange<'_>,
+        accepted: Option<&StagedFileChange>,
         outcome: Result<(), RenameDenial>,
     ) {
         match change {
@@ -52,8 +71,10 @@ impl GoalAudit {
                 }
                 .encode(),
             ),
-            // Deletions use the shared denial history and publication audit.
-            FileChange::Delete => {}
+            FileChange::Delete => self.record_deletion(
+                caller,
+                outcome.map(|()| accepted.expect("accepted deletion is in the batch")),
+            ),
             FileChange::Create(_) => unreachable!("creation uses its own grant"),
         }
     }
@@ -336,6 +357,7 @@ impl Scheduler {
             0 => audit.renames.read(copy),
             GOAL_AUDIT_REPLACEMENTS => audit.replacements.read(copy),
             GOAL_AUDIT_FILE_STAGE_DENIALS => audit.file_stage_denials.read(copy),
+            GOAL_AUDIT_DELETIONS => audit.deletions.read(copy),
             _ => None,
         }
     }

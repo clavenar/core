@@ -1,11 +1,12 @@
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
-    DenialSnapshot, EgressOperation, EncodedDenialEvent, EncodedDenialSnapshot,
-    EncodedEgressRecord, EncodedPublicationObservation, EncodedPublicationRecord,
-    EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, EncodedReadDecision,
-    EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
-    EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_FILE_STAGE_DENIALS,
+    DenialSnapshot, EgressOperation, EncodedDeletionRecord, EncodedDenialEvent,
+    EncodedDenialSnapshot, EncodedEgressRecord, EncodedPublicationObservation,
+    EncodedPublicationRecord, EncodedPublicationRecordWithDigest,
+    EncodedPublicationRecordWithStager, EncodedReadDecision, EncodedReadRecordWithLimit,
+    EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord,
+    EncodedReplyRecord, GOAL_AUDIT_DELETIONS, GOAL_AUDIT_EGRESS, GOAL_AUDIT_FILE_STAGE_DENIALS,
     GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
     HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_DIGEST, PUBLICATION_AUDIT_WITH_STAGER,
     PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
@@ -831,6 +832,16 @@ pub fn replacement_audit_rows(
         GOAL_AUDIT_REPLACEMENTS,
         records,
     )?;
+    Some((rows, overwritten))
+}
+
+/// Reads shell and agent deletion staging decisions for an open or most recently closed goal.
+pub fn deletion_audit_rows(
+    goal: usize,
+    records: &mut [EncodedDeletionRecord; AUDIT_CAPACITY],
+) -> Option<(&[EncodedDeletionRecord], usize)> {
+    let (rows, overwritten, _) =
+        audit_rows(SYS_GOAL_RENAME_AUDIT, goal, GOAL_AUDIT_DELETIONS, records)?;
     Some((rows, overwritten))
 }
 

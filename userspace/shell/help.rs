@@ -166,7 +166,7 @@ entries! {
         "goal budget [--last-closed]" => "Show reply, HTTPS, CPU, read and staged content budgets",
     },
     Audit {
-        "goal audit [--replies | --reads | --renames | --replacements | --publication | --egress | --https | --reflexes]" =>
+        "goal audit [--replies | --reads | --renames | --replacements | --deletions | --publication | --egress | --https | --reflexes]" =>
             "Show audit records (default is delegations)",
         "goal audit --publication-digest" => "Show publication decisions with their batch digests",
         "goal audit --last-closed [view]" =>

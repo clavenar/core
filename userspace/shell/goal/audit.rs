@@ -6,7 +6,7 @@ use crate::{
 use clv::goal;
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
-    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
+    AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DeletionRecord, DenialDetail, DenialReason,
     EgressDenial, EgressOperation, EgressRecord, PublicationAuditView, PublicationOutcome, PublicationRecord,
     PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
     ReplacementRecord, ReplyRecord,
@@ -27,6 +27,7 @@ enum View {
     Reads,
     Renames,
     Replacements,
+    Deletions,
     Publication { include_digest: bool },
 }
 
@@ -45,6 +46,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         b"--reads" => View::Reads,
         b"--renames" => View::Renames,
         b"--replacements" => View::Replacements,
+        b"--deletions" => View::Deletions,
         b"--publication" => View::Publication { include_digest: false },
         b"--publication-digest" => View::Publication { include_digest: true },
         _ => return Entry::Audit.usage(),
@@ -101,6 +103,11 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::replacement_audit_rows(handle, &mut records)?;
             print_snapshot(handle, overwritten, rows.iter().map(ReplacementRecord::decode), print_replacement)
+        }
+        View::Deletions => {
+            let mut records = [[[0; 8]; _]; AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::deletion_audit_rows(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(DeletionRecord::decode), print_deletion)
         }
         View::Reads => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
@@ -368,6 +375,21 @@ fn print_replacement(entry: ReplacementRecord) {
     let mut child = [0; 18];
     let (caller, identity) = caller_fields(entry.caller, &mut child);
     print_line(&[b"replacement_bytes=", bytes, staging_decision_label(entry.outcome), caller, identity]);
+}
+
+fn print_deletion(entry: DeletionRecord<'_>) {
+    let mut line = ConsoleLine::new();
+    line.write(b"source=");
+    if let Ok(staged) = &entry.outcome {
+        line.quoted(staged.source);
+        line.write(b" base=");
+        line.write(decimal(staged.base_revision as usize, &mut [0; DIGITS]));
+    } else {
+        line.write(b"<unavailable>");
+    }
+    let mut child = [0; 18];
+    let (caller, identity) = caller_fields(entry.caller, &mut child);
+    line.finish(&[staging_decision_label(entry.outcome.map(|_| ())), caller, identity]);
 }
 
 pub(super) fn publication_outcome_label(outcome: PublicationOutcome) -> &'static [u8] {

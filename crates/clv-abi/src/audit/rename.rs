@@ -1,5 +1,5 @@
 use super::{decode_caller, encode_caller};
-use crate::goal::FILE_REPLACEMENT_MAX_BYTES;
+use crate::goal::{FILE_REPLACEMENT_MAX_BYTES, RENAME_DIFF_MAX_BYTES};
 use crate::{LaunchParent, PATH_MAX_BYTES};
 
 /// Caller, decision, copied name length, then the zero-padded basename.
@@ -73,6 +73,71 @@ impl RenameDenial {
 pub const GOAL_AUDIT_REPLACEMENTS: usize = 1;
 /// Selects all rejected file staging calls in call 65.
 pub const GOAL_AUDIT_FILE_STAGE_DENIALS: usize = 2;
+/// Selects deletion staging decisions in call 65.
+pub const GOAL_AUDIT_DELETIONS: usize = 3;
+
+/// Caller, decision, base revision, path length and the zero-padded absolute source path.
+pub type EncodedDeletionRecord = [[u8; 8]; 4 + RENAME_DIFF_MAX_BYTES.div_ceil(8)];
+
+pub struct StagedDeletion<'a> {
+    pub base_revision: u64,
+    pub source: &'a [u8],
+}
+
+pub struct DeletionRecord<'a> {
+    pub caller: LaunchParent,
+    pub outcome: Result<StagedDeletion<'a>, RenameDenial>,
+}
+
+impl<'a> DeletionRecord<'a> {
+    pub fn encode(self) -> Option<EncodedDeletionRecord> {
+        let mut bytes: EncodedDeletionRecord = [[0; 8]; _];
+        let [caller, code, base, length, path @ ..] = &mut bytes;
+        *caller = encode_caller(self.caller);
+        match self.outcome {
+            Ok(StagedDeletion {
+                base_revision,
+                source,
+            }) => {
+                if !source.starts_with(b"/") {
+                    return None;
+                }
+                path.as_flattened_mut()
+                    .get_mut(..source.len())?
+                    .copy_from_slice(source);
+                *base = base_revision.to_le_bytes();
+                *length = (source.len() as u64).to_le_bytes();
+            }
+            Err(reason) => *code = (reason as u64).to_le_bytes(),
+        }
+        Some(bytes)
+    }
+
+    pub fn decode(
+        [caller, code, base, length, path @ ..]: &'a EncodedDeletionRecord,
+    ) -> Option<Self> {
+        let base_revision = u64::from_le_bytes(*base);
+        let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+        let outcome = match u64::from_le_bytes(*code) {
+            0 => {
+                let source = path.as_flattened().get(..length)?;
+                if !source.starts_with(b"/") {
+                    return None;
+                }
+                Ok(StagedDeletion {
+                    base_revision,
+                    source,
+                })
+            }
+            code if length == 0 && base_revision == 0 => Err(RenameDenial::from_code(code)?),
+            _ => return None,
+        };
+        Some(Self {
+            caller: decode_caller(*caller)?,
+            outcome,
+        })
+    }
+}
 
 /// Caller, decision and byte count. This record never holds replacement contents.
 pub type EncodedReplacementRecord = [[u8; 8]; 3];

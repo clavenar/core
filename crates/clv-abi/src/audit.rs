@@ -13,8 +13,9 @@ pub use publication::{
     PublicationOutcome, PublicationRecord, PublicationReviewer, PublishedFileChange,
 };
 pub use rename::{
-    EncodedRenameRecord, EncodedReplacementRecord, GOAL_AUDIT_FILE_STAGE_DENIALS,
-    GOAL_AUDIT_REPLACEMENTS, RenameDenial, RenameRecord, ReplacementRecord,
+    DeletionRecord, EncodedDeletionRecord, EncodedRenameRecord, EncodedReplacementRecord,
+    GOAL_AUDIT_DELETIONS, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS, RenameDenial,
+    RenameRecord, ReplacementRecord, StagedDeletion,
 };
 
 use crate::agent::SHA256_BYTES;

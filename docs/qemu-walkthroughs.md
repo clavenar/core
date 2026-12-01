@@ -121,7 +121,7 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The kernel build allows 80 KiB for `clsh`, 208 KiB for `netd` with
+The kernel build allows 84 KiB for `clsh`, 208 KiB for `netd` with
 `tls-probe` and the standard 64 KiB from `clv-abi` for other images.
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
@@ -150,9 +150,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The standard build reserves 193 frames of
-4 KiB each, `http-probe` alone reserves 195, and any build with `tls-probe`
-reserves 249.
+pages for both external tasks. The standard build reserves 194 frames of
+4 KiB each, `http-probe` alone reserves 196, and any build with `tls-probe`
+reserves 250.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -6378,6 +6378,7 @@ goal stage-delete /work/obsolete.txt
 goal run hello
 wait hello
 cat /work/obsolete.txt
+goal audit --deletions
 goal diff --via echo
 goal commit
 cat /work/obsolete.txt
@@ -6387,6 +6388,8 @@ goal close
 
 Commit reports `deletion committed`, and the second read reports
 `cannot open path`. Use `goal discard` in place of commit to keep the file.
+The staging audit includes the captured base and caller. Use
+`goal audit --last-closed --deletions` after closing the goal.
 If you select the independent sample with `--require-rename-review external`,
 it reads the original and accepts deletion of a `.txt` file
 under `/work` whose contents start with `obsolete `. Use

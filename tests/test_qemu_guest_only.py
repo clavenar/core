@@ -4105,7 +4105,19 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.assertIn(b' deletion ', rows[0])
                         self.assertIn(b" outcome=" + decision, rows[0])
                         self.assertIn(b" staged_by=" + child, rows[0])
+                    staging = self.expect_transaction_audit(goal, "deletions", 1)
+                    if rejected:
+                        self.assertEqual(staging, [
+                            b"source=<unavailable> denied=" + reason + b" caller=agent caller_child=" + child,
+                        ])
+                    else:
+                        self.assertRegex(staging[0], rb'^source="/work/source.txt" base=\d+ staged caller=agent ')
+                        self.assertTrue(staging[0].endswith(b"caller_child=" + child), staging)
                     self.expect_line("goal close", b"goal closed")
+                    self.assertEqual(
+                        self.expect_transaction_audit(goal, "deletions", 1, last_closed=True),
+                        staging,
+                    )
 
     def test_agent_deletion_pair_stages_all_or_nothing(self):
         source = "/work/obsolete.txt"
@@ -4150,8 +4162,33 @@ class GuestOnlyShellTest(unittest.TestCase):
                             b"operation=" + reason + b" caller=agent caller_child=" + child,
                             self.shell.command("goal observe --replay-file-stage"),
                         )
+                        if case == "outside":
+                            rows = self.expect_transaction_audit(goal, "deletions", 1)
+                            self.assertEqual(rows, [
+                                b"source=<unavailable> denied=batch-aborted caller=agent caller_child=" + child,
+                            ])
                     self.expect_line("goal close", b"goal closed")
             self.expect_line("cat /outside.txt", b"changed")
+
+    def test_deletion_staging_audit_retains_the_latest_decisions(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/source.txt private bytes")
+            self.shell.command("write /outside.txt irrelevant")
+            goal = self.create_goal("--publish-under /work --require-rename-review echo")
+            for _ in range(5):
+                self.expect_line("goal stage-delete /outside.txt", b"cannot stage deletion")
+            self.expect_line("goal stage-delete /work/source.txt", b"deletion staged")
+            header = b"goal=%s entries=4 overwritten=2" % goal
+            audit = self.expect_line("goal audit --deletions", header)
+            denied = b"source=<unavailable> denied=outside-rename-scope caller=shell"
+            self.assertEqual(audit.splitlines().count(denied), 3, audit)
+            self.assertRegex(audit, rb'(?m)^source="/work/source.txt" base=\d+ staged caller=shell')
+            self.assertNotIn(b"private bytes", audit)
+            self.expect_line("goal close", b"goal closed")
+            saved = self.expect_line("goal audit --last-closed --deletions", header)
+            self.assertEqual(audit.splitlines()[1:], saved.splitlines()[1:])
+            self.expect_line("cat /work/source.txt", b"private bytes")
 
     def test_durable_creation_recovers_contents_and_batch_digest(self):
         with TemporaryDirectory(prefix="clavenar-durable-creation-") as directory:

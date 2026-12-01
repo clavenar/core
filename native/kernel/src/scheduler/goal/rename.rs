@@ -272,6 +272,23 @@ impl Goal {
         Ok(())
     }
 
+    fn record_deletion(
+        &mut self,
+        fs: &mut RamFs,
+        caller: LaunchParent,
+        staged: Result<StagedFileChange, RenameDenial>,
+    ) -> Result<(), RenameDenial> {
+        let outcome = staged.and_then(|change| self.add_file_change(fs, change));
+        let accepted = outcome.map(|()| {
+            self.rename
+                .as_ref()
+                .and_then(|pending| pending.changes.iter().last())
+                .expect("accepted deletion is in the batch")
+        });
+        self.audit.record_deletion(caller, accepted);
+        outcome
+    }
+
     fn install_file_changes(&mut self, changes: StagedFileChanges) {
         self.publication_report = None;
         self.rename = Some(PendingRenames {
@@ -463,32 +480,33 @@ impl Scheduler {
     ) -> Option<usize> {
         self.shell_goal(handle)?;
         let goal = self.goal.as_mut()?;
-        let outcome = goal.check_deletion_staging().and_then(|()| {
-            let change = self.tasks[self.current]
+        let caller = LaunchParent::Shell;
+        let staged = goal.check_deletion_staging().and_then(|()| {
+            self.tasks[self.current]
                 .fs
-                .stage_deletion(fs, fd, &goal.rename_policy)?;
-            goal.add_file_change(fs, change)
+                .stage_deletion(fs, fd, &goal.rename_policy)
         });
-        self.file_stage_result(LaunchParent::Shell, FileChangeKind::Delete, outcome)
+        let outcome = goal.record_deletion(fs, caller, staged);
+        self.file_stage_result(caller, FileChangeKind::Delete, outcome)
     }
 
     pub(crate) fn stage_agent_deletion(&mut self, fs: &mut RamFs, fd: usize) -> Option<usize> {
         let (_, member, binding) = self.current_agent_member()?;
         let caller = LaunchParent::Agent(member.handle);
         let goal = self.goal.as_mut()?;
-        let outcome = goal.check_deletion_staging().and_then(|()| {
+        let staged = goal.check_deletion_staging().and_then(|()| {
             if binding.definition.is_some() {
                 return Err(RenameDenial::NoDeletionGrant);
             }
-            let change = self.tasks[self.current].fs.stage_granted_deletion(
+            self.tasks[self.current].fs.stage_granted_deletion(
                 fs,
                 fd,
                 goal.handle,
                 &goal.rename_policy,
                 caller,
-            )?;
-            goal.add_file_change(fs, change)
+            )
         });
+        let outcome = goal.record_deletion(fs, caller, staged);
         self.file_stage_result(caller, FileChangeKind::Delete, outcome)
     }
 
@@ -601,7 +619,7 @@ impl Scheduler {
             Ok(staged) => staged,
             Err(reason) => {
                 goal.audit
-                    .record_exact_file_stage(caller, first.change, Err(reason));
+                    .record_exact_file_stage(caller, first.change, None, Err(reason));
                 return self.file_stage_result(caller, first.change.kind(), Err(reason));
             }
         };
@@ -609,13 +627,17 @@ impl Scheduler {
         let outcome = second
             .stage(fs, &goal.rename_policy, caller)
             .and_then(|staged| batch.append(fs, staged, &goal.rename_policy));
-        goal.audit.record_exact_file_stage(
-            caller,
-            first.change,
-            outcome.map_err(|_| RenameDenial::BatchAborted),
-        );
-        goal.audit
-            .record_exact_file_stage(caller, second.change, outcome);
+        {
+            let mut accepted = batch.iter();
+            goal.audit.record_exact_file_stage(
+                caller,
+                first.change,
+                accepted.next(),
+                outcome.map_err(|_| RenameDenial::BatchAborted),
+            );
+            goal.audit
+                .record_exact_file_stage(caller, second.change, accepted.next(), outcome);
+        }
         if outcome.is_err() {
             batch.discard(fs);
             return self.file_stage_result(caller, second.change.kind(), outcome);
