@@ -5,7 +5,8 @@ from 0 through 77.
 The caller places the call number in `a7`, passes up to six arguments in
 `a0`–`a5`, and executes `ecall`. A nonempty input buffer must fit in one
 readable mapping of the active task, including its text, data or stack. A
-nonempty output buffer must fit in its mapped stack.
+nonempty output buffer must fit in one writable mapping, either private data
+or the stack.
 [Shared call numbers](../crates/clv-abi/src/lib.rs) · [User-space wrappers](../userspace/libclv/lib.rs)
 
 - [Console and timer calls](#console-and-timer-calls)
@@ -116,11 +117,11 @@ mode 2. The shell echoes the command and path and accepts the text silently.
 [Create a guest-only file](qemu-walkthroughs.md#create-a-guest-only-ramfs-file)
 
 File calls return -1 for general errors. Paths and write input must fit in a
-readable user mapping. Read destinations fit in the task's stack. Writes
-validate and copy the entire input before
-changing bytes or the cursor. Reads and directory listings advance their
-cursor only after a successful copy. Directory entries contain the name bytes
-without a trailing newline or NUL.
+readable user mapping. Read destinations use writable user memory. Writes
+validate and copy the entire input before changing bytes or the cursor.
+Reads and directory listings advance their cursor only after a successful
+copy. Directory entries contain the name bytes without a trailing newline or
+NUL.
 
 `open_at` starts from a directory handle in the calling task's handle table
 and opens an existing file or directory for reading. It rejects absolute
@@ -146,7 +147,7 @@ basename becomes free.
 
 `chdir` leaves the current directory unchanged on error. `getcwd` writes the
 full absolute path, up to 260 bytes, without a trailing NUL. If the destination
-buffer is too small or outside the user stack, it returns -1 and writes nothing.
+is too small or outside writable user memory, it returns -1 and writes nothing.
 
 Unlink removes a writable file's name immediately. Open handles keep the
 file alive until the last handle closes. A goal with a read-directory scope
@@ -225,8 +226,9 @@ Call 19 (`message_send`) takes a user source address in `a0` and a length from
 live parent. The call returns the byte count on success and -1 on error. A
 send to a full mailbox preserves its queued message.
 
-Call 20 (`message_recv`) takes a user stack destination in `a0` and its nonzero
-capacity in `a1`. The launch parent passes a child handle in `a2` to receive a reply.
+Call 20 (`message_recv`) takes a writable user destination in `a0` and its
+nonzero capacity in `a1`. The launch parent passes a child handle in `a2` to
+receive a reply.
 A launched child passes 0 in `a2` to receive its request. The result gives
 the byte count in `a0` and the sender's task ID in `a1`. An empty reply mailbox
 blocks while the selected child runs. Other empty reads return 0 in both
@@ -270,7 +272,7 @@ runs. Success returns a fresh child
 handle. Invalid arguments or a busy child slot return -1.
 
 Call 25 (`request_recv`) lets a launched child receive its request into the
-user stack buffer in `a0` with nonzero capacity in `a1`. It returns the
+writable user buffer in `a0` with nonzero capacity in `a1`. It returns the
 byte count in `a0`, the sender's task ID in `a1`, and the request kind in
 `a2`. An empty mailbox returns zero in all three registers. A bad buffer,
 insufficient capacity, or a caller without a child launch returns -1 in
@@ -309,7 +311,7 @@ For `ReadFile`, `hello` opens the requested path through its directory grant
 using `open_at`. The child exits with status 0 after sending a successful reply
 and status 1 if the request or send fails.
 
-For a child reply, call 27 (`reply_recv`) takes a user stack destination
+For a child reply, call 27 (`reply_recv`) takes a writable user destination
 in `a0`, its capacity in `a1`, and a child handle owned by the caller in `a2`.
 It waits for a reply or child completion. On delivery it returns the byte
 count in `a0`, the kernel-recorded
@@ -361,7 +363,7 @@ handle to read stdout.
 
 | Call | Arguments | Result in `a0` |
 | --- | --- | --- |
-| 29 `pipe_read` | `a0` launch handle, `a1` stack destination, `a2` capacity | Bytes read in order, or 0 at EOF |
+| 29 `pipe_read` | `a0` launch handle, `a1` writable user destination, `a2` capacity | Bytes read in order, or 0 at EOF |
 | 30 `pipe_write` | `a0` launch handle, `a1` user source, `a2` length | Bytes accepted, possibly a prefix |
 | 31 `pipe_close` | `a0` launch handle, `a1` stream (0 stdout or 1 stdin) | 0 after closing the caller's endpoint |
 
@@ -503,7 +505,7 @@ five seconds.
 | Operation in `a0` | Caller and arguments | Result |
 | --- | --- | --- |
 | 3 submit | Live goal agent, operation selector in `a1` (0 for GET, 1 for MCP initialization, 2 for MCP tool discovery, 3 for MCP tool call) | Request ID in `a0`, or -1 with the denial, timeout or availability status in `a1` |
-| 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests the HTTPS GET body). For GET body or MCP call text, stack destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning text. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
+| 4 collect result | Submitting agent, request ID in `a1`, flags in `a4` (bit 0 waits, bit 1 requests the HTTPS GET body). For GET body or MCP call text, writable user destination in `a2` and capacity in `a3`. | Final status in `a0` and copied length in `a1` when returning text. A pending poll returns 0. An invalid mode, request or result buffer returns -1. |
 | 5 take | `netd`, with optional stack destination in `a1` and capacity 128 in `a2` for the one-use bearer token | 0 while idle, or request ID in `a0`, packed peer and IPv4 in `a1`, absolute deadline in nanoseconds in `a2` and operation selector in `a3` |
 | 6 complete | `netd`, request ID in `a1` and service status in `a2`. For a successful GET or MCP call, user source in `a3` and length in `a4`. | 0 with the recorded final status in `a1`, or -1 for an invalid status, result buffer or stale request |
 | 8 set MCP token | Boot shell, ready goal handle in `a1`, user source in `a2` and token length in `a3` | 0 on success or -1 for an invalid token, caller or goal |
@@ -692,7 +694,7 @@ agent's reply-byte allowance.
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | 0 when a pending rename was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
-| 68 `goal_observe` | `a0` observer's stack destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
+| 68 `goal_observe` | `a0` observer's writable user destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
 | 69 `agent_launch_supervisor` | `a0` suspended agent handle, `a1` program selector | Fresh shell-owned supervisor launch handle, or -1 on rejection |
 | 70 `agent_resume_granted` | None | 0 after resuming the bound child and queuing its receipt, or -1 on failure |
 | 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial, 7 any guest-only egress denial, 8–15 [one egress operation](#egress-denial-watch)). Triggers 2–15 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
@@ -700,7 +702,7 @@ agent's reply-byte allowance.
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3) | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of renames in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
 | 75 `goal_review_batch_granted` | `a0` reviewer's stack destination, `a1` capacity in bytes | Total bytes in `a0`, number of renames in `a1`, verdict (1–4) in `a2`. Failure to deliver returns -1 in `a0`. |
-| 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a stack address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
+| 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
 ### Host bridge requests
 

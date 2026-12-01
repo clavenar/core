@@ -69,16 +69,18 @@ def build_kernel(target_dir, *, feature=None):
     return target_dir / TARGET / "release" / "clavenar-kernel"
 
 
-def build_external_probe(path, *, writable=False):
-    linker = "external.ld" if writable else "user.ld"
+def build_external_probe(path, *, writable=False, read_file=False):
+    linker = "external.ld" if writable or read_file else "user.ld"
     args = [
         "rustc", "--edition", "2024", "--target", TARGET, "-C", "panic=abort",
         "-C", f"link-arg=-T{ROOT / 'userspace' / linker}",
         "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
         "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
     ]
-    if writable:
+    if writable or read_file:
         args.extend(("--cfg", "external_data"))
+    if read_file:
+        args.extend(("--cfg", "external_file"))
     run([*args, "tests/fixtures/external_probe.rs", "-o", str(path)], cwd=ROOT, check=True)
 
 
@@ -358,6 +360,18 @@ class GuestOnlyShellTest(unittest.TestCase):
                     run_output = self.shell.command("run external")
                     wait_output = self.expect_line("wait external", b"external exited 0x000000000000002a")
                     self.assertIn(b"external ELF", run_output + wait_output)
+
+    def test_external_reads_granted_file_into_writable_data(self):
+        with TemporaryDirectory(prefix="clavenar-external-file-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, read_file=True)
+            with self.boot_shell(qemu_args=("-initrd", str(path))):
+                self.create_goal("--read-bytes 18")
+                self.expect_line("goal grant-file /hello.txt", b"file granted")
+                run_output = self.shell.command("goal run external")
+                wait_output = self.expect_line("wait external", b"external exited 0x000000000000002a")
+                self.assertIn(HELLO_TEXT, (run_output + wait_output).splitlines())
+                self.expect_line("goal budget", b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0")
 
     def test_timer_uses_firmware_timebase(self):
         with TemporaryDirectory(prefix="clavenar-timebase-") as directory:

@@ -1,7 +1,7 @@
 #![no_std]
 
 //! Native RV64 user calls. Paths and outgoing messages are staged on the stack.
-//! Receive buffers and direct file and console I/O use the caller's stack buffers.
+//! Receive buffers and direct file and console I/O use caller-owned memory.
 
 pub mod agent;
 pub mod bridge;

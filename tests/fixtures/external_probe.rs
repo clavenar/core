@@ -9,6 +9,35 @@ global_asm!(
     .section .text.entry, "ax"
     .global _start
 _start:
+    .if {read_file}
+    li t0, 2
+    bne a2, t0, .Lbad_data
+    mv s0, a1
+    mv a0, s0
+    la a1, .Lmessage
+    li a2, 18
+    li a3, 0
+    li a7, 6
+    ecall
+    li t0, -1
+    bne a0, t0, .Lbad_data
+
+    mv a0, s0
+    la a1, .Lfile_bytes
+    li a2, 18
+    li a3, 0
+    li a7, 6
+    ecall
+    li t0, 18
+    bne a0, t0, .Lbad_data
+    mv a1, a0
+    la a0, .Lfile_bytes
+    li a7, 2
+    ecall
+    li t0, 18
+    bne a0, t0, .Lbad_data
+    .endif
+
     .if {writable}
     la t1, .Linitial
     ld t0, 0(t1)
@@ -54,6 +83,10 @@ _start:
     .balign 8
 .Lscratch:
     .zero 8
+    .if {read_file}
+.Lfile_bytes:
+    .zero 18
+    .endif
     .endif
 
     .section .rodata
@@ -62,6 +95,7 @@ _start:
     .ascii "external ELF\r\n"
     "#,
     writable = const cfg!(external_data) as usize,
+    read_file = const cfg!(external_file) as usize,
 );
 
 #[panic_handler]

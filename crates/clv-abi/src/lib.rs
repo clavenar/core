@@ -2,7 +2,8 @@
 
 //! Syscall numbers and register values for the Clavenar boot user ABI.
 //!
-//! Input buffers use a readable user mapping. Output buffers use the task stack.
+//! Each nonempty buffer fits in one user mapping. Inputs use readable memory
+//! and outputs use writable memory.
 
 pub mod agent;
 pub mod audit;

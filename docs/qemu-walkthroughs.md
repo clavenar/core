@@ -143,8 +143,8 @@ stack in the standard build, 24 KiB with `http-probe` and 96 KiB with
 An unmapped 4 KiB guard page sits between the last mapped user image page
 and the stack. The initial stack pointer is at the top of the mapped stack.
 Syscall inputs can use a readable program mapping or the stack. Output
-buffers use the stack. The kernel, UART,
-PLIC registers and attached VirtIO transports share supervisor-only mappings.
+buffers can use private writable data or the stack. The kernel, UART, PLIC
+registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, eight task stacks, up to six images and private writable
 pages for the external task. The standard build reserves 153 frames of 4 KiB
@@ -199,6 +199,22 @@ modifies its initialized and zero-filled data before exiting. Both runs
 exit with status 42 because the kernel restores the initial data on every
 launch. The fixture writes console messages directly from its text and
 writable data mappings.
+
+To read a granted file into the external program's zero-filled data, keep
+`--cfg external_data` and add `--cfg external_file` before recompiling. Boot
+with that ELF and enter these commands at `clsh>`.
+
+```text
+goal create --read-bytes 18
+goal grant-file /hello.txt
+goal run external
+wait external
+goal budget
+```
+
+The fixture tries the read with a read-only destination first and checks that
+the kernel rejects it. It then reads the same file into writable data and prints
+`Hello from RamFS`. Expect status 42 and `read_bytes=18` after the two attempts.
 
 ### Wait for UART input at the shell
 

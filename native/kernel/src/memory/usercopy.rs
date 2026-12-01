@@ -42,6 +42,7 @@ impl UserMemory {
 
     pub(crate) fn can_write(self, address: usize, length: usize) -> bool {
         self.stack.contains(address, length)
+            || self.data.is_some_and(|data| data.contains(address, length))
     }
 
     pub(crate) fn copy_from_user(self, source: usize, destination: &mut [u8]) -> bool {
@@ -65,7 +66,7 @@ impl UserMemory {
             return false;
         }
         // SAFETY: The source slice is readable supervisor memory and the copied
-        // bytes fit within the active task's stack.
+        // bytes fit within a writable mapping of the active task.
         unsafe {
             copy_bytes(
                 source.as_ptr().expose_provenance(),
