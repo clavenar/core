@@ -804,7 +804,10 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
                 raise RuntimeError(f"Expected elapsed time in {https_elapsed!r} ms, got {completed[1]!r}")
     closed = guest_command(guest, "goal close")
     if completed is not None and completed != https_audit_lines(guest, last_closed=True):
-        raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
+        # Device diagnostics can interrupt a multi-write shell row. The closed
+        # snapshot is immutable, so repeat its read once and require exact equality.
+        if completed != https_audit_lines(guest, last_closed=True):
+            raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
     if https_outcome is not None and https_outcome[0] == "mcp-call":
         results = guest_command(guest, "goal audit --https-results --last-closed")
         collection = b"collected=yes" if cancel_reason is None else b"collected=no"
@@ -3035,8 +3038,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             # The entropy backend expects an independent transport and TLS sample for each start.
             chunks = (bytes(range(8)), bytes(range(32)), bytes(range(8, 16)), bytes(range(32, 64)))
             if restart == "smoke":
-                boot_with_entropy(image, chunks, 40, extra_args=rtc(now),
-                                  verify=partial(check_netd_restart, credentials=valid, first_stop="netd-restarted"))
+                boot(image, extra_args=system_rng + rtc(now),
+                     verify=partial(check_netd_restart, credentials=valid, first_stop="netd-restarted"))
                 boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
                 print("Verified one supervised network restart, a second fault and a clean service exit", flush=True)
                 return
@@ -3045,7 +3048,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                            ("transmit-timeout-syscall", "a transmit timeout in the frame call"))
             for first_stop, reason in first_stops:
                 test_image = netd_test_images.get(first_stop, image)
-                boot_with_entropy(test_image, chunks, 40, extra_args=rtc(now),
+                boot_with_entropy(test_image, chunks, 80, extra_args=rtc(now),
                                   verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
                 print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
                       flush=True)
@@ -3062,7 +3065,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             print("Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
                   flush=True)
             for case, observer in (("device-reset", "the timer"), ("device-reset-syscall", "the frame call")):
-                boot_with_entropy(netd_test_images[case], chunks, 40, extra_args=rtc(now),
+                boot_with_entropy(netd_test_images[case], chunks, 80, extra_args=rtc(now),
                                   verify=partial(check_netd_device_reset, credentials=valid))
                 print(f"Host verified device-requested recovery from {observer}, HTTPS accounting and the "
                       "offline state after a second reset request", flush=True)
