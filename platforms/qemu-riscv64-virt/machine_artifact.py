@@ -7,7 +7,7 @@ from pathlib import Path
 import stat
 from tempfile import NamedTemporaryFile
 from time import time_ns
-from struct import unpack_from
+from struct import pack, pack_into, unpack_from
 from typing import NamedTuple
 from zlib import crc32
 
@@ -240,6 +240,32 @@ def owner_status(directory):
     if machine["state"] == "finished" and state in ("approving", "rejecting"):
         return decide_artifact(directory, artifact["sha256"], state == "approving")
     return machine
+
+
+def approved_seed(directory, expected):
+    machine = owner_status(directory)
+    artifact = machine.get("artifact", {})
+    if machine["state"] != "finished" or artifact.get("state") != "approved" or artifact.get("sha256") != expected:
+        raise ValueError("machine input requires a digest-bound approved artifact")
+    data = verified_bytes(directory / "approved.bin", artifact)
+    parts = artifact_path(artifact["guest_path"]).encode().split(b"/")[1:]
+    # A new one-file tree starts at revision/generation one. Only the original
+    # guest path and approved bytes cross the machine boundary.
+    payload = bytearray(bytes.fromhex(machine["storage"]["batch_sha256"]))
+    payload.extend(pack("<QHB", 1, 1, len(parts) - 1))
+    for parent, name in enumerate(parts[:-1]):
+        payload.extend(bytes((parent, len(name))) + name)
+    name = parts[-1]
+    payload.extend(pack("<BHH", len(parts) - 1, len(name), len(data)) + name + data)
+    image = bytearray(EMPTY_TREE)
+    slot = memoryview(image)[512:2560]
+    pack_into("<IIQ", slot, 0, 4, len(payload), 1)
+    slot[16:16 + len(payload)] = payload
+    pack_into("<Q", slot, 2036, 1)
+    pack_into("<I", slot, 2044, crc32(slot[:-4]))
+    base = tree_base(bytes(image))
+    provenance = {"machine_id": machine["machine_id"], "guest_path": artifact["guest_path"], "sha256": expected}
+    return base, provenance
 
 
 def export_artifact(directory, digest, destination):

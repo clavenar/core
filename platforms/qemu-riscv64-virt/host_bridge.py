@@ -24,7 +24,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_artifact import artifact_path, decide_artifact, export_artifact, load_base, owner_status
+from machine_artifact import approved_seed, artifact_path, decide_artifact, export_artifact, load_base, owner_status
 from machine_record import MachineRecord, cancel_machine
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
@@ -525,7 +525,10 @@ def main() -> int:
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
     lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
-    lease_options.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
+    seeds = lease_options.add_mutually_exclusive_group()
+    seeds.add_argument("--input-from-machine", type=Path, help="seed private scratch with a reviewed machine output")
+    lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
+    seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
@@ -622,7 +625,15 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or "search"
-    base = None
+    base = provenance = None
+    if bool(args.input_from_machine) != bool(args.input_sha256):
+        parser.error("machine input requires --input-from-machine and --input-sha256")
+    if args.input_from_machine:
+        try:
+            base, provenance = approved_seed(args.input_from_machine, args.input_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        args.scratch_tree = True
     if args.scratch_base_sha256 and not args.scratch_base:
         parser.error("--scratch-base-sha256 requires --scratch-base")
     if args.scratch_base:
@@ -662,6 +673,8 @@ def main() -> int:
         if goal and explicit_mode is None:
             worker_args.extend(["--mode", args.mode])
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
+        if record and provenance:
+            record.update("starting", input_artifact=provenance)
         if record and release:
             record.update("starting", release=release)
         journal = None
