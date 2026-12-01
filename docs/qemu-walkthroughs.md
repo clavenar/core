@@ -904,6 +904,13 @@ compiled `read_grant` ELF loaded on both boots. It checks the pin before
 launch and before reading `recv --checkpoint external`. A recovery boot
 without the worker reports its saved digest and withholds the reply.
 
+A separate boot is interrupted after the peer processes `tools/call` and
+before it returns the reply. The recovered goal reports `native-pending`
+and `agent resume` returns the unknown-outcome status. The fixture then
+runs `goal cancel --checkpoint` and boots again to verify `native-cancelled`
+with the same peer fingerprint. Both recovery boots send zero network
+frames.
+
 The fixture also runs the independently compiled `read_grant` ELF through
 the native transport. For an interactive run, supply that ELF with
 `-initrd`, add `--agent-sha256 SHA256` to the goal, then use

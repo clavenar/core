@@ -35,10 +35,7 @@ use self::host::{
     HOST_COMPLETED, HOST_EXTERNAL_COMPLETED, HOST_EXTERNAL_PENDING, HOST_PENDING, HostCheckpoint,
 };
 pub(super) use self::native::NativeReceipt;
-use self::native::{
-    NATIVE_COMPLETED, NATIVE_EXTERNAL_COMPLETED, NATIVE_EXTERNAL_PENDING, NATIVE_PENDING,
-    NativeCheckpoint,
-};
+use self::native::{NativeCheckpoint, NativeOutcome};
 
 const PAUSED: u8 = 1;
 const CONSUMED: u8 = 2;
@@ -286,7 +283,7 @@ enum CheckpointRecord {
     Paused(GreetingCheckpoint),
     Completed(GreetingCheckpoint),
     Host(HostCheckpoint, Option<SearchReceipt>),
-    Native(NativeCheckpoint, Option<NativeReceipt>),
+    Native(NativeCheckpoint, NativeOutcome),
     Cancelled,
     // Older kernels used this marker for either completion or cancellation.
     Consumed,
@@ -319,32 +316,41 @@ impl CheckpointRecord {
             }
             [CANCELLED] => Some(Self::Cancelled),
             [CONSUMED] => Some(Self::Consumed),
-            [
-                NATIVE_PENDING
-                | NATIVE_COMPLETED
-                | NATIVE_EXTERNAL_PENDING
-                | NATIVE_EXTERNAL_COMPLETED,
-                ..,
-            ] => NativeCheckpoint::decode(payload)
-                .map(|(saved, receipt)| Self::Native(saved, receipt)),
-            _ => None,
+            _ => NativeCheckpoint::decode(payload)
+                .map(|(saved, outcome)| Self::Native(saved, outcome)),
         }
     }
 
     fn valid_history(&self, entry: JournalRecord, previous: Option<&Self>) -> bool {
         // The journal verifies slot parity and adjacency before checking the transition.
         match (self, previous, entry.sector, entry.generation) {
-            (Self::Paused(_) | Self::Host(_, None) | Self::Native(_, None), None, 1, 1) => true,
-            (Self::Paused(_) | Self::Native(_, None), Some(Self::Cancelled), 1, generation) => {
-                generation != u64::MAX
-            }
+            (
+                Self::Paused(_) | Self::Host(_, None) | Self::Native(_, NativeOutcome::Pending),
+                None,
+                1,
+                1,
+            ) => true,
+            (
+                Self::Paused(_) | Self::Native(_, NativeOutcome::Pending),
+                Some(Self::Cancelled | Self::Native(_, NativeOutcome::Cancelled)),
+                1,
+                generation,
+            ) => generation != u64::MAX,
             (Self::Completed(completed), Some(Self::Paused(paused)), 2, _) => {
                 *completed == paused.completed()
             }
-            (Self::Native(completed, Some(_)), Some(Self::Native(pending, None)), 2, _) => {
-                completed == pending
-            }
-            (Self::Cancelled, Some(Self::Paused(_) | Self::Native(_, None)), 2, _)
+            (
+                Self::Native(settled, NativeOutcome::Completed(_) | NativeOutcome::Cancelled),
+                Some(Self::Native(pending, NativeOutcome::Pending)),
+                2,
+                _,
+            ) => settled == pending,
+            (
+                Self::Cancelled,
+                Some(Self::Paused(_) | Self::Native(_, NativeOutcome::Pending)),
+                2,
+                _,
+            )
             | (Self::Consumed, Some(Self::Paused(_)), 2, 2)
             | (Self::Cancelled, Some(Self::Host(_, None)), 2, 2) => true,
             (Self::Host(completed, Some(_)), Some(Self::Host(pending, None)), 2, 2) => {
@@ -373,13 +379,15 @@ impl CheckpointRecord {
                     host_calls: Some(receipt.used_calls()),
                 })
             }
-            Self::Native(saved, Some(result)) if saved.peer_matches() => Some(CheckpointReply {
-                kind: ReplyKind::Matches,
-                bytes: result.text(),
-                read_spent: 0,
-                reply_spent: result.text().len(),
-                host_calls: None,
-            }),
+            Self::Native(saved, NativeOutcome::Completed(result)) if saved.peer_matches() => {
+                Some(CheckpointReply {
+                    kind: ReplyKind::Matches,
+                    bytes: result.text(),
+                    read_spent: 0,
+                    reply_spent: result.text().len(),
+                    host_calls: None,
+                })
+            }
             _ => None,
         }
     }
@@ -426,8 +434,8 @@ impl CheckpointRecord {
                 let (bytes, length) = pending.encode(receipt.as_ref());
                 use_payload(&bytes[..length])
             }
-            Self::Native(saved, result) => {
-                let (bytes, length) = saved.encode(result.as_ref());
+            Self::Native(saved, outcome) => {
+                let (bytes, length) = saved.encode(outcome);
                 use_payload(&bytes[..length])
             }
             Self::Cancelled => use_payload(&[CANCELLED]),
@@ -506,7 +514,10 @@ impl CheckpointJournal {
         self.disk.is_writable()
             && match self.record {
                 None => true,
-                Some(CheckpointRecord::Cancelled) if self.operation.is_none() => self
+                Some(
+                    CheckpointRecord::Cancelled
+                    | CheckpointRecord::Native(_, NativeOutcome::Cancelled),
+                ) if self.operation.is_none() => self
                     .disk
                     .latest_record()
                     .is_some_and(|entry| entry.generation.checked_add(2).is_some()),
@@ -520,7 +531,7 @@ impl CheckpointJournal {
             Some(
                 CheckpointRecord::Paused(_)
                     | CheckpointRecord::Host(_, None)
-                    | CheckpointRecord::Native(_, None)
+                    | CheckpointRecord::Native(_, NativeOutcome::Pending)
             )
         )
     }
@@ -655,15 +666,18 @@ impl Scheduler {
                     b"agent host checkpoint recovered (pending)\r\n"
                 }
             }
-            Some(CheckpointRecord::Native(_, None)) => {
+            Some(CheckpointRecord::Native(_, NativeOutcome::Pending)) => {
                 b"agent native MCP checkpoint recovered (pending)\r\n"
             }
-            Some(CheckpointRecord::Native(saved, Some(_))) => {
+            Some(CheckpointRecord::Native(saved, NativeOutcome::Completed(_))) => {
                 if saved.peer_matches() {
                     b"agent native MCP checkpoint completed\r\n"
                 } else {
                     b"agent native MCP checkpoint peer policy mismatch\r\n"
                 }
+            }
+            Some(CheckpointRecord::Native(_, NativeOutcome::Cancelled)) => {
+                b"agent native MCP checkpoint cancelled\r\n"
             }
             Some(
                 CheckpointRecord::Paused(_)
@@ -779,7 +793,9 @@ impl Scheduler {
         let record = match checkpoint {
             CheckpointLaunch::Local => return Poll::Ready(launch),
             CheckpointLaunch::Host(pending) => CheckpointRecord::Host(pending, None),
-            CheckpointLaunch::Native(pending) => CheckpointRecord::Native(pending, None),
+            CheckpointLaunch::Native(pending) => {
+                CheckpointRecord::Native(pending, NativeOutcome::Pending)
+            }
         };
         let journal = self
             .checkpoint_disk
@@ -845,9 +861,9 @@ impl Scheduler {
         let Some(journal) = &mut self.checkpoint_disk else {
             return;
         };
-        if let Some(CheckpointRecord::Native(saved, None)) = journal.record {
+        if let Some(CheckpointRecord::Native(saved, NativeOutcome::Pending)) = journal.record {
             journal.begin_save(
-                CheckpointRecord::Native(saved, Some(receipt)),
+                CheckpointRecord::Native(saved, NativeOutcome::Completed(receipt)),
                 CheckpointSaveAction::NativeResult { child },
             );
         }
@@ -859,12 +875,16 @@ impl Scheduler {
         }
         let journal = self.checkpoint_disk.as_ref()?;
         match journal.record.as_ref()? {
-            CheckpointRecord::Native(_, Some(_)) => Some(Poll::Ready(HttpsStatus::Complete)),
-            CheckpointRecord::Native(_, None) => Some(if journal.pending_save.is_some() {
-                Poll::Pending
-            } else {
-                Poll::Ready(HttpsStatus::CheckpointUnconfirmed)
-            }),
+            CheckpointRecord::Native(_, NativeOutcome::Completed(_)) => {
+                Some(Poll::Ready(HttpsStatus::Complete))
+            }
+            CheckpointRecord::Native(_, NativeOutcome::Pending) => {
+                Some(if journal.pending_save.is_some() {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(HttpsStatus::CheckpointUnconfirmed)
+                })
+            }
             _ => None,
         }
     }
@@ -1008,8 +1028,14 @@ impl Scheduler {
                 if !journal.disk.is_writable() {
                     return Err(WritesUnavailable);
                 }
+                let record = match journal.record {
+                    Some(CheckpointRecord::Native(saved, NativeOutcome::Pending)) => {
+                        CheckpointRecord::Native(saved, NativeOutcome::Cancelled)
+                    }
+                    _ => CheckpointRecord::Cancelled,
+                };
                 journal
-                    .begin_save(CheckpointRecord::Cancelled, CheckpointSaveAction::Cancel)
+                    .begin_save(record, CheckpointSaveAction::Cancel)
                     .ok_or(Unconfirmed)?;
                 return Ok(Poll::Pending);
             }
@@ -1047,7 +1073,7 @@ impl Scheduler {
     pub(crate) fn checkpoint_status(&self) -> Option<CheckpointStatus> {
         use CheckpointState::{
             Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending,
-            NativeCompleted, NativePending, Paused,
+            NativeCancelled, NativeCompleted, NativePending, Paused,
         };
 
         if !self.is_shell() || self.goal.is_some() {
@@ -1062,8 +1088,9 @@ impl Scheduler {
             CheckpointRecord::Consumed => (Consumed, None),
             CheckpointRecord::Host(_, None) => (HostPending, None),
             CheckpointRecord::Host(_, Some(_)) => (HostCompleted, None),
-            CheckpointRecord::Native(_, None) => (NativePending, None),
-            CheckpointRecord::Native(_, Some(_)) => (NativeCompleted, None),
+            CheckpointRecord::Native(_, NativeOutcome::Pending) => (NativePending, None),
+            CheckpointRecord::Native(_, NativeOutcome::Completed(_)) => (NativeCompleted, None),
+            CheckpointRecord::Native(_, NativeOutcome::Cancelled) => (NativeCancelled, None),
         };
         Some(CheckpointStatus {
             state,
@@ -1091,10 +1118,10 @@ impl Scheduler {
     pub(crate) fn checkpoint_native(&self) -> Option<NativeCheckpointStatus> {
         let status = self.checkpoint_status()?;
         let record = self.checkpoint_disk.as_ref()?.record.as_ref()?;
-        let CheckpointRecord::Native(saved, receipt) = record else {
+        let CheckpointRecord::Native(saved, outcome) = record else {
             return None;
         };
-        Some(saved.status(receipt.as_ref(), status.generation))
+        Some(saved.status(outcome, status.generation))
     }
 
     pub(crate) fn checkpoint_reply(
@@ -1238,7 +1265,7 @@ impl Scheduler {
             .checkpoint_disk
             .as_ref()
             .ok_or(CheckpointResumeError::Unavailable)?;
-        if let Some(CheckpointRecord::Native(saved, None)) = journal.record {
+        if let Some(CheckpointRecord::Native(saved, NativeOutcome::Pending)) = journal.record {
             self.checkpoint_identity(saved.executable)?;
             return Err(CheckpointResumeError::NativeOutcomeUnknown);
         }

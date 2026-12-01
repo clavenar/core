@@ -1542,7 +1542,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
 def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None,
-                   checkpoint=False):
+                   checkpoint=False, hold_tool_reply=None):
     if case == "guest-only":
         return check_guest_only_https(host, guest, log, operation=operation, profile=profile,
                                       tx_limit=tx_limit, program=program, agent_digest=agent_digest)
@@ -1627,8 +1627,11 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "forbidden-call": b"netd HTTPS forbidden by peer",
                 "unsupported-encoding": b"netd HTTPS probe invalid response",
             }.get(case) if last else None
-            respond = partial(relay_mcp, method=method, case=case, page=page, attempt=attempt, profile=profile,
-                              hold_reply=hold_reply if last and case == "late-response" else None)
+            withheld = hold_reply if last and case == "late-response" else None
+            if last and method == "tools/call" and hold_tool_reply is not None:
+                withheld = hold_tool_reply
+            respond = partial(relay_mcp, method=method, case=case, page=page, attempt=attempt,
+                              profile=profile, hold_reply=withheld)
             peer.exchange(guest, log, respond, terminal=terminal,
                           cancel_on_fin=last and case == "cancelled")
             if terminal is not None:
@@ -2501,6 +2504,14 @@ def check_https_with_journals(image, directory, args, *, credentials, profile):
           flush=True)
 
 
+def checkpoint_journal_args(journal, *, read_only=False):
+    mode = "on" if read_only else "off"
+    return (
+        "-drive", f"file={journal},format=raw,if=none,id=checkpoint,cache=writeback,readonly={mode}",
+        "-device", "virtio-blk-device,drive=checkpoint",
+    )
+
+
 def check_native_checkpoint(image, directory, args, *, credentials, profile, worker=None):
     program = "hello" if worker is None else "external"
     worker_digest = None if worker is None else sha256(worker.read_bytes()).hexdigest()
@@ -2510,12 +2521,8 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     expected_metadata = ()
 
     def journal_args(read_only, *, include_worker=True):
-        mode = "on" if read_only else "off"
         initrd = ("-initrd", str(worker)) if worker is not None and include_worker else ()
-        return args + (
-            "-drive", f"file={journal},format=raw,if=none,id=checkpoint,cache=writeback,readonly={mode}",
-            "-device", "virtio-blk-device,drive=checkpoint",
-        ) + initrd
+        return args + checkpoint_journal_args(journal, read_only=read_only) + initrd
 
     def no_dispatch(host, guest, log):
         pin = "" if worker_digest is None else f" --agent-sha256 {worker_digest}"
@@ -2592,6 +2599,63 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
     if journal.read_bytes() != completed:
         raise RuntimeError("Read-only recovery changed the native checkpoint")
     print(f"Host verified {program} native MCP result recovery without a peer request", flush=True)
+
+
+def check_native_checkpoint_interruption(image, directory, args, *, credentials, profile):
+    journal = directory / "native-mcp-interrupted.img"
+    journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
+    identity = None
+
+    class InterruptedCall(Exception):
+        pass
+
+    def interrupt(host, guest, log):
+        def stop_before_reply(_reply):
+            guest.kill()
+            raise InterruptedCall
+
+        check_mcp_peer(host, guest, log, credentials=credentials, profile=profile,
+                       case="complete", operation="mcp-call", checkpoint=True,
+                       hold_tool_reply=stop_before_reply)
+
+    def abandon(host, guest, log):
+        nonlocal identity
+        status = guest_command(guest, "agent status").splitlines()
+        identity = next((line for line in status if line.startswith(b"checkpoint_https_peer=")), None)
+        if (b"checkpoint=native-pending journal_writes=available" not in status or
+                b"checkpoint_generation=0x0000000000000001" not in status or identity is None):
+            raise RuntimeError(f"The interrupted call lost its pending record: {status!r}")
+        resumed = guest_command(guest, "agent resume").splitlines()
+        if b"native MCP checkpoint outcome unknown" not in resumed:
+            raise RuntimeError("The kernel did not report the interrupted call's uncertainty")
+        cancelled = guest_command(guest, "goal cancel --checkpoint").splitlines()
+        if b"agent checkpoint cancelled" not in cancelled or select([host], [], [], 0.1)[0]:
+            raise RuntimeError("Retiring the interrupted call failed or contacted the peer")
+
+    def recover_cancelled(host, guest, log):
+        if b"agent native MCP checkpoint cancelled" not in log.splitlines():
+            raise RuntimeError("The native checkpoint cancellation did not survive reboot")
+        status = guest_command(guest, "agent status").splitlines()
+        if (b"checkpoint=native-cancelled journal_writes=unavailable" not in status or
+                b"checkpoint_generation=0x0000000000000002" not in status or identity not in status):
+            raise RuntimeError(f"The cancelled native checkpoint changed its identity: {status!r}")
+        reply = guest_command(guest, "recv --checkpoint hello").splitlines()
+        if b"no completed checkpoint reply" not in reply or select([host], [], [], 0.1)[0]:
+            raise RuntimeError("Recovery of a cancelled native checkpoint contacted the peer or returned bytes")
+
+    writable = args + checkpoint_journal_args(journal)
+    try:
+        boot(image, extra_args=writable, verify=interrupt)
+    except InterruptedCall:
+        pass
+    else:
+        raise RuntimeError("The test did not interrupt the guest after MCP invocation")
+    boot(image, extra_args=writable, verify=abandon)
+    cancelled = journal.read_bytes()
+    boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover_cancelled)
+    if journal.read_bytes() != cancelled:
+        raise RuntimeError("Read-only recovery changed the cancelled native checkpoint")
+    print("Host verified interrupted native MCP recovery and cancellation without replay", flush=True)
 
 
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
@@ -2925,6 +2989,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             check_native_checkpoint(image, files, args, credentials=valid, profile=profile)
             worker = build_cargo_example(files / "external", "read_grant")
             check_native_checkpoint(image, files, args, credentials=valid, profile=profile, worker=worker)
+            check_native_checkpoint_interruption(image, files, args, credentials=valid, profile=profile)
             return
 
         if mcp_operation:

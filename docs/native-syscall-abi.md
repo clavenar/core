@@ -1985,7 +1985,10 @@ After reboot, `agent status` reports `checkpoint=native-pending`. Call 41
 returns -1 with reason 4 in `a3`, and the shell prints
 `native MCP checkpoint outcome unknown`. Recovery leaves the journal
 and network untouched. `goal cancel --checkpoint` can retire a pending
-record after the live goal is closed.
+record after the live goal is closed. Cancellation flushes tag 13 for
+`hello` or 14 for an external worker, with the original peer and executable
+identity. The next boot reports `checkpoint=native-cancelled`. The
+operator can then authorize a fresh goal with its own call grant.
 
 A successful native exchange appends tag 10 with the same peer binding,
 two little-endian 64-bit frame byte totals (transmit and receive), and the
@@ -2010,8 +2013,8 @@ before it could send them to the live shell.
 For `agent_status` with `a0=0` and `a1=3`, the boot shell supplies an
 output address in `a2` and a capacity of at least 48 bytes in `a3`. With
 no goal open, the kernel copies the recorded 32-byte peer policy digest
-followed by two little-endian 64-bit frame byte totals (zeros for a
-pending record). It returns 48 in `a0`, the peer in `a1`, flags in `a2`
+followed by two little-endian 64-bit frame byte totals (zeros for pending
+and cancelled records). It returns 48 in `a0`, the peer in `a1`, flags in `a2`
 and the record generation in `a3`. Flag bit 0 means the peer policy
 matches this boot. Bit 1 identifies a completed record with frame totals.
 `agent status` displays this metadata without copying the saved reply.
