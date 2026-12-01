@@ -1,4 +1,4 @@
-use super::mmio::Device;
+use super::Device;
 use crate::arch::order_device_accesses;
 
 pub(super) const NEXT: u16 = 1;

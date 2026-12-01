@@ -3,8 +3,8 @@ use clv_abi::net::{ETHERNET_HEADER_BYTES, MAX_FRAME_BYTES};
 use core::ops::ControlFlow;
 use core::task::Poll;
 
+use super::Device;
 use super::control::DeviceStatus;
-use super::mmio::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
 use crate::drivers::{plic, uart};

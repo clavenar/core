@@ -1,7 +1,7 @@
 use super::control::Control;
 use clv_abi::bridge::MAX_WIRE_BYTES as BUFFER_BYTES;
 
-use super::mmio::Device;
+use super::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
 

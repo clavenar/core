@@ -2,7 +2,7 @@ use super::control::Control;
 use clv_abi::net::CRYPTO_SEED_BYTES;
 use core::task::Poll;
 
-use super::mmio::Device;
+use super::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
 use crate::drivers::{plic, uart};

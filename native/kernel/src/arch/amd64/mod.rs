@@ -1,7 +1,7 @@
 mod images;
 mod io;
 pub(super) mod paging;
-mod pci;
+pub(crate) mod pci;
 mod pvh;
 mod segments;
 pub(crate) mod serial;
@@ -54,7 +54,10 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         "AMD64 TSC frequency={hz} Hz, uptime={} ns\r\n",
         timer::monotonic_nanos()
     );
-    devices.check_entropy_transport();
+    // SAFETY: PCI BARs and the driver's DMA buffers are supervisor mapped.
+    if let Some(mut rng) = unsafe { crate::drivers::virtio::rng::Rng::discover() } {
+        let _ = rng.net_seeds();
+    }
     let root = space.root_address();
     let _ = write!(
         serial::Writer,

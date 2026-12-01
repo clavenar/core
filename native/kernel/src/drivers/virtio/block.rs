@@ -1,7 +1,7 @@
 use super::control::Control;
 mod journal;
 
-use super::mmio::Device;
+use super::Device;
 use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
 use crate::drivers::plic;

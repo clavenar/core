@@ -7,9 +7,9 @@ use clavenar_kernel_portable::virtio_pci::Region;
 use core::fmt::Write;
 
 #[derive(Clone, Copy)]
-pub(super) struct Function {
+pub(crate) struct Function {
     pub(super) slot: u8,
-    pub(super) function: u8,
+    pub(crate) function: u8,
 }
 
 impl Function {
@@ -27,7 +27,7 @@ impl Function {
         read_u32(0xcfc)
     }
 
-    pub(super) fn read8(self, offset: u8) -> u8 {
+    pub(crate) fn read8(self, offset: u8) -> u8 {
         (self.read32(offset) >> (8 * (offset & 3))) as u8
     }
 
@@ -42,6 +42,10 @@ impl Function {
     fn write32(self, offset: u8, value: u32) {
         self.select(offset);
         write_u32(0xcfc, value);
+    }
+
+    pub(crate) fn enable_dma(self) {
+        self.set_command(self.read32(4) as u16 | 6);
     }
 
     fn set_command(self, command: u16) {
@@ -151,21 +155,26 @@ pub(super) fn virtio_functions() -> impl Iterator<Item = (Function, u16)> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Window {
-    pub(super) base: usize,
+pub(crate) struct Window {
+    pub(crate) base: usize,
     pub(super) length: usize,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Transport {
-    pub(super) common: Window,
-    pub(super) notify: Window,
-    pub(super) multiplier: u32,
-    pub(super) isr: Window,
-    pub(super) device: Option<Window>,
+pub(crate) struct Transport {
+    pub(crate) common: Window,
+    pub(crate) notify: Window,
+    pub(crate) multiplier: u32,
+    pub(crate) isr: Window,
+    pub(crate) device: Option<Window>,
 }
 
 impl Window {
+    pub(crate) fn at(self, offset: usize, bytes: usize, align: usize) -> Option<usize> {
+        let address = self.base.checked_add(offset)?;
+        (offset.checked_add(bytes)? <= self.length && address.is_multiple_of(align))
+            .then_some(address)
+    }
     pub(super) fn pages(self) -> impl Iterator<Item = usize> {
         let start = self.base & !(FRAME_SIZE - 1);
         let end = (self.base + self.length).next_multiple_of(FRAME_SIZE);
@@ -187,13 +196,13 @@ impl Transport {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Device {
-    pub(super) function: Function,
-    pub(super) kind: u16,
-    pub(super) transport: Transport,
+pub(crate) struct Endpoint {
+    pub(crate) function: Function,
+    pub(crate) kind: u16,
+    pub(crate) transport: Transport,
 }
 
-pub(super) struct Devices([Option<Device>; 8]);
+pub(super) struct Devices([Option<Endpoint>; 8]);
 
 impl Devices {
     pub(super) fn discover(map: &BootInfo) -> Self {
@@ -224,7 +233,7 @@ impl Devices {
                 transport.common.base,
                 transport.notify.base
             );
-            *slot = Some(Device {
+            *slot = Some(Endpoint {
                 function,
                 kind,
                 transport,
@@ -233,11 +242,13 @@ impl Devices {
         Self(devices)
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = Device> + '_ {
+    pub(super) fn iter(&self) -> impl Iterator<Item = Endpoint> + '_ {
         self.0.iter().flatten().copied()
     }
 
     pub(super) fn enable_memory(&self) {
+        // All task roots now map these BARs. Discovery finishes before driver use.
+        unsafe { (&raw mut ENDPOINTS).write(self.0) };
         for dev in self.iter() {
             dev.function.set_command(dev.function.read32(4) as u16 | 2);
             let high = dev.transport.device_features(1);
@@ -273,16 +284,10 @@ impl Control for Transport {
     }
 }
 
-impl Devices {
-    pub(super) fn check_entropy_transport(&self) {
-        for dev in self.iter().filter(|dev| dev.kind == 4) {
-            let deadline = super::timer::monotonic_nanos().saturating_add(500_000_000);
-            if dev.transport.reset(deadline)
-                && dev.transport.negotiate(0).is_some()
-                && dev.transport.reset(deadline)
-            {
-                serial::write(b"PCI entropy features accepted\r\n");
-            }
-        }
-    }
+static mut ENDPOINTS: [Option<Endpoint>; 8] = [None; 8];
+pub(crate) fn endpoints() -> impl Iterator<Item = Endpoint> {
+    // The registry is written once before the first driver attaches.
+    unsafe { (&raw const ENDPOINTS).read() }
+        .into_iter()
+        .flatten()
 }
