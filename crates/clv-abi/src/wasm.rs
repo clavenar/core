@@ -14,6 +14,8 @@ const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
 const BIND_STDIN: u16 = 1 << 13;
 const PIN_STDIN: u16 = 1 << 12;
+const COMMAND_ENTRY: u16 = 1 << 11;
+const AUDIT_COMMAND: u8 = 0x80;
 pub const GOAL_AUDIT_WASM: usize = 6;
 
 pub type EncodedLaunchAudit = [[u8; 8]; 12];
@@ -43,7 +45,9 @@ impl EvaluationReply {
     pub fn new(kind: ReplyKind, bytes: usize, queued: bool) -> Option<Self> {
         let valid = match kind {
             ReplyKind::WasmValue => bytes == RESULT_BYTES,
-            ReplyKind::WasmOutput => (RESULT_BYTES..=MESSAGE_MAX_BYTES).contains(&bytes),
+            ReplyKind::WasmOutput | ReplyKind::WasiExited => {
+                (RESULT_BYTES..=MESSAGE_MAX_BYTES).contains(&bytes)
+            }
             ReplyKind::ReadFailed
             | ReplyKind::WasmRejected
             | ReplyKind::WasmTrapped
@@ -91,6 +95,7 @@ pub struct LaunchAudit {
     pub completion: Option<CompletionKind>,
     pub verified_module_bytes: Option<u16>,
     pub result_sha256: Option<[u8; SHA256_BYTES]>,
+    pub command: bool,
 }
 
 impl LaunchAudit {
@@ -106,7 +111,9 @@ impl LaunchAudit {
             self.arguments,
             low,
             high,
-            u8::from(self.capture_stdout) | self.completion.map_or(0, |kind| (kind as u8 + 1) << 1),
+            u8::from(self.capture_stdout)
+                | self.completion.map_or(0, |kind| (kind as u8 + 1) << 1)
+                | if self.command { AUDIT_COMMAND } else { 0 },
             u8::from(self.module_sha256.is_some()) | (u8::from(self.result_sha256.is_some()) << 1),
             reply,
             delivery,
@@ -161,12 +168,16 @@ impl LaunchAudit {
         };
         if result_sha256.is_some()
             && !reply.is_some_and(|reply| {
-                reply.queued && matches!(reply.kind, ReplyKind::WasmValue | ReplyKind::WasmOutput)
+                reply.queued
+                    && matches!(
+                        reply.kind,
+                        ReplyKind::WasmValue | ReplyKind::WasmOutput | ReplyKind::WasiExited
+                    )
             })
         {
             return None;
         }
-        let completion = match stdout >> 1 {
+        let completion = match (stdout & !AUDIT_COMMAND) >> 1 {
             0 => None,
             kind => Some(CompletionKind::from_raw(usize::from(kind - 1))?),
         };
@@ -187,6 +198,7 @@ impl LaunchAudit {
             completion,
             verified_module_bytes,
             result_sha256,
+            command: stdout & AUDIT_COMMAND != 0,
         })
     }
 }
@@ -275,11 +287,15 @@ pub struct Metered<'a> {
     pub expected_sha256: Option<[u8; SHA256_BYTES]>,
     pub stdin_path: Option<&'a [u8]>,
     pub stdin_sha256: Option<[u8; SHA256_BYTES]>,
+    pub command: bool,
 }
 
 impl<'a> Metered<'a> {
     pub fn encode<'out>(&self, input: &[u8], output: &'out mut [u8]) -> Option<&'out [u8]> {
-        if self.fuel > MAX_FUEL || self.stdin_sha256.is_some() && self.stdin_path.is_none() {
+        if self.fuel > MAX_FUEL
+            || self.stdin_sha256.is_some() && self.stdin_path.is_none()
+            || self.command && !self.arguments.values().is_empty()
+        {
             return None;
         }
         let (prefix, body) = output.split_at_mut_checked(2)?;
@@ -316,14 +332,17 @@ impl<'a> Metered<'a> {
         } else {
             0
         };
-        prefix.copy_from_slice(&(self.fuel | flags | pin | stdin | input_pin).to_le_bytes());
+        let entry = if self.command { COMMAND_ENTRY } else { 0 };
+        prefix
+            .copy_from_slice(&(self.fuel | flags | pin | stdin | input_pin | entry).to_le_bytes());
         Some(&output[..2 + extra + length])
     }
 
     pub fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
         let (prefix, body) = bytes.split_first_chunk::<2>()?;
         let options = u16::from_le_bytes(*prefix);
-        let fuel = options & !(CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN);
+        let fuel =
+            options & !(CAPTURE_STDOUT | PIN_MODULE | BIND_STDIN | PIN_STDIN | COMMAND_ENTRY);
         if fuel > MAX_FUEL {
             return None;
         }
@@ -353,6 +372,10 @@ impl<'a> Metered<'a> {
         };
         let (arguments, input) = Arguments::decode_body(body)?;
         let capture_stdout = options & CAPTURE_STDOUT != 0;
+        let command = options & COMMAND_ENTRY != 0;
+        if command && !arguments.values().is_empty() {
+            return None;
+        }
         Some((
             Self {
                 fuel,
@@ -361,6 +384,7 @@ impl<'a> Metered<'a> {
                 expected_sha256: digest,
                 stdin_path,
                 stdin_sha256,
+                command,
             },
             input,
         ))
@@ -385,6 +409,7 @@ mod tests {
             completion: Some(CompletionKind::Exited),
             verified_module_bytes: Some(78),
             result_sha256: Some([10; SHA256_BYTES]),
+            command: false,
         }
         .encode();
         let decoded = LaunchAudit::decode(&row).unwrap();
@@ -440,6 +465,7 @@ mod tests {
                 expected_sha256: (!values.is_empty()).then_some([7; SHA256_BYTES]),
                 stdin_path: (!values.is_empty()).then_some(b"stdin.txt"),
                 stdin_sha256: (!values.is_empty()).then_some([13; SHA256_BYTES]),
+                command: values.is_empty(),
             };
             let bytes = request.encode(b"module", &mut buffer).unwrap();
             let (decoded, input) = Metered::decode(bytes).unwrap();
@@ -448,6 +474,7 @@ mod tests {
             assert_eq!(decoded.expected_sha256, request.expected_sha256);
             assert_eq!(decoded.stdin_path, request.stdin_path);
             assert_eq!(decoded.stdin_sha256, request.stdin_sha256);
+            assert_eq!(decoded.command, request.command);
             assert_eq!(decoded.arguments.values(), values);
             assert_eq!(input, b"module");
         }

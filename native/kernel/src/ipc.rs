@@ -88,7 +88,7 @@ impl MessageKind {
                 length == size_of::<EncodedRenameReviewReceipt>()
             }
             Self::Reply(ReplyKind::WasmValue) => length == size_of::<i32>(),
-            Self::Reply(ReplyKind::WasmOutput) => {
+            Self::Reply(ReplyKind::WasmOutput | ReplyKind::WasiExited) => {
                 (size_of::<i32>()..=MESSAGE_MAX_BYTES).contains(&length)
             }
             Self::Reply(

@@ -339,6 +339,7 @@ queued reply.
 | 23 `WasmOutput` | 4–64 bytes | Signed little-endian `i32` result followed by captured WASI stdout. |
 | 24 `WasmDigestMismatch` | Empty | The authorized file's bytes differ from the expected module SHA-256. |
 | 25 `WasmInputFailed` | Empty | The WASI stdin file could not be read within the grant, read balance or size limit. |
+| 26 `WasiExited` | 4–64 bytes | Unsigned little-endian 32-bit WASI command status followed by captured stdout. |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0
@@ -1648,7 +1649,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or
 | Bit 18 only | `WasmFile` (tag 26) | A relative path of 1–64 bytes for `hello`, `external` or `external2`. Admission requires a directory grant. The built-in worker reads up to 256 module bytes under the read scope and budget before evaluating them. |
 | Bit 19 only | `WasmWithArgs` (tag 27) | A one-byte argument count from 1 to 4, that many little-endian `i32` arguments and 1–64 module bytes. |
 | Bit 20 only | `WasmFileWithArgs` (tag 28) | The same count and `i32` arguments followed by a relative path of 1–64 bytes. Admission requires a directory grant. |
-| Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout and the lower bits holding fuel 0–1024. A count of 0–4 `i32` arguments, those arguments in little-endian order and 1–64 module bytes follow. |
+| Bit 21 only | `WasmMetered` (tag 29) | A little-endian `u16` options word with bit 15 enabling WASI stdout, bit 11 selecting command entry and bits 0–10 holding fuel 0–1024. A count of 0–4 `i32` arguments, those arguments in little-endian order and 1–64 module bytes follow. |
 | Bit 22 only | `WasmFileMetered` (tag 30) | The same options and argument fields followed by a relative path of 1–64 bytes. Bit 14 adds a 32-byte module SHA-256 after the options word. Bit 13 adds the one-byte length and 1–64 bytes of the stdin path after the optional module digest. Bit 12 requires bit 13 and adds a 32-byte stdin SHA-256 after the stdin path. These fields precede the argument count. Admission requires a directory grant. |
 
 Unknown flag bits, multiple format bits set, an unreadable buffer or the wrong
@@ -1660,6 +1661,13 @@ checks the live grant at each effect. The organizer reads its startup
 file and requests call 64, mode 1 when the pinned literal matches.
 Revision 2 first requires a `search` decision from the host planner.
 [File organizer walkthrough](qemu-walkthroughs.md#run-a-pinned-file-organizer)
+
+Command mode for tag 29 or 30 requires an argument count of zero and uses
+the module's parameterless `_start` export. The worker sends the four-byte
+status and any captured stdout as one `WasiExited` reply under the goal's
+reply budget. The worker exits with status 0 when a zero command status
+was delivered and status 1 when the command status is nonzero or the
+reply send fails.
 
 Tag 11 requires two rename grants and two basenames of valid lengths.
 The kernel supplies both task-local handles before scheduling the agent.
@@ -2221,9 +2229,10 @@ Call 50 with view 6 and selector 0 reads up to four admitted launches
 from the open or most recently closed goal. Each 96-byte row holds
 the 64-bit agent and child handles, then eight option bytes containing
 source (1 inline, 2 file), argument count, little-endian 16-bit fuel,
-stdout and completion, digest flags, reply tag and reply delivery.
-The stdout byte uses bit 0 for capture and bits 1–7 for the completion
-kind (0 pending, 1 exited, 2 faulted, 3 cancelled). Bit 7 of
+stdout, completion and entry mode, digest flags, reply tag and reply delivery.
+The option byte uses bit 0 for stdout capture, bits 1–6 for completion
+(0 pending, 1 exited, 2 faulted, 3 cancelled) and bit 7 for command mode.
+Bit 7 of
 the reply tag records collection and bits 0–6 contain the tag. The
 delivery byte uses bit 7 for a queued reply and bits 0–6 for the
 attempted byte count. Both reply fields are zero before a typed send.
@@ -2233,8 +2242,8 @@ hold the inline module's measured digest or the expected file digest.
 The next little-endian word holds the number of verified module bytes
 plus one, or zero before verified delivery. A successful call 6
 must use the same digest as the admitted Wasm launch to set this field.
-The final 32 bytes hold the SHA-256 of a queued public value or stdout
-reply's exact payload. Bit 0 of the digest flags marks a module digest,
+The final 32 bytes hold the SHA-256 of the exact payload of a queued
+public Wasm value, stdout or command exit reply. Bit 0 of the digest flags marks a module digest,
 and bit 1 marks a result digest. Guest-only rows zero both flags and
 digest fields. A withheld reply leaves the result digest field empty.
 The history stores launch metadata and omits module bytes, paths and

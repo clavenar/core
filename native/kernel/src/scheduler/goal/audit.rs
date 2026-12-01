@@ -74,6 +74,7 @@ impl GoalAudit {
             completion: None,
             verified_module_bytes: None,
             result_sha256: None,
+            command: false,
         };
         let bytes = request.bytes(false);
         let input = match kind {
@@ -87,6 +88,7 @@ impl GoalAudit {
                 row.arguments = metered.arguments.values().len() as u8;
                 row.fuel = metered.fuel;
                 row.capture_stdout = metered.capture_stdout;
+                row.command = metered.command;
                 row.module_sha256 = metered.expected_sha256;
                 input
             }
@@ -418,7 +420,10 @@ impl super::Goal {
                 decoded.reply = Some(reply);
                 if queued
                     && !self.guest_only
-                    && matches!(kind, ReplyKind::WasmValue | ReplyKind::WasmOutput)
+                    && matches!(
+                        kind,
+                        ReplyKind::WasmValue | ReplyKind::WasmOutput | ReplyKind::WasiExited
+                    )
                 {
                     decoded.result_sha256 = Some(Sha256::digest(bytes).into());
                 }

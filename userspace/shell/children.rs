@@ -932,6 +932,7 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
     let mut expected_sha256 = None;
     let mut stdin_path = None;
     let mut stdin_sha256 = None;
+    let mut command = false;
     loop {
         let (option, rest) = split_word(options);
         match option {
@@ -963,7 +964,11 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
                 stdin_sha256 = Some(super::goal::parse_digest(digest)?);
                 options = remaining;
             }
-            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" | b"--wasi-stdin" | b"--stdin-sha256" => return None,
+            b"--wasi-command" if !command => {
+                command = true;
+                options = rest;
+            }
+            b"--fuel" | b"--wasi-stdout" | b"--module-sha256" | b"--wasi-stdin" | b"--stdin-sha256" | b"--wasi-command" => return None,
             _ => break,
         }
     }
@@ -972,7 +977,10 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
         return None;
     }
     let arguments = wasm_arguments(options)?;
-    if fuel.is_some() || capture_stdout || expected_sha256.is_some() || stdin_path.is_some() {
+    if command && !arguments.values().is_empty() {
+        return None;
+    }
+    if fuel.is_some() || capture_stdout || expected_sha256.is_some() || stdin_path.is_some() || command {
         let request = agent::MeteredWasm {
             fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
             arguments,
@@ -980,6 +988,7 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
             expected_sha256,
             stdin_path,
             stdin_sha256,
+            command,
         };
         Some(if file {
             agent::RunRequest::WasmFileMetered(input, request)
@@ -1128,15 +1137,17 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         ReplyKind::ReadFailed => print(b"cannot read requested file\r\n"),
         ReplyKind::ResultTooLarge => print(b"grep result exceeds 64 bytes\r\n"),
         ReplyKind::DelegationFailed => print(b"cannot delegate child\r\n"),
-        ReplyKind::WasmValue | ReplyKind::WasmOutput => {
+        ReplyKind::WasmValue | ReplyKind::WasmOutput | ReplyKind::WasiExited => {
             let Some((value, output)) = bytes.split_first_chunk::<4>() else {
                 return print(b"invalid Wasm result\r\n");
             };
-            let value = i32::from_le_bytes(*value);
-            let sign: &[u8] = if value < 0 { b"-" } else { b"" };
-            print_line(&[
-                b"Wasm result ", sign, decimal(value.unsigned_abs() as usize, &mut [0; DIGITS]),
-            ]);
+            let (label, sign, number): (&[u8], &[u8], u32) = if kind == ReplyKind::WasiExited {
+                (b"WASI exit status ", b"", u32::from_le_bytes(*value))
+            } else {
+                let value = i32::from_le_bytes(*value);
+                (b"Wasm result ", if value < 0 { b"-" } else { b"" }, value.unsigned_abs())
+            };
+            print_line(&[label, sign, decimal(number as usize, &mut [0; DIGITS])]);
             if !output.is_empty() {
                 let mut line = super::ConsoleLine::new();
                 line.write(b"Wasm stdout ");

@@ -18,6 +18,7 @@ struct Evaluation<'a> {
     expected_sha256: Option<[u8; SHA256_BYTES]>,
     stdin_path: Option<&'a [u8]>,
     stdin_sha256: Option<[u8; SHA256_BYTES]>,
+    command: bool,
 }
 
 const DEFAULT: Evaluation<'static> = Evaluation {
@@ -26,6 +27,7 @@ const DEFAULT: Evaluation<'static> = Evaluation {
     expected_sha256: None,
     stdin_path: None,
     stdin_sha256: None,
+    command: false,
 };
 
 /// Evaluates a WebAssembly launch request and queues its typed reply.
@@ -65,6 +67,7 @@ pub fn reply_to_request(
                 expected_sha256: metered.expected_sha256,
                 stdin_path: metered.stdin_path,
                 stdin_sha256: metered.stdin_sha256,
+                command: metered.command,
             };
             if kind == RequestKind::WasmFileMetered {
                 Some(reply_from_file(directory, input, arguments, evaluation))
@@ -94,20 +97,32 @@ fn reply_value(
         let stdout = evaluation
             .capture_stdout
             .then_some(&mut reply[RESULT_BYTES..]);
-        clv_wasm::Module::parse_with_wasi(module, bindings)?
-            .run_i32_with_wasi(arguments, &mut fuel, stdin, stdout)
-    });
-    match result {
-        Ok((value, written)) => {
+        if evaluation.command {
+            let (status, written) = clv_wasm::Module::parse_wasi_command(module, bindings)?
+                .run_wasi_command(&mut fuel, stdin, stdout)?;
+            Ok((
+                ReplyKind::WasiExited,
+                status.to_le_bytes(),
+                written,
+                status != 0,
+            ))
+        } else {
+            let (value, written) = clv_wasm::Module::parse_with_wasi(module, bindings)?
+                .run_i32_with_wasi(arguments, &mut fuel, stdin, stdout)?;
             let kind = if evaluation.capture_stdout {
                 ReplyKind::WasmOutput
             } else {
                 ReplyKind::WasmValue
             };
-            reply[..RESULT_BYTES].copy_from_slice(&value.to_le_bytes());
+            Ok((kind, value.to_le_bytes(), written, false))
+        }
+    });
+    match result {
+        Ok((kind, status, written, failed)) => {
+            reply[..RESULT_BYTES].copy_from_slice(&status);
             let sent = send_reply(kind, &reply[..RESULT_BYTES + written]);
             net::erase_secret(&mut reply);
-            usize::from(!sent)
+            usize::from(!sent || failed)
         }
         Err(error) => {
             let kind = match error {

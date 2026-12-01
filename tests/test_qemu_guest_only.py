@@ -732,6 +732,40 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
                 self.expect_line("goal close", b"goal closed")
 
+    def test_wasi_command_replies_preserve_exit_status_and_stdout(self):
+        empty_command = "0061736d0100000001040160000003020100070a01065f737461727400000a040102000b"
+        with TemporaryDirectory(prefix="clavenar-wasm-command-") as directory:
+            path = Path(directory)
+            module = build_wasm_fixture(path, "command").read_bytes()
+            self.assertLessEqual(len(module), 256)
+            archive = path / "command.cpio"
+            archive.write_bytes(newc_archive(((b"wasm/status.wasm", module),)))
+            with self.boot_shell(qemu_args=("-initrd", str(archive))):
+                self.create_goal("--reply-bytes 4")
+                self.launch_agent(f"--wasm {empty_command} --wasi-command --fuel 0")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("recv hello", b"WASI exit status 0")
+                self.expect_line("goal budget", b"available=0 reserved=0 spent=4")
+                self.expect_line("goal close", b"goal closed")
+
+                self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 10")
+                self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                self.launch_agent(
+                    f"--wasm-file status.wasm --module-sha256 {sha256(module).hexdigest()} "
+                    "--wasi-command --wasi-stdout --fuel 96")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                reply = self.shell.command("recv hello").splitlines()
+                self.assertIn(b"WASI exit status 7", reply)
+                self.assertIn(b'Wasm stdout "exit!\\n"', reply)
+                self.expect_line("goal audit --reads", f"read_bytes={len(module)}".encode())
+                audit = self.shell.command("goal audit --wasm")
+                self.assertIn(b"reply=wasi-exit reply_bytes=10 queued=yes collected=yes", audit)
+                self.assertIn(b"entry=command", audit)
+                digest = sha256(pack("<I", 7) + b"exit!\n").hexdigest()
+                self.assertIn(f"result_sha256={digest}".encode(), audit)
+                self.expect_line("goal budget", b"available=0 reserved=0 spent=10")
+                self.expect_line("goal close", b"goal closed")
+
     def test_closed_wasm_audit_tracks_only_authorized_reply_collection(self):
         queued = b"reply=value reply_bytes=4 queued=yes collected=no"
         with self.boot_shell():

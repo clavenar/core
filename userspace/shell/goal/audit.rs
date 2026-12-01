@@ -241,6 +241,7 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
             ReplyKind::WasmFuelExhausted => b"fuel-exhausted",
             ReplyKind::WasmDigestMismatch => b"digest-mismatch",
             ReplyKind::WasmInputFailed => b"stdin-failed",
+            ReplyKind::WasiExited => b"wasi-exit",
             ReplyKind::ReadFailed => b"read-failed",
             _ => b"unknown",
         };
@@ -267,6 +268,9 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
     if let Some(digest) = row.result_sha256 {
         line.write(b" result_sha256=");
         line.write(&hex_digest(&digest));
+    }
+    if row.command {
+        line.write(b" entry=command");
     }
     line.finish(&[]);
 }

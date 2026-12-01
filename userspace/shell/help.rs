@@ -201,6 +201,7 @@ entries! {
         "  --wasm HEX [--fuel N] [I32 ...]" => "Evaluate an inline WebAssembly module of up to 64 bytes",
         "  --wasm-file <path> [--fuel N] [I32 ...]" => "Evaluate a module under the goal's directory grant",
         "  --wasi-stdout" => "Capture WASI stdout in a Wasm reply",
+        "  --wasi-command" => "Run a WASI command's _start export",
         "  --wasi-stdin <path>" => "Read WASI stdin under the module's directory grant",
         "  --stdin-sha256 <hex>" => "Require a SHA-256 for the WASI stdin file",
         "  --module-sha256 <hex>" => "Verify a file-backed Wasm module before evaluation",

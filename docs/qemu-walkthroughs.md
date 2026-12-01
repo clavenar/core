@@ -151,9 +151,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The shell image limit is 100 KiB.
-The standard build reserves 201 frames of 4 KiB each, `http-probe` alone
-reserves 203, and any build with `tls-probe` reserves 257.
+pages for both external tasks. The shell image limit is 104 KiB.
+The standard build reserves 202 frames of 4 KiB each, `http-probe` alone
+reserves 204, and any build with `tls-probe` reserves 258.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -406,6 +406,12 @@ A normal return reports status zero and preserves any captured stdout.
 Commands can also import `wasi_snapshot_preview1.proc_exit`. It exits
 the whole command from any call depth with an unsigned 32-bit status and
 preserves stdout captured before the exit.
+Pass `--wasi-command` after the module or path in `agent run`. This mode
+takes no positional arguments. `recv` prints the unsigned WASI status
+and any stdout permitted by the goal and launch. `wait` reports worker
+status 1 for a nonzero command exit, while the reply carries the exact
+command status. The four status bytes and all captured stdout count
+toward the reply budget.
 
 SDK callers can also bind descriptor 0 through `parse_with_wasi` and
 `run_i32_with_wasi`. An explicit input slice supplies up to 64 bytes.
