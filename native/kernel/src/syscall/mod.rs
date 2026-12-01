@@ -1,13 +1,14 @@
 mod network;
 
 use clv_abi::agent::{
-    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AgentLaunch, AgentLaunchError,
-    CURRENT_AGENT, CheckpointResumeError, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED,
-    RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
-    RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
-    RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION, RUN_STAGE_DELETION,
-    RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT,
-    RUN_SUSPENDED, SHA256_BYTES, decode_granted_file_pair, decode_rename_pair,
+    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_NATIVE,
+    AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError, NO_DEFINITION,
+    RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT,
+    RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
+    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
+    RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES, decode_granted_file_pair,
+    decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
@@ -907,6 +908,18 @@ pub(crate) fn dispatch(
                         frame,
                         (SHA256_BYTES, program as usize, usize::from(matches)),
                     )
+                })
+        }
+        SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT_NATIVE => {
+            scheduler
+                .checkpoint_native()
+                .map_or(SYSCALL_ERROR, |status| {
+                    let bytes = status.encode();
+                    if !memory.copy_to_user(&bytes, a2, a3) {
+                        return SYSCALL_ERROR;
+                    }
+                    frame.registers[REG_A3] = status.generation as usize;
+                    write_status(frame, (bytes.len(), status.peer as usize, status.flags()))
                 })
         }
         SYS_AGENT_STATUS | SYS_AGENT_STATUS_WITH_DEFINITION => {

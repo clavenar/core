@@ -1999,6 +1999,15 @@ network operation. The boot configuration must match the saved peer policy.
 The saved reply counts its own bytes even if the original agent stopped
 before it could send them to the live shell.
 
+For `agent_status` with `a0=0` and `a1=3`, the boot shell supplies an
+output address in `a2` and a capacity of at least 48 bytes in `a3`. With
+no goal open, the kernel copies the recorded 32-byte peer policy digest
+followed by two little-endian 64-bit frame byte totals (zeros for a
+pending record). It returns 48 in `a0`, the peer in `a1`, flags in `a2`
+and the record generation in `a3`. Flag bit 0 means the peer policy
+matches this boot. Bit 1 identifies a completed record with frame totals.
+`agent status` displays this metadata without copying the saved reply.
+
 ## Audit records
 
 Only the boot shell can read audit records. It supplies the original handle

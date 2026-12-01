@@ -714,7 +714,10 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
     reply = guest_command(guest, f"recv {collect}{program}")
     budget = guest_command(guest, "goal budget")
     if https_status:
-        lines = guest_command(guest, "goal status --https").splitlines()
+        peer_status = guest_command(guest, "goal status --https")
+        if log is not None:
+            log.extend(peer_status)
+        lines = peer_status.splitlines()
         if any(expected not in lines for expected in https_status):
             raise RuntimeError(f"Expected HTTPS grant status {https_status!r}")
         if sum(re.fullmatch(rb"https_peer_policy_sha256=[0-9a-f]{64}", line) is not None
@@ -2502,6 +2505,7 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile):
     journal = directory / "native-mcp.img"
     blank = b"CLVCHK01".ljust(1024 * 1024, b"\0")
     journal.write_bytes(blank)
+    expected_metadata = ()
 
     def journal_args(read_only):
         mode = "on" if read_only else "off"
@@ -2519,8 +2523,20 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile):
             raise RuntimeError("A read-only journal allowed a checkpointed MCP launch")
 
     def dispatch(host, guest, log):
-        check_mcp_peer(host, guest, log, credentials=credentials, profile=profile,
-                       case="complete", operation="mcp-call", checkpoint=True)
+        nonlocal expected_metadata
+        link = CountingLink(host)
+        budget = check_mcp_peer(link, guest, log, credentials=credentials, profile=profile,
+                                case="complete", operation="mcp-call", checkpoint=True)
+        require_transmit_balance(budget, link.guest_bytes, None)
+        digest = re.search(rb"(?m)^https_peer_policy_sha256=([0-9a-f]{64})\r?$", log)
+        received = re.search(rb"(?m)^https_rx_received=(\d+) ", budget)
+        if digest is None or received is None:
+            raise RuntimeError("The live checkpoint test omitted the peer policy or receive count")
+        peer = (profile.selection or "primary").encode()
+        expected_metadata = (
+            b"checkpoint_https_peer=%s policy_sha256=%s peer_policy_matches=yes" % (peer, digest[1]),
+            b"checkpoint_https_tx_bytes=%d https_rx_bytes=%s" % (link.guest_bytes, received[1]),
+        )
 
     def recover(host, guest, log):
         if b"agent native MCP checkpoint completed" not in log.splitlines():
@@ -2529,6 +2545,8 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile):
         if (b"checkpoint=native-completed journal_writes=unavailable" not in status or
                 b"checkpoint_generation=0x0000000000000002" not in status):
             raise RuntimeError(f"Unexpected native checkpoint state {status!r}")
+        if not all(line in status for line in expected_metadata):
+            raise RuntimeError(f"Recovered native checkpoint metadata differs from the live exchange: {status!r}")
         expected = (profile.result_text or "Hello from MCP").encode()
         for _ in range(2):
             reply = guest_command(guest, "recv --checkpoint hello").splitlines()

@@ -1,8 +1,9 @@
 use clv_abi::agent::{
-    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, EncodedDefinitionPin,
-    LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
-    RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
+    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AGENT_STATUS_CHECKPOINT_NATIVE,
+    EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, NATIVE_CHECKPOINT_METADATA_BYTES,
+    RECV_CHECKPOINT, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE,
+    RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT,
+    RUN_PROPOSE_REPLACEMENT, RUN_READ_FILE, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
     RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
     RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES, encode_granted_file_pair,
     encode_rename_pair,
@@ -12,8 +13,9 @@ pub use clv_abi::agent::{
     CheckpointReply, CheckpointResumeError, CheckpointState, CheckpointStatus, ControlResult,
     DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3,
     FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    FileDelegation, FileToolInvocation, GrantedFileChange, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
-    ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, PlanIntent, ResumeReceipt,
+    FileDelegation, FileToolInvocation, GrantedFileChange, NativeCheckpointStatus,
+    ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5,
+    PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::{
     PREVIEW_GRANTED_DELETION, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
@@ -483,6 +485,23 @@ pub fn checkpoint_executable() -> Option<CheckpointExecutableStatus> {
         boot_image_matches: boot_image_matches == 1,
         generation: generation as u64,
     })
+}
+
+/// Reads the native MCP checkpoint's saved peer policy and traffic totals.
+pub fn checkpoint_native() -> Option<NativeCheckpointStatus> {
+    let mut bytes = [0; NATIVE_CHECKPOINT_METADATA_BYTES];
+    let (length, peer, flags, generation) = ecall(
+        SYS_AGENT_STATUS,
+        CURRENT_AGENT,
+        AGENT_STATUS_CHECKPOINT_NATIVE,
+        bytes.as_mut_ptr().expose_provenance(),
+        bytes.len(),
+        0,
+    );
+    if length != bytes.len() {
+        return None;
+    }
+    NativeCheckpointStatus::decode(&bytes, peer, flags, generation)
 }
 
 /// Reads an agent's original launch state and its optional definition pin together.

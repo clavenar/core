@@ -1,4 +1,5 @@
 use crate::goal::GoalStatus;
+use crate::net::HttpsPeer;
 use crate::tool::ToolId;
 use crate::{MESSAGE_MAX_BYTES, PATH_MAX_BYTES, Program, ReplyKind, RequestKind};
 
@@ -47,6 +48,9 @@ pub const CURRENT_AGENT: usize = 0;
 pub const AGENT_STATUS_CHECKPOINT: usize = 1;
 /// Copies the saved executable digest and identifies the checkpoint's program.
 pub const AGENT_STATUS_CHECKPOINT_EXECUTABLE: usize = 2;
+/// Copies the native checkpoint's peer fingerprint and saved network accounting.
+pub const AGENT_STATUS_CHECKPOINT_NATIVE: usize = 3;
+pub const NATIVE_CHECKPOINT_METADATA_BYTES: usize = SHA256_BYTES + 2 * size_of::<u64>();
 /// Wait for a host checkpoint receipt in SYS_AGENT_RESUME (a1). Zero polls once.
 pub const RESUME_WAIT_FOR_RECEIPT: usize = 1;
 
@@ -467,6 +471,54 @@ pub struct CheckpointExecutableStatus {
     pub digest: [u8; SHA256_BYTES],
     pub boot_image_matches: bool,
     pub generation: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct NativeCheckpointStatus {
+    pub peer: HttpsPeer,
+    pub fingerprint: [u8; SHA256_BYTES],
+    pub peer_policy_matches: bool,
+    /// Transmitted and received Ethernet bytes in a completed exchange.
+    pub traffic: Option<[u64; 2]>,
+    pub generation: u64,
+}
+
+impl NativeCheckpointStatus {
+    pub fn encode(self) -> [u8; NATIVE_CHECKPOINT_METADATA_BYTES] {
+        let mut bytes = [0; NATIVE_CHECKPOINT_METADATA_BYTES];
+        let (fingerprint, traffic) = bytes.split_at_mut(SHA256_BYTES);
+        fingerprint.copy_from_slice(&self.fingerprint);
+        let traffic_bytes = self.traffic.unwrap_or([0; 2]).map(u64::to_le_bytes);
+        traffic.copy_from_slice(traffic_bytes.as_flattened());
+        bytes
+    }
+
+    pub fn flags(self) -> usize {
+        usize::from(self.peer_policy_matches) | (usize::from(self.traffic.is_some()) << 1)
+    }
+
+    pub fn decode(
+        bytes: &[u8; NATIVE_CHECKPOINT_METADATA_BYTES],
+        peer: usize,
+        flags: usize,
+        generation: usize,
+    ) -> Option<Self> {
+        let (fingerprint, traffic) = bytes.split_at(SHA256_BYTES);
+        let ([tx, rx], []) = traffic.as_chunks::<8>() else {
+            return None;
+        };
+        let traffic = [*tx, *rx].map(u64::from_le_bytes);
+        if generation == 0 || flags > 3 || (flags & 2 == 0 && traffic != [0; 2]) {
+            return None;
+        }
+        Some(Self {
+            peer: HttpsPeer::from_selector(peer as u64)?,
+            fingerprint: fingerprint.try_into().ok()?,
+            peer_policy_matches: flags & 1 != 0,
+            traffic: (flags & 2 != 0).then_some(traffic),
+            generation: generation as u64,
+        })
+    }
 }
 
 impl CheckpointStatus {

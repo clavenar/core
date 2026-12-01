@@ -1393,6 +1393,19 @@ fn print_checkpoint_status() {
             if executable.boot_image_matches { b"yes" } else { b"no" },
         ]);
     }
+    if let Some(native) = agent::checkpoint_native().filter(|saved| saved.generation == status.generation) {
+        print_line(&[
+            b"checkpoint_https_peer=", native.peer.name(),
+            b" policy_sha256=", &hex_digest(&native.fingerprint),
+            b" peer_policy_matches=", if native.peer_policy_matches { b"yes" } else { b"no" },
+        ]);
+        if let Some([tx, rx]) = native.traffic {
+            print_line(&[
+                b"checkpoint_https_tx_bytes=", decimal(tx as usize, &mut [0; DIGITS]),
+                b" https_rx_bytes=", decimal(rx as usize, &mut [0; DIGITS]),
+            ]);
+        }
+    }
 }
 
 fn print_agent_status(agent_handle: Option<usize>) {

@@ -4,7 +4,7 @@ mod native;
 use clv_abi::agent::{
     AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointReply, CheckpointResumeError,
     CheckpointState, CheckpointStatus, ControlResult, DefinitionPin, EncodedDefinitionPin,
-    FIND_GREETING_V2, SHA256_BYTES,
+    FIND_GREETING_V2, NativeCheckpointStatus, SHA256_BYTES,
 };
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::{CheckpointId, SearchReceipt};
@@ -1073,6 +1073,15 @@ impl Scheduler {
             .executable()?;
         let matches = executable.boot_image_matches(self);
         deliver(&executable.digest).then_some((executable.program, matches, status.generation))
+    }
+
+    pub(crate) fn checkpoint_native(&self) -> Option<NativeCheckpointStatus> {
+        let status = self.checkpoint_status()?;
+        let record = self.checkpoint_disk.as_ref()?.record.as_ref()?;
+        let CheckpointRecord::Native(saved, receipt) = record else {
+            return None;
+        };
+        Some(saved.status(receipt.as_ref(), status.generation))
     }
 
     pub(crate) fn checkpoint_reply(

@@ -1,5 +1,5 @@
 use clv_abi::MESSAGE_MAX_BYTES;
-use clv_abi::agent::SHA256_BYTES;
+use clv_abi::agent::{NativeCheckpointStatus, SHA256_BYTES};
 use clv_abi::net::{HttpsPeer, HttpsRequest, valid_mcp_result_text};
 
 use super::super::https::peer_fingerprint;
@@ -70,6 +70,20 @@ impl NativeCheckpoint {
 
     pub(super) fn is_current(&self) -> bool {
         peer_fingerprint(self.peer) == Some(&self.fingerprint)
+    }
+
+    pub(super) fn status(
+        &self,
+        receipt: Option<&NativeReceipt>,
+        generation: u64,
+    ) -> NativeCheckpointStatus {
+        NativeCheckpointStatus {
+            peer: self.peer,
+            fingerprint: self.fingerprint,
+            peer_policy_matches: self.is_current(),
+            traffic: receipt.map(|receipt| receipt.traffic),
+            generation,
+        }
     }
 
     pub(super) fn encode(self, receipt: Option<&NativeReceipt>) -> ([u8; RECORD_BYTES], usize) {
