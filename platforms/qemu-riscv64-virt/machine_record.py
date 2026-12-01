@@ -105,7 +105,7 @@ def read_status(directory):
             write_state(directory, data)
         if data["state"] in ACTIVE:
             clear_runtime(directory)
-            journal = directory / "broker.sqlite3"
+            journal = Path(data.get("journal_path", directory / "broker.sqlite3"))
             if journal.is_file():
                 try:
                     usage = accounting(journal, data["machine_id"], data.get("broker_session"))

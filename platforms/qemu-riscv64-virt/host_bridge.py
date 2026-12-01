@@ -686,6 +686,7 @@ def main() -> int:
         journal = None
         if record and args.mode not in (*PROBE_REPLIES, "recover", "replay"):
             journal = args.journal or record.directory / "broker.sqlite3"
+            record.update("starting", journal_path=str(journal.resolve()))
             if args.journal is None:
                 worker_args.extend(["--journal", str(journal)])
         elif record and args.mode == "replay" and args.journal is None:
