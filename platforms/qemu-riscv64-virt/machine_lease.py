@@ -47,7 +47,8 @@ def supervise(command, milliseconds):
         # The supervisor owns temporary boot inputs and sockets even if the
         # broker is stopped in the middle of a host request.
         with TemporaryDirectory(prefix="clavenar-machine-") as directory:
-            with Popen(owned_command(command), start_new_session=True, env={**os.environ, "TMPDIR": directory}) as worker:
+            with Popen(owned_command(command), start_new_session=True, env={**os.environ, "TMPDIR": directory,
+                                                                     "CLV_LEASED_WORKER": "1"}) as worker:
                 try:
                     while stopped is None:
                         remaining = deadline - monotonic()

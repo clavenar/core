@@ -28,7 +28,7 @@ from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
     TokenUsage, choose_action,
 )
-from qemu_native import TARGETS, kernel_path, machine, virtio
+from qemu_native import TARGETS, kernel_path, machine, virtio, worker_console
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
 KERNEL = kernel_path("rv64")
@@ -441,6 +441,7 @@ def run_qemu(
     kernel: Path = KERNEL,
     arch: str = "rv64",
     accel: str = "tcg",
+    restricted: bool = False,
     initrd: Path | None = None,
 ) -> int:
     boot_files = ["-kernel", str(kernel)]
@@ -462,7 +463,7 @@ def run_qemu(
             listener.bind(path)
             listener.listen(1)
             guest = subprocess.Popen(owned_command([
-                *machine(arch, accel), "-m", "128M", "-smp", "1", "-nographic",
+                *machine(arch, accel), "-m", "128M", "-smp", "1", *worker_console(restricted),
                 "-nic", "none", *boot_files,
                 "-chardev", f"socket,id=bridge,path={path},server=off",
                 "-device", virtio(arch, "serial", "max_ports=1"),
@@ -584,7 +585,8 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
-                       initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel)
+                       initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
+                       restricted=os.getenv("CLV_LEASED_WORKER") == "1")
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
         return run_session(args, parser, path, checkpoint_disk, boot, identity)
 

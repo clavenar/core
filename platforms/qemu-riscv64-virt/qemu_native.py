@@ -20,3 +20,12 @@ def machine(arch, accel="tcg"):
 def virtio(arch, kind, options):
     bus = "pci,disable-legacy=on" if arch == "amd64" else "device"
     return f"virtio-{kind}-{bus},{options}"
+
+def worker_console(restricted):
+    if not restricted:
+        return ["-nographic"]
+    return [
+        "-no-user-config", "-nodefaults", "-display", "none", "-monitor", "none",
+        "-chardev", "stdio,id=terminal,mux=on,signal=off", "-serial", "chardev:terminal",
+        "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+    ]

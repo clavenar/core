@@ -282,6 +282,25 @@ class Amd64Boot(unittest.TestCase):
             for descriptor in descriptors:
                 self.assertTrue(select([descriptor], [], [], 3)[0], "worker survived supervisor loss")
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux QEMU process restrictions")
+    def test_leased_worker_device_profile(self):
+        args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
+                "--mode", "probe-only", "--lease-ms", "12000"]
+        with closing(QemuShell(broker_args=args)) as guest:
+            self.assertIn(b"host bridge ready", guest.read_prompt("restricted boot"))
+            pid = guest.guest.pid
+            for _ in range(2):
+                pid = int(Path(f"/proc/{pid}/task/{pid}/children").read_text().strip())
+            command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            for option in (b"-monitor", b"-display", b"-nic"):
+                self.assertEqual(command[command.index(option) + 1], b"none")
+            self.assertIn(b"-nodefaults", command)
+            self.assertIn(b"-no-user-config", command)
+            status = Path(f"/proc/{pid}/status").read_text()
+            self.assertRegex(status, r"(?m)^Seccomp:\s+2$")
+            self.assertRegex(status, r"(?m)^NoNewPrivs:\s+1$")
+            self.assertIn(b"Hello from RamFS", guest.command("cat /hello.txt"))
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")
