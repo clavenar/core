@@ -199,7 +199,48 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata, journal):
                 assert b"queued=yes collected=yes completion=exited" in saved, saved
                 assert result_fingerprint in saved, saved
             print(f"QEMU virtual CPU for {name} with icount shift=0 (ns) {samples}")
+        verify_protected_wasm_reply(guest, digest, bundle, metadata, len(stdin))
     assert journal.read_bytes() == saved_image
+
+
+def verify_protected_wasm_reply(guest, worker_pin, bundle, metadata, stdin_bytes):
+    module = metadata["wasi_stream_fixture"]
+    module_bytes = (bundle / module).stat().st_size
+    reply_bytes = 4 + stdin_bytes
+    goal = (
+        f"goal create --egress guest-only --agent-sha256 {worker_pin} --read-under /initrd "
+        f"--read-bytes {module_bytes + stdin_bytes} --reply-bytes {reply_bytes}"
+    )
+    assert b"goal created 0x" in guest.command(goal)
+    assert b"file granted" in guest.command("goal grant-file --directory /initrd").splitlines()
+    launch = (
+        f"agent run external --wasm-file {module} --module-sha256 {metadata['wasi_stream_fixture_sha256']} "
+        f"--wasi-stdin {metadata['wasi_stream_input']} --stdin-sha256 {metadata['wasi_stream_input_sha256']} "
+        "--wasi-stdout --fuel 96"
+    )
+    assert b"agent=0x" in guest.command(launch)
+    notice = b"external exited (detail protected). Use wait --show-protected."
+    assert notice in guest.command("wait external").splitlines()
+    assert b"external exited 0x0000000000000000" in guest.command("wait --show-protected external").splitlines()
+    assert b"goal closed" in guest.command("goal close").splitlines()
+
+    pending = guest.command("recv external").splitlines()
+    assert b"protected reply pending. Use recv --show-protected." in pending, pending
+    stdout = b'Wasm stdout "AB\\n"'
+    assert stdout not in pending and b"Wasm result 0" not in pending, pending
+    audit = guest.command("goal audit --last-closed --wasm")
+    assert b"queued=yes collected=no completion=exited" in audit, audit
+    assert f"verified_module_bytes={module_bytes}".encode() in audit, audit
+    assert f"verified_stdin_bytes={stdin_bytes}".encode() in audit, audit
+    assert b"sha256=" not in audit and stdout not in audit, audit
+
+    output = guest.command("recv --show-protected external").splitlines()
+    assert b"Wasm result 0" in output and stdout in output, output
+    audit = guest.command("goal audit --last-closed --wasm")
+    assert b"queued=yes collected=yes completion=exited" in audit and b"sha256=" not in audit, audit
+    budget = f"available=0 reserved=0 spent={reply_bytes}".encode()
+    assert budget in guest.command("goal budget --last-closed").splitlines()
+    print("Protected WASI reply verified across goal close.")
 
 
 def verify_external_grants(kernel, program, program_digest):

@@ -12,7 +12,9 @@ use clv_abi::agent::{
     ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
-use image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES};
+use image_limits::{
+    ECHO_IMAGE_MAX_BYTES, GREP_IMAGE_MAX_BYTES, NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES,
+};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fmt::Write;
@@ -169,10 +171,11 @@ fn build_library(name: &str, directory: &Path, output: &Path, dependencies: &[&s
 }
 
 fn build_program(source: &Path, linker_script: &Path, output: &Path, name: &str) {
-    let max_bytes = if name == "shell" {
-        SHELL_IMAGE_MAX_BYTES
-    } else {
-        USER_IMAGE_MAX_BYTES
+    let max_bytes = match name {
+        "shell" => SHELL_IMAGE_MAX_BYTES,
+        "echo" => ECHO_IMAGE_MAX_BYTES,
+        "grep" => GREP_IMAGE_MAX_BYTES,
+        _ => USER_IMAGE_MAX_BYTES,
     };
     let status = target_rustc(output, &["clv_abi", "clv"])
         .arg(format!("--crate-name=clavenar_{name}"))

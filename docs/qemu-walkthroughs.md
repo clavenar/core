@@ -151,9 +151,10 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The shell image limit is 108 KiB.
-The standard build reserves 203 frames of 4 KiB each, `http-probe` alone
-reserves 205, and any build with `tls-probe` reserves 259.
+pages for both external tasks. The shell image limit is 108 KiB. Embedded
+`echo` and `grep` have 16 KiB and 32 KiB limits respectively.
+The standard build reserves 183 frames of 4 KiB each, `http-probe` alone
+reserves 185, and any build with `tls-probe` reserves 239.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -392,7 +393,10 @@ exact reply bytes. Guest-only rows omit digests. Use
 The bundle verifier runs each pinned portable fixture twice with the
 same arguments in fresh goals. It compares both result hashes with the
 expected payload and verifies collection in the saved audit. This check
-runs with the NIC detached.
+runs with the NIC detached. The verifier also repeats the stream fixture
+under a guest-only goal, closes the goal, and checks that collecting the
+reply requires `recv --show-protected`. The saved audit reports verified
+byte counts and collection without hashes or captured bytes.
 
 SDK callers can opt into `parse_with_wasi_stdout` and provide an output
 slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1
