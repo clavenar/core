@@ -41,7 +41,8 @@ outstanding reservation stays tied to the original request in the broker.
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
-`rustfmt` and the `riscv64gc-unknown-none-elf` target. On Debian 13,
+`rustfmt` and the `riscv64gc-unknown-none-elf` and `wasm32-unknown-unknown`
+targets. The latter builds the WebAssembly fixture. On Debian 13,
 `qemu-system-riscv` provides the emulator and pulls in OpenSBI.
 [Toolchain configuration](rust-toolchain.toml)
 

@@ -2,4 +2,4 @@
 channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt"]
-targets = ["riscv64gc-unknown-none-elf"]
+targets = ["riscv64gc-unknown-none-elf", "wasm32-unknown-unknown"]

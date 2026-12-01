@@ -321,6 +321,9 @@ access or a write that needs more chunks returns the trap reply.
 A module can initialize memory from up to four active data segments.
 The loader checks each range and applies the segments in source order.
 Every evaluation begins with that initial memory.
+The regression suite compiles [a Rust lookup module](../tests/fixtures/wasm_lookup.rs)
+for `wasm32-unknown-unknown`, copies it to a granted directory and evaluates
+it with two different indices.
 [WebAssembly memory instructions](https://webassembly.github.io/spec/core/exec/instructions.html#exec-memory-grow)
 It supports constants, addition,
 subtraction, multiplication, signed and unsigned comparisons, `nop`, and

@@ -31,7 +31,7 @@ sys.path.insert(0, str(HOST_BRIDGE.parent))
 import bridge_protocol as bridge
 import host_bridge
 from network_fixture import check_ethernet_echo
-from qemu_artifacts import build_cargo_example, newc_archive
+from qemu_artifacts import build_cargo_example, build_wasm_lookup, newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
@@ -534,6 +534,22 @@ class GuestOnlyShellTest(unittest.TestCase):
                                      b"Wasm result 42" if succeeds else b"cannot read requested file")
                     self.expect_line("goal audit --reads", f"read_bytes={length if succeeds else 0}".encode())
                     self.expect_line("goal close", b"goal closed")
+
+    def test_agent_runs_a_rust_compiled_wasm_module(self):
+        with TemporaryDirectory(prefix="clavenar-wasm-lookup-") as directory:
+            module = build_wasm_lookup(Path(directory)).read_bytes()
+        with self.boot_shell():
+            self.shell.command("mkdir /code")
+            self.shell.command(f"write --hex /code/lookup.wasm {module.hex()}")
+            for index, result in ((0, 42), (1, 8)):
+                self.create_goal(f"--read-under /code --read-bytes {len(module)} --reply-bytes 4")
+                self.expect_line("goal grant-file --directory /code", b"file granted")
+                self.launch_agent(f"--wasm-file lookup.wasm --fuel 16 {index}")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("recv hello", f"Wasm result {result}".encode())
+                self.expect_line("goal audit --reads", f"read_bytes={len(module)}".encode())
+                self.expect_line("goal budget", b"available=0 reserved=0 spent=4")
+                self.expect_line("goal close", b"goal closed")
 
     def test_agent_passes_signed_wasm_arguments(self):
         module = WASM_SUBTRACT_MODULE
