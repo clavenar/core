@@ -3526,7 +3526,9 @@ the run with an empty diff and sends zero Ethernet frames. A missing call
 grant or a tool error leaves the diff empty and gives an explanation in
 `recv hello`. An edit to the source while the HTTPS request is in
 flight also leaves an empty diff. Its staging audit reports
-`denied=base-changed`.
+`denied=base-changed`. Use `goal revoke-file` to stop an in-flight search.
+The HTTPS audit records `status=file grant revoked` and keeps the bytes
+already charged to the exchange.
 
 The [independent agent and reviewer example](#require-an-independent-reviewer)
 also runs this definition. Load both example ELFs in the boot archive.

@@ -186,6 +186,7 @@ pub enum HttpsStatus {
     McpCatalogLimit = 19,
     ForbiddenByPeer = 20,
     LocalSearchRequired = 21,
+    FileGrantRevoked = 22,
 }
 
 impl HttpsStatus {
@@ -212,6 +213,7 @@ impl HttpsStatus {
             19 => Some(Self::McpCatalogLimit),
             20 => Some(Self::ForbiddenByPeer),
             21 => Some(Self::LocalSearchRequired),
+            22 => Some(Self::FileGrantRevoked),
             _ => None,
         }
     }

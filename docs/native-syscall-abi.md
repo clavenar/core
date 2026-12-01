@@ -544,7 +544,7 @@ response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired, 12 authentication required, 13 receive budget
 exhausted, 14 rate limited, 15 redirect denied, 16 MCP tool failed,
 17 MCP RPC error, 18 MCP input required, 19 MCP catalog page limit,
-20 forbidden by peer and 21 local search required.
+20 forbidden by peer, 21 local search required and 22 file grant revoked.
 Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
@@ -562,6 +562,9 @@ response body.
 An `organize-file@5` MCP call returns status 21 before consuming its grant
 if the same agent launch has yet to complete a matching local MCP search
 on the current version of its exact rename-and-helper source.
+Revoking that source grant stops any pending exchange with status 22 and
+revokes its frame access. The exchange retains charges for frames already
+sent or received, and the consumed call grant stays spent.
 
 An authenticated HTTP 429 response returns status 14 and ends the
 operation. A later request requires another grant.

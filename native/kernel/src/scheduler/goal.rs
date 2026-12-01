@@ -736,6 +736,7 @@ impl Scheduler {
             .iter_mut()
             .map(|task| task.fs.revoke_goal_file(fs, handle))
             .sum();
+        self.revoke_organizer_https(handle);
         if rename_discarded {
             self.wake_goal_monitor();
         }

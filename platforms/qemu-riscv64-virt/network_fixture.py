@@ -1721,7 +1721,7 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         require("goal close", b"goal closed")
     guest_command(guest, "mkdir /work")
     cases = ("complete",) if external_digests or early_attempts else (
-        "local-miss", "missing-grant", "tool-error", "source-changed", "complete",
+        "local-miss", "missing-grant", "tool-error", "grant-revoked", "source-changed", "complete",
     )
     for case in cases:
         local = "ordinary note" if case == "local-miss" else "approved Hello from work"
@@ -1748,19 +1748,28 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("agent status", f"definition=organize-file@5 sha256={definition_digest}".encode())
         status = {"local-miss": 0, "source-changed": 1, "complete": 0}.get(case, 2)
         if case not in ("local-miss", "missing-grant"):
-            resolve_tls_peer(host, profile=profile, cached=case in ("source-changed", "complete") and len(cases) > 1)
+            resolve_tls_peer(host, profile=profile, cached=case != "tool-error" and len(cases) > 1)
             context = tls_context(credentials, profile)
+
+            def revoke(_):
+                log.extend(require("goal revoke-file", b"file revoked"))
 
             def respond(server, request, *, method):
                 if method == "tools/call" and case in ("source-changed", "complete"):
                     path = "source" if case == "source-changed" else "unrelated"
                     guest_command(guest, f"write /work/{path}.txt changed during the HTTPS exchange")
                 return relay_mcp(server, request, method=method,
-                                 case="tool-error" if case == "tool-error" else "complete", profile=profile)
+                                 case="tool-error" if case == "tool-error" else "complete",
+                                 profile=profile, hold_reply=revoke if case == "grant-revoked" else None)
 
             for method in ("initialize", "notifications/initialized", "tools/list", "tools/call"):
                 peer = TlsPeer(host, context, profile)
-                peer.exchange(guest, log, partial(respond, method=method))
+                terminal = b"netd HTTPS file grant revoked" if case == "grant-revoked" else None
+                peer.exchange(guest, log, partial(respond, method=method), terminal=terminal)
+                if case == "grant-revoked":
+                    if not peer.responded or select([host], [], [], 0.1)[0]:
+                        raise RuntimeError("The revoked organizer attempted to continue its native call")
+                    break
                 peer.require_shutdown()
         require(f"wait {worker}", f"{worker} exited 0x{status:016x}".encode())
         require("goal audit", b"caller_child=" + child + b" tool=text.search@1")
@@ -1771,6 +1780,10 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         elif case == "tool-error":
             require(f"recv {worker}", b"MCP call tool failed")
             require("goal audit --https", b"operation=mcp-call", b"status=tool failed")
+        elif case == "grant-revoked":
+            require(f"recv {worker}", b"MCP call file grant revoked")
+            require("goal audit --https", b"entries=1", b" child=" + child + b" operation=mcp-call",
+                    b"status=file grant revoked")
         else:
             require("goal audit --https", b"entries=1", b" child=" + child + b" operation=mcp-call", b"status=complete")
         if case == "source-changed":

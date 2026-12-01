@@ -467,6 +467,31 @@ impl Scheduler {
         Some(status)
     }
 
+    pub(super) fn revoke_organizer_https(&mut self, goal: usize) {
+        let Some(exchange) = self
+            .https
+            .exchange
+            .as_mut()
+            .filter(|exchange| exchange.goal == goal && exchange.search_source.is_some())
+        else {
+            return;
+        };
+        let status = match exchange.phase {
+            Phase::Queued | Phase::Running => HttpsStatus::FileGrantRevoked,
+            Phase::FrameBudgetExhausted(status) => status,
+            Phase::Finished { .. } => return,
+        };
+        if exchange.phase != Phase::Queued {
+            self.https.cleanup = Some(HttpsCleanup {
+                request: exchange.id,
+                started_at: monotonic_nanos(),
+                status: Some(status),
+            });
+        }
+        exchange.finish(self.tasks, self.goal.as_mut(), status, 0);
+        self.wake_netd(true, true);
+    }
+
     pub(in crate::scheduler) fn stop_https_task(
         &mut self,
         index: usize,

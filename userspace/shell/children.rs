@@ -976,6 +976,7 @@ pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static 
         McpCatalogLimit => b"catalog page limit reached",
         ForbiddenByPeer => b"forbidden by peer",
         LocalSearchRequired => b"local search required",
+        FileGrantRevoked => b"file grant revoked",
     }
 }
 
