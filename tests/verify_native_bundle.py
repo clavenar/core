@@ -5,10 +5,12 @@ from contextlib import closing, nullcontext
 from hashlib import sha256
 import json
 from pathlib import Path
+import os
 import re
 import sqlite3
 from struct import pack
 from subprocess import run
+import sys
 from tempfile import TemporaryDirectory
 import tomllib
 
@@ -18,6 +20,30 @@ from test_qemu_guest_only import (
     mcp_search_fixture, ollama_plan_fixture, shell_instruction_clock,
 )
 from qemu_artifacts import newc_archive
+
+
+def verify_managed_goal(bundle, directory):
+    host = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+    record = directory / "managed-machine"
+    manifest = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
+    launch = [sys.executable, host, "--bundle", bundle, "--bundle-sha256", manifest,
+              "--lease-ms", "15000", "--machine-dir", record, "--run-goal", "publish-note"]
+    if ARCH == "amd64":
+        launch.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
+    run(launch, check=True, timeout=20)
+    machine = json.loads((record / "machine.json").read_bytes())
+    digest = sha256(b"approved").hexdigest()
+    assert machine["state"] == "finished" and machine["artifact"]["state"] == "pending", machine
+    assert machine["architecture"] == ARCH and machine["release"]["manifest_sha256"] == manifest, machine
+    assert machine["artifact"]["sha256"] == digest and not (record / "runtime").exists(), machine
+    decision = [sys.executable, host, "--approve-artifact", record, "--artifact-sha256"]
+    assert run([*decision, "0" * 64], capture_output=True).returncode != 0
+    run([*decision, digest], check=True, capture_output=True)
+    output = directory / "export.txt"
+    run([sys.executable, host, "--export-artifact", record, "--artifact-sha256", digest,
+         "--output", output], check=True, capture_output=True)
+    assert output.read_bytes() == b"approved"
+    print("Verified a pinned disposable machine, owner review, artifact export and teardown.")
 
 
 def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None):
@@ -68,6 +94,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
                 result = guest.command("wait external").splitlines()
                 assert b"external exited 0x000000000000002a" in result, result
 
+        verify_managed_goal(bundle, Path(directory))
         target_dir = Path(directory) / "cargo"
         template = bundle / metadata["ramfs_journal_template"]
         journal = Path(directory) / "ramfs-work.img"
