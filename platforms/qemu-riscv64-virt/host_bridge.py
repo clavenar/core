@@ -510,6 +510,8 @@ def run_qemu(
 def main() -> int:
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
+    lease_options.add_argument("--cgroup-parent", type=Path, help="delegated Linux cgroup v2 parent for the worker")
+    lease_options.add_argument("--max-tasks", type=int, help="maximum broker and VM threads (default 64 with cgroups)")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
     lease_options.add_argument("--bundle", type=Path, help="boot a native release bundle")
@@ -619,6 +621,10 @@ def main() -> int:
         parser.error("--scratch-tree requires a lease and its own durable disk slot")
     if args.machine_dir is not None and args.lease_ms is None:
         parser.error("--machine-dir requires --lease-ms")
+    if args.cgroup_parent is not None and (sys.platform != "linux" or args.lease_ms is None):
+        parser.error("--cgroup-parent requires a Linux machine lease")
+    if args.max_tasks is not None and (args.cgroup_parent is None or not 1 <= args.max_tasks < 2**31):
+        parser.error("--max-tasks requires a cgroup parent and a positive task limit")
     if args.lease_ms is not None:
         if not 0 < args.lease_ms < 2**63:
             parser.error("--lease-ms requires a positive 63-bit duration")
@@ -640,7 +646,8 @@ def main() -> int:
             worker_args.extend(["--journal", str(record.directory / "broker.sqlite3")])
         try:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
-                             scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal, journal=journal)
+                             scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal, journal=journal,
+                             cgroup_parent=args.cgroup_parent, max_tasks=args.max_tasks or 64)
         finally:
             if record:
                 record.close()

@@ -14,12 +14,13 @@ from time import monotonic
 from machine_account import accounting
 from machine_artifact import EMPTY_TREE, inspect_scratch
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
+from machine_resources import worker_group
 
 
-def owned_command(command):
+def owned_command(command, *, cgroup_fd=None):
     if sys.platform != "linux":
         return command
-    return [sys.executable, "-B", __file__, str(os.getpid()), *command]
+    return [sys.executable, "-B", __file__, str(os.getpid()), str(-1 if cgroup_fd is None else cgroup_fd), *command]
 
 
 def prctl(option, value):
@@ -29,11 +30,14 @@ def prctl(option, value):
         raise OSError(error, os.strerror(error))
 
 
-def exec_child(parent, command):
+def exec_child(parent, cgroup_fd, command):
     # Arm parent death first, then detect an owner that died before prctl.
     prctl(1, SIGKILL)  # PR_SET_PDEATHSIG
     if os.getppid() != parent:
         return 125
+    if cgroup_fd >= 0:
+        with os.fdopen(cgroup_fd, "wb", buffering=0) as procs:
+            procs.write(b"0")  # Move this process before it opens any guest or provider inputs.
     os.execvp(command[0], command)
 
 
@@ -58,7 +62,8 @@ def record_readiness(events, record):
         record.update("running", **json.loads(message))
 
 
-def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None):
+def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
+              cgroup_parent=None, max_tasks=64):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -76,7 +81,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
         # broker is stopped in the middle of a host request.
         owner_events, worker_events = socket.socketpair(type=socket.SOCK_DGRAM)
         with (owner_events, worker_events, control_endpoint(record) as control,
-              runtime_directory(record) as directory):
+              runtime_directory(record) as directory, worker_group(cgroup_parent, record, max_tasks) as cgroup_fd):
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             if scratch:
                 disk = Path(directory) / "scratch-tree.img"
@@ -86,8 +91,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             if record:
                 env["CLV_MACHINE_EVENT_FD"] = str(worker_events.fileno())
                 env["CLV_MACHINE_OWNER_ID"] = record.data["machine_id"]
+            if cgroup_fd is not None:
+                descriptors += (cgroup_fd,)
             streams = {"stdin": PIPE, "stdout": PIPE} if goal else {}
-            with Popen(owned_command(command), start_new_session=True, env=env,
+            with Popen(owned_command(command, cgroup_fd=cgroup_fd), start_new_session=True, env=env,
                        pass_fds=descriptors, **streams) as worker:
                 worker_events.close()
                 try:
@@ -166,7 +173,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
         if record and not scratch:
             record.finish(result, code)
         return code
-    except OSError:
+    except (OSError, ValueError):
         if record:
             record.finish("failed", 1)
         raise
@@ -176,4 +183,4 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
 
 
 if __name__ == "__main__":
-    raise SystemExit(exec_child(int(sys.argv[1]), sys.argv[2:]))
+    raise SystemExit(exec_child(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]))
