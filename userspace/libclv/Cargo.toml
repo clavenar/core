@@ -18,3 +18,7 @@ path = "../../tests/fixtures/abi_probe.rs"
 [[example]]
 name = "fault_probe"
 path = "../../tests/fixtures/fault_hello.rs"
+
+[[example]]
+name = "simd_probe"
+path = "../../tests/fixtures/simd_probe.rs"

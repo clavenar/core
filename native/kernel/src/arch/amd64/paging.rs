@@ -120,6 +120,7 @@ impl PageTable {
     pub(super) fn task_space(
         &self,
         frames: &mut FrameAllocator<'_>,
+        task: usize,
         image: Option<elf::Image<'_>>,
         stack_pages: usize,
     ) -> Option<UserEntry> {
@@ -169,7 +170,7 @@ impl PageTable {
                 USER | WRITE | NX,
             )?;
         }
-        let space = AddressSpace::new(self.0, memory, stack, data);
+        let space = AddressSpace::new(self.0, memory, stack, data, task);
         Some(UserEntry { ip, space })
     }
 

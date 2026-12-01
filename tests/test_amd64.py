@@ -195,6 +195,13 @@ class Amd64Boot(unittest.TestCase):
                 self.assertIn(expected, guest.read_prompt("boot"))
                 self.assertIn(b"Hello from RamFS", guest.command("cat /hello.txt"))
 
+    def test_preempted_simd_contexts(self):
+        image = build_cargo_example(BUILD, "simd_probe", target=TARGET).read_bytes()
+        with TemporaryDirectory() as directory:
+            archive = Path(directory) / "workers.cpio"
+            archive.write_bytes(newc_archive([(b"external.elf", image), (b"external2.elf", image)]))
+            boot_until(archive, b"simd odd preserved", required=[b"simd even preserved"])
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

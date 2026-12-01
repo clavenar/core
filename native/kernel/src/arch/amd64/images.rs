@@ -51,8 +51,13 @@ pub(super) fn prepare(
             }
         }
         let root = PageTable::kernel(frames, devices).expect("could not map task kernel");
-        root.task_space(frames, parsed, programs::task_stack_pages(task).max(4))
-            .expect("insufficient AMD64 task frames")
+        root.task_space(
+            frames,
+            task,
+            parsed,
+            programs::task_stack_pages(task).max(4),
+        )
+        .expect("insufficient AMD64 task frames")
     });
     (tasks, digests)
 }

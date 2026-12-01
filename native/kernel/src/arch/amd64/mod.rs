@@ -1,3 +1,4 @@
+pub(crate) mod fpu;
 mod images;
 mod io;
 pub(super) mod paging;
@@ -48,6 +49,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
     devices.enable_memory();
+    fpu::initialize();
     syscall::initialize();
     timer::initialize();
     let hz = timer::calibrate().expect("could not calibrate TSC against PIT channel two");

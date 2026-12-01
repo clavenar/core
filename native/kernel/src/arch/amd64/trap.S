@@ -25,6 +25,9 @@ exception_common:
     or rax, rdx
     sub rax, [rip + user_started]
     mov rsi, rax
+    mov rcx, [rip + amd64_active_fx]
+    fxsave64 [rcx]
+    fxrstor64 [rip + amd64_kernel_fx]
 2:
     mov r12, rsp
     mov rdi, rsp
@@ -34,6 +37,8 @@ exception_common:
 restore_frame:
     test byte ptr [rsp + {cs_offset}], 3
     jz 2f
+    mov rcx, [rip + amd64_active_fx]
+    fxrstor64 [rcx]
     lfence
     rdtsc
     shl rdx, 32
