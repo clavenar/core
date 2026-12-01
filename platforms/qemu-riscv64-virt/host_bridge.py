@@ -24,7 +24,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_checkpoint import checkpoint_image
+from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image
 from machine_artifact import approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -540,6 +540,7 @@ def main() -> int:
     lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
+    lease_options.add_argument("--scratch-checkpoint", action="store_true", help="attach a disposable local checkpoint journal")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
@@ -659,6 +660,8 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
+    if args.scratch_checkpoint and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
+        parser.error("--scratch-checkpoint requires a standalone machine with its own checkpoint disk slot")
     if args.checkpoint_read_only and (not args.standalone or args.checkpoint_disk is None):
         parser.error("--checkpoint-read-only requires a standalone checkpoint disk")
     if args.standalone and any((args.journal, args.mcp_port is not None, args.ollama_model,
@@ -718,7 +721,7 @@ def main() -> int:
         try:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
-                             goal=goal, journal=journal,
+                             goal=goal, journal=journal, checkpoint=EMPTY_CHECKPOINT if args.scratch_checkpoint else None,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
         finally:

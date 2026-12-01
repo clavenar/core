@@ -10,6 +10,9 @@ MIN_BYTES = 3 * SECTOR
 MAX_BYTES = 1024 * 1024
 
 
+EMPTY_CHECKPOINT = HEADER.ljust(MIN_BYTES, b"\0")
+
+
 def checkpoint_image(path):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source:

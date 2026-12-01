@@ -12,6 +12,7 @@ from subprocess import PIPE, Popen, TimeoutExpired
 import time
 
 from machine_account import accounting
+from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
@@ -73,7 +74,7 @@ def record_readiness(events, record):
 
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
-              cgroup_parent=None, limits=Limits(), base=None, review_ms=None):
+              cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None):
     deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
@@ -94,6 +95,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
               runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as domain):
             cgroup_fd = domain.procs_fd if domain else None
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
+            if checkpoint is not None:
+                checkpoint_disk = Path(directory) / "checkpoint.img"
+                checkpoint_disk.write_bytes(checkpoint)
+                command = [*command, "--checkpoint-disk", checkpoint_disk]
             if scratch:
                 disk = Path(directory) / "scratch-tree.img"
                 disk.write_bytes(base.image if base else EMPTY_TREE)
