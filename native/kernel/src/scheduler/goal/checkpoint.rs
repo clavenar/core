@@ -29,7 +29,9 @@ use crate::scheduler::{
     task_index,
 };
 
-use self::host::{HOST_COMPLETED, HOST_PENDING, HostCheckpoint};
+use self::host::{
+    HOST_COMPLETED, HOST_EXTERNAL_COMPLETED, HOST_EXTERNAL_PENDING, HOST_PENDING, HostCheckpoint,
+};
 
 const PAUSED: u8 = 1;
 const CONSUMED: u8 = 2;
@@ -85,6 +87,31 @@ impl CheckpointCpu {
 struct CheckpointExecutable {
     program: Program,
     digest: [u8; SHA256_BYTES],
+}
+
+impl CheckpointExecutable {
+    fn encode(self) -> [u8; EXECUTABLE_BYTES] {
+        let mut bytes = [0; EXECUTABLE_BYTES];
+        bytes[0] = self.program as u8;
+        bytes[1..].copy_from_slice(&self.digest);
+        bytes
+    }
+
+    fn decode(bytes: &[u8; EXECUTABLE_BYTES]) -> Option<Self> {
+        let (&program, digest) = bytes.split_first()?;
+        let program = Program::from_raw(program as usize)
+            .filter(|program| program.external_slot().is_some())?;
+        Some(Self {
+            program,
+            digest: digest.try_into().ok()?,
+        })
+    }
+
+    fn boot_image_matches(self, scheduler: &Scheduler) -> bool {
+        self.program
+            .external_slot()
+            .is_some_and(|slot| scheduler.external_elf_digests[slot] == Some(self.digest))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -188,8 +215,7 @@ impl GreetingCheckpoint {
             .copy_from_slice(&(self.helper_read_limit.unwrap_or(0) as u64).to_le_bytes());
         let mut length = RESULT_RECORD_BYTES;
         if let Some(saved) = self.executable {
-            executable[0] = saved.program as u8;
-            executable[1..].copy_from_slice(&saved.digest);
+            executable.copy_from_slice(&saved.encode());
             length += EXECUTABLE_BYTES;
         }
         (encoded, length)
@@ -201,16 +227,7 @@ impl GreetingCheckpoint {
         let (reply, suffix) = rest.split_first_chunk::<REPLY_BYTES>()?;
         let (suffix, executable) = if suffix.len() == BUDGET_SUFFIX_BYTES + EXECUTABLE_BYTES {
             let (suffix, executable) = suffix.split_last_chunk::<EXECUTABLE_BYTES>()?;
-            let (&program, digest) = executable.split_first()?;
-            let program = Program::from_raw(program as usize)
-                .filter(|program| program.external_slot().is_some())?;
-            (
-                suffix,
-                Some(CheckpointExecutable {
-                    program,
-                    digest: digest.try_into().ok()?,
-                }),
-            )
+            (suffix, Some(CheckpointExecutable::decode(executable)?))
         } else {
             (suffix, None)
         };
@@ -271,7 +288,10 @@ impl CheckpointRecord {
     fn decode(payload: &[u8], operation: Option<CheckpointId>) -> Option<Self> {
         if let Some(operation) = operation {
             return match payload {
-                [HOST_PENDING | HOST_COMPLETED, ..] => HostCheckpoint::decode(payload, operation)
+                [
+                    HOST_PENDING | HOST_COMPLETED | HOST_EXTERNAL_PENDING | HOST_EXTERNAL_COMPLETED,
+                    ..,
+                ] => HostCheckpoint::decode(payload, operation)
                     .map(|(pending, receipt)| Self::Host(pending, receipt)),
                 [CANCELLED] => Some(Self::Cancelled),
                 _ => None,
@@ -339,6 +359,7 @@ impl CheckpointRecord {
     fn executable(&self) -> Option<CheckpointExecutable> {
         match self {
             Self::Paused(saved) | Self::Completed(saved) => saved.executable,
+            Self::Host(saved, _) => saved.executable,
             _ => None,
         }
     }
@@ -613,6 +634,7 @@ impl Scheduler {
         &mut self,
         handle: usize,
         binding: AgentBinding,
+        program: Program,
         reply_bytes: Option<usize>,
         suspended: bool,
     ) -> Result<CheckpointLaunch, AgentLaunchError> {
@@ -638,7 +660,10 @@ impl Scheduler {
             if suspended || self.host_bridge.is_none() {
                 return Err(Unavailable);
             }
-            return HostCheckpoint::prepare(operation, goal, binding, reply_bytes)
+            let executable = goal
+                .agent_digest
+                .map(|digest| CheckpointExecutable { program, digest });
+            return HostCheckpoint::prepare(operation, goal, binding, reply_bytes, executable)
                 .map(CheckpointLaunch::Host)
                 .ok_or(Unavailable);
         }
@@ -868,8 +893,7 @@ impl Scheduler {
             .record
             .as_ref()?
             .executable()?;
-        let slot = executable.program.external_slot()?;
-        let matches = self.external_elf_digests[slot] == Some(executable.digest);
+        let matches = executable.boot_image_matches(self);
         deliver(&executable.digest).then_some((executable.program, matches, status.generation))
     }
 
@@ -1011,11 +1035,12 @@ impl Scheduler {
             .as_ref()
             .ok_or(CheckpointResumeError::Unavailable)?;
         let (recovered, completed) = if let Some(pending) = journal.host_pending() {
+            let (program, agent_digest) = self.checkpoint_identity(pending.executable)?;
             let receipt = self.reconcile_host_checkpoint(pending)?;
             (
                 RecoveredGoal {
-                    program: Program::Hello,
-                    agent_digest: None,
+                    program,
+                    agent_digest,
                     definition: FIND_GREETING_V7_PIN,
                     guest_only: false,
                     read_limits: ReadLimits {
@@ -1030,18 +1055,7 @@ impl Scheduler {
             )
         } else {
             let saved = journal.paused().ok_or(CheckpointResumeError::Unavailable)?;
-            let (program, agent_digest) = if let Some(executable) = saved.executable {
-                let slot = executable
-                    .program
-                    .external_slot()
-                    .expect("decoded external program");
-                if self.external_elf_digests[slot] != Some(executable.digest) {
-                    return Err(CheckpointResumeError::ProgramDigestMismatch);
-                }
-                (executable.program, Some(executable.digest))
-            } else {
-                (Program::Hello, None)
-            };
+            let (program, agent_digest) = self.checkpoint_identity(saved.executable)?;
             (
                 RecoveredGoal {
                     program,
@@ -1061,6 +1075,19 @@ impl Scheduler {
         };
         self.prepare_checkpoint_recovery(fs, recovered, completed)
             .ok_or(CheckpointResumeError::Unavailable)
+    }
+
+    fn checkpoint_identity(
+        &self,
+        executable: Option<CheckpointExecutable>,
+    ) -> Result<(Program, Option<[u8; SHA256_BYTES]>), CheckpointResumeError> {
+        let Some(executable) = executable else {
+            return Ok((Program::Hello, None));
+        };
+        if !executable.boot_image_matches(self) {
+            return Err(CheckpointResumeError::ProgramDigestMismatch);
+        }
+        Ok((executable.program, Some(executable.digest)))
     }
 
     fn prepare_checkpoint_recovery(

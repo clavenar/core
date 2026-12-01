@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use clv::{LaunchRequest, agent};
+use clv::{LaunchRequest, agent, bridge};
 use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
@@ -12,18 +12,12 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
     if clv::running_abi_version() != Some(ABI_VERSION) {
         clv::exit(3);
     }
+    if grant != GrantKind::Directory as usize {
+        run_requested_search();
+    }
 
     let file = match grant {
-        kind if kind == GrantKind::File as usize => {
-            let mut request = [0; 2];
-            if let Some(LaunchRequest::Received { kind, bytes, .. }) =
-                clv::receive_request(&mut request)
-                && agent::DefinitionId::from_request(kind, bytes) == Some(agent::FIND_GREETING_V2)
-            {
-                search_granted_file();
-            }
-            handle
-        }
+        kind if kind == GrantKind::File as usize => handle,
         kind if kind == GrantKind::Directory as usize => {
             let Some(file) = open_requested_file(handle) else {
                 read_failed();
@@ -39,6 +33,19 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
     clv::exit(usize::from(!clv::send_reply(ReplyKind::FileData, bytes)));
 }
 
+fn run_requested_search() {
+    let mut request = [0; 2];
+    let Some(LaunchRequest::Received { kind, bytes, .. }) = clv::receive_request(&mut request)
+    else {
+        return;
+    };
+    match agent::DefinitionId::from_request(kind, bytes) {
+        Some(agent::FIND_GREETING_V2) => search_granted_file(),
+        Some(agent::FIND_GREETING_V7) => search_host_tool(),
+        _ => {}
+    }
+}
+
 fn search_granted_file() -> ! {
     let invocation = agent::FileToolInvocation {
         tool: TEXT_SEARCH_V1.id,
@@ -50,6 +57,19 @@ fn search_granted_file() -> ! {
         clv::exit(1);
     };
     clv::exit(agent::forward_helper_reply(helper).unwrap_or(2));
+}
+
+fn search_host_tool() -> ! {
+    let mut frame = [0; bridge::MAX_FRAME_BYTES];
+    let code = match bridge::tool_text(&mut frame) {
+        Ok(bytes) if clv::send_reply(ReplyKind::Matches, bytes) => usize::from(bytes.is_empty()),
+        Ok(_) => 2,
+        Err(reason) => {
+            clv::send_reply(ReplyKind::HostToolFailed, &[reason as u8]);
+            2
+        }
+    };
+    clv::exit(code);
 }
 
 fn open_requested_file(directory: usize) -> Option<usize> {

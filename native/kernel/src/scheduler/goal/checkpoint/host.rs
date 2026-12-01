@@ -8,25 +8,31 @@ use clv_abi::bridge::{
 use clv_abi::tool::HOST_TEXT_SEARCH_V1;
 use core::task::Poll;
 
-use super::{CheckpointRecord, CheckpointSaveAction, Goal, TaskCompletion};
+use super::{
+    CheckpointExecutable, CheckpointRecord, CheckpointSaveAction, EXECUTABLE_BYTES, Goal,
+    TaskCompletion,
+};
 use crate::arch::monotonic_nanos;
 use crate::drivers::uart;
 use crate::fs::ramfs::RamFs;
-use crate::scheduler::Scheduler;
 use crate::scheduler::definition::{AgentBinding, FIND_GREETING_V7_PIN};
+use crate::scheduler::{Scheduler, task_index};
 
 pub(super) const HOST_PENDING: u8 = 5;
 pub(super) const HOST_COMPLETED: u8 = 6;
+pub(super) const HOST_EXTERNAL_PENDING: u8 = 7;
+pub(super) const HOST_EXTERNAL_COMPLETED: u8 = 8;
 const OPERATION_BYTES: usize = size_of::<CheckpointId>();
 const PIN_BYTES: usize = size_of::<EncodedDefinitionPin>();
 const FIELDS_BYTES: usize = 1 + OPERATION_BYTES + PIN_BYTES + 3 * size_of::<u64>();
-const RECORD_BYTES: usize = FIELDS_BYTES + 2 + TOOL_TEXT_BYTES;
+const RECORD_BYTES: usize = FIELDS_BYTES + EXECUTABLE_BYTES + 2 + TOOL_TEXT_BYTES;
 const LOOKUP_TIMEOUT_NS: u64 = 10_000_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::scheduler) struct HostCheckpoint {
     operation: CheckpointId,
     definition: EncodedDefinitionPin,
+    pub(super) executable: Option<CheckpointExecutable>,
     pub(super) reply_limit: usize,
     pub(super) reply_reserved: usize,
 }
@@ -37,6 +43,7 @@ impl HostCheckpoint {
         goal: &Goal,
         binding: AgentBinding,
         reply_bytes: Option<usize>,
+        executable: Option<CheckpointExecutable>,
     ) -> Option<Self> {
         let reply_limit = goal.options.reply_limit?;
         let reply_reserved = reply_bytes.unwrap_or(reply_limit);
@@ -52,6 +59,7 @@ impl HostCheckpoint {
         Some(Self {
             operation,
             definition: *FIND_GREETING_V7_PIN,
+            executable,
             reply_limit,
             reply_reserved,
         })
@@ -63,10 +71,11 @@ impl HostCheckpoint {
 
     pub(super) fn encode(&self, receipt: Option<&SearchReceipt>) -> ([u8; RECORD_BYTES], usize) {
         let mut bytes = [0; RECORD_BYTES];
-        let tag = if receipt.is_some() {
-            HOST_COMPLETED
-        } else {
-            HOST_PENDING
+        let tag = match (self.executable.is_some(), receipt.is_some()) {
+            (false, false) => HOST_PENDING,
+            (false, true) => HOST_COMPLETED,
+            (true, false) => HOST_EXTERNAL_PENDING,
+            (true, true) => HOST_EXTERNAL_COMPLETED,
         };
         let mut output = bytes.as_mut_slice();
         for field in [
@@ -81,9 +90,16 @@ impl HostCheckpoint {
             field_bytes.copy_from_slice(field);
             output = rest;
         }
+        let mut length = FIELDS_BYTES;
+        if let Some(executable) = self.executable {
+            let (field, rest) = output.split_at_mut(EXECUTABLE_BYTES);
+            field.copy_from_slice(&executable.encode());
+            output = rest;
+            length += EXECUTABLE_BYTES;
+        }
         let receipt = receipt.map_or(&[][..], SearchReceipt::encoded);
         output[..receipt.len()].copy_from_slice(receipt);
-        (bytes, FIELDS_BYTES + receipt.len())
+        (bytes, length + receipt.len())
     }
 
     pub(super) fn decode(
@@ -105,15 +121,23 @@ impl HostCheckpoint {
         {
             return None;
         }
+        let (executable, result) =
+            if matches!(*tag, HOST_EXTERNAL_PENDING | HOST_EXTERNAL_COMPLETED) {
+                let (executable, result) = result.split_first_chunk::<EXECUTABLE_BYTES>()?;
+                (Some(CheckpointExecutable::decode(executable)?), result)
+            } else {
+                (None, result)
+            };
         let receipt = match *tag {
-            HOST_PENDING if result.is_empty() => None,
-            HOST_COMPLETED => Some(SearchReceipt::decode(result)?),
+            HOST_PENDING | HOST_EXTERNAL_PENDING if result.is_empty() => None,
+            HOST_COMPLETED | HOST_EXTERNAL_COMPLETED => Some(SearchReceipt::decode(result)?),
             _ => return None,
         };
         Some((
             Self {
                 operation: *operation,
                 definition: *definition,
+                executable,
                 reply_limit,
                 reply_reserved,
             },
@@ -253,6 +277,11 @@ impl Scheduler {
 
         let launch = self.tasks[slot].launch.as_ref().ok_or(Unavailable)?;
         let (goal, member, binding) = self.live_agent_member(launch.handle).ok_or(Unavailable)?;
+        if pending.executable.is_some_and(|executable| {
+            task_index(executable.program) != slot || !executable.boot_image_matches(self)
+        }) {
+            return Err(CheckpointResumeError::ProgramDigestMismatch);
+        }
         if binding.definition != Some(FIND_GREETING_V7_PIN)
             || !goal.allowed_tools.contains(&Some(HOST_TEXT_SEARCH_V1))
             || member.replies.remaining() != Some(pending.reply_reserved)

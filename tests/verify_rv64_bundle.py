@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 
 from test_qemu_guest_only import (
-    HELLO_TEXT, ROOT, TARGET, QemuShell, bridge, build_external_probe, host_bridge,
+    HELLO_TEXT, HOST_SEARCH_TEXT, ROOT, TARGET, QemuShell, bridge, build_external_probe, host_bridge,
     mcp_search_fixture, newc_archive, ollama_plan_fixture,
 )
 
@@ -58,6 +58,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
         grant_digest = sha256(grant_elf).hexdigest()
         verify_external_grants(kernel, archive, grant_digest)
         verify_external_checkpoint(kernel, archive, program, grant_digest, Path(directory) / "checkpoint.img")
+        verify_external_host_checkpoint(kernel, archive, program, grant_digest, Path(directory))
         stager = build_cargo_example(target_dir, "stage_rename")
         verify_external_publication(kernel, stager, Path(directory) / "publication.img")
         reviewer = build_cargo_example(target_dir, "review_publication")
@@ -224,6 +225,59 @@ def verify_external_checkpoint(kernel, archive, other_program, program_digest, j
         receipt = guest.command("recv --checkpoint external").splitlines()
         assert HELLO_TEXT in receipt and b"read_bytes=18 reply_bytes=36" in receipt, receipt
     assert journal.read_bytes() == completed
+
+
+def verify_external_host_checkpoint(kernel, archive, other_program, program_digest, directory):
+    disk = directory / "host-checkpoint.img"
+    journal = directory / "host-checkpoint.sqlite3"
+    boot_args = ("--kernel", kernel, "--journal", journal, "--initrd", archive)
+    checkpoint_disk = ("--checkpoint-disk", disk)
+    goal = "goal create --children 1 --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20 --agent-sha256 "
+    with mcp_search_fixture() as (port, calls):
+        live = ("--mode", "mcp", "--mcp-port", str(port), "--budget-calls", "1")
+        with closing(QemuShell(broker_args=boot_args + live)) as guest:
+            guest.read_prompt("external host search boot")
+            assert b"goal created 0x" in guest.command(goal + program_digest)
+            launched = guest.command("agent run external --plan find-greeting@7")
+            assert b"agent=0x" in launched, launched
+            assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+            assert HOST_SEARCH_TEXT in guest.command("recv external").splitlines()
+            assert b"goal closed" in guest.command("goal close").splitlines()
+
+        with closing(QemuShell(broker_args=boot_args + checkpoint_disk + live)) as guest:
+            guest.read_prompt("external host checkpoint boot")
+            assert b"goal created 0x" in guest.command(goal + program_digest)
+            launched = guest.command("agent run --checkpoint external --plan find-greeting@7")
+            assert b"agent=0x" in launched, launched
+            assert b"agent host checkpoint saved (pending)" in launched.splitlines(), launched
+            guest.read_until(b" receipt recorded", "external host checkpoint call", broker=True)
+
+        assert len(calls) == 2, calls
+        image = disk.read_bytes()
+        with closing(QemuShell(disk, kernel=kernel, qemu_args=("-initrd", str(other_program)))) as guest:
+            boot = guest.read_prompt("external host checkpoint with mismatched image")
+            assert b"agent host checkpoint recovered (pending)" in boot.splitlines(), boot
+            status = guest.command("agent status")
+            assert b"checkpoint_program=external elf_sha256=" + program_digest.encode() + b" boot_image_matches=no" in status.splitlines(), status
+            assert b"checkpoint program digest mismatch" in guest.command("agent resume").splitlines()
+        assert disk.read_bytes() == image
+
+        with closing(QemuShell(broker_args=boot_args + checkpoint_disk + ("--mode", "recover"))) as guest:
+            boot = guest.read_prompt("external host checkpoint receipt recovery")
+            assert b"agent host checkpoint recovered (pending)" in boot.splitlines(), boot
+            resumed = guest.command("agent resume")
+            assert b"agent checkpoint resumed" in resumed.splitlines(), resumed
+            assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+            assert HOST_SEARCH_TEXT in guest.command("recv external").splitlines()
+            receipt = guest.command("recv --checkpoint external").splitlines()
+            assert HOST_SEARCH_TEXT in receipt and b"read_bytes=0 reply_bytes=14 host_calls=1" in receipt, receipt
+            assert b"goal closed" in guest.command("goal close").splitlines()
+        assert len(calls) == 2, calls
+    with closing(sqlite3.connect(journal)) as db:
+        rows = db.execute(
+            "SELECT selector, state, used_units FROM requests ORDER BY selector"
+        ).fetchall()
+    assert rows == [(bridge.MCP_SEARCH, "settled", 1), (bridge.CHECKPOINT_SEARCH, "settled", 1)], rows
 
 
 def verify_external_publication(kernel, program, journal):

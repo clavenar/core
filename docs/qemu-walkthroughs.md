@@ -4732,6 +4732,14 @@ The goal keeps all 20 reply bytes available and the checkpoint image
 contains zero saved records. Close that goal to try the ordinary sequence
 on the same image.
 
+For an independent worker, pass the `read_grant` ELF as `--initrd` to
+both broker commands. Add `--agent-sha256 SHA256` to the guest goal and
+run `agent run --checkpoint external --plan find-greeting@7`. After
+recovery, collect the reply with `wait external` and `recv external`.
+`recv --checkpoint external` exposes the same settled tool charge.
+A changed boot image leaves the pending record available for the
+matching worker. [Build the external worker](#run-a-pinned-local-search-as-an-independent-agent)
+
 The agent is suspended at a pending checkpoint with 20 reply bytes reserved
 and zero spent. The fixture logs one `tools/call text.search`. Wait for
 `host checkpoint <id> receipt recorded` in the terminal running QEMU, then

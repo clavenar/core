@@ -939,9 +939,9 @@ reserving reply bytes or issuing startup grants. A mismatch returns -1
 with reason 2 in `a1`. Other goal children use the existing capability
 rules.
 
-A matching external agent can run `find-greeting@2` or `organize-file@4`
-through call 56 with the `PlanDefinition` request. The kernel uses the same
-definition pin, tool grants and resource checks as for the embedded worker.
+A matching external agent can run `find-greeting@2`, `find-greeting@7` or
+`organize-file@4` through call 56 with the `PlanDefinition` request. The
+kernel uses the same definition pin, grants and resource checks as for the embedded worker.
 The organizer also needs authenticated MCP evidence before staging.
 The local `find-greeting@2` checkpoint accepts a digest-pinned external worker.
 
@@ -1816,7 +1816,7 @@ of the confirmed record. An unconfirmed write leaves this generation in
 place until recovery validates the disk again. An unavailable record or
 unauthorized caller gets -1 in `a0`.
 
-View 2 is available for paused or completed external checkpoints. It
+View 2 is available for paused local, pending host and completed external checkpoints. It
 copies the saved ELF digest and reports whether the original slot holds
 that image in the current boot. It returns -1 for a missing record,
 destination failure, unauthorized caller or open goal.
@@ -1873,6 +1873,12 @@ ID and zero padding. The pending record (tag 5) contains that ID, the
 three fields are little-endian 64-bit words. The checkpoint is bound to one
 broker session for its lifetime.
 
+A digest-pinned external worker can use the same host checkpoint. Tags 7
+and 8 identify its pending and completed records. They append the one-byte
+program selector and 32-byte ELF digest after the reservation. In a
+completed record, the saved receipt follows that identity. Recovery
+requires the matching ELF in the same slot before requesting a receipt.
+
 Call 56 parks the shell while the pending record writes and flushes under
 the 500 ms storage deadline. The kernel submits the search after a
 confirmed flush. On a rejected or unconfirmed save, the kernel reports the
@@ -1906,7 +1912,8 @@ receive interrupt. If the broker reports an unknown outcome or the ten-second
 lookup deadline expires, either mode returns -1 in `a0` and 2 in `a3`.
 The checkpoint stays pending. A later resume issues a fresh lookup for the
 same operation and preserves the original host-call accounting. Other errors,
-including an unsupported mode, return -1 with 0 in `a3`.
+including an unsupported mode, return -1 with 0 in `a3`. An external
+program mismatch returns -1 with 3 in `a3` and preserves the pending record.
 Once a usable receipt arrives, either mode waits for the completion
 record to flush under the storage deadline above. The kernel uses the
 retained receipt to finish the saved resume.

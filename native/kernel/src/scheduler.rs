@@ -620,6 +620,7 @@ impl Scheduler {
             Some(self.check_checkpoint_launch(
                 goal,
                 binding,
+                Program::from_raw(program).ok_or(Unavailable)?,
                 options.reply_bytes,
                 options.suspended,
             )?)
