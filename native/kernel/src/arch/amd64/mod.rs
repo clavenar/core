@@ -53,6 +53,9 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     if paging::enable_protection() {
         serial::write(b"AMD64 supervisor execute protection enabled\r\n");
     }
+    if paging::smap_enabled() {
+        serial::write(b"AMD64 supervisor user-copy protection enabled\r\n");
+    }
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
     if let Some(apic) = apic::LocalApic::get() {

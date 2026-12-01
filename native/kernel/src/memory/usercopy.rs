@@ -120,9 +120,15 @@ unsafe fn copy_bytes(source: usize, destination: usize, length: usize) {
 
 #[cfg(target_arch = "x86_64")]
 unsafe fn copy_bytes(source: usize, destination: usize, length: usize) {
-    // SAFETY: The caller checked the complete range. Trap entry clears DF.
+    // The syscall path masks interrupts. Keep the access override in the
+    // same assembly block as the complete bounds-checked copy.
     unsafe {
-        asm!("rep movsb", inout("rsi") source => _, inout("rdi") destination => _,
-                  inout("rcx") length => _, options(nostack, preserves_flags))
+        if crate::arch::smap_enabled() {
+            asm!("stac", "rep movsb", "clac", inout("rsi") source => _, inout("rdi") destination => _,
+                 inout("rcx") length => _, options(nostack));
+        } else {
+            asm!("rep movsb", inout("rsi") source => _, inout("rdi") destination => _,
+                 inout("rcx") length => _, options(nostack, preserves_flags));
+        }
     }
 }

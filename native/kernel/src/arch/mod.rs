@@ -10,7 +10,7 @@ pub(crate) use riscv64::timer::monotonic_nanos;
 #[cfg(target_arch = "riscv64")]
 pub(crate) use crate::memory::sv39::activate_root;
 #[cfg(target_arch = "x86_64")]
-pub(crate) use amd64::paging::activate_root;
+pub(crate) use amd64::paging::{activate_root, smap_enabled};
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) use amd64::{timer::monotonic_nanos, trap::TrapFrame};

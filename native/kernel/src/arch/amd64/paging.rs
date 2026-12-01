@@ -203,6 +203,12 @@ impl PageTable {
     }
 }
 
+static SMAP_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn smap_enabled() -> bool {
+    SMAP_ENABLED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) fn enable_protection() -> bool {
     assert!(
         __cpuid(0x80000000).eax >= 0x80000001 && __cpuid(0x80000001).edx & (1 << 20) != 0,
@@ -221,6 +227,13 @@ pub(super) fn enable_protection() -> bool {
         unsafe {
             asm!("mov {tmp}, cr4", "bts {tmp}, 20", "mov cr4, {tmp}", tmp = out(reg) _, options(nostack))
         };
+    }
+    if __cpuid(0).eax >= 7 && __cpuid(7).ebx & (1 << 20) != 0 {
+        // Trap and syscall entry clear AC. Only a validated byte copy sets it.
+        unsafe {
+            asm!("mov {tmp}, cr4", "bts {tmp}, 21", "mov cr4, {tmp}", tmp = out(reg) _, options(nostack))
+        };
+        SMAP_ENABLED.store(true, core::sync::atomic::Ordering::Relaxed);
     }
     smep
 }
