@@ -316,6 +316,8 @@ type. An empty-result `if` can update locals and permits an omitted `else`.
 The interpreter checks both branches. A `block` can return an `i32` or
 leave the operand stack unchanged. The two forms share a limit of four
 nested control constructs.
+`br_if` can exit an enclosing block, conditional or function. A taken
+branch carries the target's result and discards its other operands.
 `clv-wasm` validates the complete function and its operand depths before
 execution. SDK callers can reuse the validated `Module` for another run.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)

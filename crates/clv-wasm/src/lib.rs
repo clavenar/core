@@ -47,6 +47,7 @@ enum Instruction {
     Select,
     If(u8),
     Jump(u8),
+    BranchIf { target: u8, base: u8, result: bool },
     LocalGet(u8),
     LocalSet(u8),
     LocalTee(u8),
@@ -113,10 +114,13 @@ impl Module {
             length: 0,
             parameters,
         };
-        let end = parse_sequence(&mut body, &mut decoded, locals, 0, 0)?;
+        let mut labels = [Label::new(0, false); MAX_NESTING + 1];
+        labels[0] = Label::new(0, true);
+        let end = parse_sequence(&mut body, &mut decoded, locals, &mut labels, 0)?;
         if end != (Terminator::End, 1) {
             return Err(Error::InvalidModule);
         }
+        labels[0].resolve(&mut decoded);
         body.finish()?;
         Ok(decoded)
     }
@@ -165,6 +169,22 @@ impl Module {
                     }
                 }
                 Instruction::Jump(target) => pc = usize::from(target),
+                Instruction::BranchIf {
+                    target,
+                    base,
+                    result,
+                } => {
+                    depth -= 1;
+                    if operands[depth] != 0 {
+                        let old_depth = depth;
+                        depth = usize::from(base);
+                        if result {
+                            operands[depth] = operands[old_depth - 1];
+                            depth += 1;
+                        }
+                        pc = usize::from(target);
+                    }
+                }
                 Instruction::LocalGet(index) => {
                     operands[depth] = locals[usize::from(index)];
                     depth += 1;
@@ -220,34 +240,90 @@ enum Terminator {
     Else,
 }
 
+#[derive(Clone, Copy)]
+struct Label {
+    base: u8,
+    result: bool,
+    first_branch: u8,
+}
+
+impl Label {
+    const NO_BRANCH: u8 = u8::MAX;
+
+    fn new(base: usize, result: bool) -> Self {
+        Self {
+            base: base as u8,
+            result,
+            first_branch: Self::NO_BRANCH,
+        }
+    }
+
+    fn branch(&mut self, module: &mut Module) -> Result<(), Error> {
+        // Until the label closes, each branch links to the previous one.
+        self.first_branch = module.push_instruction(Instruction::BranchIf {
+            target: self.first_branch,
+            base: self.base,
+            result: self.result,
+        })? as u8;
+        Ok(())
+    }
+
+    fn resolve(self, module: &mut Module) {
+        let mut branch = self.first_branch;
+        while branch != Self::NO_BRANCH {
+            let Instruction::BranchIf { target, .. } =
+                &mut module.instructions[usize::from(branch)]
+            else {
+                unreachable!("pending label branch");
+            };
+            branch = core::mem::replace(target, module.length as u8);
+        }
+    }
+}
+
 fn parse_sequence(
     body: &mut Reader<'_>,
     module: &mut Module,
     locals: usize,
-    floor: usize,
+    labels: &mut [Label; MAX_NESTING + 1],
     nesting: usize,
 ) -> Result<(Terminator, usize), Error> {
+    let floor = usize::from(labels[nesting].base);
     let mut depth = floor;
     loop {
         let opcode = body.byte()?;
         match opcode {
             0x0b => return Ok((Terminator::End, depth)),
             0x05 => return Ok((Terminator::Else, depth)),
+            0x0d => {
+                let relative = body.leb32(false)? as usize;
+                let label = nesting.checked_sub(relative).ok_or(Error::InvalidModule)?;
+                let label = &mut labels[label];
+                if depth - floor <= usize::from(label.result) {
+                    return Err(Error::InvalidModule);
+                }
+                depth -= 1;
+                label.branch(module)?;
+                continue;
+            }
             0x02 | 0x04 => {
                 if nesting == MAX_NESTING {
                     return Err(Error::LimitExceeded);
                 }
                 let results = match body.byte()? {
-                    0x40 => 0,
-                    0x7f => 1,
+                    0x40 => false,
+                    0x7f => true,
                     _ => return Err(Error::UnsupportedModule),
                 };
+                let inner = nesting + 1;
                 if opcode == 0x02 {
-                    let end = parse_sequence(body, module, locals, depth, nesting + 1)?;
-                    depth += results;
+                    labels[inner] = Label::new(depth, results);
+                    let end = parse_sequence(body, module, locals, labels, inner)?;
+                    depth += usize::from(results);
                     if end != (Terminator::End, depth) {
                         return Err(Error::InvalidModule);
                     }
+                    labels[inner].resolve(module);
                     continue;
                 }
                 let base = depth
@@ -255,20 +331,21 @@ fn parse_sequence(
                     .filter(|&depth| depth >= floor)
                     .ok_or(Error::InvalidModule)?;
                 let condition = module.push_instruction(Instruction::If(0))?;
+                labels[inner] = Label::new(base, results);
                 let (terminator, consequent_depth) =
-                    parse_sequence(body, module, locals, base, nesting + 1)?;
-                let expected_depth = base + results;
+                    parse_sequence(body, module, locals, labels, inner)?;
+                let expected_depth = base + usize::from(results);
                 if consequent_depth != expected_depth {
                     return Err(Error::InvalidModule);
                 }
                 match terminator {
-                    Terminator::End if results == 0 => {
+                    Terminator::End if !results => {
                         module.instructions[condition] = Instruction::If(module.length as u8);
                     }
                     Terminator::Else => {
                         let jump = module.push_instruction(Instruction::Jump(0))?;
                         module.instructions[condition] = Instruction::If(module.length as u8);
-                        let alternative = parse_sequence(body, module, locals, base, nesting + 1)?;
+                        let alternative = parse_sequence(body, module, locals, labels, inner)?;
                         if alternative != (Terminator::End, expected_depth) {
                             return Err(Error::InvalidModule);
                         }
@@ -276,6 +353,7 @@ fn parse_sequence(
                     }
                     Terminator::End => return Err(Error::InvalidModule),
                 }
+                labels[inner].resolve(module);
                 depth = expected_depth;
                 continue;
             }
@@ -734,6 +812,39 @@ mod tests {
         too_deep.extend([0x0b; MAX_NESTING]);
         too_deep.extend([0x41, 42, 0x0b]);
         assert_eq!(eval_i32(&module(&too_deep)), Err(Error::LimitExceeded));
+    }
+
+    #[test]
+    fn conditional_branches_preserve_only_the_target_result_on_exit() {
+        let instructions = [
+            0x41, 5, 0x02, 0x7f, 0x02, 0x40, 0x41, 11, 0x41, 37, 0x20, 0, 0x0d, 1, 0x1a, 0x1a,
+            0x0b, 0x41, 7, 0x0b, 0x6a, 0x0b,
+        ];
+        let bytes = with_parameters(module(&instructions), &[0x7f]);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[-1]), Ok(42));
+        assert_eq!(compiled.run_i32_with_args(&[0]), Ok(12));
+
+        let returns = module(&[
+            0x41, 42, 0x41, 0, 0x0d, 0, 0x41, 1, 0x0d, 0, 0x1a, 0x41, 7, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&returns), Ok(42));
+        let if_else = module(&[
+            0x41, 0, 0x04, 0x7f, 0x41, 7, 0x41, 1, 0x0d, 0, 0x05, 0x41, 42, 0x41, 1, 0x0d, 0, 0x0b,
+            0x0b,
+        ]);
+        assert_eq!(eval_i32(&if_else), Ok(42));
+    }
+
+    #[test]
+    fn rejects_conditional_branches_without_a_valid_label_and_result() {
+        for invalid in [
+            &[0x41, 42, 0x41, 1, 0x0d, 1, 0x0b][..],
+            &[0x41, 1, 0x0d, 0, 0x41, 42, 0x0b],
+            &[0x41, 42, 0x02, 0x40, 0x41, 1, 0x0d, 1, 0x0b, 0x0b],
+        ] {
+            assert_eq!(eval_i32(&module(invalid)), Err(Error::InvalidModule));
+        }
     }
 
     #[test]
