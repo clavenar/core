@@ -793,6 +793,9 @@ routed network. Each peer has its own DNS name, address, port and CA.
 The three handshake endpoints use the loopback MCP server. The fourth
 uses the per-request fixture. Each peer returns its own search result
 and each successful search spends 14 reply bytes.
+The fourth peer sets `mcp_pattern` to a string with spaces, quotes and a
+backslash. The fixture checks the decoded JSON argument and the matching
+`Mcp-Param-Search-Pattern` header.
 
 The fixture exercises calls to all four peers and a secondary HTTPS GET in one
 VM. A primary MCP call succeeds with a 32,768-byte transmit allowance. The

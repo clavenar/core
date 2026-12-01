@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 // embedded-tls's rustpki verifier stores the hostname in a fixed-size buffer.
 const TLS_HOSTNAME_MAX_BYTES: usize = 64;
 const MCP_PATH_MAX_BYTES: usize = 128;
+const MCP_PATTERN_MAX_BYTES: usize = 64;
 
 struct PeerSection {
     name: &'static str,
@@ -56,6 +57,7 @@ struct Peer {
     ca_der: PathBuf,
     leaf_sha256: Option<LeafFingerprints>,
     mcp_path: Option<String>,
+    mcp_pattern: Option<String>,
     #[serde(default)]
     mcp_version: McpVersion,
     #[serde(default)]
@@ -172,10 +174,19 @@ impl Peer {
                 && !path.split('/').any(|segment| matches!(segment, "." | "..")),
             "network profile {field}.mcp_path must be an absolute path of up to {MCP_PATH_MAX_BYTES} bytes using letters, digits, /, -, ., _ or ~, with no dot segments"
         );
+        if let Some(pattern) = &self.mcp_pattern {
+            assert!(
+                (1..=MCP_PATTERN_MAX_BYTES).contains(&pattern.len())
+                    && pattern.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+                    && pattern.trim_ascii() == pattern.as_str(),
+                "network profile {field}.mcp_pattern must be 1–{MCP_PATTERN_MAX_BYTES} printable ASCII bytes with no leading or trailing spaces"
+            );
+        }
     }
 
     fn source(&self, field: &str, ca_env: &str) -> String {
         let path = self.mcp_path.as_deref().unwrap_or("/mcp");
+        let pattern = self.mcp_pattern.as_deref();
         let fingerprints = match &self.leaf_sha256 {
             None => &[],
             Some(LeafFingerprints::Single(text)) => std::slice::from_ref(text),
@@ -204,7 +215,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {:?}, &{pins:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {pattern:?}, {:?}, &{pins:?})",
             self.hostname, self.port, self.mcp_version,
         )
     }

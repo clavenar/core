@@ -9,7 +9,6 @@ use crate::http_response::MAX_SESSION_ID_BYTES;
 use crate::profile::McpVersion;
 
 const PER_REQUEST_VERSION: &str = "2026-07-28";
-const SEARCH_PATTERN: &str = "Hello";
 const PATTERN_HEADER_BYTES: usize = 64;
 const REQUEST_HEADER_BYTES: usize = FRAME_BYTES + MCP_TOKEN_BYTES + 32;
 // Invocation keeps ID 3 on both the single-page and paginated paths.
@@ -272,6 +271,7 @@ pub(super) fn call_search(
 ) -> Result<usize, Failure> {
     let search = prepare_search(https, response)?;
     let version = https.endpoint.mcp_version;
+    let pattern = https.endpoint.mcp_pattern;
     let method = Method::Search(search.pattern_header.as_ref().map(PatternHeader::as_str));
     let mut buffer = [0; FRAME_BYTES];
     let request = if version == McpVersion::PerRequest {
@@ -279,12 +279,12 @@ pub(super) fn call_search(
         frame.write_str(r#","name":"#)?;
         frame.string(mcp::SEARCH_TOOL)?;
         frame.write_str(r#","arguments":{"pattern":"#)?;
-        frame.string(SEARCH_PATTERN)?;
+        frame.string(pattern)?;
         frame.write_str("}}}")?;
         frame
     } else {
         let mut frame = Frame::new(&mut buffer);
-        frame.search_request(SEARCH_PATTERN)?;
+        frame.search_request(pattern)?;
         frame
     };
     let result = https.post(
@@ -346,7 +346,8 @@ impl HttpsConnection<'_, '_> {
                 if let Method::Search(pattern_header) = method {
                     write!(header, "Mcp-Name: {}\r\n", mcp::SEARCH_TOOL)?;
                     if let Some(name) = pattern_header {
-                        write!(header, "Mcp-Param-{name}: {SEARCH_PATTERN}\r\n")?;
+                        let pattern = self.endpoint.mcp_pattern;
+                        write!(header, "Mcp-Param-{name}: {pattern}\r\n")?;
                     }
                 }
             } else if expected != ExpectedResponse::McpInitialize {

@@ -68,6 +68,7 @@ class HttpsFixture(NamedTuple):
     mcp_version: str = "2025-11-25"
     mcp_bearer_required: bool = False
     leaf_sha256: str | tuple[str, str] | None = None
+    mcp_pattern: str = "Hello"
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -89,6 +90,7 @@ quaternary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.10"), hostname="mcp4.lab.clavenar.test",
     port=9446, selection="quaternary", result_text="Hello from Sun", mcp_path="/rpc/text",
     mcp_version="2026-07-28",
+    mcp_pattern='Read "this" \\ file',
 )
 
 
@@ -1089,7 +1091,11 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
 MCP_PAGE_IDS = (2, 4, 5)
 MCP_CURSORS = ('page "two" π \\', "page three", "page four")
 MCP_PAGE_COUNTS = {"paginated": 2, "cross-page-duplicate": 2, "page-limit": 3, "annotated-pattern": 2}
-MCP_PATTERN_HEADERS = {"annotated-pattern": "Search-Pattern", "invalid-pattern-header": "Search Pattern"}
+MCP_PATTERN_HEADERS = {
+    "annotated-pattern": "Search-Pattern",
+    "configured-pattern": "Search-Pattern",
+    "invalid-pattern-header": "Search Pattern",
+}
 MCP_UNICODE_RESULT = "Hello from Łódź 🌿"
 MCP_NOT_FOUND = {
     "session-expired-list": "tools/list",
@@ -1147,8 +1153,10 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
                                or case in MCP_SESSION_RESTARTS or case in MCP_RATE_LIMITS
                                or case == "session-expired-call")
     expected_session = [session] if stateful and method != "initialize" else []
+    pattern_header = MCP_PATTERN_HEADERS.get(case)
     expected_params = (
-        [("mcp-param-search-pattern", "Hello")] if case == "annotated-pattern" and method == "tools/call" else []
+        [(f"mcp-param-{pattern_header.lower()}", profile.mcp_pattern)]
+        if pattern_header is not None and method == "tools/call" else []
     )
     bearer = MCP_FIXTURE_BEARERS.get(case)
     expected_auth = [f"Bearer {bearer}"] if bearer is not None else []
@@ -1183,7 +1191,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         params = {"cursor": MCP_CURSORS[page - 2]} if page > 1 else {}
         message.update(id=MCP_PAGE_IDS[page - 1], params=params)
     elif method == "tools/call":
-        message.update(id=3, params={"name": "text.search", "arguments": {"pattern": "Hello"}})
+        message.update(id=3, params={"name": "text.search", "arguments": {"pattern": profile.mcp_pattern}})
     if modern:
         message["params"]["_meta"] = {
             "io.modelcontextprotocol/protocolVersion": version,
@@ -1291,7 +1299,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             }[case]
         reply = json.dumps(result).encode()
 
-    if method == "tools/call" and case in ("complete", "annotated-pattern", "bearer") and profile.result_text is not None:
+    if (method == "tools/call" and case in ("complete", "annotated-pattern", "configured-pattern", "bearer")
+            and profile.result_text is not None):
         result = json.loads(reply)
         result["result"]["content"][0]["text"] = profile.result_text
         reply = json.dumps(result).encode()
@@ -1456,7 +1465,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
                      "session-restored-list", "session-restored-notification", "informational", "max-result",
-                     "annotated-pattern", "bearer"):
+                     "annotated-pattern", "configured-pattern", "bearer"):
             reply = {
                 "mcp-init": b"MCP initialized",
                 "mcp-list": b"text.search",
@@ -1466,7 +1475,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         else:
             reply, spent = label + b" invalid response", 1
     https_status = None
-    if case == "complete":
+    if case in ("complete", "configured-pattern"):
         https_status = f"https_peer={profile.selection or 'primary'} grants=none".encode()
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
                                cancel_reason=cancel_reason, https_status=https_status, log=log)
@@ -1909,9 +1918,10 @@ def profile_endpoint(section, profile, ca):
     version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
     pin = "" if profile.leaf_sha256 is None else f"leaf_sha256 = {json.dumps(profile.leaf_sha256)}\n"
+    pattern = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {json.dumps(profile.mcp_pattern)}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}{bearer}{pin}'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}{bearer}{pin}{pattern}'
     )
 
 
@@ -2151,8 +2161,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="complete", cached=True)
                 for peer, credentials, _ in additional:
+                    case = "complete" if peer.mcp_pattern == "Hello" else "configured-pattern"
                     check_mcp_peer(host, guest, bytearray(), credentials=credentials,
-                                   profile=peer, operation="mcp-call", case="complete", cached=True)
+                                   profile=peer, operation="mcp-call", case=case, cached=True)
 
             boot(image, extra_args=args, verify=check_peers)
             print(f"Host verified {2 + len(additional)} peers and a fresh goal after exhaustion in one QEMU boot",

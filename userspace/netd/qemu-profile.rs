@@ -4,7 +4,7 @@ network_profile! {
     gateway: None,
     resolver: [192, 0, 2, 1],
     peers: [
-        Some(https_endpoint!("probe.clavenar.test", 8443, env!("CLV_TLS_CA_DER"), "/mcp", Handshake, &[])),
+        Some(https_endpoint!("probe.clavenar.test", 8443, env!("CLV_TLS_CA_DER"), "/mcp", None, Handshake, &[])),
         None,
         None,
         None,

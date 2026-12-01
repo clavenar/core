@@ -597,9 +597,10 @@ HTTP `Host` header. MCP initialization covers the `initialize`
 and `notifications/initialized` POSTs. Tool discovery continues with
 `tools/list` under the same request ID and deadline. The MCP call also
 validates the discovery response, then sends one `tools/call` for
-`text.search` with `pattern=Hello`. It accepts a matching successful RPC
-response with one text item of up to 64 bytes. The text contains printable
-ASCII and may end with a newline.
+`text.search` with the selected peer's build-approved pattern. The default
+pattern is `Hello`. A declared header for `pattern` carries the same value
+as the JSON argument. The service accepts a matching successful RPC result
+with a single UTF-8 line of up to 64 bytes, including an optional final newline.
 
 The agent returns the GET body, the MCP acknowledgment, the discovered
 tool name, or the decoded call result as `Matches`. Failed operations

@@ -219,12 +219,17 @@ to `/mcp` and accepts an absolute path of up to 128 ASCII bytes using
 letters, digits, `/`, `-`, `.`, `_` or `~`, without dot segments or a
 leading double slash. [HTTP request targets](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.1)
 
-Set `mcp_version = "2026-07-28"` inside either peer section to select
+Set `mcp_version = "2026-07-28"` in a peer section to select
 per-request MCP. The default is `2025-11-25`. With the newer revision,
 `mcp-init` checks `server/discover`, and `mcp-list` and `mcp-call` send
 their version and capabilities in each request. Calls still use the
 pinned `text.search` schema and accept a completed single-line result.
 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+
+Set `mcp_pattern` in a peer section to pin the string passed to
+`text.search`. The default is `Hello`. The value takes 1–64 printable
+ASCII bytes with no leading or trailing spaces. A declared
+`Mcp-Param-*` header carries the same value as the JSON argument.
 
 For an MCP peer that requires a bearer token, the boot shell can give the
 ready goal a one-use credential with `goal mcp-token <token>`. The shell
