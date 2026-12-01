@@ -1,4 +1,4 @@
-"""Exercise RV64 guest-only boundaries, goal monitors and durable recovery in QEMU."""
+"""Exercise native guest-only boundaries, goal monitors and durable recovery in QEMU."""
 
 from contextlib import closing, contextmanager, suppress
 from hashlib import sha256
@@ -23,11 +23,16 @@ from zlib import crc32
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = "riscv64gc-unknown-none-elf"
 TARGET_DIR = ROOT / "target"
-KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 sys.path.insert(0, str(HOST_BRIDGE.parent))
+from qemu_native import TARGETS, machine, virtio
+
+ARCH = os.getenv("CLV_TEST_ARCH", "rv64")
+ACCEL = os.getenv("CLV_AMD64_ACCEL", "tcg") if ARCH == "amd64" else "tcg"
+TARGET = TARGETS[ARCH]
+KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
+
 import bridge_protocol as bridge
 import host_bridge
 from network_fixture import check_ethernet_echo
@@ -69,7 +74,8 @@ def build_kernel(target_dir, *, feature=None, profile="release"):
     ]
     if feature is not None:
         args.extend(["--features", feature])
-    args.extend(["--", "-C", f"link-arg=-T{ROOT / 'native/linker/riscv64.ld'}", "-C", "link-arg=--no-relax"])
+    if ARCH == "rv64":
+        args.extend(["--", "-C", f"link-arg=-T{ROOT / 'native/linker/riscv64.ld'}", "-C", "link-arg=--no-relax"])
     run(args, cwd=ROOT, env=env, check=True)
     output = "debug" if profile == "dev" else profile
     return target_dir / TARGET / output / "clavenar-kernel"
@@ -204,11 +210,11 @@ class QemuShell:
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
         if self.with_broker:
-            args = [sys.executable, "-B", HOST_BRIDGE, *broker_args]
+            args = [sys.executable, "-B", HOST_BRIDGE, "--arch", ARCH, "--accel", ACCEL, *broker_args]
         else:
             args = [
-                "qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
-                "-bios", "default", "-display", "none", "-monitor", "none",
+                *machine(ARCH, ACCEL), "-smp", "1", "-m", "128M",
+                 "-display", "none", "-monitor", "none",
                 "-serial", "stdio", "-nic", "none", "-kernel", kernel,
                 *qemu_args,
             ]
@@ -216,9 +222,8 @@ class QemuShell:
                 filename = str(journal).replace(",", ",,")
                 mode = "on" if read_only else "off"
                 args.extend([
-                    "-global", "virtio-mmio.force-legacy=off",
                     "-drive", f"file={filename},format=raw,if=none,id=journal,cache=writeback,readonly={mode}",
-                    "-device", "virtio-blk-device,drive=journal",
+                    "-device", virtio(ARCH, "blk", "drive=journal"),
                 ])
         self.guest = Popen(
             args,
@@ -394,7 +399,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         )) as self.shell:
             boot = self.shell.read_prompt("boot")
             self.assertIn(b"Clavenar kernel booted", boot)
-            self.assertIn(b"Sv39 paging enabled", boot)
+            self.assertIn(b"Sv39 paging enabled" if ARCH == "rv64" else b"W^X enabled", boot)
             yield boot
 
     def expect_line(self, command, line):
@@ -7595,4 +7600,13 @@ class GuestOnlyShellTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--native-policy"]:
+        cases = (
+            "ordinary_reads_and_wait", "guest_only_file_display", "guest_only_directory_reads",
+            "guest_only_file_grant_revocation", "agent_reads_under_a_directory_grant",
+            "delegation_audit_after_goal_close", "rename_grant_is_bound_to_destination",
+            "reviewed_file_replacement_stays_private_until_commit",
+            "file_batch_digest_binds_order_base_and_payload", "recovered_local_checkpoint_status",
+        )
+        sys.argv[1:] = [f"GuestOnlyShellTest.test_{name}" for name in cases]
     unittest.main()

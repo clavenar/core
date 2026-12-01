@@ -24,3 +24,5 @@ jobs:
           persist-credentials: false
       - name: Boot the kernel and check the native ABI
         run: python3 tests/test_amd64.py
+      - name: Exercise the shared native policy contract
+        run: CLV_TEST_ARCH=amd64 python3 tests/test_qemu_guest_only.py --native-policy

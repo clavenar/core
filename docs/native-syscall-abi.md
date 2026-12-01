@@ -2754,3 +2754,15 @@ Supervisor faults and unexpected interrupts print `fatal trap` and stop
 execution. Once Sv39 is active, an access to the unmapped 4 KiB page below
 the supervisor stack faults through this path, with the access address in
 `stval`. [Guard check](qemu-walkthroughs.md#verify-the-supervisor-stack-guard)
+
+
+### Native policy conformance
+
+Run the same shell transcripts for both QEMU targets from the repository root.
+They exercise directory grants, revocation, protected output, child identity,
+private file review, batch digests and recovered checkpoint status.
+
+```sh
+CLV_TEST_ARCH=rv64 python3 tests/test_qemu_guest_only.py --native-policy
+CLV_TEST_ARCH=amd64 python3 tests/test_qemu_guest_only.py --native-policy
+```
