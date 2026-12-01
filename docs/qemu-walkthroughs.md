@@ -4172,6 +4172,8 @@ goal budget
 both checkpoint reads report `read_bytes=0 reply_bytes=14 host_calls=1`.
 The goal's reply balance is `available=6 reserved=0 spent=14`. The recovery
 broker looks up the original receipt through a read-only journal connection.
+When a receipt records a service selector, it must identify a checkpoint
+search. A mismatched selector leaves the checkpoint pending.
 Reboot again with the recovery command to read the completed checkpoint
 directly with `recv --checkpoint hello`.
 

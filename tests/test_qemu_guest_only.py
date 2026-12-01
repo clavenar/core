@@ -4194,7 +4194,19 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
                 self.assertEqual(checkpoint.read_bytes(), pending)
 
-                db.execute("UPDATE requests SET used_units = 1")
+                db.execute("UPDATE requests SET used_units = 1, selector = ?", (bridge.MCP_SEARCH,))
+                with self.boot_shell(broker_args=recovery_args):
+                    self.expect_line("agent resume", b"host checkpoint outcome unknown")
+                    self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=available")
+                self.assertEqual(checkpoint.read_bytes(), pending)
+
+                db.execute("UPDATE requests SET selector = ?", (bridge.CHECKPOINT_SEARCH,))
+                session = host_bridge.checkpoint_session(checkpoint)
+                result = bridge.Reply(bridge.TOOL_OK, b"\x01" + HOST_SEARCH_TEXT)
+                self.assertEqual(host_bridge.lookup_checkpoint(db, session), result)
+                db.execute("UPDATE requests SET selector = NULL")
+                self.assertEqual(host_bridge.lookup_checkpoint(db, session), result)
+                db.execute("ALTER TABLE requests DROP COLUMN selector")
                 with self.boot_shell(broker_args=recovery_args):
                     self.expect_line("agent resume", b"agent checkpoint resumed")
                     self.expect_line("wait hello", b"hello exited 0x0000000000000000")

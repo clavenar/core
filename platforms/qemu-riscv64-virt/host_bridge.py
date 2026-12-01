@@ -302,9 +302,14 @@ def handle_live_request(
 
 
 def lookup_checkpoint(db: sqlite3.Connection, session: str) -> Reply:
+    # Recovery opens both current and pre-selector journals read-only.
+    column = db.execute(
+        "SELECT 1 FROM pragma_table_info('requests') WHERE name = 'selector'"
+    ).fetchone()
+    selector = "requests.selector" if column is not None else "NULL"
     row = db.execute(
-        """
-        SELECT state, max_units, reply, used_units, result IS NULL,
+        f"""
+        SELECT {selector}, state, max_units, reply, used_units, result IS NULL,
                CASE WHEN length(result) <= ? THEN result END
         FROM checkpoint_calls
         JOIN requests USING (session_id, request_id)
@@ -315,8 +320,11 @@ def lookup_checkpoint(db: sqlite3.Connection, session: str) -> Reply:
     ).fetchone()
     if row is None:
         return Reply(OUTCOME_UNKNOWN)
-    state, limit, status, used_calls, absent, result = row
-    if limit != 1 or type(status) is not int or type(used_calls) is not int:
+    service, state, limit, status, used_calls, absent, result = row
+    if (
+        service not in (None, CHECKPOINT_SEARCH) or limit != 1
+        or type(status) is not int or type(used_calls) is not int
+    ):
         return Reply(OUTCOME_UNKNOWN)
 
     outcome = (state, status, used_calls)
