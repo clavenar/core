@@ -668,7 +668,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges). View 1 takes an operation code in `a4` (0 for all operations). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges). In view 1, `a4` selects an operation (0 for all). In view 3, `a4` selects the [HTTPS row layout](#https-exchange-audit). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. View 1 also returns the selected total in `a2`. |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), overwritten count in `a1` and total denied charges in `a2`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -1642,11 +1642,14 @@ including its reservation when the outcome is unknown.
 
 ## Audit records
 
-Only the shell that owns the goal can read its audit records. Calls 50,
-51, 55 and 65 each copy up to four retained entries, oldest first. A short
-buffer or an invalid destination range returns -1 before copying any bytes.
-Zero capacity succeeds for an empty audit. Reads preserve the entries and
-the overwritten count, which saturates at the largest RV64 unsigned value.
+Only the boot shell can read audit records. It supplies the original handle
+of the open or most recently closed goal. Calls 50, 51, 55 and 65 copy up to
+four retained entries in one call, oldest first. Call 73 copies one
+publication entry by index.
+A short buffer or a nonzero capacity extending outside the caller's stack
+returns -1 before copying any bytes. Zero capacity succeeds for an empty audit.
+Reads preserve the entries and the overwritten count, which saturates at
+the largest RV64 unsigned value. [Snapshot lifetime and replay](#replay-after-goal-close)
 
 ### Delegation audit
 

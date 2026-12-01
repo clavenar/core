@@ -5,7 +5,7 @@ explicit authority and resource limits. The native RV64 prototype boots on
 QEMU `virt` with OpenSBI. It runs isolated ELF programs, a shell and RamFS.
 The boot shell owns raw serial input. Launch pipes supply stdin to workloads.
 The goal owner can grant file access, set a deadline and limit CPU time,
-RamFS reads, replies and native HTTPS transmit bytes.
+RamFS reads, replies and native HTTPS traffic in each direction.
 At goal creation the owner can require a separate supervisor to review a
 staged rename. The owner decides whether to publish it.
 A durable goal can save one or two root-level files to a dedicated VirtIO
@@ -146,12 +146,12 @@ requests, and missed startup, HTTPS claim or cleanup deadlines share one
 `netd` restart attempt per boot. The service has 500 ms after launch to
 acknowledge its initialized interface and sockets. The kernel admits
 HTTPS and reports a successful restart after that acknowledgement.
-The kernel reports an HTTPS timeout at the exchange deadline. An unclaimed
-request triggers recovery at its exchange deadline, five seconds by default.
-An earlier goal expiry or cancellation drops the queued request and preserves
-the restart allowance.
-For claimed work, the goal keeps its transmit charges and `netd` gets 250 ms
-to clean up its DNS and TCP state before a restart.
+If `netd` leaves a request unclaimed until the peer timeout (five seconds
+by default), the kernel starts recovery. Earlier goal expiry or cancellation
+drops the queued request and preserves the restart allowance. Once `netd`
+has claimed the request, expiry or caller cancellation gives it 250 ms to
+clean up its DNS and TCP state. The goal retains the bytes already charged
+in both directions.
 Restart uses an attached VirtIO-net device and fresh entropy.
 The timer checks NIC reset, MAC configuration and RNG reset. A VirtIO RNG
 interrupt wakes recovery when a seed buffer completes. QEMU observes zero
@@ -203,7 +203,7 @@ Hostnames are limited to 64 bytes by the TLS verifier. A relative
 `ca_der` path resolves from the profile's directory. The kernel build
 checks that each trust anchor is an
 X.509 certificate in DER form and reports its path if parsing fails.
-An optional `leaf_sha256` in either peer section adds a 64-digit
+An optional `leaf_sha256` in any peer section adds a 64-digit
 hexadecimal fingerprint of the complete DER leaf certificate. TLS also
 checks the certificate chain and hostname. Compute the fingerprint from
 the approved certificate with the command below.

@@ -142,9 +142,12 @@ and the stack. The initial stack pointer is at the top of the mapped stack.
 Nonempty syscall buffers must fit within that mapped range. The kernel, UART,
 PLIC registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
-frames per task, seven task stacks and space for all five images. That totals
-116 frames in the standard build, 118 with `http-probe` and 164 with
-`tls-probe`. The pool, kernel, 128 KiB supervisor stack and its 4 KiB guard
+frames per task, seven task stacks and space for the five images at their
+configured limits. The standard build reserves 117 frames of 4 KiB each,
+`http-probe` alone reserves 119, and any build with `tls-probe` reserves 173.
+[Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
+
+The pool, kernel, 128 KiB supervisor stack and its 4 KiB guard
 fit within one aligned 2 MiB physical region. The stack accommodates the
 scheduler and task array during unoptimized boot. Once Sv39 is active, the
 shared supervisor page table leaves the page below the stack unmapped.
@@ -623,7 +626,8 @@ initialization POSTs and then sends `tools/list` with JSON-RPC ID `2` and
 the negotiated `MCP-Protocol-Version` header. It follows up to three
 pages of up to 1024 body bytes each. A continuation echoes the server's
 opaque cursor in the next bounded request with a fresh JSON-RPC ID.
-One kernel request ID, deadline and transmit budget cover the exchange.
+One kernel request ID and deadline cover the exchange. Its Ethernet frames
+count against the goal's transmit and receive budgets.
 The guest requires a unique `text.search` descriptor across all pages
 and verifies its sole required string `pattern` argument.
 [MCP tool discovery](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools)

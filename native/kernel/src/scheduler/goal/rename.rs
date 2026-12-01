@@ -152,7 +152,7 @@ impl Goal {
         };
         if let Some(outcome) = outcome {
             for change in rename.changes.iter() {
-                self.publication_audit.record(fs, change, outcome, None);
+                self.audit.publication.record(fs, change, outcome, None);
             }
             self.record_publication(
                 outcome,
@@ -264,7 +264,7 @@ impl Scheduler {
         };
         let outcome = name
             .and_then(|name| goal.stage_rename(fs, &self.tasks[self.current].fs, fd, name, caller));
-        goal.rename_audit.record(
+        goal.audit.renames.record(
             RenameRecord {
                 caller,
                 basename: name.ok(),
@@ -469,7 +469,8 @@ impl Scheduler {
         let pending = goal.rename.as_ref()?;
         let outcome = result.map_or(PublicationOutcome::Unavailable, PublicationOutcome::Commit);
         for change in pending.changes.iter() {
-            goal.publication_audit
+            goal.audit
+                .publication
                 .record(fs, change, outcome, Some(reviewer));
         }
         if result == Some(CommitResult::Committed) {

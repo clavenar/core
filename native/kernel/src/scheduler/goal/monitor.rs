@@ -412,7 +412,7 @@ impl Scheduler {
                     .goal
                     .as_mut()
                     .expect("alert is bound to the current goal");
-                goal.reflex_audit.record(record.encode());
+                goal.audit.reflexes.record(record.encode());
                 None
             }
         };

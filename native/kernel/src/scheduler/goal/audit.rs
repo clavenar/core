@@ -1,13 +1,26 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
-    EncodedEgressRecord, EncodedPublicationRecord, EncodedReplyRecord, HTTPS_AUDIT_WITH_TIMING,
-    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome, PublicationReviewer,
-    ReplyRecord,
+    EncodedEgressRecord, EncodedPublicationRecord, EncodedRecordWithTool, EncodedReflexRecord,
+    EncodedRenameRecord, EncodedReplyRecord, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
+    PublicationAuditView, PublicationOutcome, PublicationReviewer, ReplyRecord,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
+use clv_abi::net::EncodedHttpsAuditWithTiming;
 
 use crate::fs::ramfs::{RamFs, StagedRename};
 use crate::scheduler::Scheduler;
+
+/// Histories retained together on close. `GoalReads` records file reads alongside their charges.
+#[derive(Default)]
+pub(super) struct GoalAudit {
+    pub(super) delegations: AuditHistory<EncodedRecordWithTool>,
+    egress: EgressHistory,
+    pub(super) https: AuditHistory<EncodedHttpsAuditWithTiming>,
+    pub(super) reflexes: AuditHistory<EncodedReflexRecord>,
+    pub(super) replies: ReplyHistory,
+    pub(super) renames: AuditHistory<EncodedRenameRecord>,
+    pub(super) publication: PublicationHistory,
+}
 
 pub(super) struct AuditHistory<Record, const CAPACITY: usize = AUDIT_CAPACITY> {
     entries: [Record; CAPACITY],
@@ -58,7 +71,7 @@ impl<const WORDS: usize, const CAPACITY: usize> AuditHistory<[[u8; 8]; WORDS], C
 }
 
 #[derive(Default)]
-pub(super) struct EgressHistory {
+struct EgressHistory {
     rows: AuditHistory<EncodedEgressRecord>,
     totals: [usize; EgressOperation::COUNT],
 }
@@ -181,6 +194,13 @@ impl PublicationHistory {
 }
 
 impl Scheduler {
+    fn shell_audit(&self, handle: usize) -> Option<&GoalAudit> {
+        self.shell_goal(handle).map(|goal| &goal.audit).or_else(|| {
+            self.shell_closed_goal_audit(handle)
+                .map(|closed| &closed.audit)
+        })
+    }
+
     pub(super) fn record_guest_only_egress(
         &mut self,
         caller_child: Option<usize>,
@@ -192,7 +212,7 @@ impl Scheduler {
             operation,
             denial: EgressDenial::GuestOnly,
         };
-        goal.egress_audit.record(record);
+        goal.audit.egress.record(record);
         let event = DenialEvent {
             goal: goal.handle,
             detail: DenialDetail::Egress(record),
@@ -213,14 +233,7 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        let history = self
-            .shell_goal(handle)
-            .map(|goal| &goal.delegation_audit)
-            .or_else(|| {
-                self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.delegation_audit)
-            })?;
-        history.read(copy)
+        self.shell_audit(handle)?.delegations.read(copy)
     }
 
     pub(crate) fn goal_egress_audit(
@@ -229,14 +242,7 @@ impl Scheduler {
         operation: Option<EgressOperation>,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
-        let history = self
-            .shell_goal(handle)
-            .map(|goal| &goal.egress_audit)
-            .or_else(|| {
-                self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.egress_audit)
-            })?;
-        history.read(operation, copy)
+        self.shell_audit(handle)?.egress.read(operation, copy)
     }
 
     pub(crate) fn goal_reflex_audit(
@@ -244,14 +250,7 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        let history = self
-            .shell_goal(handle)
-            .map(|goal| &goal.reflex_audit)
-            .or_else(|| {
-                self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.reflex_audit)
-            })?;
-        history.read(copy)
+        self.shell_audit(handle)?.reflexes.read(copy)
     }
 
     pub(crate) fn goal_https_audit(
@@ -260,13 +259,7 @@ impl Scheduler {
         view: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        let history = self
-            .shell_goal(handle)
-            .map(|goal| &goal.https_audit)
-            .or_else(|| {
-                self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.https_audit)
-            })?;
+        let history = &self.shell_audit(handle)?.https;
         match view {
             0 => history.read_prefix(|[exchange @ .., _, _, _]| *exchange, copy),
             HTTPS_AUDIT_WITH_TRAFFIC => history.read_prefix(|[traffic @ .., _]| *traffic, copy),
@@ -280,14 +273,7 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
-        let history = self
-            .shell_goal(handle)
-            .map(|goal| &goal.reply_audit)
-            .or_else(|| {
-                self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.reply_audit)
-            })?;
-        history.read(copy)
+        self.shell_audit(handle)?.replies.read(copy)
     }
 
     pub(crate) fn goal_rename_audit(
@@ -295,14 +281,7 @@ impl Scheduler {
         handle: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        let history = self
-            .shell_goal(handle)
-            .map(|goal| &goal.rename_audit)
-            .or_else(|| {
-                self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.rename_audit)
-            })?;
-        history.read(copy)
+        self.shell_audit(handle)?.renames.read(copy)
     }
 
     pub(crate) fn goal_publication_audit(
@@ -312,13 +291,8 @@ impl Scheduler {
         view: PublicationAuditView,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize, usize)> {
-        let history = self
-            .shell_goal(handle)
-            .map(|goal| &goal.publication_audit)
-            .or_else(|| {
-                self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.publication_audit)
-            })?;
-        history.read_row(index, view, copy)
+        self.shell_audit(handle)?
+            .publication
+            .read_row(index, view, copy)
     }
 }

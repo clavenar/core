@@ -96,7 +96,7 @@ impl HttpsExchange {
                 outcome,
             };
             // Only the active exchange can spend the goal's HTTPS frame budgets.
-            goal.https_audit.record(
+            goal.audit.https.record(
                 HttpsAuditWithTiming {
                     traffic: HttpsAuditWithTraffic {
                         exchange: record,

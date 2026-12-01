@@ -66,7 +66,7 @@ impl Scheduler {
             Ok((launch, ..)) => Ok(launch.handle),
             Err(reason) => Err(*reason),
         };
-        goal.delegation_audit.record(
+        goal.audit.delegations.record(
             DelegationRecordWithTool {
                 delegation: DelegationRecordWithCaller {
                     decision: DelegationRecord { request, outcome },

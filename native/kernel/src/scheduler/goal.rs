@@ -7,7 +7,7 @@ mod monitor;
 mod reads;
 mod rename;
 
-use self::audit::{AuditHistory, EgressHistory, PublicationHistory, ReplyHistory};
+use self::audit::GoalAudit;
 use self::budget::{CpuUsage, ReplyReservation};
 pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
 pub(crate) use self::https::HttpsServiceTimeout;
@@ -22,9 +22,8 @@ use clv_abi::agent::{
     ResumeReceipt,
 };
 use clv_abi::audit::{
-    DenialDetail, DenialEvent, DenialReason, EgressOperation, EncodedRecordWithTool,
-    EncodedReflexRecord, EncodedRenameRecord, PublicationObservation, PublicationOutcome,
-    ReplyRecord,
+    DenialDetail, DenialEvent, DenialReason, EgressOperation, PublicationObservation,
+    PublicationOutcome, ReplyRecord,
 };
 use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
 use clv_abi::budget::{
@@ -35,7 +34,7 @@ use clv_abi::goal::{
     DiscardResult, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus,
     MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
-use clv_abi::net::{EncodedHttpsAuditWithTiming, HttpsPeer, HttpsRequest, McpToken};
+use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
@@ -143,13 +142,7 @@ pub(super) struct Goal {
     rename_limit: usize,
     rename: Option<PendingRenames>,
     publication_report: Option<PublicationObservation>,
-    delegation_audit: AuditHistory<EncodedRecordWithTool>,
-    egress_audit: EgressHistory,
-    https_audit: AuditHistory<EncodedHttpsAuditWithTiming>,
-    reflex_audit: AuditHistory<EncodedReflexRecord>,
-    reply_audit: ReplyHistory,
-    rename_audit: AuditHistory<EncodedRenameRecord>,
-    publication_audit: PublicationHistory,
+    audit: GoalAudit,
 }
 
 #[derive(Clone, Copy)]
@@ -166,14 +159,8 @@ pub(crate) struct GoalBudgets {
 pub(super) struct ClosedGoalAudit {
     handle: usize,
     budgets: GoalBudgets,
-    delegation_audit: AuditHistory<EncodedRecordWithTool>,
     reads: ReadHistory,
-    reply_audit: ReplyHistory,
-    egress_audit: EgressHistory,
-    https_audit: AuditHistory<EncodedHttpsAuditWithTiming>,
-    reflex_audit: AuditHistory<EncodedReflexRecord>,
-    rename_audit: AuditHistory<EncodedRenameRecord>,
-    publication_audit: PublicationHistory,
+    audit: GoalAudit,
 }
 
 impl Goal {
@@ -222,13 +209,7 @@ impl Goal {
             rename_limit: policy.rename_limit,
             rename: None,
             publication_report: None,
-            delegation_audit: AuditHistory::default(),
-            egress_audit: EgressHistory::default(),
-            https_audit: AuditHistory::default(),
-            reflex_audit: AuditHistory::default(),
-            reply_audit: ReplyHistory::default(),
-            rename_audit: AuditHistory::default(),
-            publication_audit: PublicationHistory::default(),
+            audit: GoalAudit::default(),
         }
     }
 
@@ -386,7 +367,7 @@ impl Goal {
             remaining_before,
             sent: charged.is_some(),
         };
-        self.reply_audit.record(record);
+        self.audit.replies.record(record);
         charged.ok_or_else(|| DenialEvent {
             goal: self.handle,
             detail: DenialDetail::ByteRequest {
@@ -1071,14 +1052,8 @@ impl Scheduler {
             self.last_closed_audit = Some(ClosedGoalAudit {
                 handle,
                 budgets: goal.budgets(),
-                delegation_audit: core::mem::take(&mut goal.delegation_audit),
                 reads: core::mem::take(&mut goal.reads.history),
-                reply_audit: core::mem::take(&mut goal.reply_audit),
-                egress_audit: core::mem::take(&mut goal.egress_audit),
-                https_audit: core::mem::take(&mut goal.https_audit),
-                reflex_audit: core::mem::take(&mut goal.reflex_audit),
-                rename_audit: core::mem::take(&mut goal.rename_audit),
-                publication_audit: core::mem::take(&mut goal.publication_audit),
+                audit: core::mem::take(&mut goal.audit),
             });
         }
         self.goal = None;
