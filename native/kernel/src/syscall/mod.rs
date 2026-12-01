@@ -1461,13 +1461,9 @@ fn write_file(
 
 fn write_console(memory: UserMemory, address: usize, length: usize) -> usize {
     let mut buffer = [0; clv_abi::CONSOLE_WRITE_MAX_BYTES];
-    let Some(bytes) = buffer.get_mut(..length) else {
+    let Some(bytes) = memory.read_buffer(address, length, &mut buffer) else {
         return SYSCALL_ERROR;
     };
-    if !memory.copy_from_user(address, bytes) {
-        return SYSCALL_ERROR;
-    }
-
     uart::write(bytes);
     length
 }

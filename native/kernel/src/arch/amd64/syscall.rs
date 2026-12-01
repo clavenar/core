@@ -1,5 +1,9 @@
 use super::{idle, serial, trap::TrapFrame};
-use clv_abi::{ABI_VERSION, PROBE_ABI_VERSION, PROBE_VALUE, SYS_EXIT, SYS_PROBE, SYSCALL_ERROR};
+use crate::memory::usercopy::UserMemory;
+use clv_abi::{
+    ABI_VERSION, CONSOLE_WRITE_MAX_BYTES, PROBE_ABI_VERSION, PROBE_VALUE, SYS_EXIT, SYS_PROBE,
+    SYS_WRITE_CONSOLE, SYSCALL_ERROR,
+};
 use core::arch::{asm, x86_64::__cpuid};
 use core::fmt::Write;
 
@@ -29,6 +33,13 @@ pub(super) fn initialize() {
     }
 }
 
+// Installed before ring three starts; only the single CPU's trap path reads it.
+static mut ACTIVE_MEMORY: Option<UserMemory> = None;
+
+pub(super) fn activate(memory: UserMemory) {
+    unsafe { (&raw mut ACTIVE_MEMORY).write(Some(memory)) };
+}
+
 pub(super) fn dispatch(frame: &mut TrapFrame) {
     if frame.rax == SYS_EXIT {
         let _ = write!(serial::Writer, "AMD64 user exited status={}\r\n", frame.rdi);
@@ -42,6 +53,16 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
             PROBE_ABI_VERSION
         }
         SYS_PROBE => PROBE_VALUE,
+        SYS_WRITE_CONSOLE => {
+            let memory = unsafe { (&raw const ACTIVE_MEMORY).read() }.expect("missing user map");
+            let mut buffer = [0; CONSOLE_WRITE_MAX_BYTES];
+            if let Some(bytes) = memory.read_buffer(frame.rdi, frame.rsi, &mut buffer) {
+                serial::write(bytes);
+                bytes.len()
+            } else {
+                SYSCALL_ERROR
+            }
+        }
         _ => SYSCALL_ERROR,
     };
 }

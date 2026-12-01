@@ -72,7 +72,8 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
                 fn amd64_enter_user(ip: usize, sp: usize) -> !;
             }
             // SAFETY: The user-only entry and private stack belong to the active root.
-            unsafe { amd64_enter_user(user.ip, user.sp) };
+            syscall::activate(user.memory);
+            unsafe { amd64_enter_user(user.ip, user.memory.stack_top() - size_of::<usize>()) };
         }
         idle()
     }

@@ -1,11 +1,12 @@
 use core::arch::asm;
 
+#[cfg(target_arch = "riscv64")]
 pub(crate) const SSTATUS_SUM: usize = 1 << 18;
 
 #[derive(Clone, Copy)]
-pub(super) struct UserRange {
-    pub(super) base: usize,
-    pub(super) size: usize,
+pub(crate) struct UserRange {
+    pub(crate) base: usize,
+    pub(crate) size: usize,
 }
 
 impl UserRange {
@@ -24,9 +25,9 @@ impl UserRange {
 
 #[derive(Clone, Copy)]
 pub(crate) struct UserMemory {
-    pub(super) stack: UserRange,
-    pub(super) text: UserRange,
-    pub(super) data: Option<UserRange>,
+    pub(crate) stack: UserRange,
+    pub(crate) text: UserRange,
+    pub(crate) data: Option<UserRange>,
 }
 
 impl UserMemory {
@@ -43,6 +44,16 @@ impl UserMemory {
     pub(crate) fn can_write(self, address: usize, length: usize) -> bool {
         self.stack.contains(address, length)
             || self.data.is_some_and(|data| data.contains(address, length))
+    }
+
+    pub(crate) fn read_buffer<'a>(
+        self,
+        address: usize,
+        length: usize,
+        buffer: &'a mut [u8],
+    ) -> Option<&'a [u8]> {
+        let bytes = buffer.get_mut(..length)?;
+        self.copy_from_user(address, bytes).then_some(bytes)
     }
 
     pub(crate) fn copy_from_user(self, source: usize, destination: &mut [u8]) -> bool {
@@ -79,6 +90,7 @@ impl UserMemory {
 }
 
 // The caller supplies readable and writable ranges on the active address space.
+#[cfg(target_arch = "riscv64")]
 unsafe fn copy_bytes(source: usize, destination: usize, length: usize) {
     if length == 0 {
         return;
@@ -103,5 +115,14 @@ unsafe fn copy_bytes(source: usize, destination: usize, length: usize) {
             sum = in(reg) SSTATUS_SUM,
             options(nostack),
         );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn copy_bytes(source: usize, destination: usize, length: usize) {
+    // SAFETY: The caller checked the complete range. Trap entry clears DF.
+    unsafe {
+        asm!("rep movsb", inout("rsi") source => _, inout("rdi") destination => _,
+                  inout("rcx") length => _, options(nostack, preserves_flags))
     }
 }

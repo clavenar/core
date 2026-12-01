@@ -47,7 +47,7 @@ or the stack.
 On the QEMU PC, `SYSCALL` takes the number in `rax` and six arguments in
 `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`. Results use `rax`, `rsi`,
 `rdx` and `r10`. The instruction clobbers `rcx` and `r11`. The kernel
-returns through `iretq`. The port supports `SYS_PROBE` and `SYS_EXIT`.
+returns through `iretq`. The port supports `SYS_PROBE`, `SYS_EXIT` and bounded `SYS_WRITE_CONSOLE`.
 A separately linked AMD64 ELF can call `clv::running_abi_version()` to
 compare the running kernel's ABI version with `clv_abi::ABI_VERSION`.
 

@@ -14,7 +14,6 @@ mod host_bridge;
 mod image_limits;
 #[cfg(target_arch = "riscv64")]
 mod ipc;
-#[cfg(target_arch = "riscv64")]
 mod memory;
 #[cfg(target_arch = "riscv64")]
 mod programs;

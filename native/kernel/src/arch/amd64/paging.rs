@@ -1,4 +1,5 @@
 use super::pvh::BootInfo;
+use crate::memory::usercopy::{UserMemory, UserRange};
 use clavenar_kernel_portable::elf::{self, Machine};
 use clavenar_kernel_portable::frame::{FRAME_SIZE, Frame, FrameAllocator};
 use core::arch::{asm, x86_64::__cpuid};
@@ -28,7 +29,7 @@ pub(super) struct PageTable(usize);
 
 pub(super) struct UserEntry {
     pub(super) ip: usize,
-    pub(super) sp: usize,
+    pub(super) memory: UserMemory,
 }
 
 impl PageTable {
@@ -108,6 +109,20 @@ impl PageTable {
         bytes: &[u8],
     ) -> Option<UserEntry> {
         let image = elf::parse_for(Machine::Amd64, bytes, clv_abi::USER_IMAGE_MAX_BYTES, true)?;
+        const STACK_TOP: usize = 0x0080_0000;
+        const STACK_SIZE: usize = 4 * FRAME_SIZE;
+        let range = |segment: &elf::Segment<'_>| UserRange {
+            base: segment.base,
+            size: segment.memory_size,
+        };
+        let memory = UserMemory {
+            text: range(&image.text),
+            data: image.data.as_ref().map(range),
+            stack: UserRange {
+                base: STACK_TOP - STACK_SIZE,
+                size: STACK_SIZE,
+            },
+        };
         for (segment, flags) in core::iter::once((image.text, USER))
             .chain(image.data.map(|data| (data, USER | WRITE | NX)))
         {
@@ -121,15 +136,14 @@ impl PageTable {
             }
         }
         // The guard below the stack and the page above it remain unmapped.
-        const STACK_TOP: usize = 0x0080_0000;
-        for address in (STACK_TOP - 4 * FRAME_SIZE..STACK_TOP).step_by(FRAME_SIZE) {
+        for address in (memory.stack.base..memory.stack_top()).step_by(FRAME_SIZE) {
             let frame = frames.allocate_zeroed()?;
             self.map(frames, address, frame.address(), USER | WRITE | NX)?;
         }
         // Clavenar invokes _start with the alignment of a SysV C function.
         Some(UserEntry {
             ip: image.entry,
-            sp: STACK_TOP - size_of::<usize>(),
+            memory,
         })
     }
 
