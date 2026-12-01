@@ -204,6 +204,15 @@ def decide_artifact(directory, digest, approve):
         return machine
 
 
+def owner_status(directory):
+    machine = read_status(directory)
+    artifact = machine.get("artifact", {})
+    state = artifact.get("state")
+    if machine["state"] == "finished" and state in ("approving", "rejecting"):
+        return decide_artifact(directory, artifact["sha256"], state == "approving")
+    return machine
+
+
 def export_artifact(directory, digest, destination):
     machine = read_status(directory)
     artifact = machine.get("artifact", {})

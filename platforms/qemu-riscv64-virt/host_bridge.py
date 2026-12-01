@@ -23,8 +23,8 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_artifact import artifact_path, decide_artifact, export_artifact
-from machine_record import MachineRecord, cancel_machine, read_status
+from machine_artifact import artifact_path, decide_artifact, export_artifact, owner_status
+from machine_record import MachineRecord, cancel_machine
 from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
@@ -572,7 +572,7 @@ def main() -> int:
         print(json.dumps(cancel_machine(args.cancel_machine), sort_keys=True))
         return 0
     if args.machine_status is not None:
-        print(json.dumps(read_status(args.machine_status), sort_keys=True))
+        print(json.dumps(owner_status(args.machine_status), sort_keys=True))
         return 0
     goal = None
     if args.goal_sha256 and not (args.run_goal or args.goal_spec):
