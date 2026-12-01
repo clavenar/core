@@ -2,11 +2,14 @@ use crate::agent::SHA256_BYTES;
 use crate::{CompletionKind, MESSAGE_MAX_BYTES, PATH_MAX_BYTES, ReplyKind};
 
 pub const MAX_ARGUMENTS: usize = 4;
+pub const MAX_COMMAND_ARGUMENTS: usize = 4;
+pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 64;
 pub const MIN_REQUEST_BYTES: usize = 2 + size_of::<i32>();
 pub const MAX_REQUEST_BYTES: usize = 1 + MAX_ARGUMENTS * size_of::<i32>() + MESSAGE_MAX_BYTES;
 pub const MAX_FUEL: u16 = 1_024;
 pub const MIN_METERED_BYTES: usize = 2 + 1 + 1;
-pub const MAX_METERED_BYTES: usize = 2 + 2 * SHA256_BYTES + 1 + PATH_MAX_BYTES + MAX_REQUEST_BYTES;
+pub const MAX_METERED_BYTES: usize =
+    2 + 2 * SHA256_BYTES + 1 + PATH_MAX_BYTES + 1 + MAX_COMMAND_ARGUMENT_BYTES + MESSAGE_MAX_BYTES;
 pub const RESULT_BYTES: usize = size_of::<i32>();
 pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
 pub const MAX_STDIN_BYTES: usize = 64;
@@ -153,7 +156,13 @@ impl LaunchAudit {
         let fuel = u16::from_le_bytes([low, high]);
         let agent = usize::try_from(u64::from_le_bytes(*agent)).ok()?;
         let child = usize::try_from(u64::from_le_bytes(*child)).ok()?;
-        if agent == 0 || child == 0 || usize::from(arguments) > MAX_ARGUMENTS || fuel > MAX_FUEL {
+        let command = stdout & AUDIT_COMMAND != 0;
+        let argument_limit = if command {
+            MAX_COMMAND_ARGUMENTS
+        } else {
+            MAX_ARGUMENTS
+        };
+        if agent == 0 || child == 0 || usize::from(arguments) > argument_limit || fuel > MAX_FUEL {
             return None;
         }
         if hashed & !3 != 0 {
@@ -198,7 +207,7 @@ impl LaunchAudit {
             completion,
             verified_module_bytes,
             result_sha256,
-            command: stdout & AUDIT_COMMAND != 0,
+            command,
         })
     }
 }
@@ -279,23 +288,89 @@ impl Arguments {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct CommandArguments<'a> {
+    values: [&'a [u8]; MAX_COMMAND_ARGUMENTS],
+    length: usize,
+}
+
+impl<'a> CommandArguments<'a> {
+    pub fn new(values: &[&'a [u8]]) -> Option<Self> {
+        let mut arguments = Self {
+            length: values.len(),
+            ..Self::default()
+        };
+        let target = arguments.values.get_mut(..values.len())?;
+        let mut bytes = 0;
+        for &value in values {
+            if value.len() >= MAX_COMMAND_ARGUMENT_BYTES || value.contains(&0) {
+                return None;
+            }
+            bytes += value.len() + 1;
+        }
+        if bytes > MAX_COMMAND_ARGUMENT_BYTES {
+            return None;
+        }
+        target.copy_from_slice(values);
+        Some(arguments)
+    }
+
+    pub fn values(&self) -> &[&'a [u8]] {
+        &self.values[..self.length]
+    }
+
+    fn encode<'out>(&self, input: &[u8], output: &'out mut [u8]) -> Option<&'out [u8]> {
+        if !(1..=MESSAGE_MAX_BYTES).contains(&input.len()) {
+            return None;
+        }
+        let (count, mut rest) = output.split_first_mut()?;
+        *count = self.length as u8;
+        let mut length = 1;
+        for value in self.values() {
+            let (field, body) = rest.split_at_mut_checked(1 + value.len())?;
+            field[0] = value.len() as u8;
+            field[1..].copy_from_slice(value);
+            length += field.len();
+            rest = body;
+        }
+        rest.get_mut(..input.len())?.copy_from_slice(input);
+        Some(&output[..length + input.len()])
+    }
+
+    fn decode(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
+        let (&count, mut rest) = bytes.split_first()?;
+        let mut values: [&[u8]; MAX_COMMAND_ARGUMENTS] = [b""; MAX_COMMAND_ARGUMENTS];
+        let slots = values.get_mut(..usize::from(count))?;
+        for slot in &mut *slots {
+            let (&length, body) = rest.split_first()?;
+            (*slot, rest) = body.split_at_checked(usize::from(length))?;
+        }
+        if !(1..=MESSAGE_MAX_BYTES).contains(&rest.len()) {
+            return None;
+        }
+        Some((Self::new(slots)?, rest))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Entry<'a> {
+    Function(Arguments),
+    Command(CommandArguments<'a>),
+}
+
 #[derive(Clone, Copy)]
 pub struct Metered<'a> {
     pub fuel: u16,
-    pub arguments: Arguments,
+    pub entry: Entry<'a>,
     pub capture_stdout: bool,
     pub expected_sha256: Option<[u8; SHA256_BYTES]>,
     pub stdin_path: Option<&'a [u8]>,
     pub stdin_sha256: Option<[u8; SHA256_BYTES]>,
-    pub command: bool,
 }
 
 impl<'a> Metered<'a> {
     pub fn encode<'out>(&self, input: &[u8], output: &'out mut [u8]) -> Option<&'out [u8]> {
-        if self.fuel > MAX_FUEL
-            || self.stdin_sha256.is_some() && self.stdin_path.is_none()
-            || self.command && !self.arguments.values().is_empty()
-        {
+        if self.fuel > MAX_FUEL || self.stdin_sha256.is_some() && self.stdin_path.is_none() {
             return None;
         }
         let (prefix, body) = output.split_at_mut_checked(2)?;
@@ -326,13 +401,15 @@ impl<'a> Metered<'a> {
         } else {
             (body, 0)
         };
-        let length = self.arguments.encode_body(input, body)?.len();
+        let (length, entry) = match self.entry {
+            Entry::Function(arguments) => (arguments.encode_body(input, body)?.len(), 0),
+            Entry::Command(arguments) => (arguments.encode(input, body)?.len(), COMMAND_ENTRY),
+        };
         let flags = if self.capture_stdout {
             CAPTURE_STDOUT
         } else {
             0
         };
-        let entry = if self.command { COMMAND_ENTRY } else { 0 };
         prefix
             .copy_from_slice(&(self.fuel | flags | pin | stdin | input_pin | entry).to_le_bytes());
         Some(&output[..2 + extra + length])
@@ -370,21 +447,22 @@ impl<'a> Metered<'a> {
         } else {
             (None, body)
         };
-        let (arguments, input) = Arguments::decode_body(body)?;
         let capture_stdout = options & CAPTURE_STDOUT != 0;
-        let command = options & COMMAND_ENTRY != 0;
-        if command && !arguments.values().is_empty() {
-            return None;
-        }
+        let (entry, input) = if options & COMMAND_ENTRY == 0 {
+            let (arguments, input) = Arguments::decode_body(body)?;
+            (Entry::Function(arguments), input)
+        } else {
+            let (arguments, input) = CommandArguments::decode(body)?;
+            (Entry::Command(arguments), input)
+        };
         Some((
             Self {
                 fuel,
-                arguments,
+                entry,
                 capture_stdout,
                 expected_sha256: digest,
                 stdin_path,
                 stdin_sha256,
-                command,
             },
             input,
         ))
@@ -460,12 +538,15 @@ mod tests {
         for values in [&[][..], &[1, -2, 3, 4]] {
             let request = Metered {
                 fuel: 42,
-                arguments: Arguments::new(values).unwrap(),
+                entry: if values.is_empty() {
+                    Entry::Command(CommandArguments::default())
+                } else {
+                    Entry::Function(Arguments::new(values).unwrap())
+                },
                 capture_stdout: !values.is_empty(),
                 expected_sha256: (!values.is_empty()).then_some([7; SHA256_BYTES]),
                 stdin_path: (!values.is_empty()).then_some(b"stdin.txt"),
                 stdin_sha256: (!values.is_empty()).then_some([13; SHA256_BYTES]),
-                command: values.is_empty(),
             };
             let bytes = request.encode(b"module", &mut buffer).unwrap();
             let (decoded, input) = Metered::decode(bytes).unwrap();
@@ -474,12 +555,51 @@ mod tests {
             assert_eq!(decoded.expected_sha256, request.expected_sha256);
             assert_eq!(decoded.stdin_path, request.stdin_path);
             assert_eq!(decoded.stdin_sha256, request.stdin_sha256);
-            assert_eq!(decoded.command, request.command);
-            assert_eq!(decoded.arguments.values(), values);
+            match decoded.entry {
+                Entry::Command(arguments) => {
+                    assert!(values.is_empty() && arguments.values().is_empty())
+                }
+                Entry::Function(arguments) => assert_eq!(arguments.values(), values),
+            }
             assert_eq!(input, b"module");
         }
         let above_limit = (MAX_FUEL + 1).to_le_bytes();
         assert!(Metered::decode(&[above_limit[0], above_limit[1], 0, b'x']).is_none());
         assert!(Metered::decode(&[0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn encodes_command_argument_bytes_with_a_bounded_count_and_lengths() {
+        let full = [b'a'; 61];
+        let values = [b"".as_slice(), b"x", full.as_slice()];
+        assert!(CommandArguments::new(&values).is_none());
+        let values = [b"".as_slice(), b"x", &full[..60]];
+        let request = Metered {
+            entry: Entry::Command(CommandArguments::new(&values).unwrap()),
+            fuel: 127,
+            capture_stdout: true,
+            expected_sha256: Some([7; SHA256_BYTES]),
+            stdin_path: Some(&[b's'; PATH_MAX_BYTES]),
+            stdin_sha256: Some([9; SHA256_BYTES]),
+        };
+        let mut buffer = [0; MAX_METERED_BYTES];
+        let path = [b'a'; MESSAGE_MAX_BYTES];
+        let bytes = request.encode(&path, &mut buffer).unwrap();
+        assert_eq!(bytes.len(), MAX_METERED_BYTES);
+        let (decoded, input) = Metered::decode(bytes).unwrap();
+        let Entry::Command(arguments) = decoded.entry else {
+            panic!("expected command mode");
+        };
+        assert_eq!(arguments.values(), &values);
+        assert_eq!(input, &path);
+        let [lo, hi] = COMMAND_ENTRY.to_le_bytes();
+        for invalid in [
+            &[lo, hi, 5, b'x'][..],
+            &[lo, hi, 1, 1, 0, b'x'],
+            &[lo, hi, 1, 1, b'a'],
+            &[lo, hi, 1, 2, b'a'],
+        ] {
+            assert!(Metered::decode(invalid).is_none());
+        }
     }
 }

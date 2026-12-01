@@ -24,7 +24,10 @@ use clv_abi::goal::{
     STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
-pub use clv_abi::wasm::{Arguments as WasmArguments, Metered as MeteredWasm};
+pub use clv_abi::wasm::{
+    Arguments as WasmArguments, CommandArguments as WasiArguments, Entry as WasmEntry,
+    Metered as MeteredWasm,
+};
 use clv_abi::{
     GrantKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PATH_MAX_BYTES, Program, SYS_AGENT_DELEGATE,
     SYS_AGENT_DELEGATE_WITH_FILE, SYS_AGENT_DELEGATE_WITH_FILE_ARG, SYS_AGENT_INVOKE_FILE_TOOL,

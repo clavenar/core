@@ -1,11 +1,14 @@
 use crate::{fs, net, send_reply};
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::wasm::{
-    Arguments, MAX_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered, RESULT_BYTES,
+    Arguments, CommandArguments, Entry, MAX_ARGUMENTS, MAX_COMMAND_ARGUMENT_BYTES,
+    MAX_COMMAND_ARGUMENTS, MAX_FUEL, MAX_STDIN_BYTES, MAX_STDOUT_BYTES, Metered, RESULT_BYTES,
 };
 use clv_abi::{FileReadError, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 
 const _: () = assert!(MAX_ARGUMENTS <= clv_wasm::MAX_PARAMETERS);
+const _: () = assert!(MAX_COMMAND_ARGUMENTS == clv_wasm::MAX_COMMAND_ARGUMENTS);
+const _: () = assert!(MAX_COMMAND_ARGUMENT_BYTES == clv_wasm::MAX_COMMAND_ARGUMENT_BYTES);
 const DEFAULT_FUEL: usize = clv_wasm::MAX_EXECUTION_STEPS;
 const _: () = assert!(MAX_FUEL as usize == DEFAULT_FUEL);
 const _: () = assert!(MAX_STDOUT_BYTES == clv_wasm::MAX_STDOUT_BYTES);
@@ -18,7 +21,7 @@ struct Evaluation<'a> {
     expected_sha256: Option<[u8; SHA256_BYTES]>,
     stdin_path: Option<&'a [u8]>,
     stdin_sha256: Option<[u8; SHA256_BYTES]>,
-    command: bool,
+    command_arguments: Option<CommandArguments<'a>>,
 }
 
 const DEFAULT: Evaluation<'static> = Evaluation {
@@ -27,7 +30,7 @@ const DEFAULT: Evaluation<'static> = Evaluation {
     expected_sha256: None,
     stdin_path: None,
     stdin_sha256: None,
-    command: false,
+    command_arguments: None,
 };
 
 /// Evaluates a WebAssembly launch request and queues its typed reply.
@@ -60,14 +63,17 @@ pub fn reply_to_request(
                 send_reply(ReplyKind::WasmRejected, &[]);
                 return Some(1);
             };
-            let arguments = metered.arguments.values();
+            let (arguments, command_arguments): (&[i32], _) = match &metered.entry {
+                Entry::Function(arguments) => (arguments.values(), None),
+                Entry::Command(arguments) => (&[], Some(*arguments)),
+            };
             let evaluation = Evaluation {
                 fuel: usize::from(metered.fuel),
                 capture_stdout: metered.capture_stdout,
                 expected_sha256: metered.expected_sha256,
                 stdin_path: metered.stdin_path,
                 stdin_sha256: metered.stdin_sha256,
-                command: metered.command,
+                command_arguments,
             };
             if kind == RequestKind::WasmFileMetered {
                 Some(reply_from_file(directory, input, arguments, evaluation))
@@ -97,9 +103,9 @@ fn reply_value(
         let stdout = evaluation
             .capture_stdout
             .then_some(&mut reply[RESULT_BYTES..]);
-        if evaluation.command {
+        if let Some(arguments) = evaluation.command_arguments {
             let (status, written) = clv_wasm::Module::parse_wasi_command(module, bindings)?
-                .run_wasi_command(&mut fuel, stdin, stdout)?;
+                .run_wasi_command_with_args(arguments.values(), &mut fuel, stdin, stdout)?;
             Ok((
                 ReplyKind::WasiExited,
                 status.to_le_bytes(),

@@ -983,12 +983,15 @@ fn wasm_request<'a>(input: &'a [u8], file: bool, mut options: &'a [u8]) -> Optio
     if fuel.is_some() || capture_stdout || expected_sha256.is_some() || stdin_path.is_some() || command {
         let request = agent::MeteredWasm {
             fuel: fuel.unwrap_or(clv_abi::wasm::MAX_FUEL),
-            arguments,
+            entry: if command {
+                agent::WasmEntry::Command(agent::WasiArguments::default())
+            } else {
+                agent::WasmEntry::Function(arguments)
+            },
             capture_stdout,
             expected_sha256,
             stdin_path,
             stdin_sha256,
-            command,
         };
         Some(if file {
             agent::RunRequest::WasmFileMetered(input, request)

@@ -15,7 +15,8 @@ use clv_abi::net::{
     EncodedHttpsAuditWithCollection, EncodedHttpsDenial, HttpsDenial, HttpsRequest,
 };
 use clv_abi::wasm::{
-    Arguments, EncodedLaunchAudit, EvaluationReply, LaunchAudit, MAX_FUEL, Metered, ModuleSource,
+    Arguments, EncodedLaunchAudit, Entry, EvaluationReply, LaunchAudit, MAX_FUEL, Metered,
+    ModuleSource,
 };
 use clv_abi::{CompletionKind, LaunchParent, ReplyKind, RequestKind};
 use sha2::{Digest, Sha256};
@@ -85,10 +86,15 @@ impl GoalAudit {
             }
             RequestKind::WasmMetered | RequestKind::WasmFileMetered => {
                 let (metered, input) = Metered::decode(bytes)?;
-                row.arguments = metered.arguments.values().len() as u8;
+                row.arguments = match metered.entry {
+                    Entry::Function(arguments) => arguments.values().len() as u8,
+                    Entry::Command(arguments) => {
+                        row.command = true;
+                        arguments.values().len() as u8
+                    }
+                };
                 row.fuel = metered.fuel;
                 row.capture_stdout = metered.capture_stdout;
-                row.command = metered.command;
                 row.module_sha256 = metered.expected_sha256;
                 input
             }
