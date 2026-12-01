@@ -112,12 +112,14 @@ kernel and ABI versions, target and Rust toolchain in `build.json`.
 The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm` and
 `command.wasm` with instructions in `BOOT.txt`. The stream example reads
 the bundled `stdin.bin`. The command example exercises an explicit argument,
-the empty environment, captured stdout and WASI exit. The SHA-256 values appear in `build.json` and the guest
-launch commands.
+the empty environment, captured stdout and WASI exit.
+The SHA-256 values appear in `build.json` and the guest launch commands.
 The `portable.cpio` boot archive supplies those files under `/initrd` and
 loads the native worker as `external`.
 The bundle includes a blank `ramfs-tree.img` journal. Follow `BOOT.txt` to
 boot with a writable copy for reviewed publication and recovery.
+The bundle verifier runs the portable worker while recovering the saved
+tree from a read-only journal attachment.
 Add `--verify-reproducible` to compare the kernel, native worker and Wasm modules with
 independent builds. CI requires the hashes to match before
 uploading its default RV64 bundle.

@@ -67,9 +67,10 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
 
         target_dir = Path(directory) / "cargo"
         template = bundle / metadata["ramfs_journal_template"]
-        verify_packaged_ramfs_tree(kernel, template, Path(directory) / "ramfs-work.img")
+        journal = Path(directory) / "ramfs-work.img"
+        prepare_packaged_ramfs_tree(kernel, template, journal)
         wasm_worker = build_cargo_example(target_dir, "wasm_const")
-        verify_packaged_wasm(kernel, wasm_worker, bundle, metadata)
+        verify_packaged_wasm(kernel, wasm_worker, bundle, metadata, journal)
         grant_example = build_cargo_example(target_dir, "read_grant")
         grant_elf = grant_example.read_bytes()
         archive = Path(directory) / "programs.cpio"
@@ -99,7 +100,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
     print(f"RV64 bundle {version} booted and ran independently compiled ELFs and the portable fixtures.")
 
 
-def verify_packaged_ramfs_tree(kernel, template, journal):
+def prepare_packaged_ramfs_tree(kernel, template, journal):
     blank = template.read_bytes()
     assert blank == b"CLVRNM07".ljust(9 * 512, b"\0"), "The RamFS journal template must be blank."
     journal.write_bytes(blank)
@@ -120,18 +121,10 @@ def verify_packaged_ramfs_tree(kernel, template, journal):
             result = guest.command("goal commit")
             assert committed in result, result
             assert b"goal closed" in guest.command("goal close").splitlines()
-    image = journal.read_bytes()
-    with closing(QemuShell(journal, read_only=True, kernel=kernel)) as guest:
-        boot = guest.read_prompt("read-only RamFS tree recovery")
-        assert b"durable rename recovered generation=0x0000000000000002" in boot, boot
-        assert b"inbox" in guest.command("ls /work").splitlines()
-        assert b"cannot open path" in guest.command("cat /work/inbox/note.txt").splitlines()
-        assert b"durable_format=full-tree journal_writes=unavailable" in guest.command("goal status --durable")
-    assert journal.read_bytes() == image
     assert template.read_bytes() == blank
 
 
-def verify_packaged_wasm(kernel, worker, bundle, metadata):
+def verify_packaged_wasm(kernel, worker, bundle, metadata, journal):
     digest = sha256(worker.read_bytes()).hexdigest()
     assert digest == metadata.get("portable_worker_sha256")
     initrd = bundle / metadata["portable_initrd"]
@@ -141,9 +134,15 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
     stdin_pin = metadata.get("wasi_stream_input_sha256")
     assert stdin == b"AB\n" and sha256(stdin).hexdigest() == stdin_pin
     boot_args = ("-initrd", str(initrd), *shell_instruction_clock(0))
-    with closing(QemuShell(kernel=kernel, qemu_args=boot_args)) as guest:
-        boot = guest.read_prompt("external Wasm worker boot")
+    saved_image = journal.read_bytes()
+    with closing(QemuShell(journal, read_only=True, kernel=kernel, qemu_args=boot_args)) as guest:
+        boot = guest.read_prompt("portable boot with read-only RamFS recovery")
         assert b"User ELF measured program=external sha256=" + digest.encode() in boot, boot
+        assert b"durable rename recovered generation=0x0000000000000002" in boot, boot
+        assert b"inbox" in guest.command("ls /work").splitlines()
+        assert b"cannot open path" in guest.command("cat /work/inbox/note.txt").splitlines()
+        assert b"cannot remove directory" in guest.command("rmdir /work/inbox").splitlines()
+        assert b"durable_format=full-tree journal_writes=unavailable" in guest.command("goal status --durable")
         listing = guest.command("ls /initrd").splitlines()
         assert stdin_name.encode() in listing, listing
         cases = (
@@ -180,6 +179,9 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
                 assert f"expected_sha256={pin}".encode() in queued, queued
                 assert f"verified_module_bytes={len(module)}".encode() in queued, queued
                 assert result_fingerprint in queued, queued
+                if fixture == "wasi_stream_fixture":
+                    assert f"expected_stdin_sha256={stdin_pin}".encode() in queued, queued
+                    assert f"verified_stdin_bytes={len(stdin)}".encode() in queued, queued
 
                 output = guest.command("recv external").splitlines()
                 assert all(line in output for line in expected), output
@@ -197,6 +199,7 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata):
                 assert b"queued=yes collected=yes completion=exited" in saved, saved
                 assert result_fingerprint in saved, saved
             print(f"QEMU virtual CPU for {name} with icount shift=0 (ns) {samples}")
+    assert journal.read_bytes() == saved_image
 
 
 def verify_external_grants(kernel, program, program_digest):

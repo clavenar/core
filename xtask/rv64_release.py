@@ -174,10 +174,11 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
             "cp ramfs-tree.img ramfs-work.img\n"
             "qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \\\n"
-            f"  -nic none -kernel {elf.name} -global virtio-mmio.force-legacy=off \\\n"
+            f"  -nic none -kernel {elf.name} -initrd {initrd.name} -global virtio-mmio.force-legacy=off \\\n"
             "  -drive file=ramfs-work.img,format=raw,if=none,id=journal,cache=writeback \\\n"
             "  -device virtio-blk-device,drive=journal\n"
-            "\nExpect durable rename journal ready. Keep ramfs-work.img for the next boot.\n"
+            "\nExpect durable rename journal ready and the portable files under /initrd.\n"
+            "Keep ramfs-work.img for the next boot.\n"
         )
         if network is not None:
             instructions += (
