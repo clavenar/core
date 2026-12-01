@@ -276,7 +276,7 @@ mkdir /work
 write /work/source.txt keep
 goal create --rename-under /work --preserve-file /work/source.txt --require-rename-review echo
 goal grant-file --stage-rename --destination final.txt /work/source.txt
-agent run external --stage-rename final.txt
+agent run external --stage-rename
 wait external
 ls /work
 goal diff --via echo
@@ -285,13 +285,13 @@ cat /work/final.txt
 goal audit --publication
 ```
 
-The external agent stages the name using its startup file handle. The
+The external agent stages the exact name from its startup file handle. The
 original name stays visible until the owner commits the supervisor-reviewed
 change. Expect `keep` in the published file and the reviewer handle in the
-audit. If the agent proposes a different basename, staging is denied with
-`destination-not-granted` in the rename audit. If you grant the file with
-plain `goal grant-file`, staging is denied
-and `goal audit --renames` records `denied=no-rename-grant`.
+audit. If you supply a different basename after `--stage-rename`, staging
+is denied with `destination-not-granted` in the rename audit. A staging grant
+without `--destination` requires the agent to supply the name. A plain file
+grant leads to `denied=no-rename-grant`.
 
 The example also accepts a pair of renames in grant order. Use the same
 contract and sequence as the [two-file walkthrough](#publish-two-renames-in-one-commit)

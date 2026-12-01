@@ -277,17 +277,7 @@ impl TaskFs {
         policy: &RenamePolicy,
     ) -> Result<StagedRename, RenameDenial> {
         let handle = if let Some(granting_goal) = granting_goal {
-            let handle = self.handle(fd).ok_or(RenameDenial::NoRenameGrant)?;
-            let Access::GoalFile {
-                goal,
-                mode: FileGrantMode::StageRename { destination },
-            } = handle.access
-            else {
-                return Err(RenameDenial::NoRenameGrant);
-            };
-            if goal != granting_goal {
-                return Err(RenameDenial::NoRenameGrant);
-            }
+            let (handle, destination) = self.rename_grant(fd, granting_goal)?;
             if destination.is_some_and(|target| target.as_bytes() != new_name) {
                 return Err(RenameDenial::DestinationNotGranted);
             }
@@ -296,6 +286,32 @@ impl TaskFs {
             self.handle(fd).ok_or(RenameDenial::InvalidSource)?
         };
         fs.stage_rename(handle.node, new_name, policy)
+    }
+
+    pub(crate) fn granted_rename_destination(
+        &self,
+        fd: usize,
+        granting_goal: usize,
+    ) -> Result<&[u8], RenameDenial> {
+        let (_, destination) = self.rename_grant(fd, granting_goal)?;
+        destination
+            .map(GrantArgument::as_bytes)
+            .ok_or(RenameDenial::DestinationRequired)
+    }
+
+    fn rename_grant(
+        &self,
+        fd: usize,
+        granting_goal: usize,
+    ) -> Result<(&Handle, Option<&GrantArgument>), RenameDenial> {
+        let handle = self.handle(fd).ok_or(RenameDenial::NoRenameGrant)?;
+        match &handle.access {
+            Access::GoalFile {
+                goal,
+                mode: FileGrantMode::StageRename { destination },
+            } if *goal == granting_goal => Ok((handle, destination.as_ref())),
+            _ => Err(RenameDenial::NoRenameGrant),
+        }
     }
 
     fn from_grant(fs: &mut RamFs, node: Node, access: Access) -> Option<Self> {

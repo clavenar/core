@@ -17,6 +17,11 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, second: usize) -> 
     let staged = match clv::receive_request(&mut buffer) {
         Some(LaunchRequest::Received {
             kind: RequestKind::StageRename,
+            bytes: b"",
+            ..
+        }) => clv::agent::stage_granted_rename(file),
+        Some(LaunchRequest::Received {
+            kind: RequestKind::StageRename,
             bytes: name,
             ..
         }) => clv::agent::stage_rename(file, name),

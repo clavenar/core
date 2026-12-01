@@ -20,7 +20,7 @@ use clv_abi::goal::{
     FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
     GOAL_STATUS_HTTPS, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
     RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, ReviewToken,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    STAGE_GRANTED_RENAME, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -290,9 +290,13 @@ pub(crate) fn dispatch(
         SYS_GOAL_STAGE_RENAME => scheduler
             .stage_goal_rename(a0, fs, a1, a3, |name| memory.copy_from_user(a2, name))
             .unwrap_or(SYSCALL_ERROR),
-        SYS_AGENT_STAGE_RENAME => scheduler
-            .stage_agent_rename(fs, a0, a2, |name| memory.copy_from_user(a1, name))
-            .unwrap_or(SYSCALL_ERROR),
+        SYS_AGENT_STAGE_RENAME if a3 == 0 || (a3 == STAGE_GRANTED_RENAME && a1 == 0 && a2 == 0) => {
+            scheduler
+                .stage_agent_rename(fs, a0, (a3 == 0).then_some(a2), |name| {
+                    memory.copy_from_user(a1, name)
+                })
+                .unwrap_or(SYSCALL_ERROR)
+        }
         SYS_GOAL_RENAME_DIFF if a3 <= 1 => scheduler
             .read_goal_diff(a0, a3 == 1, fs, |changes| {
                 copy_rename_diff(memory, a1, a2, changes)

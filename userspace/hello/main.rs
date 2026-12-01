@@ -30,6 +30,11 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
         // Submit every rename request so the kernel can attribute a missing grant.
         Some(LaunchRequest::Received {
             kind: RequestKind::StageRename,
+            bytes: b"",
+            ..
+        }) => usize::from(!agent::stage_granted_rename(handle)),
+        Some(LaunchRequest::Received {
+            kind: RequestKind::StageRename,
             bytes,
             ..
         }) => usize::from(!agent::stage_rename(handle, bytes)),

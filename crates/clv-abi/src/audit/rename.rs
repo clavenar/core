@@ -21,6 +21,7 @@ pub enum RenameDenial {
     DestinationAlreadyStaged = 11,
     GuestOnly = 12,
     DestinationNotGranted = 13,
+    DestinationRequired = 14,
 }
 
 impl RenameDenial {
@@ -39,6 +40,7 @@ impl RenameDenial {
             11 => Self::DestinationAlreadyStaged,
             12 => Self::GuestOnly,
             13 => Self::DestinationNotGranted,
+            14 => Self::DestinationRequired,
             _ => return None,
         })
     }
@@ -80,11 +82,21 @@ impl<'a> RenameRecord<'a> {
                 Err(
                     RenameDenial::InvalidBasename
                     | RenameDenial::InvalidBuffer
-                    | RenameDenial::GuestOnly,
+                    | RenameDenial::GuestOnly
+                    | RenameDenial::NoRenameGrant
+                    | RenameDenial::DestinationRequired,
                 ),
                 NO_NAME,
             ) => None,
-            (Err(RenameDenial::InvalidBuffer | RenameDenial::GuestOnly), _) | (Ok(()), 0) => {
+            (
+                Err(
+                    RenameDenial::InvalidBuffer
+                    | RenameDenial::GuestOnly
+                    | RenameDenial::DestinationRequired,
+                ),
+                _,
+            )
+            | (Ok(()), 0) => {
                 return None;
             }
             (_, len) if len <= PATH_MAX_BYTES as u64 => {

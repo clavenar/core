@@ -11,6 +11,7 @@ pub use clv_abi::agent::{
     FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation,
     FileToolInvocation, PlanIntent, ResumeReceipt,
 };
+use clv_abi::goal::STAGE_GRANTED_RENAME;
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
     MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, PATH_MAX_BYTES, Program, SYS_AGENT_DELEGATE,
@@ -83,6 +84,7 @@ pub enum RunRequest<'a> {
     Plan(PlanIntent),
     Definition(DefinitionId),
     Checkpoint(DefinitionId),
+    /// An empty name requests the destination bound to the file grant.
     StageRename(&'a [u8]),
     StageRenamePair([&'a [u8]; 2]),
     HttpsProbe,
@@ -188,6 +190,11 @@ pub fn stage_rename(fd: usize, new_name: &[u8]) -> bool {
     super::fs::submit_rename(new_name, |address, length| {
         syscall(SYS_AGENT_STAGE_RENAME, fd, address, length)
     })
+}
+
+/// Stages the exact basename stored in the agent's file grant.
+pub fn stage_granted_rename(fd: usize) -> bool {
+    ecall(SYS_AGENT_STAGE_RENAME, fd, 0, 0, STAGE_GRANTED_RENAME, 0).0 == 0
 }
 
 /// Starts an ordinary helper using bytes from the live agent's reservation.

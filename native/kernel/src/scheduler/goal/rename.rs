@@ -233,14 +233,14 @@ impl Scheduler {
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
         self.shell_goal(handle)?;
-        self.stage_rename(fs, fd, LaunchParent::Shell, length, copy)
+        self.stage_rename(fs, fd, LaunchParent::Shell, Some(length), copy)
     }
 
     pub(crate) fn stage_agent_rename(
         &mut self,
         fs: &mut RamFs,
         fd: usize,
-        length: usize,
+        length: Option<usize>,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
         let (_, member, _) = self.current_agent_member()?;
@@ -252,23 +252,25 @@ impl Scheduler {
         fs: &mut RamFs,
         fd: usize,
         caller: LaunchParent,
-        length: usize,
+        length: Option<usize>,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
         let goal = self.goal.as_mut()?;
+        let task_fs = &self.tasks[self.current].fs;
         let mut buffer = [0; PATH_MAX_BYTES];
         let name = if goal.guest_only {
             Err(RenameDenial::GuestOnly)
-        } else {
+        } else if let Some(length) = length {
             match buffer.get_mut(..length) {
                 Some(name) => copy(name)
                     .then_some(&*name)
                     .ok_or(RenameDenial::InvalidBuffer),
                 None => Err(RenameDenial::InvalidBasename),
             }
+        } else {
+            task_fs.granted_rename_destination(fd, goal.handle)
         };
-        let outcome = name
-            .and_then(|name| goal.stage_rename(fs, &self.tasks[self.current].fs, fd, name, caller));
+        let outcome = name.and_then(|name| goal.stage_rename(fs, task_fs, fd, name, caller));
         goal.audit.renames.record(
             RenameRecord {
                 caller,

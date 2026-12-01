@@ -112,7 +112,7 @@ def verify_external_publication(kernel, program):
         assert b"goal created 0x" in created, created
         grant = guest.command("goal grant-file /work/source-a.txt").splitlines()
         assert b"file granted" in grant, grant
-        launch = guest.command("agent run external --stage-rename final-a.txt")
+        launch = guest.command("agent run external --stage-rename")
         child = re.search(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", launch)
         assert child, launch
         result = guest.command("wait external").splitlines()

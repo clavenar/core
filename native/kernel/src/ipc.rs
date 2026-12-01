@@ -39,7 +39,7 @@ impl MessageKind {
             }
             Self::Request(RequestKind::PlanIntent) => length == 1,
             Self::Request(RequestKind::PlanDefinition) => length == 2,
-            Self::Request(RequestKind::StageRename) => (1..=PATH_MAX_BYTES).contains(&length),
+            Self::Request(RequestKind::StageRename) => length <= PATH_MAX_BYTES,
             Self::Request(RequestKind::StageRenamePair) => {
                 (3..=LAUNCH_REQUEST_MAX_BYTES).contains(&length)
             }

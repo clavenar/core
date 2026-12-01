@@ -3111,6 +3111,33 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
             self.expect_line("cat /work/final report.txt", b"keep")
 
+    def test_agent_can_stage_the_granted_rename_destination(self):
+        with self.boot_shell():
+            self.shell.command("write /source.txt keep")
+            for options, denial in (("", b"no-rename-grant"), ("--stage-rename ", b"destination-required")):
+                goal = self.create_goal("")
+                self.expect_line(f"goal grant-file {options}/source.txt", b"file granted")
+                child = self.launch_agent("--stage-rename")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                self.expect_line("goal diff", b"no staged changes")
+                audit = self.expect_transaction_audit(goal, "renames", 1)
+                self.assertEqual(audit, [
+                    b"name=<unavailable> denied=" + denial + b" caller=agent caller_child=" + child,
+                ])
+                self.expect_line("goal close", b"goal closed")
+
+            goal = self.create_goal("--require-rename-review echo --preserve-file /source.txt")
+            self.expect_line("goal grant-file --stage-rename --destination final.txt /source.txt", b"file granted")
+            child = self.launch_agent("--stage-rename")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            audit = self.expect_transaction_audit(goal, "renames", 1)
+            self.assertEqual(audit, [b'name="final.txt" staged caller=agent caller_child=' + child])
+            self.expect_line("cat /source.txt", b"keep")
+            self.expect_line("cat /final.txt", b"cannot open path")
+            self.expect_line("goal diff --via echo", b"rename /source.txt -> final.txt")
+            self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            self.expect_line("cat /final.txt", b"keep")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

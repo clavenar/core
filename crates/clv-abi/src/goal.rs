@@ -24,6 +24,8 @@ pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
 /// Maximum combined byte length of a canonical source path and a destination basename.
 pub const RENAME_DIFF_MAX_BYTES: usize = 512;
 pub const MAX_GOAL_RENAMES: usize = 2;
+/// Selects the basename stored in the agent's file grant for call 64.
+pub const STAGE_GRANTED_RENAME: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

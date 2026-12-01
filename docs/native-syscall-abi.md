@@ -700,7 +700,7 @@ agent's reply-byte allowance.
 | 61 `goal_stage_rename` | `a0` goal handle, `a1` owner's file handle, `a2` new basename address, `a3` length (1–64 bytes) | 0 when staged, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, optional destination basename at `a2` with byte length in `a3` (0 for any permitted name) | 0 when the ready goal receives the grant, or -1 on rejection |
-| 64 `agent_stage_rename` | `a0` granted file handle, `a1` new basename address, `a2` length (1–64 bytes) | 0 when the calling agent stages the rename, or -1 on rejection |
+| 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename with `a1=a2=0`. | 0 when the calling agent stages the rename, or -1 on rejection |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | 0 when a pending rename was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
@@ -1297,6 +1297,8 @@ and any bound basename matches the proposed name. It uses the same staging
 limit, basename checks and publication rules as call 61. By default the owner
 can review it directly or delegate one review through call 72. Only the owner
 can commit it.
+Mode 1 takes the name from the live descriptor. A staging grant created
+without an exact basename is insufficient for this mode.
 
 Call 66 accepts the owner's open goal handle in any goal state. It releases
 the references held by the pending batch and invalidates its review token.
@@ -1371,7 +1373,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | All clear | `DelegateWithFile` (tag 4) | Two little-endian RV64 words for the helper selector and its reply allowance, followed by 0–64 literal argument bytes |
 | Bit 2 only | `PlanIntent` (tag 5) | One intent byte. Intent 1 for `hello` pins `find-greeting@1`. Other legacy intents retain their original delivery behavior. |
 | Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects the corresponding `find-greeting` definition for `hello`. |
-| Bit 4 only | `StageRename` (tag 7) | 1–64 bytes for the proposed basename. `hello` presents the name and its startup file descriptor to call 64. |
+| Bit 4 only | `StageRename` (tag 7) | 1–64 bytes for a proposed basename, or zero bytes to use the exact basename bound to the grant. The agent calls 64 with its startup file descriptor. |
 | Bit 5 only | `StageRenamePair` (tag 11) | One byte with the first basename's length, followed by both basenames in grant order. Each basename is 1–64 bytes. The request length determines the second length. |
 | Bit 7 only | `HttpsProbe` (tag 16) | Empty request for `hello`. It asks call 77 to admit the [goal's HTTPS operation](#goal-authorized-https). |
 | Bit 8 only | `McpInit` (tag 17) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP initialization](#goal-authorized-https). |
@@ -1896,8 +1898,9 @@ its live agent. Each 88-byte row starts with three little-endian RV64 words
 for the caller, decision and copied basename length. Caller zero identifies
 the shell. An agent row carries the original child launch handle. The final
 64 bytes contain the submitted name followed by zero padding. An empty name
-has length zero. An oversized name, unreadable buffer or guest-only denial
-uses length `u64::MAX` and a zeroed name field. The shell quotes and escapes
+has length zero. An oversized name, unreadable buffer, guest-only denial
+or unavailable granted name uses length `u64::MAX` and a zeroed name field.
+The shell quotes and escapes
 copied bytes and displays `<unavailable>` when the row omits the name.
 
 | Decision code | Result |
@@ -1916,6 +1919,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 11 | `destination-already-staged` — another staged rename targets the same destination path |
 | 12 | `guest-only` — the goal's egress policy denies rename staging |
 | 13 | `destination-not-granted` — the agent proposed a basename different from the one granted for this file |
+| 14 | `destination-required` — the agent requested the granted basename from a staging grant without an exact destination |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and
