@@ -118,8 +118,11 @@ SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
 def rank_steps(spec, release):
-    if set(spec) != {"schema", "definition", "greetings", "farewells"}:
+    if set(spec) - {"fuel"} != {"schema", "definition", "greetings", "farewells"}:
         raise ValueError("local-rank requires greeting and farewell token counts")
+    fuel = spec.get("fuel", 32)
+    if type(fuel) is not int or not 1 <= fuel <= 1024:
+        raise ValueError("local-rank fuel must be an integer between 1 and 1024")
     counts = [spec["greetings"], spec["farewells"]]
     if any(type(n) is not int or not 0 <= n <= 127 for n in counts):
         raise ValueError("local-rank counts must be integers between 0 and 127")
@@ -132,7 +135,7 @@ def rank_steps(spec, release):
          f"--read-bytes {model['bytes']} --reply-bytes 4", CREATED),
         ("goal grant-file --directory /initrd", b"file granted"),
         (f"agent run external --wasm-file {model['name']} --module-sha256 {model['sha256']} "
-         f"--fuel 32 {counts[0]} {counts[1]}", LAUNCHED),
+         f"--fuel {fuel} {counts[0]} {counts[1]}", LAUNCHED),
         ("wait external", b"external exited 0x0000000000000000"),
         ("goal audit --wasm", rb"(?m)\bresult_sha256=(?P<result_sha256>[a-f0-9]{64})\b"),
         ("recv external", rb"(?m)^Wasm result (?P<score>-?[0-9]+)\r?$"),
@@ -173,6 +176,9 @@ class MachineGoal:
             source = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("ascii")
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
+
+        if spec["definition"] == "local-rank":
+            self.receipt["fuel_limit"] = spec.get("fuel", 32)
 
     def advance(self, worker, timeout):
         if self.receipt["state"] != "running" or not select([worker.stdout], [], [], timeout)[0]:
