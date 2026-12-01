@@ -4107,6 +4107,52 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.assertIn(b" staged_by=" + child, rows[0])
                     self.expect_line("goal close", b"goal closed")
 
+    def test_agent_deletion_pair_stages_all_or_nothing(self):
+        source = "/work/obsolete.txt"
+        survivor = "/work/keep.txt"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command(f"write {source} obsolete")
+            self.shell.command(f"write {survivor} original")
+            self.shell.command("write /outside.txt untouched")
+            for case in ("stale", "outside", "publish"):
+                with self.subTest(case=case):
+                    goal = self.create_goal("--publish-under /work --publish-limit 2 --require-rename-review echo")
+                    delete = f"goal grant-file --stage-delete {source}"
+                    written = "/outside.txt" if case == "outside" else survivor
+                    replace = f"goal grant-file --stage-write updated {written}"
+                    ordered = (replace, delete) if case == "stale" else (delete, replace)
+                    for grant in ordered:
+                        self.expect_line(grant, b"file granted")
+                    if case == "stale":
+                        self.shell.command("write /outside.txt changed")
+                    if case == "publish":
+                        self.expect_line("agent run hello --stage-file-pair write delete", b"cannot start agent")
+                    operations = "write delete" if case == "stale" else "delete write"
+                    child = self.launch_agent(f"--stage-file-pair {operations}")
+                    status = 0 if case == "publish" else 1
+                    self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                    self.expect_line(f"cat {source}", b"obsolete")
+                    self.expect_line(f"cat {survivor}", b"original")
+                    if case == "publish":
+                        diff = self.expect_line("goal diff --via echo", b"delete /work/obsolete.txt")
+                        self.assertIn(b'replace /work/keep.txt with "updated"', diff.splitlines())
+                        self.assertIn(b"ready to commit", diff)
+                        self.expect_line("goal commit", b"\x1b[32mfile changes committed\x1b[0m")
+                        self.expect_line(f"cat {source}", b"cannot open path")
+                        self.expect_line(f"cat {survivor}", b"updated")
+                        audit = self.expect_transaction_audit(goal, "publication-digest", 2)
+                        self.assertTrue(all(b" staged_by=" + child in row for row in audit), audit)
+                    else:
+                        self.expect_line("goal diff", b"no staged changes")
+                        reason = b"deletion denied=base-changed" if case == "stale" else b"replacement denied=outside-rename-scope"
+                        self.assertIn(
+                            b"operation=" + reason + b" caller=agent caller_child=" + child,
+                            self.shell.command("goal observe --replay-file-stage"),
+                        )
+                    self.expect_line("goal close", b"goal closed")
+            self.expect_line("cat /outside.txt", b"changed")
+
     def test_durable_creation_recovers_contents_and_batch_digest(self):
         with TemporaryDirectory(prefix="clavenar-durable-creation-") as directory:
             journal = Path(directory) / "tree.img"

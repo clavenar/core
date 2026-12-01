@@ -64,7 +64,8 @@ impl FileGrantMode {
         self.exact_change().and_then(|change| match change {
             FileChange::Rename(_) => Some(GrantedFileChange::Rename),
             FileChange::Replace(_) => Some(GrantedFileChange::Replace),
-            FileChange::Create(_) | FileChange::Delete => None,
+            FileChange::Delete => Some(GrantedFileChange::Delete),
+            FileChange::Create(_) => None,
         })
     }
 
@@ -77,6 +78,7 @@ impl FileGrantMode {
                 Some(FileChange::Rename(destination.as_bytes()))
             }
             Self::StageReplacement(contents) => Some(FileChange::Replace(contents.as_bytes())),
+            Self::StageDeletion { .. } => Some(FileChange::Delete),
             _ => None,
         }
     }
@@ -108,6 +110,7 @@ impl FileGrantMode {
 pub(crate) struct ExactFileStage<'a> {
     node: Node,
     pub(crate) change: FileChange<'a>,
+    base_revision: Option<u64>,
 }
 
 impl ExactFileStage<'_> {
@@ -117,6 +120,9 @@ impl ExactFileStage<'_> {
         policy: &RenamePolicy,
         caller: LaunchParent,
     ) -> Result<StagedFileChange, RenameDenial> {
+        if self.base_revision.is_some_and(|base| base != fs.revision.0) {
+            return Err(RenameDenial::BaseChanged);
+        }
         fs.stage_file_change(self.node, self.change, policy, caller)
     }
 }
@@ -175,6 +181,10 @@ impl Handle {
         Some(ExactFileStage {
             node: self.node,
             change: mode.exact_change()?,
+            base_revision: match mode {
+                FileGrantMode::StageDeletion { base_revision } => Some(*base_revision),
+                _ => None,
+            },
         })
     }
 
@@ -475,21 +485,10 @@ impl TaskFs {
         policy: &RenamePolicy,
         caller: LaunchParent,
     ) -> Result<StagedFileChange, RenameDenial> {
-        let handle = self.handle(fd).ok_or(RenameDenial::NoDeletionGrant)?;
-        let Access::GoalFile {
-            goal: owner,
-            mode: FileGrantMode::StageDeletion { base_revision },
-        } = handle.access
-        else {
-            return Err(RenameDenial::NoDeletionGrant);
-        };
-        if owner != goal {
-            return Err(RenameDenial::NoDeletionGrant);
-        }
-        if base_revision != fs.revision.0 {
-            return Err(RenameDenial::BaseChanged);
-        }
-        fs.stage_file_change(handle.node, FileChange::Delete, policy, caller)
+        self.handle(fd)
+            .and_then(|handle| handle.exact_file_stage(fd, goal, GrantedFileChange::Delete))
+            .ok_or(RenameDenial::NoDeletionGrant)?
+            .stage(fs, policy, caller)
     }
 
     pub(crate) fn stage_granted_replacement(
@@ -560,6 +559,7 @@ impl TaskFs {
             FileChange::Replace(_) if mode.is_for_replacement() => {
                 Some((change, staged.base_revision()))
             }
+            FileChange::Delete if mode.is_for_deletion() => Some((change, staged.base_revision())),
             _ => None,
         }
     }

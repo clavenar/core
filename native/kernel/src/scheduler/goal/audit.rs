@@ -52,9 +52,9 @@ impl GoalAudit {
                 }
                 .encode(),
             ),
-            FileChange::Create(_) | FileChange::Delete => {
-                unreachable!("only rename and replacement use the exact file grants")
-            }
+            // Deletions use the shared denial history and publication audit.
+            FileChange::Delete => {}
+            FileChange::Create(_) => unreachable!("creation uses its own grant"),
         }
     }
 }

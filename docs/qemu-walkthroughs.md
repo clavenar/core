@@ -6434,8 +6434,14 @@ grants before commit discards both staged effects. The independently built
 `stage_rename` example also accepts `agent run external --stage-file-pair`.
 If the second file falls outside the publication directory, the agent
 exits 1 and `goal diff` shows no staged changes. The first file's staging
-audit reports `batch-aborted`. The second file's audit reports the failed
-scope check.
+audit reports `batch-aborted` for a rename or replacement. The file
+staging denial history reports the failed scope check.
+
+To delete the source and still replace the contents of `edit.txt` in one
+batch, use `goal grant-file --stage-delete /work/source.txt` for the
+second grant and `agent run hello --stage-file-pair write delete`.
+The source remains visible until commit. A revision change after the
+deletion grant causes the entire staging request to fail.
 
 ### Observe a reviewed publication
 

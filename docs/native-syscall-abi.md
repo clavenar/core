@@ -700,7 +700,7 @@ agent's reply-byte allowance.
 | 61 `goal_stage_rename` | `a0` goal handle, `a4` staging mode. Mode 0 takes the owner's file handle in `a1` and the new basename address and length (1–64) in `a2` and `a3`. Mode 1 takes the owner's file handle in `a1`, replacement address in `a2`, zero in `a3` and length (0–256) in `a5`. Modes 2 and 3 take the new file's basename address and length (1–64) in `a1` and `a2`, and its contents address and length (0–256) in `a3` and `a5`. Mode 2 stages the file. Mode 3 grants creation to the goal agent. Mode 4 stages deletion of the owner's file handle in `a1`. Set `a2`, `a3` and `a5` to zero. | 0 when staged or granted, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token. With `a4=1`, `a2` points to the expected SHA-256 digest and `a3` is its length (32). | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, 11 on a digest mismatch, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. With `a4=-3` and `a2=a3=0`, grant deletion at the captured revision. | 0 when the ready goal receives the grant, or -1 on rejection |
-| 64 `agent_stage_rename` | `a0` granted file handle in modes 0–6 and 8. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Mode 8 stages the granted deletion. Modes 1, 3 and 8 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. Mode 7 takes zeros in `a0`–`a2` and stages the goal's exact creation grant. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
+| 64 `agent_stage_rename` | `a0` granted file handle in modes 0–6 and 8–9. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Mode 8 stages the granted deletion. Mode 9 previews a deletion staged through that grant. Modes 1, 3, 8 and 9 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. Mode 7 takes zeros in `a0`–`a2` and stages the goal's exact creation grant. | 0 after staging. Preview modes return the copied length in `a0` (zero in mode 9) and the base revision in `a1`. Returns -1 on rejection. |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement, 2 combined denials) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending batch was discarded, 1 when the diff was empty, or -1 for an invalid caller or goal. `a1` holds the discarded content flags on success. |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
@@ -1579,7 +1579,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | Bit 10 only | `McpCall` (tag 19) | Empty request for `hello`. It asks call 77 to admit the [goal's MCP tool call](#goal-authorized-https). |
 | Bit 11 only | `StageReplacement` (tag 20) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 3 to stage the replacement already bound to its file grant. |
 | Bit 12 only | `ProposeReplacement` (tag 21) | 0–64 proposed replacement bytes for `hello`, `external` or `external2`. The agent uses call 64 mode 5 with a size-limited grant. |
-| Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello`, `external` or `external2`. Bit 0 selects exact replacement for the first grant and bit 1 selects exact replacement for the second. A clear bit selects an exact rename. Bits 2–7 must be zero. |
+| Bit 13 only | `StageGrantedFilePair` (tag 22) | One byte for `hello`, `external` or `external2`, with the operation mask described below. |
 | Bit 14 only | `StageCreation` (tag 23) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 7 to stage the exact new file. |
 | Bit 15 only | `StageDeletion` (tag 24) | Empty request for `hello`, `external` or `external2`. The agent uses call 64 mode 8 with its granted file handle. |
 
@@ -1603,12 +1603,20 @@ commit require successful goal completion.
 
 Tag 22 requires two exact grants of the requested kinds in grant order.
 The startup registers follow the same layout. `a2` is kind 3 for two
-renames or kind 4 if either grant is for a replacement. The SDK stages
+renames or kind 4 if either grant is for replacement or deletion. The SDK stages
 both files in one call 64, mode 6. Pass the original handles and the same
 operation mask used at launch. Mode 6 requires an empty pending batch.
 It checks each grant and the combined batch before installing it. A failure
 leaves the previous private state intact. The supervisor reviews the batch
 after successful completion. [Two exact file grants](qemu-walkthroughs.md#give-one-agent-both-file-grants)
+
+For rename and replacement pairs, bits 0 and 1 select replacement for the
+first and second grant when set, and rename when clear. All other bits are
+zero. If either grant is for deletion, set bit 7 and use bits 0–1 for the
+first operation and bits 2–3 for the second. Operation 0 selects rename,
+1 selects replacement and 2 selects deletion. Bits 4–6 must be zero.
+Call 64 mode 9 lets an agent confirm the base revision of its own staged
+deletion through the live grant.
 
 Call 59 returns lifecycle state and the original agent's definition pin in
 one snapshot. The first two bytes hold the intent and revision. The next

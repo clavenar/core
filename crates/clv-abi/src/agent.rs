@@ -56,19 +56,35 @@ pub const LAUNCH_REQUEST_MAX_BYTES: usize = 1 + 2 * PATH_MAX_BYTES;
 pub enum GrantedFileChange {
     Rename = 0,
     Replace = 1,
+    Delete = 2,
 }
+
+const EXTENDED_FILE_PAIR: u8 = 0x80;
 
 pub fn encode_granted_file_pair(changes: [GrantedFileChange; 2]) -> [u8; 1] {
     let [first, second] = changes.map(|change| change as u8);
-    [first | (second << 1)]
+    if changes.contains(&GrantedFileChange::Delete) {
+        [EXTENDED_FILE_PAIR | first | (second << 2)]
+    } else {
+        [first | (second << 1)]
+    }
 }
 
 pub fn decode_granted_file_pair(bytes: &[u8]) -> Option<[GrantedFileChange; 2]> {
-    let &[mask @ 0..=3] = bytes else { return None };
-    Some([mask & 1, mask >> 1].map(|bit| match bit {
-        0 => GrantedFileChange::Rename,
-        _ => GrantedFileChange::Replace,
-    }))
+    let &[mask] = bytes else { return None };
+    let [first, second] = match mask {
+        0..=3 => [mask & 1, mask >> 1],
+        _ if mask & 0xf0 == EXTENDED_FILE_PAIR => [mask & 3, (mask >> 2) & 3],
+        _ => return None,
+    };
+    let decode = |operation| match operation {
+        0 => Some(GrantedFileChange::Rename),
+        1 => Some(GrantedFileChange::Replace),
+        2 => Some(GrantedFileChange::Delete),
+        _ => None,
+    };
+    let changes = [decode(first)?, decode(second)?];
+    (encode_granted_file_pair(changes) == [mask]).then_some(changes)
 }
 
 pub fn encode_rename_pair<'a>(

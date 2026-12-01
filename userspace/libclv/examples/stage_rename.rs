@@ -119,6 +119,7 @@ fn stage_file_pair(grant: usize, files: [usize; 2], request: &[u8]) -> Result<()
         GrantedFileChange::Replace => {
             clv::agent::pending_replacement(file, buffer).map(|(_, base)| base)
         }
+        GrantedFileChange::Delete => clv::agent::pending_deletion(file),
     };
     let first = base(files[0], changes[0], &mut buffer).ok_or(2usize)?;
     (base(files[1], changes[1], &mut buffer) == Some(first))

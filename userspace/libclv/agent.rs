@@ -15,8 +15,8 @@ pub use clv_abi::agent::{
     ORGANIZE_FILE_V4, PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::{
-    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, STAGE_GRANTED_CREATION,
-    STAGE_GRANTED_DELETION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
+    PREVIEW_GRANTED_DELETION, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
+    STAGE_GRANTED_CREATION, STAGE_GRANTED_DELETION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
     STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
@@ -273,6 +273,19 @@ pub fn stage_granted_creation() -> bool {
 /// Stages deletion through the current agent's exact file grant.
 pub fn stage_granted_deletion(fd: usize) -> bool {
     ecall(SYS_AGENT_STAGE_RENAME, fd, 0, 0, STAGE_GRANTED_DELETION, 0).0 == 0
+}
+
+/// Reads the base revision of the deletion staged through this live file grant.
+pub fn pending_deletion(fd: usize) -> Option<u64> {
+    let (result, base, ..) = ecall(
+        SYS_AGENT_STAGE_RENAME,
+        fd,
+        0,
+        0,
+        PREVIEW_GRANTED_DELETION,
+        0,
+    );
+    (result == 0).then_some(base as u64)
 }
 
 /// Stages both exact file effects together in startup grant order.

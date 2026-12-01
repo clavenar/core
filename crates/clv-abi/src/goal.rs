@@ -79,6 +79,8 @@ pub const STAGE_GRANTED_FILE_PAIR: usize = 6;
 pub const STAGE_GRANTED_CREATION: usize = 7;
 /// Stages deletion through the calling agent's live grant in call 64.
 pub const STAGE_GRANTED_DELETION: usize = 8;
+/// Reads the base revision of the calling agent's staged deletion in call 64.
+pub const PREVIEW_GRANTED_DELETION: usize = 9;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 

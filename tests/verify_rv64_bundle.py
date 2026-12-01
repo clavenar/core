@@ -459,6 +459,23 @@ def verify_external_review(kernel, archive, reviewer_digest, stager_digest):
                 assert contents in guest.command("cat /work/obsolete.txt").splitlines()
             assert b"goal closed" in guest.command("goal close").splitlines()
 
+        guest.command("write /work/obsolete.txt obsolete record")
+        guest.command("write /work/edit.txt draft record")
+        policy = create + reviewer_digest + " --agent-sha256 " + stager_digest + " --publish-limit 2"
+        assert b"goal created 0x" in guest.command(policy)
+        assert b"file granted" in guest.command("goal grant-file --stage-delete /work/obsolete.txt").splitlines()
+        assert b"file granted" in guest.command('goal grant-file --stage-write "approved record" /work/edit.txt').splitlines()
+        assert b"agent=0x" in guest.command("agent run external2 --stage-file-pair delete write")
+        assert b"external2 exited 0x0000000000000000" in guest.command("wait external2").splitlines()
+        reviewed = guest.command("goal diff --via external")
+        assert b"delete /work/obsolete.txt" in reviewed.splitlines() and b"ready to commit" in reviewed, reviewed
+        assert b"obsolete record" in guest.command("cat /work/obsolete.txt").splitlines()
+        assert b"draft record" in guest.command("cat /work/edit.txt").splitlines()
+        assert b"file changes committed" in guest.command("goal commit")
+        assert b"cannot open path" in guest.command("cat /work/obsolete.txt").splitlines()
+        assert b"approved record" in guest.command("cat /work/edit.txt").splitlines()
+        assert b"goal closed" in guest.command("goal close").splitlines()
+
 
 def verify_brokered_review(kernel, archive, reviewer_digest, stager_digest, journal, *,
                           model, model_port, mcp_port, calls):

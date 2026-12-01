@@ -805,6 +805,7 @@ fn agent_run_args(
                 let change = |name: &[u8]| match name {
                     b"rename" => Some(agent::GrantedFileChange::Rename),
                     b"write" => Some(agent::GrantedFileChange::Replace),
+                    b"delete" => Some(agent::GrantedFileChange::Delete),
                     _ => None,
                 };
                 agent::RunRequest::StageGrantedFilePair([change(first)?, change(second)?])
