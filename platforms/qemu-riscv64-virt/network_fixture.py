@@ -43,7 +43,10 @@ AUTHENTICATION_CHALLENGE = (
     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"fixture\"\r\n"
     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
 )
-FIXTURE_BEARER = "clavenar-qemu-fixture.".ljust(127, "x") + "="
+MCP_FIXTURE_BEARERS = {
+    "bearer": "clavenar-qemu-fixture.".ljust(127, "x") + "=",
+    "token-in-result": "clavenar-qemu-private-token",
+}
 
 
 class HttpsFixture(NamedTuple):
@@ -1111,7 +1114,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     expected_params = (
         [("mcp-param-search-pattern", "Hello")] if case == "annotated-pattern" and method == "tools/call" else []
     )
-    expected_auth = [f"Bearer {FIXTURE_BEARER}"] if case == "bearer" else []
+    bearer = MCP_FIXTURE_BEARERS.get(case)
+    expected_auth = [f"Bearer {bearer}"] if bearer is not None else []
     params = [(name.lower(), value) for name, value in headers.items() if name.lower().startswith("mcp-param-")]
     if (line != f"POST {profile.mcp_path} HTTP/1.1".encode() or
             headers.get("Host") != f"{profile.hostname}:{profile.port}" or
@@ -1249,6 +1253,11 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         result["result"]["content"][0]["text"] = profile.result_text
         reply = json.dumps(result).encode()
 
+    if method == "tools/call" and case == "token-in-result":
+        result = json.loads(reply)
+        result["result"]["content"][0]["text"] = f"Token: {bearer}"
+        reply = json.dumps(result).encode()
+
     if ((case in ("sse", "sse-notifications") and not notification) or
             (case in ("sse-duplicate", "sse-incomplete", "sse-request") and method == "tools/list")):
         content_type = "text/event-stream; charset=utf-8"
@@ -1300,7 +1309,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         allowance={"short-budget": 13, "max-result": 64,
                    "unicode-result": len(MCP_UNICODE_RESULT.encode())}.get(case), peer=profile.selection,
         tx_limit=tx_limit,
-        bearer=FIXTURE_BEARER if case == "bearer" else None,
+        bearer=MCP_FIXTURE_BEARERS.get(case),
     )
     label = operation.replace("mcp-", "MCP ").encode()
     held_reply = None
@@ -1406,7 +1415,10 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         else:
             reply, spent = label + b" invalid response", 1
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
-                               cancel_reason=cancel_reason)
+                               cancel_reason=cancel_reason, log=log)
+    bearer = MCP_FIXTURE_BEARERS.get(case)
+    if bearer is not None and bearer.encode() in log:
+        raise RuntimeError("The guest console displayed the MCP credential")
     if held_reply is not None:
         peer.send_late_reply(held_reply)
         check_mcp_peer(host, guest, bytearray(), credentials=credentials, case="complete",
@@ -2018,6 +2030,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                     ("mcp-list", "paginated"), ("mcp-list", "unexpected-session"),
                     ("mcp-call", "input-required"), ("mcp-call", "annotated-pattern"),
                     ("mcp-call", "invalid-pattern-header"), ("mcp-call", "bearer"),
+                    ("mcp-call", "token-in-result"),
                 ):
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
@@ -2060,7 +2073,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "sse", "sse-duplicate", "sse-incomplete", "sse-notifications", "sse-request",
                              "session-restored-list", "session-expired-list", "session-expired-call",
                              "stateless-not-found", "authentication-required-list", "authentication-required-call",
-                             "bearer",
+                             "bearer", "token-in-result",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "unicode-result", "unicode-control", "unicode-linebreak",

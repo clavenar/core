@@ -297,6 +297,16 @@ pub(super) fn call_search(
         .result("3", version)
         .and_then(|result| mcp::decode_search_result(result, output))
         .ok_or(Failure::InvalidResponse)?;
+    let token = https.token.as_bytes();
+    if !token.is_empty()
+        && output[..length]
+            .windows(token.len())
+            .any(|part| part == token)
+    {
+        erase_secret(output);
+        erase_secret(response);
+        return Err(Failure::InvalidResponse);
+    }
     let text = core::str::from_utf8(&output[..length]).map_err(|_| Failure::InvalidResponse)?;
     // Keep console output to one line, with an optional final newline.
     if text

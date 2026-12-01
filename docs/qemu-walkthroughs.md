@@ -721,7 +721,10 @@ leaves the transmit balance untouched and that the next goal needs its
 own token. It also checks that the diagnostic HTTPS GET still succeeds
 on the same peer.
 The `mcp-call` and `mcp-modern` fixtures use a synthetic token and verify
-silent entry and the authorization header in each protocol revision.
+silent entry and the authorization header in each protocol revision. If
+the tool result contains the exact bearer token, `netd` clears the result
+and reports an invalid response. QEMU verifies the failure message and
+checks the console transcript for the synthetic token.
 [Bearer authorization header](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1)
 
 ### Call MCP through an IPv4 gateway
