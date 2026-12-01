@@ -30,6 +30,24 @@ def check_cgroup_parent(path):
         os.close(fd)
 
 
+def counters(path):
+    return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
+
+
+def final_usage(group):
+    cpu = counters(group / "cpu.stat")
+    memory = counters(group / "memory.events")
+    tasks = counters(group / "pids.events")
+    usage = {"cpu_usec": cpu["usage_usec"], "throttled_usec": cpu.get("throttled_usec", 0),
+             "memory_limit_events": memory["max"], "oom_kills": memory["oom_kill"],
+             "task_limit_events": tasks["max"]}
+    for name in ("memory", "pids"):
+        peak = group / (name + ".peak")
+        if peak.exists():
+            usage["peak_memory_bytes" if name == "memory" else "peak_tasks"] = int(peak.read_text())
+    return usage
+
+
 @contextmanager
 def worker_group(parent, record, limits):
     if parent is None:
@@ -54,6 +72,10 @@ def worker_group(parent, record, limits):
             record.update(record.data["state"], resources={"pids_max": limits.tasks, "memory_bytes": memory_bytes,
                                                           "swap_bytes": 0, "cpu_percent": limits.cpu_percent})
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:
-            yield procs.fileno()
+            try:
+                yield procs.fileno()
+            finally:
+                if record:
+                    record.update(record.data["state"], resource_usage=final_usage(group))
     finally:
         group.rmdir()
