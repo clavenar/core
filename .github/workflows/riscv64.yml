@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup show
-      - name: Check native MCP and reviewed publication
+      - name: Check native MCP, reviewed publication and checkpoint recovery
         env:
           CLV_MCP_FIXTURE_PORT: "8765"
         shell: bash

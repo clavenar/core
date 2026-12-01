@@ -3611,6 +3611,11 @@ It then reboots the same ELF with the tree journal attached read-only and
 checks the recovered filename, contents, batch digest and committed
 revision. Recovery generates zero network traffic.
 
+The same packaged ELF runs the native MCP checkpoint checks. They recover
+the built-in and pinned external agent results and an authenticated failure
+from read-only storage. The interrupted run retains its peer identity after
+the operator cancels it. These recovery boots also send zero network frames.
+
 #### Replay an organizer decision
 
 Select the session and goal IDs from a settled `organize-file@2` model

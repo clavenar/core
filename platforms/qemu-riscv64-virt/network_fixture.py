@@ -2664,6 +2664,13 @@ def check_native_checkpoint_interruption(image, directory, args, *, credentials,
     print("Host verified interrupted native MCP recovery and cancellation without replay", flush=True)
 
 
+def check_native_checkpoints(image, directory, args, *, credentials, profile):
+    worker = build_cargo_example(directory / "external", "read_grant")
+    for options in ({}, {"worker": worker}, {"case": "tool-error"}):
+        check_native_checkpoint(image, directory, args, credentials=credentials, profile=profile, **options)
+    check_native_checkpoint_interruption(image, directory, args, credentials=credentials, profile=profile)
+
+
 def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extra_peers=(),
               restart=False, pin_secondary=False, packaged=False):
     def openssl(*args):
@@ -2762,10 +2769,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 raise RuntimeError("The TLS bundle is missing verified build metadata")
             args = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
                     "-device", "virtio-rng-device,rng=rng0")
-            check_independent_organizer(bundle / f"{bundle.name}.elf", files, args,
-                                        credentials=valid, profile=profile, version=metadata["kernel_version"],
-                                        durable=True)
-            print("Host verified routed MCP, reviewed publication and recovery from the packaged TLS ELF", flush=True)
+            image = bundle / f"{bundle.name}.elf"
+            check_independent_organizer(image, files, args, credentials=valid, profile=profile,
+                                        version=metadata["kernel_version"], durable=True)
+            check_native_checkpoints(image, files, args, credentials=valid, profile=profile)
+            print("Host verified reviewed publication and native MCP recovery from the packaged TLS ELF", flush=True)
             return
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
@@ -2992,11 +3000,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             boot(image, extra_args=args,
                  verify=partial(check_mcp_certificate_denial, credentials=untrusted, profile=profile))
             print("Host verified routed MCP rejects the untrusted CA before any POST", flush=True)
-            check_native_checkpoint(image, files, args, credentials=valid, profile=profile)
-            worker = build_cargo_example(files / "external", "read_grant")
-            check_native_checkpoint(image, files, args, credentials=valid, profile=profile, worker=worker)
-            check_native_checkpoint(image, files, args, credentials=valid, profile=profile, case="tool-error")
-            check_native_checkpoint_interruption(image, files, args, credentials=valid, profile=profile)
+            check_native_checkpoints(image, files, args, credentials=valid, profile=profile)
             return
 
         if mcp_operation:
