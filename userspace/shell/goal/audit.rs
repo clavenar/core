@@ -167,16 +167,9 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
             let mut records = [Default::default(); AUDIT_CAPACITY];
             let (rows, overwritten) = goal::https_denial_rows(handle, &mut records)?;
             print_snapshot(handle, overwritten, rows.iter().map(HttpsDenial::decode), |denial| {
-                print_line(&[
-                    b"child=",
-                    &hex(denial.child),
-                    b" operation=",
-                    EgressOperation::from(denial.operation).name(),
-                    b" peer=",
-                    denial.peer.name(),
-                    b" status=",
-                    https_status_label(denial.status),
-                ]);
+                let mut line = ConsoleLine::new();
+                write_https_denial(&mut line, denial);
+                line.finish(&[]);
             })
         }
         View::Reflexes => {
@@ -258,6 +251,17 @@ fn print_https(timing: HttpsAuditWithTiming) {
         b" elapsed_ms=",
         decimal((timing.elapsed_ns / 1_000_000) as usize, &mut [0; DIGITS]),
     ]);
+}
+
+fn write_https_denial(line: &mut ConsoleLine, denial: HttpsDenial) {
+    line.write(b"child=");
+    line.write(&hex(denial.child));
+    line.write(b" operation=");
+    line.write(EgressOperation::from(denial.operation).name());
+    line.write(b" peer=");
+    line.write(denial.peer.name());
+    line.write(b" status=");
+    line.write(https_status_label(denial.status));
 }
 
 fn write_egress(line: &mut ConsoleLine, record: EgressRecord) {
@@ -577,6 +581,7 @@ pub(super) fn write_denial_detail(line: &mut ConsoleLine, detail: DenialDetail) 
             line.write(denial_reason_label(reason));
         }
         DenialDetail::Egress(record) => write_egress(line, record),
+        DenialDetail::Https(record) => write_https_denial(line, record),
         DenialDetail::FileStage { caller, operation, reason } => {
             line.write(match operation {
                 FileChangeKind::Rename => b"operation=rename",

@@ -1,4 +1,5 @@
 use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V5};
+use clv_abi::audit::{DenialDetail, DenialEvent};
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
@@ -131,15 +132,18 @@ impl Scheduler {
         if let Err(status) = result
             && let Some(goal) = self.goal.as_mut()
         {
-            goal.audit.https_denials.record(
-                HttpsDenial {
-                    child: launch,
-                    operation: kind,
-                    peer: goal.https_peer,
-                    status,
-                }
-                .encode(),
-            );
+            let denial = HttpsDenial {
+                child: launch,
+                operation: kind,
+                peer: goal.https_peer,
+                status,
+            };
+            goal.audit.https_denials.record(denial.encode());
+            let event = DenialEvent {
+                goal: goal.handle,
+                detail: DenialDetail::Https(denial),
+            };
+            self.record_denial(event);
         }
         result
     }

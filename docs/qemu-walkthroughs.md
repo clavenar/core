@@ -151,9 +151,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The standard build reserves 194 frames of
-4 KiB each, `http-probe` alone reserves 196, and any build with `tls-probe`
-reserves 250.
+pages for both external tasks. The standard build reserves 195 frames of
+4 KiB each, `http-probe` alone reserves 197, and any build with `tls-probe`
+reserves 251.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -3530,6 +3530,12 @@ flight also leaves an empty diff. Its staging audit reports
 `denied=base-changed`. Use `goal revoke-file` to stop an in-flight search.
 The HTTPS audit records `status=file grant revoked` and keeps the bytes
 already charged to the exchange.
+
+Arm `goal observe --on-https-denial echo` before launch to collect a
+bounded alert when the kernel refuses admission. Use
+`goal observe --replay-https --last-closed` after close to check whether the
+same threshold would trigger from the saved audit. Replay uses only the
+recorded counts and leaves pending monitor alerts available.
 
 The [independent agent and reviewer example](#require-an-independent-reviewer)
 also runs this definition. Load both example ELFs in the boot archive.

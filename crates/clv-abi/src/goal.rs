@@ -1384,11 +1384,13 @@ pub enum GoalMonitorKind {
     ReplyBudgetDenial,
     EgressDenial(Option<EgressOperation>),
     FileStageDenial,
+    HttpsDenial,
 }
 
 impl GoalMonitorKind {
     const EGRESS_TRIGGER: usize = 7;
     const FILE_STAGE_TRIGGER: usize = 16;
+    const HTTPS_DENIAL_TRIGGER: usize = 17;
 
     pub const fn register(self) -> usize {
         match self {
@@ -1402,6 +1404,7 @@ impl GoalMonitorKind {
             Self::EgressDenial(None) => Self::EGRESS_TRIGGER,
             Self::EgressDenial(Some(operation)) => Self::EGRESS_TRIGGER + operation as usize,
             Self::FileStageDenial => Self::FILE_STAGE_TRIGGER,
+            Self::HttpsDenial => Self::HTTPS_DENIAL_TRIGGER,
         }
     }
 
@@ -1416,6 +1419,7 @@ impl GoalMonitorKind {
             6 => Some(Self::ReplyBudgetDenial),
             Self::EGRESS_TRIGGER => Some(Self::EgressDenial(None)),
             Self::FILE_STAGE_TRIGGER => Some(Self::FileStageDenial),
+            Self::HTTPS_DENIAL_TRIGGER => Some(Self::HttpsDenial),
             _ => match EgressOperation::from_code((value - Self::EGRESS_TRIGGER) as u64) {
                 Some(operation) => Some(Self::EgressDenial(Some(operation))),
                 None => None,
@@ -1427,7 +1431,10 @@ impl GoalMonitorKind {
         self.is_read_denial_watch()
             || matches!(
                 self,
-                Self::ReplyBudgetDenial | Self::EgressDenial(_) | Self::FileStageDenial
+                Self::ReplyBudgetDenial
+                    | Self::EgressDenial(_)
+                    | Self::FileStageDenial
+                    | Self::HttpsDenial
             )
     }
 
@@ -1476,6 +1483,7 @@ impl GoalMonitorKind {
                 _ => false,
             },
             DenialDetail::FileStage { .. } => matches!(self, Self::FileStageDenial),
+            DenialDetail::Https(_) => matches!(self, Self::HttpsDenial),
         }
     }
 }

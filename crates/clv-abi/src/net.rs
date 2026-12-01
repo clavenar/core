@@ -222,6 +222,7 @@ impl HttpsStatus {
 pub type EncodedHttpsDenial = [[u8; 8]; 4];
 
 /// A live agent's request that ended before an HTTPS exchange was admitted.
+#[derive(Clone, Copy)]
 pub struct HttpsDenial {
     pub child: usize,
     pub operation: HttpsRequest,

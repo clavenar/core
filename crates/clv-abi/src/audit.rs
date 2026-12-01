@@ -20,6 +20,7 @@ pub use rename::{
 
 use crate::agent::SHA256_BYTES;
 use crate::goal::{DenialAction, FileChangeKind};
+use crate::net::HttpsDenial;
 use crate::tool::ToolId;
 use crate::{LaunchParent, NO_CHILD_HANDLE};
 
@@ -396,6 +397,7 @@ pub enum DenialDetail {
         reason: DenialReason,
     },
     Egress(EgressRecord),
+    Https(HttpsDenial),
     FileStage {
         caller: LaunchParent,
         operation: FileChangeKind,
@@ -416,6 +418,7 @@ impl DenialEvent {
     const REPLACEMENT_STAGE: u64 = 6;
     const CREATION_STAGE: u64 = 7;
     const DELETION_STAGE: u64 = 8;
+    const HTTPS_DENIAL: u64 = 9;
 
     pub fn encode(self) -> EncodedDenialEvent {
         let [caller, argument, code] = match self.detail {
@@ -439,6 +442,20 @@ impl DenialEvent {
                 };
                 [caller, operation, code.to_le_bytes()]
             }
+            DenialDetail::Https(record) => [
+                (record.child as u64).to_le_bytes(),
+                [
+                    record.operation as u8,
+                    record.peer as u8,
+                    record.status as u8,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+                Self::HTTPS_DENIAL.to_le_bytes(),
+            ],
             DenialDetail::FileStage {
                 caller,
                 operation,
@@ -472,6 +489,17 @@ impl DenialEvent {
                 argument,
                 (EgressDenial::GuestOnly as u64).to_le_bytes(),
             ])?),
+            Self::HTTPS_DENIAL => {
+                let [operation, peer, status, 0, 0, 0, 0, 0] = argument else {
+                    return None;
+                };
+                DenialDetail::Https(HttpsDenial::decode(&[
+                    caller,
+                    u64::from(operation).to_le_bytes(),
+                    u64::from(peer).to_le_bytes(),
+                    u64::from(status).to_le_bytes(),
+                ])?)
+            }
             code @ (Self::RENAME_STAGE
             | Self::REPLACEMENT_STAGE
             | Self::CREATION_STAGE

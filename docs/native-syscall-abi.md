@@ -2045,6 +2045,10 @@ admission denials, including after goal close. Each row has four little-endian
 64-bit words for the authenticated child launch, operation selector, peer
 selector and refusal status. These denials have no request ID and use no
 Ethernet budget. The shell displays them with `goal audit --https-denials`.
+Monitor selector 17 subscribes to the same admission refusals. The
+denial-event layout carries the child launch in word 1 and packs the
+operation, peer and status into the first three bytes of word 2. The
+remaining bytes are zero and word 3 contains event code 9.
 
 
 View 3 of call 50 records an admitted exchange when it receives a terminal

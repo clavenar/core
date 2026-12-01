@@ -188,11 +188,13 @@ impl Children {
                 | b"--on-read-budget-denial"
                 | b"--on-reply-budget-denial"
                 | b"--on-egress-denial"
+                | b"--on-https-denial"
                 | b"--on-file-stage-denial"
                 | b"--replay-read-scope"
                 | b"--replay-read-budget"
                 | b"--replay-reply-budget"
                 | b"--replay-egress"
+                | b"--replay-https"
                 | b"--replay-file-stage"),
                 arguments,
             ) => {
@@ -202,6 +204,7 @@ impl Children {
                         | b"--replay-read-budget"
                         | b"--replay-reply-budget"
                         | b"--replay-egress"
+                        | b"--replay-https"
                         | b"--replay-file-stage"
                 );
                 let mut options = if replay {
@@ -221,6 +224,7 @@ impl Children {
                         GoalMonitorKind::EgressDenial(None)
                     }
                     b"--on-file-stage-denial" | b"--replay-file-stage" => GoalMonitorKind::FileStageDenial,
+                    b"--on-https-denial" | b"--replay-https" => GoalMonitorKind::HttpsDenial,
                     _ => GoalMonitorKind::ReadBudgetDenial,
                 };
                 let mut threshold = None;
@@ -393,6 +397,7 @@ impl Children {
             | GoalMonitorKind::HelperReadBudgetDenial
             | GoalMonitorKind::ReplyBudgetDenial
             | GoalMonitorKind::EgressDenial(_)
+            | GoalMonitorKind::HttpsDenial
             | GoalMonitorKind::FileStageDenial => ReplyKind::DenialAlert,
         };
         let denial_watch = monitor.kind.is_denial_watch();

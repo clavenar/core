@@ -1745,6 +1745,8 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         )
         if external_digests is not None:
             require("agent run external --plan organize-file@5", b"agent program digest mismatch")
+        if case == "missing-grant":
+            require("goal observe --on-https-denial echo", b"goal monitor=0x")
         launched = require(f"agent run {worker} --plan organize-file@5", b" child=0x")
         child = re.search(rb"child=(0x[0-9a-f]{16})", launched)[1]
         if external_digests is not None:
@@ -1804,6 +1806,8 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             local = "changed during the HTTPS exchange"
         if case == "missing-grant":
             require(f"recv {worker}", b"MCP call grant required")
+            require("goal observe --replay-https --after-denials 2", b"matches=1 threshold=2",
+                    b"result=below-threshold", b"first retained match " + row)
         require("cat /work/source.txt", local.encode())
         require("cat /work/final.txt", b"cannot open path")
         if case == "complete":
@@ -1823,6 +1827,10 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         require("goal close", b"goal closed")
         if denial is not None:
             require("goal audit --https-denials --last-closed", b"entries=1 overwritten=0", row)
+        if case == "missing-grant":
+            require("goal observe --replay-https --last-closed", b"matches=1 threshold=1",
+                    b"result=would-trigger", b"first retained match " + row)
+            require("goal observe --collect", b"https-denial alert goal=", row, b"suppressed=0")
 
 
 def check_independent_organizer(image, files, args, *, credentials, profile, version=None):
