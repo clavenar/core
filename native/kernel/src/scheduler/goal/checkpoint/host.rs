@@ -223,6 +223,10 @@ impl Scheduler {
         {
             return Err(Unavailable);
         }
+        self.checkpoint_disk
+            .as_ref()
+            .ok_or(Unavailable)?
+            .require_resume_write()?;
         let receipt = self.reconcile_host_checkpoint(pending)?;
         self.prepare_live_checkpoint_resume(
             slot,

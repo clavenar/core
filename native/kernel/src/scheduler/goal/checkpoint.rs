@@ -1310,6 +1310,7 @@ impl Scheduler {
         }
         let (recovered, completed) = if let Some(pending) = journal.host_pending() {
             let (program, agent_digest) = self.checkpoint_identity(pending.executable)?;
+            journal.require_resume_write()?;
             let receipt = self.reconcile_host_checkpoint(pending)?;
             (
                 RecoveredGoal {

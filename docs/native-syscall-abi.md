@@ -2000,6 +2000,10 @@ length of the typed reply. A live or recovered resume rechecks the pinned
 definition and limited tool scope. After recovery the new goal can only
 finish the reply.
 
+Call 41 checks that the journal can accept the completion record before
+requesting a host receipt. An unwritable pending checkpoint returns -1 in
+`a0` and 5 in `a3`. Its saved reservation remains pending.
+
 Call 41 accepts two receipt modes for both live and recovered checkpoints.
 With `a1=0`, a pending lookup returns -1 in `a0` and 1 in `a3`. With
 `a1=1` (`RESUME_WAIT_FOR_RECEIPT`), the shell sleeps while the lookup is

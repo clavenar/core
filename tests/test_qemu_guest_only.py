@@ -7493,6 +7493,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 with self.boot_shell(checkpoint, read_only=True) as boot:
                     self.assertIn(b"agent host checkpoint recovered (pending)", boot.splitlines())
                     self.expect_checkpoint_status(b"checkpoint=host-pending journal_writes=unavailable")
+                    self.expect_line("agent resume", b"checkpoint journal writes unavailable")
                     self.expect_line("goal status", b"no current goal")
                 self.assertEqual(checkpoint.read_bytes(), pending)
 
