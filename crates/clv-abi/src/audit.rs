@@ -11,7 +11,10 @@ pub use publication::{
     PublicationObservation, PublicationOutcome, PublicationRecord, PublicationReviewer,
     PublishedFileChange,
 };
-pub use rename::{EncodedRenameRecord, RenameDenial, RenameRecord};
+pub use rename::{
+    EncodedRenameRecord, EncodedReplacementRecord, GOAL_AUDIT_REPLACEMENTS, RenameDenial,
+    RenameRecord, ReplacementRecord,
+};
 
 use crate::agent::SHA256_BYTES;
 use crate::goal::DenialAction;

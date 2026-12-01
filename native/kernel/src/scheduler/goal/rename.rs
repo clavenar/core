@@ -1,11 +1,12 @@
 use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4};
 use clv_abi::audit::{
     PublicationObservation, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
+    ReplacementRecord,
 };
 use clv_abi::goal::{
-    CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FILE_REPLACEMENT_MAX_BYTES,
-    FileChange, GoalDeadline, GoalStatus, PublicationError, RenameJournalStatus,
-    RenameReviewReceipt, ReviewToken, TimedRenameReview, TimedReviewToken,
+    CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FileChange, GoalDeadline,
+    GoalStatus, PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken,
+    TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -154,13 +155,45 @@ impl Goal {
         self.add_file_change(fs, change)
     }
 
-    fn can_stage_replacement(&self) -> bool {
-        !self.guest_only
-            && self.is_active()
-            && self
-                .rename
-                .as_ref()
-                .is_none_or(|pending| pending.changes.len() < self.rename_limit)
+    fn check_replacement_staging(&self) -> Result<(), RenameDenial> {
+        if self.guest_only {
+            return Err(RenameDenial::GuestOnly);
+        }
+        if !self.is_active() {
+            return Err(RenameDenial::GoalInactive);
+        }
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|pending| pending.changes.len() == self.rename_limit)
+        {
+            return Err(RenameDenial::AlreadyStaged);
+        }
+        Ok(())
+    }
+
+    fn record_replacement(
+        &mut self,
+        fs: &mut RamFs,
+        caller: LaunchParent,
+        requested: Option<usize>,
+        staged: Result<StagedFileChange, RenameDenial>,
+    ) -> Option<usize> {
+        let bytes = match &staged {
+            Ok(change) => Some(change.diff().payload().len()),
+            Err(RenameDenial::GuestOnly) => None,
+            Err(_) => requested,
+        };
+        let outcome = staged.and_then(|change| self.add_file_change(fs, change));
+        self.audit.replacements.record(
+            ReplacementRecord {
+                caller,
+                bytes,
+                outcome,
+            }
+            .encode(),
+        );
+        outcome.ok().map(|()| 0)
     }
 
     fn add_file_change(
@@ -277,22 +310,14 @@ impl Scheduler {
         length: usize,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
-        let goal = self.shell_goal(handle)?;
-        if !goal.can_stage_replacement() {
-            return None;
-        }
-        let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
-        let contents = buffer.get_mut(..length)?;
-        if !contents.is_empty() && !copy(contents) {
-            return None;
-        }
+        self.shell_goal(handle)?;
         let goal = self.goal.as_mut()?;
-        let staged = self.tasks[self.current]
-            .fs
-            .stage_replacement(fs, fd, contents, &goal.rename_policy)
-            .ok()?;
-        goal.add_file_change(fs, staged).ok()?;
-        Some(0)
+        let staged = goal.check_replacement_staging().and_then(|()| {
+            self.tasks[self.current]
+                .fs
+                .stage_replacement(fs, fd, length, &goal.rename_policy, copy)
+        });
+        goal.record_replacement(fs, LaunchParent::Shell, Some(length), staged)
     }
 
     pub(crate) fn stage_agent_rename(
@@ -313,30 +338,21 @@ impl Scheduler {
         length: Option<usize>,
         copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Option<usize> {
-        let (goal, member, _) = self.current_agent_member()?;
-        if !goal.can_stage_replacement() {
-            return None;
-        }
-        let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
-        let proposal = if let Some(length) = length {
-            let contents = buffer.get_mut(..length)?;
-            if !contents.is_empty() && !copy(contents) {
-                return None;
-            }
-            Some(&*contents)
-        } else {
-            None
-        };
-        let staged = self.tasks[self.current].fs.stage_granted_replacement(
-            fs,
-            fd,
-            goal.handle,
-            member.handle,
-            &goal.rename_policy,
-            proposal,
-        )?;
-        self.goal.as_mut()?.add_file_change(fs, staged).ok()?;
-        Some(0)
+        let (_, member, _) = self.current_agent_member()?;
+        let child = member.handle;
+        let goal = self.goal.as_mut()?;
+        let staged = goal.check_replacement_staging().and_then(|()| {
+            self.tasks[self.current].fs.stage_granted_replacement(
+                fs,
+                fd,
+                goal.handle,
+                child,
+                &goal.rename_policy,
+                length,
+                copy,
+            )
+        });
+        goal.record_replacement(fs, LaunchParent::Agent(child), length, staged)
     }
 
     pub(crate) fn agent_file_change_preview(&self, fd: usize) -> Option<(FileChange<'_>, u64)> {

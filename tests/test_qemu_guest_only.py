@@ -3544,6 +3544,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.shell.command(f"write {path} original")
             self.create_goal("--egress guest-only")
             self.expect_line(f"goal grant-file --stage-write-limit 1 {path}", b"cannot grant file")
+            self.expect_line(f"goal stage-write {path} private", b"cannot stage replacement")
+            self.expect_line(
+                "goal audit --replacements",
+                b"replacement_bytes=<unavailable> denied=guest-only caller=shell",
+            )
             self.expect_line("goal close", b"goal closed")
             for case in ("oversize", "stale", "exact", "read", "no-proposal", "revoke", "empty", "publish"):
                 with self.subTest(case=case):
@@ -3562,9 +3567,21 @@ class GuestOnlyShellTest(unittest.TestCase):
                     if case == "stale":
                         self.shell.command("write /work/unrelated.txt newer")
                     argument = "" if case == "no-proposal" else f' "{proposed}"'
-                    self.launch_agent(f"--stage-write{argument}")
+                    child = self.launch_agent(f"--stage-write{argument}")
                     admitted = case in ("revoke", "empty", "publish")
                     self.expect_line("wait hello", f"hello exited 0x{int(not admitted):016x}".encode())
+                    decision = {
+                        "oversize": b"denied=replacement-too-large",
+                        "stale": b"denied=base-changed",
+                        "exact": b"denied=no-replacement-grant",
+                        "read": b"denied=no-replacement-grant",
+                        "no-proposal": b"denied=no-replacement-grant",
+                    }.get(case, b"staged")
+                    size = b"<unavailable>" if case == "no-proposal" else str(len(proposed)).encode()
+                    row = b"replacement_bytes=%s %s caller=agent caller_child=%s" % (size, decision, child)
+                    audit = self.expect_line("goal audit --replacements", row)
+                    if proposed:
+                        self.assertNotIn(proposed.encode(), audit)
                     self.expect_line(f"cat {path}", b"original")
                     if admitted:
                         row = f'replace {path} with "{proposed}"'.encode()
@@ -3582,6 +3599,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                     else:
                         self.expect_line("goal diff", b"no staged changes")
                     self.expect_line("goal close", b"goal closed")
+
+    def test_replacement_audit_survives_close_with_bounded_history(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/source.txt original")
+            self.shell.command("write /outside.txt sentinel")
+            goal = self.create_goal("--publish-under /work")
+            for size in range(5):
+                literal = "P" * size
+                self.expect_line(f'goal stage-write /outside.txt "{literal}"', b"cannot stage replacement")
+            self.expect_line('goal stage-write /work/source.txt "new"', b"replacement staged")
+            header = b"goal=%s entries=4 overwritten=2" % goal
+            opened = self.expect_line("goal audit --replacements", header)
+            self.expect_line("goal close", b"goal closed")
+            closed = self.expect_line("goal audit --last-closed --replacements", header)
+            rows = [
+                b"replacement_bytes=%d denied=outside-rename-scope caller=shell" % size
+                for size in range(2, 5)
+            ] + [b"replacement_bytes=3 staged caller=shell"]
+            for snapshot in (opened, closed):
+                self.assertEqual([line for line in snapshot.splitlines() if line.startswith(b"replacement_bytes=")], rows)
+            self.expect_line("cat /work/source.txt", b"original")
+            self.expect_line("cat /outside.txt", b"sentinel")
 
     def test_mixed_file_changes_publish_as_one_revision(self):
         edit = "/work/edit.txt"

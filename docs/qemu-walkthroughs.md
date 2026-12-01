@@ -6056,6 +6056,7 @@ goal create --publish-under /work --require-rename-review echo
 goal grant-file --stage-write-limit 16 /work/source.txt
 agent run hello --stage-write "proposed text"
 wait hello
+goal audit --replacements
 cat /work/source.txt
 goal diff --via echo
 goal commit
@@ -6064,6 +6065,7 @@ goal close
 ```
 
 The agent exits 0 and the two reads return `original` and `proposed text`.
+The audit shows `replacement_bytes=13 staged` with the agent's child handle.
 The agent exits 1 if it exceeds the grant or the public RamFS revision
 changes after the grant. `--stage-write ""` proposes an empty file under
 a size-limited grant. The shell's typed request carries up to 64 bytes.

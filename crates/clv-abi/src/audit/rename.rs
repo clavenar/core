@@ -1,4 +1,5 @@
 use super::{decode_caller, encode_caller};
+use crate::goal::FILE_REPLACEMENT_MAX_BYTES;
 use crate::{LaunchParent, PATH_MAX_BYTES};
 
 /// Caller, decision, copied name length, then the zero-padded basename.
@@ -24,6 +25,8 @@ pub enum RenameDenial {
     DestinationRequired = 14,
     PlanRequired = 15,
     HostToolRequired = 16,
+    NoReplacementGrant = 17,
+    ReplacementTooLarge = 18,
 }
 
 impl RenameDenial {
@@ -45,7 +48,59 @@ impl RenameDenial {
             14 => Self::DestinationRequired,
             15 => Self::PlanRequired,
             16 => Self::HostToolRequired,
+            17 => Self::NoReplacementGrant,
+            18 => Self::ReplacementTooLarge,
             _ => return None,
+        })
+    }
+}
+
+/// Selects replacement staging decisions in call 65.
+pub const GOAL_AUDIT_REPLACEMENTS: usize = 1;
+
+/// Caller, decision and byte count. This record never holds replacement contents.
+pub type EncodedReplacementRecord = [[u8; 8]; 3];
+
+pub struct ReplacementRecord {
+    pub caller: LaunchParent,
+    pub bytes: Option<usize>,
+    pub outcome: Result<(), RenameDenial>,
+}
+
+impl ReplacementRecord {
+    pub fn encode(self) -> EncodedReplacementRecord {
+        [
+            encode_caller(self.caller),
+            self.outcome
+                .err()
+                .map_or(0, |reason| reason as u64)
+                .to_le_bytes(),
+            self.bytes
+                .map_or(u64::MAX, |bytes| bytes as u64)
+                .to_le_bytes(),
+        ]
+    }
+
+    pub fn decode([caller, code, bytes]: &EncodedReplacementRecord) -> Option<Self> {
+        let outcome = match u64::from_le_bytes(*code) {
+            0 => Ok(()),
+            code => Err(RenameDenial::from_code(code)?),
+        };
+        let bytes = match u64::from_le_bytes(*bytes) {
+            u64::MAX => None,
+            bytes => Some(usize::try_from(bytes).ok()?),
+        };
+        match outcome {
+            Ok(()) if !bytes.is_some_and(|bytes| bytes <= FILE_REPLACEMENT_MAX_BYTES) => {
+                return None;
+            }
+            Err(RenameDenial::GuestOnly) if bytes.is_some() => return None,
+            _ => {}
+        }
+        Some(Self {
+            caller: decode_caller(*caller)?,
+            bytes,
+            outcome,
         })
     }
 }

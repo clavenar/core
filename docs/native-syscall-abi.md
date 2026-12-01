@@ -701,7 +701,7 @@ agent's reply-byte allowance.
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
-| 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
+| 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending change was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal. `a1` is 1 if a replacement was discarded. |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
 | 68 `goal_observe` | `a0` observer's writable user destination, `a1` capacity in bytes | 64 after copying the snapshot and queuing the same record for the parent, or -1 on failure |
@@ -1200,10 +1200,10 @@ invalidates unused resume authority.
 
 ## Rename review and publication
 
-Call 63 refuses rename and replacement grants for guest-only goals. Calls 61 and 64 reject
-staging before copying the requested data. Rename denials are recorded in
-the staging audit. Call 62 rejects guest-only publication before consuming
-a review token or writing to RamFS or the journal.
+Call 63 refuses rename and replacement grants for guest-only goals.
+Calls 61 and 64 reject staging before copying the requested data and
+record the denial in the staging audit. Call 62 rejects guest-only
+publication before consuming a review token or writing to RamFS or the journal.
 [Guest-only rename walkthrough](qemu-walkthroughs.md#block-guest-only-rename-publication)
 
 Calls 61, 63 and 64 require an ordinary linked writable file for a rename.
@@ -1969,7 +1969,7 @@ An invalid scope, handle or caller returns -1. The shell command
 
 ### Rename staging audit
 
-Call 65 lets the owner read the staging decisions from calls 61 and 64.
+Call 65 view 0 lets the owner read rename staging decisions from calls 61 and 64.
 The kernel records each attempt after authenticating the goal owner or
 its live agent. Each 88-byte row starts with three little-endian RV64 words
 for the caller, decision and copied basename length. Caller zero identifies
@@ -1998,6 +1998,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 13 | `destination-not-granted` — the agent proposed a basename different from the one granted for this file |
 | 14 | `destination-required` — the agent requested the granted basename from a staging grant without an exact destination |
 | 15 | `plan-required` — the model-backed organizer has yet to collect a valid `search` decision |
+| 16 | `host-tool-required` — the combined organizer has yet to collect a nonempty host tool reply |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and
@@ -2005,6 +2006,24 @@ staging slot, resolves the file descriptor and validates the source and
 destination. A failed launch or shell path open ends before a staging call.
 Revocation, cancellation, goal expiry and publication preserve earlier
 decisions. A successful close saves the staging history in the snapshot.
+
+#### Replacement staging audit
+
+View 1 returns the four most recent replacement staging attempts in their
+own history. The kernel authenticates the same callers as for view 0.
+Each row contains three little-endian RV64 words for the caller, decision
+and byte count. The byte count describes the accepted replacement or the
+length supplied by the caller. `u64::MAX` means the count is unavailable.
+Guest-only denials always omit the count. The row contains neither the file
+contents nor the path. Separate overwritten counts track the two views.
+
+Replacement staging uses the applicable shared decision codes above.
+`base-changed` also covers a size-limited grant whose captured revision
+has changed. Code 17 (`no-replacement-grant`) means the agent lacks a
+live grant of the required kind. Code 18 (`replacement-too-large`) means
+the proposed length exceeds the granted limit or maximum replacement size.
+`goal audit --replacements` reads the open goal's audit. After a successful
+close, `goal audit --last-closed --replacements` reads the retained snapshot.
 
 ### Publication audit
 

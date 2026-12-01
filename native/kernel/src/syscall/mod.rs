@@ -441,7 +441,7 @@ pub(crate) fn dispatch(
             }),
         SYS_GOAL_RENAME_AUDIT => write_audit_result(
             frame,
-            scheduler.goal_rename_audit(a0, |bytes| memory.copy_to_user(bytes, a1, a2)),
+            scheduler.goal_staging_audit(a0, a3, |bytes| memory.copy_to_user(bytes, a1, a2)),
         ),
         SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER => {
             PublicationAuditView::from_register(frame.registers[REG_A4])

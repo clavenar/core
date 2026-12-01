@@ -1,8 +1,9 @@
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
     EncodedEgressRecord, EncodedPublicationRecord, EncodedRecordWithTool, EncodedReflexRecord,
-    EncodedRenameRecord, EncodedReplyRecord, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
-    PublicationAuditView, PublicationOutcome, PublicationReviewer, ReplyRecord,
+    EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_REPLACEMENTS,
+    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome,
+    PublicationReviewer, ReplyRecord,
 };
 use clv_abi::goal::MAX_GOAL_RENAMES;
 use clv_abi::net::EncodedHttpsAuditWithTiming;
@@ -19,6 +20,7 @@ pub(super) struct GoalAudit {
     pub(super) reflexes: AuditHistory<EncodedReflexRecord>,
     pub(super) replies: ReplyHistory,
     pub(super) renames: AuditHistory<EncodedRenameRecord>,
+    pub(super) replacements: AuditHistory<EncodedReplacementRecord>,
     pub(super) publication: PublicationHistory,
 }
 
@@ -276,12 +278,18 @@ impl Scheduler {
         self.shell_audit(handle)?.replies.read(copy)
     }
 
-    pub(crate) fn goal_rename_audit(
+    pub(crate) fn goal_staging_audit(
         &self,
         handle: usize,
+        view: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        self.shell_audit(handle)?.renames.read(copy)
+        let audit = self.shell_audit(handle)?;
+        match view {
+            0 => audit.renames.read(copy),
+            GOAL_AUDIT_REPLACEMENTS => audit.replacements.read(copy),
+            _ => None,
+        }
     }
 
     pub(crate) fn goal_publication_audit(

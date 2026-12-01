@@ -8,7 +8,7 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
     EgressDenial, EgressOperation, EgressRecord, PublicationOutcome, PublicationRecord,
     PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
-    ReplyRecord,
+    ReplacementRecord, ReplyRecord,
 };
 use clv_abi::goal::DenialAction;
 use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithTiming};
@@ -25,6 +25,7 @@ enum View {
     Replies,
     Reads,
     Renames,
+    Replacements,
     Publication,
 }
 
@@ -42,6 +43,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         b"--replies" => View::Replies,
         b"--reads" => View::Reads,
         b"--renames" => View::Renames,
+        b"--replacements" => View::Replacements,
         b"--publication" => View::Publication,
         _ => return Entry::Audit.usage(),
     };
@@ -88,6 +90,11 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 rows.iter().map(RenameRecord::decode),
                 print_rename,
             )
+        }
+        View::Replacements => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::replacement_audit_rows(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(ReplacementRecord::decode), print_replacement)
         }
         View::Reads => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
@@ -305,8 +312,8 @@ fn print_delegation(record: DelegationRecordWithTool<'_>) {
     ]);
 }
 
-fn print_rename(entry: RenameRecord<'_>) {
-    let decision: &[u8] = match entry.outcome {
+fn staging_decision_label(outcome: Result<(), RenameDenial>) -> &'static [u8] {
+    match outcome {
         Ok(()) => b" staged",
         Err(RenameDenial::NoRenameGrant) => b" denied=no-rename-grant",
         Err(RenameDenial::InvalidBasename) => b" denied=invalid-basename",
@@ -324,7 +331,12 @@ fn print_rename(entry: RenameRecord<'_>) {
         Err(RenameDenial::DestinationRequired) => b" denied=destination-required",
         Err(RenameDenial::PlanRequired) => b" denied=plan-required",
         Err(RenameDenial::HostToolRequired) => b" denied=host-tool-required",
-    };
+        Err(RenameDenial::NoReplacementGrant) => b" denied=no-replacement-grant",
+        Err(RenameDenial::ReplacementTooLarge) => b" denied=replacement-too-large",
+    }
+}
+
+fn print_rename(entry: RenameRecord<'_>) {
     let mut line = ConsoleLine::new();
     line.write(b"name=");
     if let Some(name) = entry.basename {
@@ -334,7 +346,15 @@ fn print_rename(entry: RenameRecord<'_>) {
     }
     let mut child = [0; 18];
     let (caller, identity) = caller_fields(entry.caller, &mut child);
-    line.finish(&[decision, caller, identity]);
+    line.finish(&[staging_decision_label(entry.outcome), caller, identity]);
+}
+
+fn print_replacement(entry: ReplacementRecord) {
+    let mut digits = [0; DIGITS];
+    let bytes = entry.bytes.map_or(&b"<unavailable>"[..], |bytes| decimal(bytes, &mut digits));
+    let mut child = [0; 18];
+    let (caller, identity) = caller_fields(entry.caller, &mut child);
+    print_line(&[b"replacement_bytes=", bytes, staging_decision_label(entry.outcome), caller, identity]);
 }
 
 pub(super) fn publication_outcome_label(outcome: PublicationOutcome) -> &'static [u8] {

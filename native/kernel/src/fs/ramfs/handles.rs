@@ -161,6 +161,21 @@ impl<const N: usize> GrantBytes<N> {
     }
 }
 
+fn copy_replacement(
+    buffer: &mut [u8; FILE_REPLACEMENT_MAX_BYTES],
+    length: usize,
+    copy: impl FnOnce(&mut [u8]) -> bool,
+) -> Result<&[u8], RenameDenial> {
+    let contents = buffer
+        .get_mut(..length)
+        .ok_or(RenameDenial::ReplacementTooLarge)?;
+    if contents.is_empty() || copy(contents) {
+        Ok(contents)
+    } else {
+        Err(RenameDenial::InvalidBuffer)
+    }
+}
+
 /// Pins the shell-authorized file and its grant rules while the goal can admit a child.
 pub(crate) struct FileGrant {
     node: Node,
@@ -347,12 +362,15 @@ impl TaskFs {
         &self,
         fs: &mut RamFs,
         fd: usize,
-        contents: &[u8],
+        length: usize,
         policy: &RenamePolicy,
+        copy: impl FnOnce(&mut [u8]) -> bool,
     ) -> Result<StagedFileChange, RenameDenial> {
         let node = self
             .node_for_handle(fd)
             .ok_or(RenameDenial::InvalidSource)?;
+        let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+        let contents = copy_replacement(&mut buffer, length, copy)?;
         fs.stage_file_change(
             node,
             FileChange::Replace(contents),
@@ -368,25 +386,35 @@ impl TaskFs {
         goal: usize,
         child: usize,
         policy: &RenamePolicy,
-        proposal: Option<&[u8]>,
-    ) -> Option<StagedFileChange> {
-        let handle = self.handle(fd)?;
+        proposal_length: Option<usize>,
+        copy: impl FnOnce(&mut [u8]) -> bool,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        let handle = self.handle(fd).ok_or(RenameDenial::NoReplacementGrant)?;
         let Access::GoalFile { goal: owner, mode } = &handle.access else {
-            return None;
+            return Err(RenameDenial::NoReplacementGrant);
         };
         if *owner != goal {
-            return None;
+            return Err(RenameDenial::NoReplacementGrant);
         }
-        let contents = match (mode, proposal) {
+        let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+        let contents = match (mode, proposal_length) {
             (FileGrantMode::StageReplacement(contents), None) => contents.as_bytes(),
             (
                 FileGrantMode::StageReplacementLimit {
                     maximum,
                     base_revision,
                 },
-                Some(contents),
-            ) if contents.len() <= *maximum && fs.revision.0 == *base_revision => contents,
-            _ => return None,
+                Some(length),
+            ) => {
+                if fs.revision.0 != *base_revision {
+                    return Err(RenameDenial::BaseChanged);
+                }
+                if length > *maximum {
+                    return Err(RenameDenial::ReplacementTooLarge);
+                }
+                copy_replacement(&mut buffer, length, copy)?
+            }
+            _ => return Err(RenameDenial::NoReplacementGrant),
         };
         fs.stage_file_change(
             handle.node,
@@ -394,7 +422,6 @@ impl TaskFs {
             policy,
             LaunchParent::Agent(child),
         )
-        .ok()
     }
 
     pub(crate) fn staged_file_change<'a>(

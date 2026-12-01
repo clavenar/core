@@ -3,10 +3,10 @@ use clv_abi::audit::{
     DenialSnapshot, EgressOperation, EncodedDenialSnapshot, EncodedEgressRecord,
     EncodedPublicationObservation, EncodedPublicationRecord, EncodedReadDecision,
     EncodedReadRecordWithLimit, EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord,
-    EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS, GOAL_AUDIT_REFLEXES,
-    HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView,
-    PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
-    ReadRecordWithLimit, ReplyRecord,
+    EncodedReplacementRecord, EncodedReplyRecord, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
+    GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING,
+    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationObservation, PublicationReviewer,
+    ReadAuditView, ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 pub use clv_abi::budget::{
@@ -619,6 +619,20 @@ pub fn rename_audit_rows(
     records: &mut [EncodedRenameRecord; AUDIT_CAPACITY],
 ) -> Option<(&[EncodedRenameRecord], usize)> {
     let (rows, overwritten, _) = audit_rows(SYS_GOAL_RENAME_AUDIT, goal, 0, records)?;
+    Some((rows, overwritten))
+}
+
+/// Reads shell and agent replacement staging decisions without any file contents.
+pub fn replacement_audit_rows(
+    goal: usize,
+    records: &mut [EncodedReplacementRecord; AUDIT_CAPACITY],
+) -> Option<(&[EncodedReplacementRecord], usize)> {
+    let (rows, overwritten, _) = audit_rows(
+        SYS_GOAL_RENAME_AUDIT,
+        goal,
+        GOAL_AUDIT_REPLACEMENTS,
+        records,
+    )?;
     Some((rows, overwritten))
 }
 
