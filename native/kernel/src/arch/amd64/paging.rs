@@ -73,6 +73,9 @@ impl PageTable {
         }
         // PCD and PWT select uncacheable device memory on the reference PC.
         const DEVICE_FLAGS: u64 = WRITE | NX | (1 << 4) | (1 << 3);
+        if let Some(page) = super::apic::page() {
+            root.map(frames, page, page, DEVICE_FLAGS)?;
+        }
         for device in devices.iter() {
             for addr in device.transport.windows().flat_map(|window| window.pages()) {
                 root.map(frames, addr, addr, DEVICE_FLAGS)?;

@@ -1,3 +1,4 @@
+mod apic;
 pub(crate) mod fpu;
 mod images;
 mod io;
@@ -33,6 +34,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let bytes = map.usable_bytes().expect("invalid PVH RAM size");
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
     let devices = pci::Devices::discover(&map);
+    apic::discover(&map, &devices);
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
     let module = map.payload();
@@ -51,6 +53,9 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     paging::enable_protection();
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
+    if let Some(version) = apic::version() {
+        let _ = write!(serial::Writer, "AMD64 local APIC version={version:#x}\r\n");
+    }
     devices.enable_memory();
     fpu::initialize();
     syscall::initialize();
