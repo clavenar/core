@@ -671,7 +671,7 @@ agent's reply-byte allowance.
 | --- | --- | --- |
 | 33 `goal_create` | `a0` user request address, `a1` request size in bytes (88 for version 1, 96 for version 2, 104 for version 3, 112 for version 4, 120 for version 5, 128 for version 6, 136 for version 7). [Request layout](#goal-creation) | Fresh goal handle, or -1 on rejection |
 | 34 `goal_run` | `a0` goal handle, `a1` program selector | Fresh child launch handle, or -1 on failure |
-| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for view 3 (rename journal). | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. The rename journal view returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. |
+| 35 `goal_status` | `a0` goal handle, `a1` view (0 for state, 1 for guest-only policy, 2 for HTTPS policy). Set `a0=0` for views 3 (rename journal) and 4 (durable batch digest). View 4 takes the output address in `a2` and capacity in `a3`. | State tag, with member in `a1`, exit, fault or cancellation detail in `a2` and deadline in `a3` (0 for unlimited, absolute guest nanoseconds while armed, all ones for expired). The policy view returns 1 for guest-only or 0 for grant-controlled egress. The HTTPS view returns the peer, unused grant mask and peer exchange timeout in milliseconds in `a0`–`a2`. View 3 returns the format, writable flag, generation and CRC-32 in `a0`–`a3`. View 4 returns 32 in `a0`, generation in `a1` and CRC-32 in `a2`, or -1 on failure. |
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged proposal, and `a3` is 1 if it discarded a replacement. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
@@ -862,18 +862,22 @@ Bit 7 makes the file batch durable and requires supervisor review.
 A durable goal requires
 a writable journal with flush support. Use the single-file format
 (`CLVRNM01`) for bit 7 alone or the pair format (`CLVRNM02`) for bits 6 and 7.
-The root snapshot format (`CLVRNM03`) and tree format (`CLVRNM04`) support
-either batch size. The tree format also accepts a rename directory below
-root. The other formats require a root rename scope.
+The root snapshot format (`CLVRNM03`) and both tree formats (`CLVRNM04` and
+`CLVRNM05`) support either batch size. The tree formats also accept a rename
+directory below root. The other formats require a root rename scope.
 View 3 of call 35 is available to the boot shell with or without an open
-goal. It reports format 1 for single-file, 2 for pair, 3 for root snapshot or
-4 for tree.
-Register `a1` is 1 when writes are available and 0 otherwise. Register
+goal. It reports format 1 for single-file, 2 for pair, 3 for root snapshot,
+4 for tree or 5 for tree with batch digest.
+Register `a1` is 1 when writes are available and 0 otherwise.
 Registers `a2` and `a3` hold the latest validated generation and its CRC-32,
 or both zero for an empty journal. An unconfirmed write leaves this
 receipt at the previous validated record until recovery.
 An unattached journal, invalid argument or unauthorized caller returns
 -1 in `a0`. The shell displays this view through `goal status --durable`.
+For `CLVRNM05`, view 4 copies the batch's 32-byte SHA-256 digest from the
+latest confirmed generation. The result includes that generation and its
+CRC-32. The boot shell prints `batch_sha256` on the same status line when
+the journal holds a confirmed digest.
 Bit 8 grants one [native HTTPS probe](#goal-authorized-https) to a live
 agent in this goal. Bits 9–11 independently grant one native MCP
 initialization, discovery, or invocation, respectively. Bits 12 and 16

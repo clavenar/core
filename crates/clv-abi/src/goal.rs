@@ -19,6 +19,8 @@ pub const GOAL_STATUS_HTTPS: usize = 2;
 
 /// Select the attached rename journal in SYS_GOAL_STATUS with a0 set to zero.
 pub const GOAL_STATUS_DURABLE: usize = 3;
+/// Copy the latest confirmed durable batch digest, with a0 set to zero.
+pub const GOAL_STATUS_DURABLE_DIGEST: usize = 4;
 
 /// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
 pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
@@ -92,6 +94,7 @@ pub enum RenameJournalFormat {
     Pair = 2,
     Snapshot = 3,
     Tree = 4,
+    TreeWithDigest = 5,
 }
 
 impl RenameJournalFormat {
@@ -99,12 +102,22 @@ impl RenameJournalFormat {
         match self {
             Self::Single => count == 1,
             Self::Pair => count == 2,
-            Self::Snapshot | Self::Tree => (1..=MAX_GOAL_RENAMES).contains(&count),
+            Self::Snapshot | Self::Tree | Self::TreeWithDigest => {
+                (1..=MAX_GOAL_RENAMES).contains(&count)
+            }
         }
     }
 
     pub const fn retains_saved_files(self) -> bool {
-        matches!(self, Self::Snapshot | Self::Tree)
+        matches!(self, Self::Snapshot | Self::Tree | Self::TreeWithDigest)
+    }
+
+    pub const fn supports_directories(self) -> bool {
+        matches!(self, Self::Tree | Self::TreeWithDigest)
+    }
+
+    pub const fn records_batch_digest(self) -> bool {
+        matches!(self, Self::TreeWithDigest)
     }
 }
 
@@ -136,6 +149,7 @@ impl RenameJournalStatus {
             2 => RenameJournalFormat::Pair,
             3 => RenameJournalFormat::Snapshot,
             4 => RenameJournalFormat::Tree,
+            5 => RenameJournalFormat::TreeWithDigest,
             _ => return None,
         };
         let writable = match writable {

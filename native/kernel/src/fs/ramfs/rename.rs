@@ -48,7 +48,7 @@ impl RenamePolicy {
             None => DirectoryId::Root,
             Some(fd) => caller.directory_for_handle(fd)?,
         };
-        if durable.is_some_and(|durable| durable.format != RenameJournalFormat::Tree)
+        if durable.is_some_and(|durable| !durable.format.supports_directories())
             && directory != DirectoryId::Root
         {
             return None;
@@ -257,6 +257,7 @@ pub(crate) struct PreparedFileChanges {
     files: [Option<PreparedFile>; MAX_GOAL_RENAMES],
     revision: Revision,
     durable_format: Option<RenameJournalFormat>,
+    batch_digest: Option<[u8; SHA256_BYTES]>,
 }
 
 impl PreparedFileChanges {
@@ -276,14 +277,14 @@ impl PreparedFileChanges {
                         saved.as_ref().map(|file| file.entry())
                     }
                 });
-            return Some(EncodedFiles::new(fs, files, format));
+            return Some(EncodedFiles::new(fs, files, format, self.batch_digest));
         }
         let files = self
             .files
             .iter()
             .flatten()
             .map(|file| file.journal_entry(fs));
-        Some(EncodedFiles::new(fs, files, format))
+        Some(EncodedFiles::new(fs, files, format, self.batch_digest))
     }
 
     pub(crate) fn publish(self, fs: &mut RamFs) {
@@ -303,6 +304,9 @@ impl PreparedFileChanges {
             }
         }
         fs.revision = self.revision;
+        if self.durable_format.is_some() {
+            fs.durable_batch_digest = self.batch_digest;
+        }
     }
 }
 
@@ -454,6 +458,9 @@ impl StagedFileChanges {
             files,
             revision,
             durable_format,
+            batch_digest: durable_format
+                .filter(|format| format.records_batch_digest())
+                .map(|_| self.digest()),
         })
     }
 

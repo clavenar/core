@@ -744,6 +744,7 @@ fn show_durable_status() {
         RenameJournalFormat::Pair => b"pair",
         RenameJournalFormat::Snapshot => b"snapshot",
         RenameJournalFormat::Tree => b"tree",
+        RenameJournalFormat::TreeWithDigest => b"tree-digest",
     };
     let writes: &[u8] = if status.writable {
         b"available"
@@ -757,11 +758,16 @@ fn show_durable_status() {
     line.write(writes);
     line.write(b" generation=");
     if let Some(receipt) = status.receipt {
-        line.finish(&[
-            &hex(receipt.generation.get() as usize),
-            b" checksum=",
-            &hex(receipt.checksum as usize),
-        ]);
+        line.write(&hex(receipt.generation.get() as usize));
+        line.write(b" checksum=");
+        line.write(&hex(receipt.checksum as usize));
+        if status.format.records_batch_digest()
+            && let Some((_, digest)) = goal::durable_batch_digest().filter(|(saved, _)| *saved == receipt)
+        {
+            line.write(b" batch_sha256=");
+            line.write(&hex_digest(&digest));
+        }
+        line.finish(&[]);
     } else {
         line.finish(&[b"none"]);
     }

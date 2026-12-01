@@ -2391,9 +2391,11 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIsNotNone(receipt, committed)
         return receipt[1]
 
-    def expect_durable_receipt(self, journal_format, receipt, *, writable):
+    def expect_durable_receipt(self, journal_format, receipt, *, writable, digest=None):
         writes = b"available" if writable else b"unavailable"
         line = b"durable_format=%s journal_writes=%s %s" % (journal_format, writes, receipt)
+        if digest is not None:
+            line += b" batch_sha256=" + digest
         self.expect_line("goal status --durable", line)
 
     def review_durable_rename(self, scope, source, destination):
@@ -2682,10 +2684,23 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(journal.read_bytes(), contents)
 
     def test_durable_mixed_batch_recovers_previous_generation_after_write_failure(self):
+        for journal_format, header in ((b"tree", b"CLVRNM04"), (b"tree-digest", b"CLVRNM05")):
+            with self.subTest(journal_format=journal_format):
+                self.assert_durable_mixed_batch_recovers(journal_format, header)
+
+    def assert_durable_mixed_batch_recovers(self, journal_format, header):
         directory = "/work/inbox"
         edit = f"{directory}/edit.txt"
         draft = f"{directory}/draft.txt"
         final = f"{directory}/final.txt"
+
+        def batch_digest():
+            if journal_format != b"tree-digest":
+                return None
+            output = self.shell.command("goal diff --digest")
+            match = re.search(rb"(?m)^file batch base=\d+ entries=2 sha256=([0-9a-f]{64})\r?$", output)
+            self.assertIsNotNone(match, output)
+            return match[1]
 
         def verify_previous():
             self.expect_line(f"cat {edit}", b"original bytes")
@@ -2706,8 +2721,9 @@ class GuestOnlyShellTest(unittest.TestCase):
 
         with TemporaryDirectory(prefix="clavenar-durable-mixed-") as temp:
             journal = Path(temp) / "tree.img"
-            journal.write_bytes(b"CLVRNM04".ljust(9 * 512, b"\0"))
+            journal.write_bytes(header.ljust(9 * 512, b"\0"))
             with self.boot_shell(journal):
+                self.expect_durable_receipt(journal_format, b"generation=none", writable=True)
                 self.shell.command("mkdir /work")
                 self.shell.command(f"mkdir {directory}")
                 self.shell.command(f"write {directory}/edit.start original bytes")
@@ -2721,14 +2737,18 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.launch_agent("--stage-rename edit.txt --stage-rename draft.txt")
                 self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                 self.expect_line("goal diff --via echo", f"rename {directory}/draft.start -> draft.txt".encode())
+                previous_digest = batch_digest()
                 previous = self.expect_durable_commit()
-                self.expect_durable_receipt(b"tree", previous, writable=True)
+                self.expect_durable_receipt(journal_format, previous, writable=True, digest=previous_digest)
             original = journal.read_bytes()
 
             config = journal.with_suffix(".blkdebug")
             config.write_text('[inject-error]\nevent = "write_aio"\nsector = "8"\nerrno = "5"\n')
             with self.boot_shell(f"blkdebug:{config}:{journal}"):
                 prepare_mixed_batch()
+                attempted_digest = batch_digest()
+                if attempted_digest is not None:
+                    self.assertNotEqual(attempted_digest, previous_digest)
                 failed = self.shell.command("goal commit")
                 self.assertIn(b"virtio block write failed", failed.splitlines())
                 self.assertIn(b"durable commit outcome unknown", failed)
@@ -2736,22 +2756,25 @@ class GuestOnlyShellTest(unittest.TestCase):
                     rb"(?m)^durable commit (generation=0x0+2 checksum=0x[0-9a-f]{16})\r?$", failed,
                 )
                 self.assertIsNotNone(pending, failed)
-                self.expect_durable_receipt(b"tree", previous, writable=False)
+                self.expect_durable_receipt(journal_format, previous, writable=False, digest=previous_digest)
                 verify_previous()
             self.assertEqual(journal.read_bytes()[:5 * 512], original[:5 * 512])
 
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"durable rename recovered " + previous, boot.splitlines())
+                self.expect_durable_receipt(journal_format, previous, writable=True, digest=previous_digest)
                 prepare_mixed_batch()
+                self.assertEqual(batch_digest(), attempted_digest)
                 confirmed = self.expect_durable_commit(b"file changes committed")
                 self.assertEqual(confirmed, pending[1])
+                self.expect_durable_receipt(journal_format, confirmed, writable=True, digest=attempted_digest)
                 self.expect_line(f"cat {edit}", b"replacement bytes")
                 self.expect_line(f"cat {final}", b"retained draft")
                 self.expect_line(f"cat {draft}", b"cannot open path")
 
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertIn(b"durable rename recovered " + confirmed, boot.splitlines())
-                self.expect_durable_receipt(b"tree", confirmed, writable=False)
+                self.expect_durable_receipt(journal_format, confirmed, writable=False, digest=attempted_digest)
                 self.expect_line(f"cat {edit}", b"replacement bytes")
                 self.expect_line(f"cat {final}", b"retained draft")
                 self.expect_line(f"cat {draft}", b"cannot open path")

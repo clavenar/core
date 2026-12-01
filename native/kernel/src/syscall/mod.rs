@@ -21,7 +21,7 @@ use clv_abi::budget::{
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FILE_BATCH_DIGEST, FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
+    GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
     GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
     PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, RENAME_DELEGATION_MAX_BYTES,
     RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
@@ -593,6 +593,29 @@ pub(crate) fn dispatch(
                         let (format, writable, generation, checksum) = status.registers();
                         frame.registers[REG_A3] = checksum;
                         write_status(frame, (format, writable, generation))
+                    })
+            } else {
+                SYSCALL_ERROR
+            }
+        }
+        SYS_GOAL_STATUS if a1 == GOAL_STATUS_DURABLE_DIGEST => {
+            if a0 == 0 {
+                scheduler
+                    .durable_rename_status()
+                    .and_then(|status| status.receipt)
+                    .filter(|_| {
+                        fs.durable_batch_digest()
+                            .is_some_and(|digest| memory.copy_to_user(digest, a2, a3))
+                    })
+                    .map_or(SYSCALL_ERROR, |receipt| {
+                        write_status(
+                            frame,
+                            (
+                                SHA256_BYTES,
+                                receipt.generation.get() as usize,
+                                receipt.checksum as usize,
+                            ),
+                        )
                     })
             } else {
                 SYSCALL_ERROR

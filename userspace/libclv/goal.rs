@@ -16,21 +16,22 @@ pub use clv_abi::budget::{
     CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplyBudget,
 };
 pub use clv_abi::goal::{
-    CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
-    CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
-    DiscardResult, EncodedGoalObservation, FileChange, FileChangeBatch, FileOptions, FileRecipient,
-    GoalCancelReason, GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation,
-    GoalStatus, PublicationError, ReadLimits, RenameBatchDiff, RenameDelegation,
-    RenameJournalFormat, RenameJournalStatus, RenameOptions, RenameReviewReceipt, RenameText,
-    ReviewToken, TimedRenameReview, TimedReviewToken,
+    CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitReceipt,
+    CommitResult, CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase,
+    DenialWatchStatus, DiscardResult, EncodedGoalObservation, FileChange, FileChangeBatch,
+    FileOptions, FileRecipient, GoalCancelReason, GoalDeadline, GoalMonitorKind,
+    GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits, RenameBatchDiff,
+    RenameDelegation, RenameJournalFormat, RenameJournalStatus, RenameOptions, RenameReviewReceipt,
+    RenameText, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, FILE_BATCH_DIGEST,
-    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
-    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
-    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
-    STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
-    decode_file_changes, decode_rename_batch,
+    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
+    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
+    decode_rename_batch,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
@@ -1162,6 +1163,27 @@ pub fn durable_rename_status() -> Option<RenameJournalStatus> {
     let (format, writable, generation, checksum) =
         ecall(SYS_GOAL_STATUS, 0, GOAL_STATUS_DURABLE, 0, 0, 0);
     RenameJournalStatus::from_registers(format, writable, generation, checksum)
+}
+
+/// Reads the latest confirmed journal receipt and the digest stored with it.
+pub fn durable_batch_digest() -> Option<(CommitReceipt, [u8; SHA256_BYTES])> {
+    let mut digest = [0; SHA256_BYTES];
+    let (length, generation, checksum, _) = ecall(
+        SYS_GOAL_STATUS,
+        0,
+        GOAL_STATUS_DURABLE_DIGEST,
+        digest.as_mut_ptr().expose_provenance(),
+        digest.len(),
+        0,
+    );
+    if length != digest.len() {
+        return None;
+    }
+    let receipt = CommitReceipt {
+        generation: core::num::NonZeroU64::new(generation as u64)?,
+        checksum: checksum.try_into().ok()?,
+    };
+    Some((receipt, digest))
 }
 
 pub fn close(goal: usize) -> Option<CloseResult> {

@@ -36,6 +36,7 @@ const DURABLE_HEADER: Sector = padded_sector(b"CLVRNM01");
 const DURABLE_PAIR_HEADER: Sector = padded_sector(b"CLVRNM02");
 const DURABLE_SNAPSHOT_HEADER: Sector = padded_sector(b"CLVRNM03");
 const DURABLE_TREE_HEADER: Sector = padded_sector(b"CLVRNM04");
+const DURABLE_TREE_DIGEST_HEADER: Sector = padded_sector(b"CLVRNM05");
 const CHECKPOINT_HEADER: Sector = padded_sector(b"CLVCHK01");
 const HOST_CHECKPOINT_MAGIC: &[u8; 8] = b"CLVHCP01";
 
@@ -194,7 +195,9 @@ impl JournalKind {
             }
             Self::Renames(RenameJournalFormat::Pair) => Format::TwoSectors,
             Self::Renames(RenameJournalFormat::Snapshot) => Format::ThreeSectors,
-            Self::Renames(RenameJournalFormat::Tree) => Format::FourSectors,
+            Self::Renames(RenameJournalFormat::Tree | RenameJournalFormat::TreeWithDigest) => {
+                Format::FourSectors
+            }
         }
     }
 
@@ -510,6 +513,9 @@ impl Block {
             }
             DURABLE_TREE_HEADER => {
                 DiskKind::Durable(JournalKind::Renames(RenameJournalFormat::Tree))
+            }
+            DURABLE_TREE_DIGEST_HEADER => {
+                DiskKind::Durable(JournalKind::Renames(RenameJournalFormat::TreeWithDigest))
             }
             CHECKPOINT_HEADER => DiskKind::Durable(JournalKind::Checkpoint(None)),
             _ => host_checkpoint_operation(&first).map_or(DiskKind::Other, |operation| {

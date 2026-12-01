@@ -1,3 +1,4 @@
+use clv_abi::agent::SHA256_BYTES;
 pub(crate) use clv_abi::goal::RenameJournalFormat;
 
 use super::{
@@ -8,7 +9,8 @@ use super::{
 const LENGTH_BYTES: usize = size_of::<u16>();
 const ENTRY_HEADER_BYTES: usize = 2 * LENGTH_BYTES;
 const DIRECTORY_HEADER_BYTES: usize = 2;
-const PAYLOAD_CAPACITY: usize = LENGTH_BYTES
+const PAYLOAD_CAPACITY: usize = SHA256_BYTES
+    + LENGTH_BYTES
     + 1
     + DIRECTORY_COUNT * (DIRECTORY_HEADER_BYTES + NAME_LIMIT)
     + WRITABLE_FILE_COUNT * (1 + ENTRY_HEADER_BYTES + NAME_LIMIT + WRITABLE_FILE_CAPACITY);
@@ -75,10 +77,17 @@ impl SavedFile {
 pub(crate) struct SavedFiles {
     directories: [Option<Directory>; DIRECTORY_COUNT],
     files: [Option<SavedFile>; WRITABLE_FILE_COUNT],
+    batch_digest: Option<[u8; SHA256_BYTES]>,
 }
 
 impl SavedFiles {
     pub(crate) fn decode(payload: &[u8], format: RenameJournalFormat) -> Option<Self> {
+        let (batch_digest, payload) = if format.records_batch_digest() {
+            let (digest, files) = payload.split_first_chunk::<SHA256_BYTES>()?;
+            (Some(*digest), files)
+        } else {
+            (None, payload)
+        };
         let mut files = [const { None }; WRITABLE_FILE_COUNT];
         let mut directories = [const { None }; DIRECTORY_COUNT];
         let (count, mut rest) = match format {
@@ -91,19 +100,25 @@ impl SavedFiles {
                     contents,
                     format,
                 )?);
-                return Some(Self { directories, files });
+                return Some(Self {
+                    directories,
+                    files,
+                    batch_digest,
+                });
             }
             RenameJournalFormat::Pair => (2, payload),
-            RenameJournalFormat::Snapshot | RenameJournalFormat::Tree => decode_length(payload)?,
+            RenameJournalFormat::Snapshot
+            | RenameJournalFormat::Tree
+            | RenameJournalFormat::TreeWithDigest => decode_length(payload)?,
         };
         if !(1..=files.len()).contains(&count) {
             return None;
         }
-        if format == RenameJournalFormat::Tree {
+        if format.supports_directories() {
             (directories, rest) = decode_directories(rest)?;
         }
         for index in 0..count {
-            let parent = if format == RenameJournalFormat::Tree {
+            let parent = if format.supports_directories() {
                 let (&tag, remaining) = rest.split_first()?;
                 rest = remaining;
                 decode_parent(tag)
@@ -131,7 +146,7 @@ impl SavedFiles {
         if !rest.is_empty() {
             return None;
         }
-        if format == RenameJournalFormat::Tree {
+        if format.supports_directories() {
             let parents = files.iter().flatten().map(|file| file.parent);
             let used = referenced_directories(&directories, parents)?;
             if directories
@@ -142,7 +157,11 @@ impl SavedFiles {
                 return None;
             }
         }
-        Some(Self { directories, files })
+        Some(Self {
+            directories,
+            files,
+            batch_digest,
+        })
     }
 }
 
@@ -233,19 +252,23 @@ impl EncodedFiles {
         fs: &RamFs,
         files: impl Iterator<Item = FileEntry<'a>> + Clone,
         format: RenameJournalFormat,
+        batch_digest: Option<[u8; SHA256_BYTES]>,
     ) -> Self {
+        debug_assert_eq!(format.records_batch_digest(), batch_digest.is_some());
         let header_bytes = if format == RenameJournalFormat::Single {
             LENGTH_BYTES
         } else {
             ENTRY_HEADER_BYTES
         };
         let mut bytes = [0; PAYLOAD_CAPACITY];
-        let mut length = if format.retains_saved_files() {
-            LENGTH_BYTES
+        let count_offset = if let Some(digest) = batch_digest {
+            bytes[..SHA256_BYTES].copy_from_slice(&digest);
+            SHA256_BYTES
         } else {
             0
         };
-        if format == RenameJournalFormat::Tree {
+        let mut length = count_offset + usize::from(format.retains_saved_files()) * LENGTH_BYTES;
+        if format.supports_directories() {
             length += encode_directories(fs, files.clone(), &mut bytes[length..]);
         }
         let mut count = 0u16;
@@ -255,7 +278,7 @@ impl EncodedFiles {
             contents,
         } in files
         {
-            if format == RenameJournalFormat::Tree {
+            if format.supports_directories() {
                 bytes[length] = encode_parent(parent);
                 length += 1;
             } else {
@@ -274,7 +297,7 @@ impl EncodedFiles {
             count += 1;
         }
         if format.retains_saved_files() {
-            bytes[..LENGTH_BYTES].copy_from_slice(&count.to_le_bytes());
+            bytes[count_offset..count_offset + LENGTH_BYTES].copy_from_slice(&count.to_le_bytes());
         }
         Self { bytes, length }
     }
@@ -318,11 +341,16 @@ fn encode_directories<'a>(
 impl RamFs {
     /// Called on the fresh filesystem before the first user task runs.
     pub(crate) fn restore_durable_files(&mut self, saved: SavedFiles) {
+        self.durable_batch_digest = saved.batch_digest;
         self.directories = saved.directories;
         for (index, file) in saved.files.into_iter().flatten().enumerate() {
             self.writable[index] = Some(file.restore());
             self.set_durable_file(index, file);
         }
+    }
+
+    pub(crate) fn durable_batch_digest(&self) -> Option<&[u8; SHA256_BYTES]> {
+        self.durable_batch_digest.as_ref()
     }
 
     pub(super) fn can_save_file(
@@ -332,7 +360,7 @@ impl RamFs {
         format: RenameJournalFormat,
     ) -> bool {
         (parent == DirectoryId::Root
-            || (format == RenameJournalFormat::Tree && self.can_save_tree_directory(parent)))
+            || (format.supports_directories() && self.can_save_tree_directory(parent)))
             && (format.retains_saved_files()
                 || self.durable_files.iter().all(Option::is_none)
                 || self.durable_files[index].is_some())

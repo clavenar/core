@@ -5898,6 +5898,15 @@ generation 1. A boot with the healthy disk recovers generation 1 and
 permits retry. The retry confirms the same generation 2 checksum, and the
 next boot recovers the new filename in its original directory.
 
+To retain the batch digest with each generation, initialize a fresh disk
+with `CLVRNM05` in place of `CLVRNM04`. Run `goal diff --digest` before
+committing. `goal status --durable` reports `durable_format=tree-digest`
+and the same `batch_sha256` after confirmation and after reboot. The format
+uses the same nine sectors and prefixes each slot payload with the 32-byte
+digest. The slot checksum covers the digest and file state together. If a
+write fails, the previously confirmed generation and digest stay visible
+until a later successful commit or recovery.
+
 ```sh
 python3 -B -m unittest discover -s tests -v -k durable_tree
 ```
