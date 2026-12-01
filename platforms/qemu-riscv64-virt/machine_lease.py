@@ -1,8 +1,10 @@
 """Supervise one QEMU guest and its service broker under a host wall-clock lease."""
 
 import ctypes
+import json
 import os
 import sys
+import socket
 from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import Popen, TimeoutExpired
 from tempfile import TemporaryDirectory
@@ -30,6 +32,27 @@ def exec_child(parent, command):
     os.execvp(command[0], command)
 
 
+def notify_ready(identity, session):
+    value = os.environ.pop("CLV_MACHINE_EVENT_FD", None)
+    if value is None:
+        return
+    with socket.socket(fileno=int(value)) as events:
+        receipt = {"kernel_sha256": identity.kernel_sha256, "initrd_sha256": identity.initrd_sha256,
+                   "broker_session": session}
+        events.send(json.dumps(receipt).encode("ascii"))
+
+
+def record_readiness(events, record):
+    if record is None or record.data["state"] != "booting":
+        return
+    try:
+        message = events.recv(1024, socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        return
+    if message:
+        record.update("running", **json.loads(message))
+
+
 def supervise(command, milliseconds, record=None):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
@@ -46,13 +69,19 @@ def supervise(command, milliseconds, record=None):
     try:
         # The supervisor owns temporary boot inputs and sockets even if the
         # broker is stopped in the middle of a host request.
-        with TemporaryDirectory(prefix="clavenar-machine-") as directory:
+        owner_events, worker_events = socket.socketpair(type=socket.SOCK_DGRAM)
+        with owner_events, worker_events, TemporaryDirectory(prefix="clavenar-machine-") as directory:
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
-            with Popen(owned_command(command), start_new_session=True, env=env) as worker:
+            descriptors = (worker_events.fileno(),) if record else ()
+            if record:
+                env["CLV_MACHINE_EVENT_FD"] = str(worker_events.fileno())
+            with Popen(owned_command(command), start_new_session=True, env=env, pass_fds=descriptors) as worker:
+                worker_events.close()
                 try:
                     if record:
                         record.update("booting")
                     while stopped is None:
+                        record_readiness(owner_events, record)
                         remaining = deadline - monotonic()
                         if remaining <= 0:
                             code, result = 124, "expired"
@@ -72,6 +101,7 @@ def supervise(command, milliseconds, record=None):
                     except ProcessLookupError:
                         pass
                     worker.wait()
+                    record_readiness(owner_events, record)
                     if sys.platform == "linux":
                         while True:
                             try:

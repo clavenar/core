@@ -11,7 +11,7 @@ from select import select
 from subprocess import PIPE, STDOUT, Popen, run
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, sleep
 import tomllib
 import unittest
 
@@ -308,11 +308,20 @@ class Amd64Boot(unittest.TestCase):
     def test_machine_record_survives_expiry(self):
         with TemporaryDirectory() as directory:
             record = Path(directory) / "machine"
-            args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "1800", "--machine-dir", record]
+            args = ["--arch", "amd64", "--mode", "search", "--journal", Path(directory) / "broker.sqlite",
+                    "--lease-ms", "1800", "--machine-dir", record]
             with closing(QemuShell(broker_args=args)) as guest:
                 self.assertIn(b"host bridge ready", guest.read_prompt("recorded boot"))
                 started = json.loads((record / "machine.json").read_text())
-                self.assertEqual(started["state"], "booting")
+                deadline = monotonic() + 1
+                while started["state"] == "booting" and monotonic() < deadline:
+                    sleep(0.01)
+                    started = json.loads((record / "machine.json").read_text())
+                self.assertEqual(started["state"], "running")
+                self.assertEqual(started["kernel_sha256"], sha256(KERNEL.read_bytes()).hexdigest())
+                with closing(sqlite3.connect(Path(directory) / "broker.sqlite")) as db:
+                    session, = db.execute("SELECT id FROM sessions").fetchone()
+                    self.assertEqual(started["broker_session"], session)
                 self.assertEqual(guest.guest.wait(timeout=4), 124)
             bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
             finished = json.loads(run([sys.executable, bridge, "--machine-status", record],

@@ -24,7 +24,7 @@ from bridge_protocol import (
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
 from machine_record import MachineRecord, read_status
-from machine_lease import owned_command, supervise
+from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
@@ -444,6 +444,8 @@ def run_qemu(
     arch: str = "rv64",
     accel: str = "tcg",
     restricted: bool = False,
+    on_ready=None,
+    session=None,
     initrd: Path | None = None,
 ) -> int:
     boot_files = ["-kernel", str(kernel)]
@@ -480,6 +482,8 @@ def run_qemu(
                     raise ValueError("expected PING from the guest")
                 if boot_reply:
                     peer.sendall(boot_reply)
+                    if boot_reply == b"PONG" and on_ready is not None:
+                        on_ready(session)
                 if serve is not None:
                     peer.settimeout(None)
                     serve(peer, wire)
@@ -594,10 +598,10 @@ def main() -> int:
             initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
         except (OSError, ValueError) as error:
             parser.error(str(error))
+        identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
-                       restricted=os.getenv("CLV_LEASED_WORKER") == "1")
-        identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
+                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", on_ready=partial(notify_ready, identity))
         return run_session(args, parser, path, checkpoint_disk, boot, identity)
 
 
@@ -615,7 +619,7 @@ def run_session(args, parser, path, checkpoint_disk, boot, identity):
                 f"journal={source}", file=sys.stderr, flush=True,
             )
             handle = partial(replay.reply, record=journal.record)
-            return boot(b"PONG", partial(serve_requests, handle=handle))
+            return boot(b"PONG", partial(serve_requests, handle=handle), session=journal.session)
 
     if args.mode in PROBE_REPLIES:
         return boot(PROBE_REPLIES[args.mode])
@@ -627,7 +631,7 @@ def run_session(args, parser, path, checkpoint_disk, boot, identity):
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             print(f"recovering host checkpoint {session} journal={path}", file=sys.stderr, flush=True)
             handle = partial(handle_checkpoint_request, db, session)
-            return boot(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk)
+            return boot(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk, session=session)
 
     model = None
     call_budget = None
@@ -682,7 +686,7 @@ def run_session(args, parser, path, checkpoint_disk, boot, identity):
         else:
             dispatch = partial(dispatch_checkpoint, journal, session, services[MCP_SEARCH])
             handle = partial(handle_checkpoint_request, db, session, dispatch=dispatch)
-        return boot(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk)
+        return boot(b"PONG", partial(serve_requests, handle=handle), checkpoint_disk, session=session)
 
 
 if __name__ == "__main__":
