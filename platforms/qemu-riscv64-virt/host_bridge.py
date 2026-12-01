@@ -25,7 +25,7 @@ from bridge_protocol import (
 )
 from machine_artifact import artifact_path, decide_artifact, export_artifact
 from machine_record import MachineRecord, cancel_machine, read_status
-from machine_goal import MachineGoal
+from machine_goal import MachineGoal, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -504,7 +504,9 @@ def main() -> int:
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
     lease_options.add_argument("--artifact-path", type=artifact_path, help="exact committed guest file to retain for review")
-    lease_options.add_argument("--run-goal", choices=("publish-note",), help="execute a native goal unattended")
+    definitions = lease_options.add_mutually_exclusive_group()
+    definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
+    definitions.add_argument("--run-goal", choices=("publish-note",), help="execute a native goal unattended")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
@@ -565,12 +567,15 @@ def main() -> int:
         print(json.dumps(read_status(args.machine_status), sort_keys=True))
         return 0
     goal = None
-    if args.run_goal:
+    if args.run_goal or args.goal_spec:
         if args.machine_dir is None:
             parser.error("--run-goal requires --machine-dir for the result")
-        goal = MachineGoal()
+        try:
+            goal = read_goal(args.goal_spec) if args.goal_spec else MachineGoal()
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(str(error))
         args.scratch_tree = True
-        args.artifact_path = args.artifact_path or "/work/note.txt"
+        args.artifact_path = args.artifact_path or goal.output_path
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
         parser.error("--artifact-path requires --scratch-tree and --machine-dir")
     if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):

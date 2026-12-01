@@ -1,5 +1,7 @@
 """Drive one bounded native goal through the boot shell of a leased machine."""
 
+from host_json import decode_json
+
 import os
 import re
 from select import select
@@ -10,15 +12,35 @@ CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
 
 
+def read_goal(path):
+    with path.open("rb") as source:
+        data = source.read(4097)
+    if len(data) > 4096:
+        raise ValueError("goal specification exceeds 4096 bytes")
+    return MachineGoal(decode_json(data))
+
+
 class MachineGoal:
-    def __init__(self):
+    def __init__(self, spec=None):
+        spec = spec if spec is not None else {"schema": 1, "definition": "publish-note",
+                                               "name": "note.txt", "text": "approved"}
+        if (not isinstance(spec, dict) or set(spec) != {"schema", "definition", "name", "text"}
+                or type(spec["schema"]) is not int or spec["schema"] != 1
+                or spec["definition"] != "publish-note"):
+            raise ValueError("unrecognized publication goal specification")
+        name, text = spec["name"], spec["text"]
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name):
+            raise ValueError("expected a single ASCII filename under /work")
+        if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", text):
+            raise ValueError("expected 1 to 32 ASCII word characters in the publication")
+        self.output_path = f"/work/{name}"
         # The boot shell owns the scope, hello stages the granted bytes, and
         # echo independently reviews the change before the durable commit.
         self.steps = (
             (None, b"durable rename journal ready"),
             ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
-            ("goal create --durable --publish-under /work --replacement-bytes 8 --require-rename-review echo", CREATED),
-            ("goal grant-create note.txt approved", b"creation granted"),
+            (f"goal create --durable --publish-under /work --replacement-bytes {len(text)} --require-rename-review echo", CREATED),
+            (f"goal grant-create {name} {text}", b"creation granted"),
             ("agent run hello --stage-create", LAUNCHED),
             ("wait hello", b"hello exited 0x0000000000000000"),
             ("goal diff --via echo", b"ready to commit"),
