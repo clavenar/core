@@ -10,7 +10,10 @@ mod memory;
 mod wasi;
 
 use memory::Memory;
-pub use wasi::{MAX_STDIN_BYTES, MAX_STDOUT_BYTES, WasiBindings};
+pub use wasi::{
+    MAX_COMMAND_ARGUMENT_BYTES, MAX_COMMAND_ARGUMENTS, MAX_STDIN_BYTES, MAX_STDOUT_BYTES,
+    WasiBindings,
+};
 use wasi::{Stdin, Stdout};
 
 pub const MAX_MODULE_BYTES: usize = 256;
@@ -38,6 +41,7 @@ pub enum Error {
     Trap,
     FuelExhausted,
     ArgumentCount,
+    InvalidArgument,
     MissingStdout,
     MissingStdin,
     EntryKind,
@@ -192,6 +196,7 @@ struct Execution<'a> {
     memory: Memory,
     stdout: Option<Stdout>,
     stdin: Option<Stdin<'a>>,
+    command_arguments: wasi::ArgumentList<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -535,7 +540,13 @@ impl Module {
         if self.entry_kind != EntryKind::Function {
             return Err(Error::EntryKind);
         }
-        let (outcome, length) = self.evaluate(arguments, fuel, stdin, stdout)?;
+        let (outcome, length) = self.evaluate(
+            arguments,
+            wasi::ArgumentList::default(),
+            fuel,
+            stdin,
+            stdout,
+        )?;
         let FunctionOutcome::Returned(value) = outcome else {
             unreachable!("only a WASI command can call proc_exit");
         };
@@ -549,10 +560,22 @@ impl Module {
         stdin: Option<&[u8]>,
         stdout: Option<&mut [u8]>,
     ) -> Result<(u32, usize), Error> {
+        self.run_wasi_command_with_args(&[], fuel, stdin, stdout)
+    }
+
+    /// Runs a command with an explicit argument vector, including any desired argv[0].
+    pub fn run_wasi_command_with_args(
+        &self,
+        arguments: &[&[u8]],
+        fuel: &mut Fuel,
+        stdin: Option<&[u8]>,
+        stdout: Option<&mut [u8]>,
+    ) -> Result<(u32, usize), Error> {
         if self.entry_kind != EntryKind::Command {
             return Err(Error::EntryKind);
         }
-        self.evaluate(&[], fuel, stdin, stdout)
+        let arguments = wasi::ArgumentList::new(arguments)?;
+        self.evaluate(&[], arguments, fuel, stdin, stdout)
             .map(|(outcome, length)| {
                 let status = match outcome {
                     FunctionOutcome::Returned(_) => 0,
@@ -565,6 +588,7 @@ impl Module {
     fn evaluate(
         &self,
         arguments: &[i32],
+        command_arguments: wasi::ArgumentList<'_>,
         fuel: &mut Fuel,
         stdin: Option<&[u8]>,
         stdout: Option<&mut [u8]>,
@@ -591,6 +615,7 @@ impl Module {
                 .filter(|_| self.bindings.stdin)
                 .map(Stdin::new)
                 .transpose()?,
+            command_arguments,
         };
         let value = self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)?;
         let written = match (stdout, execution.stdout) {
@@ -773,11 +798,17 @@ impl Module {
                             arguments
                                 .try_into()
                                 .expect("validated args_sizes_get signature"),
-                            [0, 0],
+                            execution.command_arguments.sizes(),
                             &mut execution.memory,
                             execution.fuel,
                         )?,
-                        FunctionKind::Wasi(wasi::Import::Args) => wasi::empty_list(),
+                        FunctionKind::Wasi(wasi::Import::Args) => {
+                            execution.command_arguments.write(
+                                arguments.try_into().expect("validated args_get signature"),
+                                &mut execution.memory,
+                                execution.fuel,
+                            )?
+                        }
                         FunctionKind::Wasi(wasi::Import::Exit) => {
                             return Ok(FunctionOutcome::Exited(arguments[0] as u32));
                         }

@@ -414,8 +414,10 @@ Commands can also import `wasi_snapshot_preview1.proc_exit`. It exits
 the whole command from any call depth with an unsigned 32-bit status and
 preserves stdout captured before the exit.
 The `args_sizes_get` and `args_get` imports expose an empty argument vector
-in command mode. The size query validates both output pointers and
-charges eight fuel units for writing the count and buffer size.
+by default. A caller of `run_wasi_command_with_args` can supply up to four
+byte strings, including any desired `argv[0]`. The strings and their NUL
+terminators share a 64-byte limit. The size query charges eight fuel
+units. Copying arguments charges one unit per pointer and string byte.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
 takes no positional arguments. `recv` prints the unsigned WASI status
 and any stdout permitted by the goal and launch. `wait` reports worker

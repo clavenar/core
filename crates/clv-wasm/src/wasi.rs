@@ -3,6 +3,8 @@ use crate::{Error, Fuel};
 
 pub const MAX_STDOUT_BYTES: usize = 60;
 pub const MAX_STDIN_BYTES: usize = 64;
+pub const MAX_COMMAND_ARGUMENTS: usize = 4;
+pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 64;
 const MAX_IOVECS: usize = 4;
 const IOVEC_BYTES: usize = 8;
 const FDSTAT_BYTES: usize = 24;
@@ -80,8 +82,65 @@ pub(crate) fn list_sizes(
     Ok(SUCCESS)
 }
 
-pub(crate) const fn empty_list() -> i32 {
-    SUCCESS
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ArgumentList<'a> {
+    arguments: &'a [&'a [u8]],
+    bytes: usize,
+}
+
+impl<'a> ArgumentList<'a> {
+    pub(crate) fn new(arguments: &'a [&[u8]]) -> Result<Self, Error> {
+        if arguments.len() > MAX_COMMAND_ARGUMENTS {
+            return Err(Error::LimitExceeded);
+        }
+        let mut bytes = 0;
+        for &argument in arguments {
+            if argument.len() >= MAX_COMMAND_ARGUMENT_BYTES {
+                return Err(Error::LimitExceeded);
+            }
+            if argument.contains(&0) {
+                return Err(Error::InvalidArgument);
+            }
+            bytes += argument.len() + 1;
+        }
+        if bytes > MAX_COMMAND_ARGUMENT_BYTES {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(Self { arguments, bytes })
+    }
+
+    pub(crate) fn sizes(self) -> [u32; 2] {
+        [self.arguments.len() as u32, self.bytes as u32]
+    }
+
+    pub(crate) fn write(
+        self,
+        [pointers, buffer]: [i32; 2],
+        memory: &mut Memory,
+        fuel: &mut Fuel,
+    ) -> Result<i32, Error> {
+        if self.arguments.is_empty() {
+            return Ok(SUCCESS);
+        }
+        let [pointers, buffer] = [pointers as u32, buffer as u32];
+        let pointer_bytes = self.arguments.len() * size_of::<u32>();
+        if memory.check_range(pointers, pointer_bytes).is_err()
+            || memory.check_range(buffer, self.bytes).is_err()
+        {
+            return Ok(FAULT);
+        }
+        fuel.charge(pointer_bytes + self.bytes)?;
+        let mut offset = 0;
+        for (index, &argument) in self.arguments.iter().enumerate() {
+            let pointer = (buffer + offset).to_le_bytes();
+            memory.write(pointers, (index * size_of::<u32>()) as u32, &pointer)?;
+            memory.write(buffer, offset, argument)?;
+            offset += argument.len() as u32;
+            memory.write(buffer, offset, &[0])?;
+            offset += 1;
+        }
+        Ok(SUCCESS)
+    }
 }
 
 pub(crate) fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
@@ -274,6 +333,51 @@ impl Stdout {
 mod tests {
     use super::*;
     use crate::MemoryLimits;
+
+    #[test]
+    fn argument_copy_checks_both_ranges_and_charges_the_complete_vector() {
+        let arguments = ArgumentList::new(&[b"tool", b"", b"arg"]).unwrap();
+        assert_eq!(arguments.sizes(), [3, 10]);
+        assert!(matches!(
+            ArgumentList::new(&[b"a\0b"]),
+            Err(Error::InvalidArgument)
+        ));
+        assert!(matches!(
+            ArgumentList::new(&[b"".as_slice(); 5]),
+            Err(Error::LimitExceeded)
+        ));
+        assert!(matches!(
+            ArgumentList::new(&[&[b'a'; 63], b""]),
+            Err(Error::LimitExceeded)
+        ));
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        let mut fuel = Fuel::new(21).unwrap();
+        assert_eq!(arguments.write([0, -1], &mut memory, &mut fuel), Ok(FAULT));
+        assert_eq!(fuel.remaining(), 21);
+        assert_eq!(
+            arguments.write([0, 64], &mut memory, &mut fuel),
+            Err(Error::FuelExhausted)
+        );
+        let mut pointers = [255; 12];
+        memory.read(0, 0, &mut pointers).unwrap();
+        assert_eq!(pointers, [0; 12]);
+        let mut fuel = Fuel::new(22).unwrap();
+        assert_eq!(
+            arguments.write([0, 64], &mut memory, &mut fuel),
+            Ok(SUCCESS)
+        );
+        assert_eq!(fuel.remaining(), 0);
+        memory.read(0, 0, &mut pointers).unwrap();
+        for (pointer, address) in pointers.as_chunks::<4>().0.iter().zip([64, 69, 70]) {
+            assert_eq!(u32::from_le_bytes(*pointer), address);
+        }
+        let mut bytes = [255; 10];
+        memory.read(64, 0, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"tool\0\0arg\0");
+    }
 
     #[test]
     fn fdstat_uses_the_preview_1_layout_and_checks_the_destination() {
