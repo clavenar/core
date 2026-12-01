@@ -457,6 +457,7 @@ def run_qemu(
     accel: str = "tcg",
     restricted: bool = False,
     standalone: bool = False,
+    checkpoint_read_only: bool = False,
     on_ready=None,
     session=None,
     initrd: Path | None = None,
@@ -469,8 +470,9 @@ def run_qemu(
         if image is None:
             continue
         filename = str(image).replace(",", ",,")
+        mode = ",readonly=on" if checkpoint_read_only and drive_id == "checkpoint" else ""
         drives.extend([
-            "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback",
+            "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback{mode}",
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
         ])
     command = [*machine(arch, accel), "-m", "128M", "-smp", "1", *worker_console(restricted),
@@ -556,6 +558,7 @@ def main() -> int:
     parser.add_argument("--kernel-sha256", type=digest_argument, help="required digest of the boot ELF")
     parser.add_argument("--initrd-sha256", type=digest_argument, help="required digest of the initial RAM disk")
     parser.add_argument("--journal", type=Path, help="SQLite journal for live requests or replay receipts")
+    parser.add_argument("--checkpoint-read-only", action="store_true", help="attach a standalone checkpoint without granting writes")
     parser.add_argument("--checkpoint-disk", type=Path, help="host checkpoint image for MCP or recovery")
     parser.add_argument("--durable-disk", type=Path, help="existing raw rename journal image")
     parser.add_argument("--replay-journal", type=Path, help="source SQLite journal for offline replay")
@@ -656,6 +659,8 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
+    if args.checkpoint_read_only and (not args.standalone or args.checkpoint_disk is None):
+        parser.error("--checkpoint-read-only requires a standalone checkpoint disk")
     if args.standalone and any((args.journal, args.mcp_port is not None, args.ollama_model,
                                 args.replay_journal, args.replay_session, args.replay_goal)):
         parser.error("standalone machines cannot attach a host service or its journal")
@@ -787,7 +792,8 @@ def main() -> int:
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
-                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone, on_ready=partial(notify_ready, identity, journal=path))
+                       restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
+                       checkpoint_read_only=args.checkpoint_read_only, on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)
         return run_session(args, parser, path, checkpoint_disk, boot, identity)
