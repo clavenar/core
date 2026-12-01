@@ -1,0 +1,239 @@
+"""Build a native release ELF and optionally assemble a boot bundle."""
+
+import argparse
+from fcntl import LOCK_EX, flock
+from hashlib import file_digest, sha256
+import json
+import os
+from pathlib import Path
+from shlex import join
+from shutil import copyfile
+from subprocess import check_output, run
+import sys
+from tempfile import TemporaryDirectory
+import tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
+from qemu_native import TARGETS, machine, virtio
+from qemu_artifacts import build_cargo_example, build_wasm_fixture, newc_archive
+
+
+def build(target_dir, profile, network, arch):
+    env = os.environ.copy()
+    env.pop("CLV_NET_PROFILE", None)
+    env.pop("CLV_RELEASE_NET_INPUTS", None)
+    features = []
+    if profile is not None:
+        env["CLV_NET_PROFILE"] = str(profile)
+        env["CLV_RELEASE_NET_INPUTS"] = ":".join(
+            (network["profile_sha256"], *network["trust_anchor_sha256"].values())
+        )
+        features = ["--features", "tls-probe"]
+    cargo_home = ROOT / Path(env.get("CARGO_HOME", Path.home() / ".cargo"))
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join((
+        f"--remap-path-prefix={ROOT}=/clavenar",
+        f"--remap-path-prefix={cargo_home.resolve()}=/cargo",
+        f"--remap-path-prefix={target_dir}=/build",
+    ))
+    linker = ["-C", f"link-arg=-T{ROOT / 'native/linker/riscv64.ld'}", "-C", "link-arg=--no-relax"]
+    run([
+        "cargo", "rustc", "--locked", "--manifest-path", "native/kernel/Cargo.toml",
+        "--target", TARGETS[arch], "--target-dir", str(target_dir), "--release", *features,
+        "--", *(linker if arch == "rv64" else []), "-C", "strip=symbols",
+    ], cwd=ROOT, env=env, check=True)
+    return target_dir / TARGETS[arch] / "release" / "clavenar-kernel"
+
+
+def source_revision(staging=None):
+    status = ["git", "status", "--porcelain", "--untracked-files=normal"]
+    if staging is not None and staging.is_relative_to(ROOT):
+        # A caller may choose a bundle directory inside the checkout.
+        status.extend(["--", ".", f":(top,exclude,literal){staging.relative_to(ROOT)}"])
+    if check_output(status, cwd=ROOT):
+        raise SystemExit("Build the boot bundle from a clean Git checkout.")
+    return check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def package_version(manifest):
+    with (ROOT / manifest).open("rb") as source:
+        return tomllib.load(source)["package"]["version"]
+
+
+def network_inputs(profile):
+    profile_bytes = profile.read_bytes()
+    settings = tomllib.loads(profile_bytes.decode())
+    sections = ("https", "https_secondary", "https_tertiary", "https_quaternary")
+    anchors = {}
+    for section in sections:
+        if section in settings:
+            path = profile.parent / settings[section]["ca_der"]
+            with path.open("rb") as certificate:
+                anchors[section] = file_digest(certificate, "sha256").hexdigest()
+    return {"profile_sha256": sha256(profile_bytes).hexdigest(), "trust_anchor_sha256": anchors}
+
+
+def confirm_rebuild(image, profile, network, arch):
+    with TemporaryDirectory(prefix="clavenar-rebuild-") as directory:
+        second = build(Path(directory), profile, network, arch)
+        with image.open("rb") as first_elf, second.open("rb") as second_elf:
+            if file_digest(first_elf, "sha256").digest() != file_digest(second_elf, "sha256").digest():
+                raise SystemExit("The ELF differs from an independent release build.")
+    print("The independent build produced the same ELF.", file=sys.stderr)
+
+
+def bundle(image, directory, revision, network, rebuild_verified, arch):
+    version = package_version("native/kernel/Cargo.toml")
+    suffix = "-tls" if network is not None else ""
+    label = "riscv64" if arch == "rv64" else arch
+    name = f"clavenar-{label}-{version}{suffix}"
+    destination = directory / name
+    if destination.exists():
+        raise SystemExit(f"Bundle already exists at {destination}")
+    directory.mkdir(parents=True, exist_ok=True)
+    with (ROOT / "rust-toolchain.toml").open("rb") as source:
+        toolchain = tomllib.load(source)["toolchain"]["channel"]
+    metadata = {
+        "abi_version": package_version("crates/clv-abi/Cargo.toml"),
+        "git_revision": revision,
+        "kernel_version": version,
+        "rust_toolchain": toolchain,
+        "target": TARGETS[arch],
+        "wasi_stream_input": "stdin.bin",
+        "portable_initrd": "portable.cpio",
+        "ramfs_journal_template": "ramfs-tree.img",
+    }
+    if network is not None:
+        metadata["kernel_features"] = ["tls-probe"]
+        metadata["network_profile"] = network
+    if rebuild_verified:
+        metadata["rebuild_verified"] = True
+
+    with TemporaryDirectory(prefix=".clavenar-release-", dir=directory) as staging:
+        output = Path(staging) / name
+        output.mkdir()
+        elf = output / f"{name}.elf"
+        copyfile(image, elf)
+        (output / metadata["ramfs_journal_template"]).write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+        modules = {}
+        for field, fixture in (
+            ("wasm_fixture", "lookup"),
+            ("wasi_stdout_fixture", "stdout"),
+            ("wasi_stream_fixture", "stream"),
+            ("wasi_command_fixture", "command"),
+        ):
+            module = build_wasm_fixture(output, fixture)
+            modules[fixture] = module
+            metadata[field] = module.name
+            metadata[f"{field}_sha256"] = sha256(module.read_bytes()).hexdigest()
+        stream_input = b"AB\n"
+        stream_input_pin = sha256(stream_input).hexdigest()
+        (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
+        metadata["wasi_stream_input_sha256"] = stream_input_pin
+        worker = build_cargo_example(Path(staging) / "cargo", "wasm_const", target=TARGETS[arch]).read_bytes()
+        worker_pin = sha256(worker).hexdigest()
+        assets = [(f"wasm/{path.name}".encode("ascii"), path.read_bytes()) for path in modules.values()]
+        assets.append((f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input))
+        archive = newc_archive(((b"external.elf", worker), *assets))
+        initrd = output / metadata["portable_initrd"]
+        initrd.write_bytes(archive)
+        metadata["portable_initrd_sha256"] = sha256(archive).hexdigest()
+        metadata["portable_worker_sha256"] = worker_pin
+        if rebuild_verified:
+            with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
+                for fixture, module in modules.items():
+                    second = build_wasm_fixture(Path(rebuild_dir), fixture)
+                    if module.read_bytes() != second.read_bytes():
+                        raise SystemExit(f"{module.name} differs from an independent release build.")
+                second_worker = build_cargo_example(Path(rebuild_dir) / "cargo", "wasm_const", target=TARGETS[arch]).read_bytes()
+                if worker != second_worker:
+                    raise SystemExit("The portable worker differs from an independent release build.")
+        (output / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
+        launch = join([*machine(arch), "-smp", "1", "-m", "128M", "-nographic", "-nic", "none",
+                       "-kernel", elf.name, "-initrd", initrd.name])
+        disk_launch = launch + " " + join([
+            "-drive", "file=ramfs-work.img,format=raw,if=none,id=journal,cache=writeback",
+            "-device", virtio(arch, "blk", "drive=journal"),
+        ])
+        instructions = (
+            "Run these commands from this directory on a host with QEMU.\n\n"
+            "sha256sum -c SHA256SUMS\n"
+            f"{launch}\n\n"
+            f"Expect Clavenar kernel booted (v{version}) and the clsh> prompt.\n"
+            "Type help for shell commands. Press Ctrl+a, then x, to exit QEMU.\n"
+            "\nAt clsh>, check the mounted boot files and run the pinned stream example.\n"
+            "ls /initrd\n"
+            f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
+            f"--read-bytes {modules['stream'].stat().st_size + len(stream_input)} --reply-bytes 7\n"
+            "goal grant-file --directory /initrd\n"
+            f"agent run external --wasm-file {modules['stream'].name} "
+            f"--module-sha256 {metadata['wasi_stream_fixture_sha256']} --fuel 96 "
+            f"--wasi-stdin {metadata['wasi_stream_input']} --stdin-sha256 {stream_input_pin} --wasi-stdout\n"
+            "wait external\n"
+            "recv external\n"
+            "goal close\n"
+            '\nExpect Wasm result 0 and Wasm stdout "AB\\n".\n'
+            "\nRun the WASI command with an explicit argument and captured stdout.\n"
+            f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
+            f"--read-bytes {modules['command'].stat().st_size} --reply-bytes 10\n"
+            "goal grant-file --directory /initrd\n"
+            f"agent run external --wasm-file {modules['command'].name} "
+            f"--module-sha256 {metadata['wasi_command_fixture_sha256']} "
+            '--fuel 192 --wasi-command --wasi-arg "portable demo" --wasi-stdout\n'
+            "wait external\n"
+            "recv external\n"
+            "goal close\n"
+            '\nExpect worker exit 1, WASI exit status 134 and Wasm stdout "exit!\\n".\n'
+            "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
+            "cp ramfs-tree.img ramfs-work.img\n"
+            f"{disk_launch}\n"
+            "\nExpect durable rename journal ready and the portable files under /initrd.\n"
+            "Keep ramfs-work.img for the next boot.\n"
+        )
+        if network is not None:
+            instructions += (
+                "\nFor native HTTPS, attach VirtIO-net and VirtIO RNG and route the configured peers.\n"
+                "See Call MCP across a Linux route in docs/qemu-walkthroughs.md.\n"
+            )
+        (output / "BOOT.txt").write_text(instructions)
+        checksums = []
+        for path in sorted(output.iterdir()):
+            with path.open("rb") as artifact:
+                checksums.append(f"{file_digest(artifact, 'sha256').hexdigest()}  {path.name}\n")
+        (output / "SHA256SUMS").write_text("".join(checksums))
+        if source_revision(Path(staging)) != revision:
+            raise SystemExit("The Git revision changed during the release build.")
+        output.rename(destination)
+    return destination
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native architecture")
+    parser.add_argument("--target-dir", type=Path, help="directory for Cargo build artifacts")
+    parser.add_argument("--bundle-dir", type=Path, help="directory for the versioned boot bundle")
+    parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
+    parser.add_argument("--verify-reproducible", action="store_true",
+                        help="independently rebuild the kernel ELF and any bundled worker and Wasm modules")
+    args = parser.parse_args()
+    revision = source_revision() if args.bundle_dir else None
+    profile = args.network_profile.absolute() if args.network_profile is not None else None
+    network = network_inputs(profile) if profile is not None else None
+    target_dir = (args.target_dir or ROOT / "target" / f"{args.arch}-release").resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    # Cargo releases its lock before the packager copies the ELF.
+    with (target_dir / ".clavenar-release.lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        image = build(target_dir, profile, network, args.arch)
+        if args.verify_reproducible:
+            confirm_rebuild(image, profile, network, args.arch)
+        if profile is not None and network_inputs(profile) != network:
+            raise SystemExit("The network profile or a trust anchor changed during the release build.")
+        if args.bundle_dir:
+            image = bundle(image, args.bundle_dir.resolve(), revision, network, args.verify_reproducible, args.arch)
+    print(image)
+
+
+if __name__ == "__main__":
+    main()
