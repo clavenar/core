@@ -107,6 +107,19 @@ impl GoalAudit {
             .find(|row| row[1] == handle)
     }
 
+    fn record_wasm_collection(&mut self, child: usize, kind: ReplyKind) {
+        if let Some(row) = self.wasm_row_mut(child) {
+            let mut launch = LaunchAudit::decode(row).expect("stored Wasm launch row");
+            if let Some(reply) = &mut launch.reply
+                && reply.kind == kind
+                && reply.queued
+            {
+                reply.collected = true;
+                *row = launch.encode();
+            }
+        }
+    }
+
     pub(super) fn record_https_collection(&mut self, request: usize) {
         // The outstanding exchange is exclusive, so its terminal row is the most recent row.
         if let Some([row @ .., collected]) = self.https.entries[..self.https.len].last_mut()
@@ -396,6 +409,15 @@ impl super::Goal {
 }
 
 impl Scheduler {
+    pub(in crate::scheduler) fn record_wasm_collection(&mut self, child: usize, kind: ReplyKind) {
+        if let Some(goal) = &mut self.goal {
+            goal.audit.record_wasm_collection(child, kind);
+        }
+        if let Some(closed) = &mut self.last_closed_audit {
+            closed.audit.record_wasm_collection(child, kind);
+        }
+    }
+
     pub(crate) fn goal_wasm_audit(
         &self,
         handle: usize,

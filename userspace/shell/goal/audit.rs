@@ -248,6 +248,7 @@ fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
         line.write(b" reply_bytes=");
         line.write(decimal(usize::from(reply.bytes), &mut [0; DIGITS]));
         line.write(if reply.queued { b" queued=yes" } else { b" queued=no" });
+        line.write(if reply.collected { b" collected=yes" } else { b" collected=no" });
     } else {
         line.write(b" reply=none");
     }

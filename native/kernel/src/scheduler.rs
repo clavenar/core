@@ -1006,7 +1006,14 @@ impl Scheduler {
                 sender: message.sender,
                 tag: message.kind.tag(),
             };
+            let collection = match (wait_for, message.kind) {
+                (Some((child, _)), MessageKind::Reply(kind)) => Some((child, kind)),
+                _ => None,
+            };
             *pending = None;
+            if let Some((child, kind)) = collection {
+                self.record_wasm_collection(child, kind);
+            }
             return result;
         }
         match wait_for {

@@ -2220,7 +2220,8 @@ Call 50 with view 6 and selector 0 reads up to four admitted launches
 from the open or most recently closed goal. Each 56-byte row holds
 the 64-bit agent and child handles, then eight option bytes containing
 source (1 inline, 2 file), argument count, little-endian 16-bit fuel,
-stdout enable, digest presence, reply tag and reply delivery. The
+stdout enable, digest presence, reply tag and reply delivery. Bit 7 of
+the reply tag records collection and bits 0–6 contain the tag. The
 delivery byte uses bit 7 for a queued reply and bits 0–6 for the
 attempted byte count. Both reply fields are zero before a typed send.
 The history retains the first queued reply, or the latest attempt
@@ -2229,6 +2230,8 @@ hold the inline module's measured digest or the expected file digest.
 Guest-only rows set digest presence and the digest bytes to zero.
 The history stores launch metadata and omits module bytes, paths and
 argument values.
+Only a successful reply receive marks collection. That update can also
+reach the most recently closed goal.
 
 ### Reflex action audit
 

@@ -27,10 +27,12 @@ pub struct EvaluationReply {
     pub kind: ReplyKind,
     pub bytes: u8,
     pub queued: bool,
+    pub collected: bool,
 }
 
 impl EvaluationReply {
     const QUEUED: u8 = 0x80;
+    const COLLECTED: u8 = 0x80;
 
     pub fn new(kind: ReplyKind, bytes: usize, queued: bool) -> Option<Self> {
         let valid = match kind {
@@ -47,23 +49,26 @@ impl EvaluationReply {
             kind,
             bytes: bytes as u8,
             queued,
+            collected: false,
         })
     }
 
     fn encode(self) -> [u8; 2] {
         [
-            self.kind as u8,
+            self.kind as u8 | if self.collected { Self::COLLECTED } else { 0 },
             self.bytes | if self.queued { Self::QUEUED } else { 0 },
         ]
     }
 
     fn decode(tag: u8, data: u8) -> Option<Self> {
-        let kind = ReplyKind::from_raw(usize::from(tag))?;
-        Self::new(
+        let kind = ReplyKind::from_raw(usize::from(tag & !Self::COLLECTED))?;
+        let mut reply = Self::new(
             kind,
             usize::from(data & !Self::QUEUED),
             data & Self::QUEUED != 0,
-        )
+        )?;
+        reply.collected = tag & Self::COLLECTED != 0;
+        (!reply.collected || reply.queued).then_some(reply)
     }
 }
 
@@ -313,8 +318,12 @@ mod tests {
         assert!(decoded.source == ModuleSource::File && decoded.capture_stdout);
         assert_eq!(decoded.module_sha256, Some([9; SHA256_BYTES]));
         let reply = decoded.reply.unwrap();
-        assert!(reply.queued && reply.kind == ReplyKind::WasmOutput);
+        assert!(reply.queued && !reply.collected && reply.kind == ReplyKind::WasmOutput);
         assert_eq!(reply.bytes, 5);
+        row[2][6] |= EvaluationReply::COLLECTED;
+        assert!(LaunchAudit::decode(&row).unwrap().reply.unwrap().collected);
+        row[2][7] &= !EvaluationReply::QUEUED;
+        assert!(LaunchAudit::decode(&row).is_none());
         row[2][5] = 0;
         assert!(LaunchAudit::decode(&row).is_none());
     }

@@ -616,6 +616,21 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
                 self.expect_line("goal close", b"goal closed")
 
+    def test_closed_wasm_audit_tracks_only_authorized_reply_collection(self):
+        queued = b"reply=value reply_bytes=4 queued=yes collected=no"
+        with self.boot_shell():
+            self.create_goal("--egress guest-only --reply-bytes 4")
+            self.launch_agent(f"--wasm {WASM_CONSTANT_MODULE}")
+            self.expect_line("wait --show-protected hello", b"hello exited 0x0000000000000000")
+            self.assertIn(queued, self.shell.command("goal audit --wasm"))
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+            self.assertIn(queued, self.shell.command("goal audit --last-closed --wasm"))
+            self.expect_line("recv --show-protected hello", b"Wasm result 42")
+            audit = self.shell.command("goal audit --last-closed --wasm")
+            self.assertIn(b"reply=value reply_bytes=4 queued=yes collected=yes", audit)
+            self.expect_line("recv --show-protected hello", b"no message")
+
     def test_agent_passes_signed_wasm_arguments(self):
         module = WASM_SUBTRACT_MODULE
         with self.boot_shell():
