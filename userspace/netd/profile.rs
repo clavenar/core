@@ -9,15 +9,17 @@ pub(crate) struct HttpsEndpoint {
     pub hostname: &'static str,
     pub port: u16,
     pub trust_anchor: &'static [u8],
+    pub mcp_path: &'static str,
 }
 
 #[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
-    ($hostname:literal, $port:literal, $ca:expr) => {
+    ($hostname:literal, $port:literal, $ca:expr, $mcp_path:literal) => {
         HttpsEndpoint {
             hostname: $hostname,
             port: $port,
             trust_anchor: include_bytes!($ca),
+            mcp_path: $mcp_path,
         }
     };
 }

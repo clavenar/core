@@ -49,6 +49,7 @@ class HttpsFixture(NamedTuple):
     gateway_ip: bytes | None = None
     selection: str | None = None
     result_text: str | None = None
+    mcp_path: str = "/mcp"
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -58,7 +59,7 @@ routed_https = HttpsFixture(
 )
 secondary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.8"), hostname="mcp2.lab.clavenar.test",
-    port=9444, selection="secondary", result_text="Hello from Lab",
+    port=9444, selection="secondary", result_text="Hello from Lab", mcp_path="/api/v1/search-mcp/",
 )
 
 
@@ -1050,7 +1051,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     stateful = (case in ("stateful", "session-changed", "paginated", "chunked", "sse")
                 or case in MCP_SESSION_RESTARTS or case == "session-expired-call")
     expected_session = [session] if stateful and method != "initialize" else []
-    if (line != b"POST /mcp HTTP/1.1" or headers.get("Host") != f"{profile.hostname}:{profile.port}" or
+    if (line != f"POST {profile.mcp_path} HTTP/1.1".encode() or
+            headers.get("Host") != f"{profile.hostname}:{profile.port}" or
             headers.get("Connection") != "close" or headers.get("Content-Type") != "application/json" or
             headers.get("Accept") != "application/json, text/event-stream" or
             headers.get("MCP-Protocol-Version") != protocol_header or
@@ -1700,9 +1702,10 @@ def check_unconfigured_peer(host, guest, _log):
 
 
 def profile_endpoint(section, profile, ca):
+    path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}'
     )
 
 

@@ -181,7 +181,7 @@ fn exchange(
     match probe.kind {
         HttpsRequest::Probe => {
             let mut buffer = [0; FRAME_BYTES];
-            let mut header = https.header(&mut buffer, "GET /probe HTTP/1.1")?;
+            let mut header = https.header(&mut buffer, "GET", "/probe")?;
             header.write_str("\r\n")?;
             https
                 .request(
@@ -220,12 +220,13 @@ impl HttpsConnection<'_, '_> {
     fn header<'a>(
         &self,
         buffer: &'a mut [u8; FRAME_BYTES],
-        request_line: &str,
+        method: &str,
+        path: &str,
     ) -> Result<Frame<'a>, Failure> {
         let mut header = Frame::new(buffer);
         write!(
             header,
-            "{request_line}\r\nHost: {}:{}\r\nConnection: close\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n",
             self.endpoint.hostname, self.endpoint.port
         )?;
         Ok(header)

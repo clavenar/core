@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 // embedded-tls's rustpki verifier stores the hostname in a fixed-size buffer.
 const TLS_HOSTNAME_MAX_BYTES: usize = 64;
+const MCP_PATH_MAX_BYTES: usize = 128;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,7 @@ struct Peer {
     ipv4: Ipv4Addr,
     port: u16,
     ca_der: PathBuf,
+    mcp_path: Option<String>,
 }
 
 impl Profile {
@@ -106,6 +108,25 @@ impl Peer {
             self.port != 0,
             "network profile {field}.port must be nonzero"
         );
+        let path = self.mcp_path.as_deref().unwrap_or("/mcp");
+        assert!(
+            path.len() <= MCP_PATH_MAX_BYTES
+                && path.starts_with('/')
+                && !path.starts_with("//")
+                && path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte))
+                && !path.split('/').any(|segment| matches!(segment, "." | "..")),
+            "network profile {field}.mcp_path must be an absolute path of up to {MCP_PATH_MAX_BYTES} bytes using letters, digits, /, -, ., _ or ~, with no dot segments"
+        );
+    }
+
+    fn source(&self, ca_env: &str) -> String {
+        let path = self.mcp_path.as_deref().unwrap_or("/mcp");
+        format!(
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?})",
+            self.hostname, self.port,
+        )
     }
 }
 
@@ -128,27 +149,21 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
             .unwrap_or_else(|error| panic!("parse network profile {}: {error}", path.display()));
         profile.validate();
         let source = output.join("network-profile.rs");
+        let primary = profile.https.source("CLV_TLS_CA_DER");
         let secondary = profile.https_secondary.as_ref().map_or_else(
             || String::from("None"),
-            |peer| {
-                format!(
-                    "Some(https_endpoint!({:?}, {}, env!(\"CLV_TLS_SECONDARY_CA_DER\")))",
-                    peer.hostname, peer.port
-                )
-            },
+            |peer| format!("Some({})", peer.source("CLV_TLS_SECONDARY_CA_DER")),
         );
         fs::write(
             &source,
             format!(
                 "network_profile! {{\n    guest_ipv4: {:?},\n    prefix: {},\n    gateway: {:?},\n    \
-                 resolver: {:?},\n    primary: https_endpoint!({:?}, {}, env!(\"CLV_TLS_CA_DER\")),\n    \
+                 resolver: {:?},\n    primary: {primary},\n    \
                  secondary: {secondary},\n}}\n",
                 profile.guest_ipv4.octets(),
                 profile.prefix,
                 profile.gateway.map(|address| address.octets()),
                 profile.resolver.octets(),
-                profile.https.hostname,
-                profile.https.port,
             ),
         )
         .expect("write compiled network profile");

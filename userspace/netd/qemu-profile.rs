@@ -3,6 +3,6 @@ network_profile! {
     prefix: 24,
     gateway: None,
     resolver: [192, 0, 2, 1],
-    primary: https_endpoint!("probe.clavenar.test", 8443, env!("CLV_TLS_CA_DER")),
+    primary: https_endpoint!("probe.clavenar.test", 8443, env!("CLV_TLS_CA_DER"), "/mcp"),
     secondary: None,
 }

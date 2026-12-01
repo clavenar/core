@@ -184,6 +184,7 @@ hostname = "mcp2.lab.clavenar.test"
 ipv4 = "198.51.100.8"
 port = 9444
 ca_der = "other.der"
+mcp_path = "/api/v1/search-mcp/"
 ```
 
 Supply an on-subnet gateway when the resolver or HTTPS peer is off-subnet.
@@ -194,6 +195,10 @@ Hostnames are limited
 to 64 bytes by the TLS verifier. A relative `ca_der` path resolves from the
 profile's directory. The kernel build checks that each trust anchor is an
 X.509 certificate in DER form and reports its path if parsing fails.
+Each peer can set `mcp_path` to its Streamable HTTP endpoint. It defaults
+to `/mcp` and accepts an absolute path of up to 128 ASCII bytes using
+letters, digits, `/`, `-`, `.`, `_` or `~`, without dot segments or a
+leading double slash. [HTTP request targets](https://www.rfc-editor.org/rfc/rfc9112.html#section-3.2.1)
 
 From `core`, build a TLS image with the profile.
 

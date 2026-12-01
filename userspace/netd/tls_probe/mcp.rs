@@ -163,7 +163,7 @@ impl HttpsConnection<'_, '_> {
         response: &'a mut [u8; RESPONSE_BYTES],
     ) -> Result<McpResponse<'a>, Failure> {
         let mut buffer = [0; FRAME_BYTES];
-        let mut header = self.header(&mut buffer, "POST /mcp HTTP/1.1")?;
+        let mut header = self.header(&mut buffer, "POST", self.endpoint.mcp_path)?;
         header.write_str(concat!(
             "Content-Type: application/json\r\n",
             "Accept: application/json, text/event-stream\r\n"
