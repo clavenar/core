@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/clv-abi",
+    "crates/clv-wasm",
     "native/kernel",
     "native/kernel/portable",
     "userspace/libclv",

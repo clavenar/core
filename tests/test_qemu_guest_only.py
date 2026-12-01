@@ -31,7 +31,7 @@ sys.path.insert(0, str(HOST_BRIDGE.parent))
 import bridge_protocol as bridge
 import host_bridge
 from network_fixture import check_ethernet_echo
-from qemu_artifacts import newc_archive
+from qemu_artifacts import build_cargo_example, newc_archive
 
 BROKER_REQUESTS_SQL = "SELECT state, max_units, used_units FROM requests"
 CHECKPOINT_REQUESTS_SQL = "SELECT session_id, request_id, state, max_units, used_units, reply FROM requests"
@@ -405,6 +405,14 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
                 self.assertIn(b"User ELF load failed for external", boot.splitlines())
                 self.expect_line("run external", b"external could not start")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+    def test_external_elf_evaluates_a_wasm_constant(self):
+        with TemporaryDirectory(prefix="clavenar-wasm-") as directory:
+            worker = build_cargo_example(Path(directory), "wasm_const")
+            with self.boot_shell(qemu_args=("-initrd", str(worker))):
+                self.shell.command("run external")
+                self.expect_line("wait external", b"external exited 0x000000000000002a")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def test_external_elf_loads_from_a_valid_newc_archive(self):

@@ -289,6 +289,18 @@ The program opens the relative name with `open_at`. An absolute path or a
 parent traversal out of `/work` returns `cannot read requested file` and exit
 status 1. The directory grant issues read-only handles.
 
+#### Evaluate a WebAssembly function in an external ELF
+
+Use the Cargo command above with `--example wasm_const` and pass
+`target/riscv64gc-unknown-none-elf/release/examples/wasm_const` to QEMU's
+`-initrd`. At `clsh>`, run `run external` and then `wait external`.
+The exit status is `0x000000000000002a`, the module's result of 42.
+
+The example links the allocation-free `clv-wasm` library into the worker.
+Its first profile accepts an import-free module of up to 256 bytes with
+one `run` export of type `() -> i32` and an `i32.const` body.
+[WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
+
 #### Run a pinned local search as an independent agent
 
 Boot the `read_grant` ELF from the previous example. Compute its SHA-256

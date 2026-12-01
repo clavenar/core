@@ -9,3 +9,6 @@ path = "lib.rs"
 
 [dependencies]
 clv-abi = { path = "../../crates/clv-abi" }
+
+[dev-dependencies]
+clv-wasm = { path = "../../crates/clv-wasm" }

@@ -1,0 +1,213 @@
+//! A bounded interpreter for import-free WebAssembly integer functions.
+//!
+//! The initial profile accepts a single exported `run` function of type
+//! `() -> i32` with an `i32.const` body. Binary encodings follow the
+//! [WebAssembly specification](https://webassembly.github.io/spec/core/binary/modules.html).
+
+#![no_std]
+
+pub const MAX_MODULE_BYTES: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    ModuleTooLarge,
+    InvalidModule,
+    UnsupportedModule,
+}
+
+/// Evaluates the validated module's `run` export.
+pub fn eval_i32(bytes: &[u8]) -> Result<i32, Error> {
+    if bytes.len() > MAX_MODULE_BYTES {
+        return Err(Error::ModuleTooLarge);
+    }
+    let mut module = Reader(
+        bytes
+            .strip_prefix(b"\0asm\x01\0\0\0")
+            .ok_or(Error::InvalidModule)?,
+    );
+
+    let mut types = module.section(1)?;
+    if types.leb32(false)? != 1
+        || types.byte()? != 0x60
+        || types.leb32(false)? != 0
+        || types.leb32(false)? != 1
+        || types.byte()? != 0x7f
+    {
+        return Err(Error::UnsupportedModule);
+    }
+    types.finish()?;
+
+    let mut functions = module.section(3)?;
+    if functions.leb32(false)? != 1 || functions.leb32(false)? != 0 {
+        return Err(Error::UnsupportedModule);
+    }
+    functions.finish()?;
+
+    let mut exports = module.section(7)?;
+    if exports.leb32(false)? != 1
+        || exports.vector()? != b"run"
+        || exports.byte()? != 0
+        || exports.leb32(false)? != 0
+    {
+        return Err(Error::UnsupportedModule);
+    }
+    exports.finish()?;
+
+    let mut code = module.section(10)?;
+    if code.leb32(false)? != 1 || module.next_section()?.is_some() {
+        return Err(Error::UnsupportedModule);
+    }
+    let mut body = Reader(code.vector()?);
+    code.finish()?;
+    if body.leb32(false)? != 0 || body.byte()? != 0x41 {
+        return Err(Error::UnsupportedModule);
+    }
+    let value = body.leb32(true)? as i32;
+    if body.byte()? != 0x0b {
+        return Err(Error::UnsupportedModule);
+    }
+    body.finish()?;
+    Ok(value)
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, length: usize) -> Result<&'a [u8], Error> {
+        let (bytes, remaining) = self
+            .0
+            .split_at_checked(length)
+            .ok_or(Error::InvalidModule)?;
+        self.0 = remaining;
+        Ok(bytes)
+    }
+
+    fn byte(&mut self) -> Result<u8, Error> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn leb32(&mut self, signed: bool) -> Result<u32, Error> {
+        let mut value = 0;
+        for shift in [0, 7, 14, 21, 28] {
+            let byte = self.byte()?;
+            let bits = byte & 0x7f;
+            let done = byte & 0x80 == 0;
+            if shift == 28 {
+                let fits = if signed {
+                    bits <= 7 || bits >= 0x78
+                } else {
+                    bits <= 15
+                };
+                if !done || !fits {
+                    return Err(Error::InvalidModule);
+                }
+            }
+            value |= u32::from(bits) << shift;
+            if done {
+                if signed && bits & 0x40 != 0 && shift < 28 {
+                    value |= u32::MAX << (shift + 7);
+                }
+                return Ok(value);
+            }
+        }
+        Err(Error::InvalidModule)
+    }
+
+    fn vector(&mut self) -> Result<&'a [u8], Error> {
+        let length = self.leb32(false)? as usize;
+        self.take(length)
+    }
+
+    fn finish(&self) -> Result<(), Error> {
+        self.0.is_empty().then_some(()).ok_or(Error::InvalidModule)
+    }
+
+    fn next_section(&mut self) -> Result<Option<(u8, Self)>, Error> {
+        while !self.0.is_empty() {
+            let id = self.byte()?;
+            let mut section = Self(self.vector()?);
+            if id != 0 {
+                return Ok(Some((id, section)));
+            }
+            core::str::from_utf8(section.vector()?).map_err(|_| Error::InvalidModule)?;
+        }
+        Ok(None)
+    }
+
+    fn section(&mut self, expected: u8) -> Result<Self, Error> {
+        let (id, section) = self.next_section()?.ok_or(Error::InvalidModule)?;
+        if id != expected {
+            return Err(Error::UnsupportedModule);
+        }
+        Ok(section)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::vec::Vec;
+
+    const MODULE_HEADER: &[u8] =
+        b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x03\x02\x01\0\x07\x07\x01\x03run\0\0";
+
+    fn module(instructions: &[u8]) -> Vec<u8> {
+        let mut bytes = MODULE_HEADER.to_vec();
+        let body = 1 + instructions.len();
+        bytes.extend([10, (body + 2) as u8, 1, body as u8, 0]);
+        bytes.extend(instructions);
+        bytes
+    }
+
+    #[test]
+    fn evaluates_signed_constants() {
+        assert_eq!(eval_i32(&module(&[0x41, 42, 0x0b])), Ok(42));
+        assert_eq!(eval_i32(&module(&[0x41, 0xff, 0x7f, 0x0b])), Ok(-1));
+        assert_eq!(
+            eval_i32(&module(&[0x41, 0xff, 0xff, 0xff, 0xff, 7, 0x0b])),
+            Ok(i32::MAX)
+        );
+        assert_eq!(
+            eval_i32(&module(&[0x41, 0x80, 0x80, 0x80, 0x80, 0x78, 0x0b])),
+            Ok(i32::MIN)
+        );
+    }
+
+    #[test]
+    fn validates_lengths_and_integer_encodings() {
+        let complete = module(&[0x41, 42, 0x0b]);
+        for end in 0..complete.len() {
+            assert!(eval_i32(&complete[..end]).is_err());
+        }
+        for invalid in [0x08, 0x77, 0x80] {
+            let bytes = module(&[0x41, 0xff, 0xff, 0xff, 0xff, invalid, 0x0b]);
+            assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+        }
+        assert_eq!(
+            eval_i32(&[0; MAX_MODULE_BYTES + 1]),
+            Err(Error::ModuleTooLarge)
+        );
+    }
+
+    #[test]
+    fn rejects_imports_and_unsupported_instructions() {
+        let mut imports = module(&[0x41, 42, 0x0b]);
+        imports.splice(15..15, [2, 7, 1, 1, b'm', 1, b'f', 0, 0]);
+        assert_eq!(eval_i32(&imports), Err(Error::UnsupportedModule));
+        assert_eq!(
+            eval_i32(&module(&[0x10, 0, 0x0b])),
+            Err(Error::UnsupportedModule)
+        );
+    }
+
+    #[test]
+    fn accepts_custom_sections_and_checks_their_framing() {
+        let mut bytes = module(&[0x41, 42, 0x0b]);
+        bytes.splice(8..8, [0, 3, 1, b'n', 0x80]);
+        assert_eq!(eval_i32(&bytes), Ok(42));
+        bytes.extend([0, 1, 0x80]);
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+    }
+}
