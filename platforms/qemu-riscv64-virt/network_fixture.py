@@ -2995,7 +2995,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if mcp_operation == "mcp-call" and not routed:
                 copyfile(build_kernel(target, feature="tls-probe,qemu-organizer-policy-test", ca=ca),
                          organizer_policy_image)
-            if restart:
+            if restart is True:
                 cases = ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
                          "device-reset", "device-reset-syscall", "startup-delay", "startup-timeout",
                          "claim-timeout")
@@ -3028,6 +3028,12 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         if restart:
             # The entropy backend expects an independent transport and TLS sample for each start.
             chunks = (bytes(range(8)), bytes(range(32)), bytes(range(8, 16)), bytes(range(32, 64)))
+            if restart == "smoke":
+                boot_with_entropy(image, chunks, 40, extra_args=rtc(now),
+                                  verify=partial(check_netd_restart, credentials=valid, first_stop="netd-restarted"))
+                boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
+                print("Verified one supervised network restart, a second fault and a clean service exit", flush=True)
+                return
             first_stops = (("netd-restarted", "a fault"), ("netd-failed-exit", "exit status 1"),
                            ("transmit-timeout", "a transmit timeout"),
                            ("transmit-timeout-syscall", "a transmit timeout in the frame call"))
@@ -3423,7 +3429,7 @@ def main():
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
                         choices=("ethernet", "http", "rng", "rtc", "tls", "tls-smoke", "mcp", "mcp-list", "mcp-call",
-                                 "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart"),
+                                 "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart", "netd-restart-smoke"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
     if mode == "ethernet":
@@ -3442,6 +3448,8 @@ def main():
         print("Host verified netd echoes and parks while the shell waits for deadline cancellation", flush=True)
     elif mode == "tls-smoke":
         check_tls(smoke=True)
+    elif mode == "netd-restart-smoke":
+        check_tls(restart="smoke")
     elif mode == "netd-restart":
         check_tls(restart=True)
     elif mode == "mcp-routed":
