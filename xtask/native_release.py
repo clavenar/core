@@ -16,6 +16,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
+from machine_checkpoint import EMPTY_CHECKPOINT
 from machine_artifact import EMPTY_TREE
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import build_cargo_example, build_wasm_fixture, build_wasm_module, newc_archive
@@ -110,6 +111,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
         "ramfs_journal_template": "ramfs-tree.img",
+        "local_checkpoint_template": "local-checkpoint.img",
     }
     if network is not None:
         metadata["kernel_features"] = ["tls-probe"]
@@ -123,6 +125,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
         elf = output / f"{name}.elf"
         copyfile(image, elf)
         (output / metadata["ramfs_journal_template"]).write_bytes(EMPTY_TREE)
+        (output / metadata["local_checkpoint_template"]).write_bytes(EMPTY_CHECKPOINT)
         modules = {}
         for field, fixture in (
             ("wasm_fixture", "lookup"),
@@ -204,6 +207,10 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
             f"{disk_launch}\n"
             "\nExpect durable rename journal ready and the portable files under /initrd.\n"
             "Keep ramfs-work.img for the next boot.\n"
+            "\nFor a protected local search checkpoint, start with a private copy.\n"
+            "cp local-checkpoint.img search-work.img\n"
+            f"{disk_launch.replace('ramfs-work.img', 'search-work.img')}\n"
+            "Expect agent checkpoint journal ready. Keep search-work.img for a later boot.\n"
         )
         if network is not None:
             instructions += (

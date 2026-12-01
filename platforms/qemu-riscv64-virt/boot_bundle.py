@@ -4,6 +4,7 @@ from hashlib import sha256
 import re
 
 from host_json import decode_json
+from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_native import TARGETS
 
 
@@ -47,6 +48,12 @@ def boot_bundle(directory, expected=None):
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
+    version = tuple(map(int, metadata["kernel_version"].split(".")))
+    if "local_checkpoint_template" in metadata or version >= (0, 4, 198):
+        name = "local-checkpoint.img"
+        if (metadata.get("local_checkpoint_template") != name or sums.get(name) != sha256(EMPTY_CHECKPOINT).hexdigest()
+                or read_limited(directory / name, len(EMPTY_CHECKPOINT)) != EMPTY_CHECKPOINT):
+            raise ValueError("the packaged local checkpoint template must be an empty native journal")
     if "local_rank_model" in metadata:
         name = metadata["local_rank_model"]
         if name != "text_rank.wasm" or name not in sums:

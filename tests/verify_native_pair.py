@@ -24,6 +24,11 @@ class Release(NamedTuple):
     metadata: dict
     directory: Path
 
+    def new_checkpoint(self, destination):
+        name = self.metadata.get("local_checkpoint_template")
+        initial = (self.directory / name).read_bytes() if name else b"CLVCHK01".ljust(3 * 512, b"\0")
+        destination.write_bytes(initial)
+
     def boot(self, journal=None, *, read_only=False, initrd=None):
         args = ("-initrd", initrd or self.initrd)
         return closing(QemuShell(journal, arch=self.arch, kernel=self.kernel, qemu_args=args, read_only=read_only))
@@ -94,7 +99,7 @@ def pause_search(guest, *, program="hello", pin=None):
 
 def verify_checkpoint(source, target, directory):
     disk = directory / "checkpoint.img"
-    disk.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+    source.new_checkpoint(disk)
     with source.boot(disk) as guest:
         guest.read_prompt("checkpoint producer")
         pause_search(guest)
@@ -117,7 +122,7 @@ def verify_checkpoint(source, target, directory):
 
 def verify_checkpoint_cancel(source, target, directory):
     disk = directory / "cancel.img"
-    disk.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+    source.new_checkpoint(disk)
     with source.boot(disk) as guest:
         guest.read_prompt("cancellation producer")
         pause_search(guest)
@@ -135,7 +140,7 @@ def verify_checkpoint_cancel(source, target, directory):
 
 def verify_executable_pin(source, target, directory):
     disk = directory / "pinned.img"
-    disk.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+    source.new_checkpoint(disk)
     images = []
     for release in (source, target):
         worker = build_cargo_example(directory / "cargo", "read_grant", target=TARGETS[release.arch]).read_bytes()
