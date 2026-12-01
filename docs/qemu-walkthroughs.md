@@ -120,7 +120,7 @@ The loader accepts static, little-endian ELF64 executables with a
 read/execute segment at `0x00400000`. An external ELF may also supply a
 separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
-The kernel build allows 68 KiB for `clsh`, 208 KiB for `netd` with
+The kernel build allows 72 KiB for `clsh`, 208 KiB for `netd` with
 `tls-probe` and the standard 64 KiB from `clv-abi` for other images.
 When linking directly with `userspace/user.ld`, pass the applicable
 `--defsym=USER_IMAGE_MAX_BYTES=<bytes>` to the linker. The loader allocates
@@ -148,8 +148,8 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, eight task stacks, up to six images and private writable
-pages for the external task. The standard build reserves 153 frames of 4 KiB
-each, `http-probe` alone reserves 155, and any build with `tls-probe` reserves 209.
+pages for the external task. The standard build reserves 154 frames of 4 KiB
+each, `http-probe` alone reserves 156, and any build with `tls-probe` reserves 210.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -5988,6 +5988,32 @@ Repeat on a fresh boot with `ordinary note` in the second draft. The agent
 can stage both names, and the supervisor's review reports
 `postcondition failed`. The two original files stay visible until the owner
 discards the proposal or closes the goal.
+
+### Stage a reviewed file replacement
+
+Stage the exact replacement bytes for an existing file in a volatile goal.
+The publication directory and mandatory text apply at review and commit.
+
+```text
+mkdir /work
+write /work/source.txt original
+goal create --publish-under /work --require-text approved --require-rename-review echo
+goal stage-write /work/source.txt "approved replacement"
+cat /work/source.txt
+goal run echo
+wait echo
+goal diff --via echo
+goal commit
+cat /work/source.txt
+goal audit --publication
+goal close
+```
+
+`cat` reads `original` before commit and `approved replacement` after
+commit. The diff shows the exact proposed bytes and the audit records the
+replacement length and reviewer. Repeat with `goal discard` in place of
+`goal commit` to keep the original file. A replacement that omits `approved`
+fails review. An intervening write after review makes the commit conflict.
 
 ### Observe a reviewed publication
 

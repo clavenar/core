@@ -164,7 +164,7 @@ impl<'a> GoalOptions<'a> {
                     });
                     rest
                 }
-                GoalFlag::RenameUnder if matches!(command, GoalCommand::Create) => {
+                GoalFlag::RenameUnder | GoalFlag::PublishUnder if matches!(command, GoalCommand::Create) => {
                     parse_path(rest, &mut options.rename_under)?
                 }
                 GoalFlag::RenameLimit if matches!(command, GoalCommand::Create) => {

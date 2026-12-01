@@ -78,10 +78,11 @@ entries! {
         "  --read-under <dir>" => "Limit file reads to this directory tree",
         "  --helper-read-bytes N" => "Limit helper reads in bytes",
         "  --preserve-file <path>" => "Require original bytes (repeat with --rename-limit 2)",
-        "  --require-text <literal>" => "Require this text in each staged rename source",
-        "  --rename-under <dir>" => "Limit renames to this directory tree",
+        "  --require-text <literal>" => "Require this text in each file to be published",
+        "  --publish-under <dir>" => "Limit staged file changes to this directory tree",
+        "  --rename-under <dir>" => "Alias for --publish-under",
         "  --rename-limit 1|2" => "Allow up to two renames in one commit (default 1)",
-        "  --require-rename-review echo" => "Require echo to review a rename before commit",
+        "  --require-rename-review echo" => "Require echo to review staged file changes before commit",
         "  --durable" => "Save one or two reviewed files to a matching journal",
         "  --allow-helper <program> | --allow-tool <name@rev>" =>
             "Allow one helper or up to two exact tools (repeat --allow-tool)",
@@ -139,6 +140,7 @@ entries! {
         "goal observe --collect" => "Collect the monitor's report or show pending",
     },
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },
+    StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
     GoalDiff {
         "goal diff [--via echo]" => "Review a staged rename directly or through a supervisor",
     },

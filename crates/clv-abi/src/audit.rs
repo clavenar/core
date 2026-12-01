@@ -9,6 +9,7 @@ pub use egress::{
 pub use publication::{
     EncodedPublicationObservation, EncodedPublicationRecord, PublicationAuditView,
     PublicationObservation, PublicationOutcome, PublicationRecord, PublicationReviewer,
+    PublishedFileChange,
 };
 pub use rename::{EncodedRenameRecord, RenameDenial, RenameRecord};
 

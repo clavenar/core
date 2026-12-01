@@ -3,9 +3,9 @@ use clv_abi::audit::{
     PublicationObservation, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
 };
 use clv_abi::goal::{
-    CommitOutcome, CommitReceipt, CommitResult, DiscardResult, GoalDeadline, GoalStatus,
-    PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken, TimedRenameReview,
-    TimedReviewToken,
+    CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FILE_REPLACEMENT_MAX_BYTES,
+    GoalDeadline, GoalStatus, PublicationError, RenameJournalStatus, RenameReviewReceipt,
+    ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -15,7 +15,9 @@ use super::{Goal, HostStep, MemberRole, Scheduler};
 use crate::arch::{monotonic_nanos, riscv64::trap::TrapFrame};
 use crate::drivers::uart;
 use crate::drivers::virtio::block::{JournalRecord, JournalSaveError};
-use crate::fs::ramfs::{PreparedRenames, RamFs, RenamePolicy, StagedRenames, TaskFs};
+use crate::fs::ramfs::{
+    PreparedFileChanges, RamFs, RenamePolicy, StagedFileChange, StagedFileChanges, TaskFs,
+};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
 use crate::scheduler::{LaunchGrant, TaskState, WaitResult};
 
@@ -42,12 +44,12 @@ struct RenameApproval {
 pub(in crate::scheduler) struct DurableCommit {
     token: ReviewToken,
     reviewer: PublicationReviewer,
-    prepared: PreparedRenames,
+    prepared: PreparedFileChanges,
     pub(in crate::scheduler) saved: Option<Result<JournalRecord, JournalSaveError>>,
 }
 
 pub(super) struct PendingRenames {
-    changes: StagedRenames,
+    changes: StagedFileChanges,
     approval: Option<RenameApproval>,
     reviewer: Option<usize>,
 }
@@ -143,13 +145,21 @@ impl Goal {
         }
         let change =
             task_fs.stage_rename(fs, fd, name, self.handle, caller, &self.rename_policy)?;
+        self.add_file_change(fs, change)
+    }
+
+    fn add_file_change(
+        &mut self,
+        fs: &mut RamFs,
+        change: StagedFileChange,
+    ) -> Result<(), RenameDenial> {
         if let Some(pending) = &mut self.rename {
             pending.changes.append(fs, change)?;
             return Ok(());
         }
         self.publication_report = None;
         self.rename = Some(PendingRenames {
-            changes: StagedRenames::new(change),
+            changes: StagedFileChanges::new(change),
             approval: None,
             reviewer: None,
         });
@@ -171,7 +181,7 @@ impl Goal {
             self.record_publication(
                 outcome,
                 rename.approval.map(|approval| approval.reviewer),
-                rename.changes.len(),
+                rename.changes.change_counts(),
             );
         }
         rename.changes.discard(fs);
@@ -182,13 +192,14 @@ impl Goal {
         &mut self,
         outcome: PublicationOutcome,
         reviewer: Option<PublicationReviewer>,
-        renames: usize,
+        (renames, replacements): (usize, usize),
     ) {
         self.publication_report = Some(PublicationObservation {
             goal: self.handle,
             outcome,
             reviewer,
             renames,
+            replacements,
             budget: self.budget(),
         });
     }
@@ -243,6 +254,32 @@ impl Scheduler {
         self.stage_rename(fs, fd, LaunchParent::Shell, Some(length), copy)
     }
 
+    pub(crate) fn stage_goal_replacement(
+        &mut self,
+        handle: usize,
+        fs: &mut RamFs,
+        fd: usize,
+        length: usize,
+        copy: impl FnOnce(&mut [u8]) -> bool,
+    ) -> Option<usize> {
+        let goal = self.shell_goal(handle)?;
+        if goal.guest_only || !goal.is_active() || goal.rename.is_some() {
+            return None;
+        }
+        let mut buffer = [0; FILE_REPLACEMENT_MAX_BYTES];
+        let contents = buffer.get_mut(..length)?;
+        if !contents.is_empty() && !copy(contents) {
+            return None;
+        }
+        let goal = self.goal.as_mut()?;
+        let staged = self.tasks[self.current]
+            .fs
+            .stage_replacement(fs, fd, contents, &goal.rename_policy)
+            .ok()?;
+        goal.add_file_change(fs, staged).ok()?;
+        Some(0)
+    }
+
     pub(crate) fn stage_agent_rename(
         &mut self,
         fs: &mut RamFs,
@@ -261,7 +298,7 @@ impl Scheduler {
             self.tasks[self.current]
                 .fs
                 .staged_rename(fd, goal.handle, member.handle, changes)?;
-        Some((staged.destination(), staged.base_revision()))
+        Some((staged.destination()?, staged.base_revision()))
     }
 
     fn stage_rename(
@@ -304,7 +341,7 @@ impl Scheduler {
         handle: usize,
         review: bool,
         fs: &RamFs,
-        deliver: impl FnOnce(Option<&StagedRenames>) -> Option<(usize, usize)>,
+        deliver: impl FnOnce(Option<&StagedFileChanges>) -> Option<(usize, usize)>,
     ) -> Option<(usize, usize, TimedRenameReview)> {
         let goal = self.shell_goal(handle)?;
         let can_review = review && matches!(goal.status(), GoalStatus::Completed { .. });
@@ -332,7 +369,7 @@ impl Scheduler {
     pub(crate) fn review_granted_rename(
         &mut self,
         fs: &RamFs,
-        deliver: impl FnOnce(&StagedRenames) -> Option<(usize, usize)>,
+        deliver: impl FnOnce(&StagedFileChanges) -> Option<(usize, usize)>,
     ) -> Option<(usize, usize, Result<(), PublicationError>)> {
         let launch = self.tasks[self.current].launch.as_ref()?;
         if launch.grant != Some(LaunchGrant::ReviewRename) || launch.reply.is_some() {
@@ -498,9 +535,9 @@ impl Scheduler {
                 .record(fs, change, outcome, Some(reviewer));
         }
         if result == Some(CommitResult::Committed) {
-            let renames = pending.changes.len();
+            let counts = pending.changes.change_counts();
             goal.release_transaction(fs, None);
-            goal.record_publication(outcome, Some(reviewer), renames);
+            goal.record_publication(outcome, Some(reviewer), counts);
             self.wake_goal_monitor();
         }
         Some(CommitOutcome {

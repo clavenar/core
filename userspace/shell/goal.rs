@@ -5,7 +5,7 @@ use super::color;
 use super::command::{GoalFlag, Subcommand};
 use clv::goal::{
     self, CancelResult, CheckpointCancelError, CloseResult, CommitResult, DenialAction,
-    DenialWatchPhase, DenialWatchStatus, DiscardResult, FileRecipient, GoalBudgetScope,
+    DenialWatchPhase, DenialWatchStatus, DiscardResult, FileChange, FileRecipient, GoalBudgetScope,
     GoalCancelReason, GoalDeadline, GoalMonitorKind, GoalObservation, GoalStatus, PublicationError,
     ReadBudget, RenameJournalFormat, RenameReviewReceipt, ReplyBudget, ReviewToken,
     TimedRenameReview,
@@ -32,6 +32,7 @@ pub(super) struct CurrentGoal {
     pub(super) handle: usize,
     agent: Option<usize>,
     review: Option<ReviewToken>,
+    replacement: bool,
     require_rename_review: bool,
     has_read_scope: bool,
 }
@@ -80,6 +81,7 @@ pub(super) fn command(
         }),
         (Subcommand::GrantFile, arguments) => grant_file(handle, arguments),
         (Subcommand::StageRename, arguments) => stage_rename(handle, arguments),
+        (Subcommand::StageWrite, arguments) => with_current(current, |goal| stage_replacement(goal, arguments)),
         (Subcommand::Diff, arguments) => {
             let reviewer = match split_word(arguments) {
                 (b"", b"") => None,
@@ -265,22 +267,54 @@ fn stage_rename(goal: Option<usize>, arguments: &[u8]) {
     }
 }
 
+fn stage_replacement(current: &mut CurrentGoal, arguments: &[u8]) {
+    let Some((path, rest)) = split_literal(arguments) else {
+        return Entry::StageWrite.usage();
+    };
+    let Some((contents, b"")) = split_literal(rest) else {
+        return Entry::StageWrite.usage();
+    };
+    if let Some(staged) = with_goal_file(Some(current.handle), path, |goal, fd| {
+        goal::stage_replacement(goal, fd, contents)
+    }) {
+        if staged {
+            current.review = None;
+            current.replacement = true;
+            print(b"replacement staged\r\n");
+        } else {
+            print(b"cannot stage replacement\r\n");
+        }
+    }
+}
+
+#[inline(never)]
 fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
-    let mut buffer = [0; clv_abi::goal::RENAME_BATCH_DIFF_MAX_BYTES];
+    let mut buffer = [0; clv_abi::goal::FILE_CHANGE_BATCH_MAX_BYTES];
     if !goal.require_rename_review {
         goal.review = None;
     }
     let Some((changes, mut review)) =
-        goal::rename_diff(goal.handle, reviewer.is_none(), &mut buffer)
+        goal::file_diff(goal.handle, reviewer.is_none(), &mut buffer)
     else {
         return print(b"cannot read goal diff\r\n");
     };
     if changes[0].is_none() {
         goal.review = None;
+        goal.replacement = false;
         return print(b"no staged changes\r\n");
     }
     for change in changes.into_iter().flatten() {
-        print_line(&[b"rename ", change.source, b" -> ", change.new_name]);
+        match change.change {
+            FileChange::Rename(name) => print_line(&[b"rename ", change.source, b" -> ", name]),
+            FileChange::Replace(contents) => {
+                let mut line = ConsoleLine::new();
+                line.write(b"replace ");
+                line.write(change.source);
+                line.write(b" with ");
+                line.quoted(contents);
+                line.finish(&[]);
+            }
+        }
     }
     if let Some(children) = reviewer {
         let Some(receipt) = children.review_rename(goal.handle) else {
@@ -341,6 +375,9 @@ fn commit(goal: &mut CurrentGoal) {
     let token = goal.review.take();
     let outcome = token.and_then(|token| goal::commit_with_receipt(goal.handle, token));
     match outcome.map(|outcome| outcome.result) {
+        Some(CommitResult::Committed) if core::mem::take(&mut goal.replacement) => {
+            color::print_line(color::GREEN, b"replacement committed");
+        }
         Some(CommitResult::Committed) => color::print_line(color::GREEN, b"rename committed"),
         Some(CommitResult::Conflict) => color::print_line(color::RED, b"commit conflict"),
         Some(CommitResult::ReviewExpired) => color::print_line(color::YELLOW, b"review expired"),
@@ -381,7 +418,9 @@ fn discard(goal: &mut CurrentGoal) {
         return print(b"cannot discard goal changes\r\n");
     };
     goal.review = None;
+    let replacement = core::mem::take(&mut goal.replacement);
     print(match result {
+        DiscardResult::Discarded if replacement => b"replacement discarded\r\n",
         DiscardResult::Discarded => b"rename discarded\r\n",
         DiscardResult::Empty => b"no staged changes\r\n",
     });
@@ -398,7 +437,11 @@ fn cancel(goal: &mut CurrentGoal) {
         CancelResult::AlreadyFinished => b"goal already finished\r\n",
     });
     if outcome.rename_discarded {
-        print(b"staged rename discarded\r\n");
+        print(if core::mem::take(&mut goal.replacement) {
+            b"staged replacement discarded\r\n"
+        } else {
+            b"staged rename discarded\r\n"
+        });
     }
 }
 
@@ -430,6 +473,7 @@ fn create(arguments: &[u8], current: &mut Option<CurrentGoal>) {
                 handle,
                 agent: None,
                 review: None,
+                replacement: false,
                 require_rename_review: options.require_rename_review || options.durable,
                 has_read_scope: options.read_under.is_some(),
             });
@@ -734,6 +778,10 @@ pub(super) fn print_publication_observation(bytes: &[u8]) {
     line.write(audit::publication_outcome_label(snapshot.outcome));
     line.write(b" renames=");
     line.write(decimal(snapshot.renames, &mut [0; DIGITS]));
+    if snapshot.replacements != 0 {
+        line.write(b" replacements=");
+        line.write(decimal(snapshot.replacements, &mut [0; DIGITS]));
+    }
     line.write(b" reviewer=");
     line.write(reviewer);
     line.write(b"\r\n");
@@ -1038,6 +1086,7 @@ pub(super) fn agent_command(
                 handle,
                 agent: Some(launch.agent),
                 review: None,
+                replacement: false,
                 require_rename_review: false,
                 // Resumed checkpoints carry the read budget without a directory scope.
                 has_read_scope: false,

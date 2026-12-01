@@ -5,7 +5,7 @@ mod rename;
 pub(crate) use durable::{RenameJournalFormat, SavedFiles};
 pub(crate) use handles::{FileGrant, FileGrantMode, GrantArgument, TaskFs};
 pub(crate) use rename::{
-    DurableRename, PreparedRenames, RenamePolicy, StagedRename, StagedRenames,
+    DurableRename, PreparedFileChanges, RenamePolicy, StagedFileChange, StagedFileChanges,
 };
 
 const WRITABLE_FILE_COUNT: usize = 4;

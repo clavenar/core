@@ -7,7 +7,7 @@ use clv::goal;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
     EgressDenial, EgressOperation, EgressRecord, PublicationOutcome, PublicationRecord,
-    PublicationReviewer, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
+    PublicationReviewer, PublishedFileChange, ReadDecision, ReadLimitScope, ReflexRecord, RenameDenial, RenameRecord,
     ReplyRecord,
 };
 use clv_abi::goal::DenialAction;
@@ -378,8 +378,16 @@ fn print_publication(
     let mut line = ConsoleLine::new();
     line.write(b"source=");
     line.quoted(entry.source);
-    line.write(b" new_name=");
-    line.quoted(entry.new_name);
+    match entry.change {
+        PublishedFileChange::Rename(name) => {
+            line.write(b" new_name=");
+            line.quoted(name);
+        }
+        PublishedFileChange::Replace { length } => {
+            line.write(b" replacement_bytes=");
+            line.write(decimal(length, &mut [0; DIGITS]));
+        }
+    }
     let mut base = [0; DIGITS];
     let mut revision = [0; DIGITS];
     for part in [

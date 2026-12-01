@@ -15,17 +15,18 @@ pub use clv_abi::budget::{
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
     CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchStatus,
-    DiscardResult, EncodedGoalObservation, FileOptions, FileRecipient, GoalCancelReason,
-    GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
-    PublicationError, ReadLimits, RenameBatchDiff, RenameDelegation, RenameJournalFormat,
-    RenameJournalStatus, RenameOptions, RenameReviewReceipt, RenameText, ReviewToken,
-    TimedRenameReview, TimedReviewToken,
+    DiscardResult, EncodedGoalObservation, FileChange, FileChangeBatch, FileOptions, FileRecipient,
+    GoalCancelReason, GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation,
+    GoalStatus, PublicationError, ReadLimits, RenameBatchDiff, RenameDelegation,
+    RenameJournalFormat, RenameJournalStatus, RenameOptions, RenameReviewReceipt, RenameText,
+    ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, GOAL_CANCEL_CHECKPOINT,
     GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GoalCreateRequest,
     RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
+    STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    decode_file_changes, decode_rename_batch,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
@@ -285,12 +286,45 @@ pub fn stage_rename(goal: usize, fd: usize, new_name: &[u8]) -> bool {
     })
 }
 
+/// Stages exact replacement bytes for an existing file without changing its published contents.
+pub fn stage_replacement(goal: usize, fd: usize, contents: &[u8]) -> bool {
+    super::ecall6(
+        SYS_GOAL_STAGE_RENAME,
+        goal,
+        fd,
+        contents.as_ptr().expose_provenance(),
+        0,
+        STAGE_FILE_REPLACEMENT,
+        contents.len(),
+    )
+    .0 == 0
+}
+
 /// Copies the full staged diff. A requested review can approve the whole batch.
 pub fn rename_diff(
     goal: usize,
     review: bool,
     buffer: &mut [u8],
 ) -> Option<(RenameBatchDiff<'_>, TimedRenameReview)> {
+    let (bytes, entries, review) = read_file_diff(goal, review, buffer)?;
+    Some((decode_rename_batch(bytes, entries)?, review))
+}
+
+/// Copies the full diff, including the proposed bytes of a content replacement.
+pub fn file_diff(
+    goal: usize,
+    review: bool,
+    buffer: &mut [u8],
+) -> Option<(FileChangeBatch<'_>, TimedRenameReview)> {
+    let (bytes, entries, review) = read_file_diff(goal, review, buffer)?;
+    Some((decode_file_changes(bytes, entries)?, review))
+}
+
+fn read_file_diff(
+    goal: usize,
+    review: bool,
+    buffer: &mut [u8],
+) -> Option<(&[u8], usize, TimedRenameReview)> {
     let (length, entries, token, status) = ecall(
         SYS_GOAL_RENAME_DIFF,
         goal,
@@ -300,7 +334,8 @@ pub fn rename_diff(
         0,
     );
     Some((
-        decode_rename_batch(buffer.get(..length)?, entries)?,
+        buffer.get(..length)?,
+        entries,
         TimedRenameReview::from_registers(token, status)?,
     ))
 }
@@ -314,6 +349,18 @@ pub fn launch_rename_reviewer(goal: usize) -> Option<usize> {
 pub fn review_batch_granted(
     buffer: &mut [u8],
 ) -> Option<(RenameBatchDiff<'_>, Result<(), PublicationError>)> {
+    let (bytes, entries, verdict) = read_granted_diff(buffer)?;
+    Some((decode_rename_batch(bytes, entries)?, verdict))
+}
+
+pub fn review_file_changes_granted(
+    buffer: &mut [u8],
+) -> Option<(FileChangeBatch<'_>, Result<(), PublicationError>)> {
+    let (bytes, entries, verdict) = read_granted_diff(buffer)?;
+    Some((decode_file_changes(bytes, entries)?, verdict))
+}
+
+fn read_granted_diff(buffer: &mut [u8]) -> Option<(&[u8], usize, Result<(), PublicationError>)> {
     let (length, entries, status, _) = ecall(
         SYS_GOAL_REVIEW_BATCH_GRANTED,
         buffer.as_mut_ptr().expose_provenance(),
@@ -322,13 +369,12 @@ pub fn review_batch_granted(
         0,
         0,
     );
-    let changes = decode_rename_batch(buffer.get(..length)?, entries)?;
     let verdict = if status == 1 {
         Ok(())
     } else {
         Err(PublicationError::from_register(status)?)
     };
-    Some((changes, verdict))
+    Some((buffer.get(..length)?, entries, verdict))
 }
 
 pub fn commit(goal: usize, token: ReviewToken) -> Option<CommitResult> {

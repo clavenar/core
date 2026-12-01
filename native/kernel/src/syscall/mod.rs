@@ -21,7 +21,8 @@ use clv_abi::goal::{
     GOAL_STATUS_HTTPS, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
     PREVIEW_GRANTED_RENAME, RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES,
     RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken,
-    STAGE_GRANTED_RENAME, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    STAGE_FILE_REPLACEMENT, STAGE_GRANTED_RENAME, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -55,7 +56,7 @@ use crate::console::write_task;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{self, NetError, Nic};
 use crate::fs::ramfs::{
-    FileGrantMode, GrantArgument, OpenMode, RamFs, StagedRename, StagedRenames, TaskFs,
+    FileGrantMode, GrantArgument, OpenMode, RamFs, StagedFileChange, StagedFileChanges, TaskFs,
     WRITABLE_FILE_CAPACITY,
 };
 use crate::ipc::pipe::PipeResult;
@@ -288,7 +289,14 @@ pub(crate) fn dispatch(
         SYS_GOAL_OBSERVE => scheduler
             .observe_goal(|bytes| memory.copy_to_user(bytes, a0, a1))
             .unwrap_or(SYSCALL_ERROR),
-        SYS_GOAL_STAGE_RENAME => scheduler
+        SYS_GOAL_STAGE_RENAME if a3 == 0 && frame.registers[REG_A4] == STAGE_FILE_REPLACEMENT => {
+            scheduler
+                .stage_goal_replacement(a0, fs, a1, frame.registers[REG_A5], |contents| {
+                    memory.copy_from_user(a2, contents)
+                })
+                .unwrap_or(SYSCALL_ERROR)
+        }
+        SYS_GOAL_STAGE_RENAME if frame.registers[REG_A4] == 0 => scheduler
             .stage_goal_rename(a0, fs, a1, a3, |name| memory.copy_from_user(a2, name))
             .unwrap_or(SYSCALL_ERROR),
         SYS_AGENT_STAGE_RENAME if a3 == PREVIEW_GRANTED_RENAME => scheduler
@@ -876,32 +884,29 @@ fn copy_rename_diff(
     memory: UserMemory,
     destination: usize,
     capacity: usize,
-    changes: Option<&StagedRenames>,
+    changes: Option<&StagedFileChanges>,
 ) -> Option<(usize, usize)> {
     let entries = || {
         changes
             .into_iter()
-            .flat_map(StagedRenames::iter)
-            .map(StagedRename::diff)
+            .flat_map(StagedFileChanges::iter)
+            .map(StagedFileChange::diff)
     };
     let length: usize = entries()
-        .map(|(names, _)| RENAME_DIFF_HEADER_BYTES + names.len())
+        .map(|diff| RENAME_DIFF_HEADER_BYTES + diff.source.len() + diff.payload().len())
         .sum();
     if length > capacity || !memory.can_write(destination, capacity) {
         return None;
     }
     // The entire destination has been checked before the first write.
     let mut address = destination;
-    for (names, source_len) in entries() {
-        let [source_lo, source_hi] = (source_len as u16).to_le_bytes();
-        let [name_lo, name_hi] = ((names.len() - source_len) as u16).to_le_bytes();
-        let header = [source_lo, source_hi, name_lo, name_hi];
-        memory.copy_to_user(&header, address, header.len());
-        address += header.len();
-        memory.copy_to_user(names, address, names.len());
-        address += names.len();
+    for diff in entries() {
+        for bytes in [&diff.header()[..], diff.source, diff.payload()] {
+            memory.copy_to_user(bytes, address, bytes.len());
+            address += bytes.len();
+        }
     }
-    Some((length, changes.map_or(0, StagedRenames::len)))
+    Some((length, changes.map_or(0, StagedFileChanges::len)))
 }
 
 fn write_audit_result(frame: &mut TrapFrame, snapshot: Option<(usize, usize)>) -> usize {

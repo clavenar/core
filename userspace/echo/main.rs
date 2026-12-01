@@ -38,9 +38,9 @@ extern "C" fn _start(_task: usize, _file: usize, grant_kind: usize, io: usize) -
             kind: RequestKind::ReviewRename,
             ..
         }) => {
-            let mut diff = [0; clv_abi::goal::RENAME_BATCH_DIFF_MAX_BYTES];
+            let mut diff = [0; clv_abi::goal::FILE_CHANGE_BATCH_MAX_BYTES];
             clv::exit(usize::from(
-                clv::goal::review_batch_granted(&mut diff).is_none(),
+                clv::goal::review_file_changes_granted(&mut diff).is_none(),
             ))
         }
         Some(LaunchRequest::Received {

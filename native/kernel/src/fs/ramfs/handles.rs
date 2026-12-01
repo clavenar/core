@@ -1,10 +1,10 @@
 use clv_abi::audit::{DelegationDenial, RenameDenial};
-use clv_abi::goal::FileRecipient;
+use clv_abi::goal::{FileChange, FileRecipient};
 use clv_abi::{FileReadError, GrantKind, LaunchParent, MESSAGE_MAX_BYTES, Program};
 
 use super::{
     CWD_PATH_CAPACITY, DirectoryId, Name, Node, OpenMode, PathBase, RamFs, RenamePolicy,
-    StagedRename, StagedRenames,
+    StagedFileChange, StagedFileChanges,
 };
 
 const HANDLE_COUNT: usize = 4;
@@ -304,7 +304,7 @@ impl TaskFs {
         goal: usize,
         caller: LaunchParent,
         policy: &RenamePolicy,
-    ) -> Result<StagedRename, RenameDenial> {
+    ) -> Result<StagedFileChange, RenameDenial> {
         let handle = if matches!(caller, LaunchParent::Agent(_)) {
             let (handle, destination) = self.rename_grant(fd, goal)?;
             if destination.is_some_and(|target| target.as_bytes() != new_name) {
@@ -314,7 +314,25 @@ impl TaskFs {
         } else {
             self.handle(fd).ok_or(RenameDenial::InvalidSource)?
         };
-        fs.stage_rename(handle.node, new_name, policy, caller)
+        fs.stage_file_change(handle.node, FileChange::Rename(new_name), policy, caller)
+    }
+
+    pub(crate) fn stage_replacement(
+        &self,
+        fs: &mut RamFs,
+        fd: usize,
+        contents: &[u8],
+        policy: &RenamePolicy,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        let node = self
+            .node_for_handle(fd)
+            .ok_or(RenameDenial::InvalidSource)?;
+        fs.stage_file_change(
+            node,
+            FileChange::Replace(contents),
+            policy,
+            LaunchParent::Shell,
+        )
     }
 
     pub(crate) fn staged_rename<'a>(
@@ -322,8 +340,8 @@ impl TaskFs {
         fd: usize,
         goal: usize,
         child: usize,
-        changes: &'a StagedRenames,
-    ) -> Option<&'a StagedRename> {
+        changes: &'a StagedFileChanges,
+    ) -> Option<&'a StagedFileChange> {
         let (handle, _) = self.rename_grant(fd, goal).ok()?;
         changes
             .iter()

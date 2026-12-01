@@ -697,7 +697,7 @@ agent's reply-byte allowance.
 | 58 `goal_grant_file_to_with_arg` | `a0` goal handle, `a1` shell file handle, `a2` helper selector, `a3` literal address, `a4` literal length (0–64 bytes) | 0 when the file and its argument restriction are attached, -1 on rejection |
 | 59 `agent_status_with_definition` | `a0` agent handle, `a1` shell stack destination, `a2` capacity in bytes | Same status registers as call 39, plus a 34-byte definition record in the buffer |
 | 60 `agent_invoke_file_tool` | `a0` agent handle or zero for self, `a1` versioned tool ID, `a2` reply reservation, `a3` literal address, `a4` literal length (0–64), `a5` mode (0 mailbox, 1 raw stdio, 2 MCP stdio) | Fresh helper handle on admission, or -1 on rejection |
-| 61 `goal_stage_rename` | `a0` goal handle, `a1` owner's file handle, `a2` new basename address, `a3` length (1–64 bytes) | 0 when staged, or -1 on rejection |
+| 61 `goal_stage_rename` | `a0` goal handle and `a1` owner's file handle. Mode 0 in `a4` takes the new basename at `a2` and its length (1–64) in `a3`. Mode 1 takes replacement bytes at `a2` and their length (0–256) in `a5`, with `a3=0`. | 0 when staged, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. | 0 when the ready goal receives the grant, or -1 on rejection |
 | 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename with `a1=a2=0`. Mode 2 takes an output address and capacity in `a1` and `a2`. | 0 after staging. Mode 2 returns the copied basename length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
@@ -710,8 +710,8 @@ agent's reply-byte allowance.
 | 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial, 7 any guest-only egress denial, 8–15 [one egress operation](#egress-denial-watch)). Triggers 2–15 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3) | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
-| 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's stack destination, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of renames in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
-| 75 `goal_review_batch_granted` | `a0` reviewer's stack destination, `a1` capacity in bytes | Total bytes in `a0`, number of renames in `a1`, verdict (1–4) in `a2`. Failure to deliver returns -1 in `a0`. |
+| 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
+| 75 `goal_review_batch_granted` | `a0` reviewer's output address, `a1` capacity in bytes | Total bytes in `a0`, number of staged changes in `a1`, verdict (1–4) in `a2`. Failure to deliver returns -1 in `a0`. |
 | 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
 ### Host bridge requests
@@ -849,9 +849,9 @@ word to the preceding version. Version 8 adds nine words to version 7.
 | 18–25 | Required text bytes followed by zero padding (version 8) |
 
 The kernel retains the version 8 literal with the goal. RamFS checks for
-the exact byte sequence in every staged source at review and commit. A
-missing match blocks the whole batch. Earlier request versions omit this
-postcondition.
+the exact byte sequence in the contents that would be published for each
+staged file. A missing match blocks the whole batch. Earlier request
+versions omit this postcondition.
 
 Bits 1 and 4 are mutually exclusive. With neither set, the goal allows
 any helper permitted by its grants. A second tool requires bit 4 and two
@@ -1201,9 +1201,9 @@ invalidates unused resume authority.
 ## Rename review and publication
 
 Call 63 refuses rename grants for guest-only goals. Calls 61 and 64 reject
-staging before copying the requested basename and record the
-policy denial in the staging audit. Call 62 rejects guest-only publication
-before consuming a review token or writing to RamFS or the journal.
+staging before copying the requested data. Rename denials are recorded in
+the staging audit. Call 62 rejects guest-only publication before consuming
+a review token or writing to RamFS or the journal.
 [Guest-only rename walkthrough](qemu-walkthroughs.md#block-guest-only-rename-publication)
 
 Calls 61, 63 and 64 require an ordinary linked writable file for a rename.
@@ -1217,26 +1217,34 @@ of the goal creation flags allows two slots. Both renames must share a base
 revision, with distinct sources and distinct destination paths. A rejected
 staging attempt preserves the existing diff.
 
+Call 61 mode 1 stages a single replacement under the goal's publication
+directory. It uses the owner's existing file descriptor and retains the
+same file identity and name on commit. The goal must be volatile and its
+staging area must be empty. The replacement bytes stay private until
+publication. A zero length stages an empty file. The required text check
+applies to the proposed contents, and a preserved file must retain its
+captured bytes. [QEMU replacement walkthrough](qemu-walkthroughs.md#stage-a-reviewed-file-replacement)
+
 The goal owner uses call 74 to read the complete diff in staging order.
 Each entry begins with two little-endian 16-bit lengths for the absolute
-source path and destination basename, followed by those two names back
-to back. The result in `a1` gives the number of entries, and
-`RENAME_BATCH_DIFF_MAX_BYTES` covers the full buffer. An empty diff accepts
-zero capacity and returns zero lengths. A short buffer or an invalid
+source path and change payload. The path is followed by the payload. Bit 15
+of the second length marks replacement bytes. When that bit is clear, the
+payload is a destination basename. The result in `a1` gives the number of
+entries, and `FILE_CHANGE_BATCH_MAX_BYTES` covers the full buffer. An empty
+diff accepts zero capacity and returns zero lengths. A short buffer or an invalid
 destination range fails before copying any bytes.
 
 Set `a3` to 0 to preview the diff or to 1 to request review. For a goal
 that allows owner review, the kernel checks the whole diff once the goal
 has completed successfully and the full copy has succeeded. RamFS verifies
 the revision, each source's identity at its original name, each free
-destination and the goal's rename scope. The batch must include a rename
-of every preserved file with the bytes captured at goal creation. A
+destination and the goal's publication scope. The batch must include every
+preserved file with the bytes captured at goal creation. A
 conflict takes precedence over a failed postcondition.
 
-A durable batch must stage exactly the journal's file count, and each file
-must be at the root. The first durable commit or boot recovery binds the
-journal to the saved file identities. Review requires subsequent durable
-batches to include the full set of those files.
+The configured journal format determines the file count and scope of a
+durable rename batch. The tree format supports nested directories. Formats
+that bind a fixed file set require later commits to include that set.
 
 An approved owner review returns a nonzero, single-use token in `a2` and an
 absolute guest deadline in nanoseconds in `a3`. With a zero token, `a3`
@@ -1991,14 +1999,16 @@ oldest first, and its own overwritten count, which saturates at the largest
 RV64 unsigned value. A discard, cancellation, revocation, goal expiry or
 successful close adds a row for each proposal it removes. A discard at
 close uses outcome code 5. An attempted commit with a matching token records
-one row per staged rename with a shared outcome, base revision, observed
+one row per staged file change with a shared outcome, base revision, observed
 revision and reviewer.
 
 Each 552-byte row starts with five little-endian 64-bit words giving the
 outcome, base revision, observed revision, source path length and destination
-basename length. The remaining 512 bytes contain the two frozen names back to
-back, followed by zero padding. The shell quotes both names and escapes their
-bytes. A published batch advances the revision by one.
+basename length. For a rename, the remaining 512 bytes contain the two names
+followed by zero padding. Bit 63 of the fifth header word marks a replacement and
+the remaining bits give its byte count. That row stores the source path and
+zero padding. The shell quotes names and escapes their bytes. A published
+batch advances the revision by one.
 
 | Outcome code | Shell output |
 | --- | --- |

@@ -3346,6 +3346,68 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("goal discard", b"rename discarded")
                     self.expect_line("goal close", b"goal closed")
 
+    def test_reviewed_file_replacement_stays_private_until_commit(self):
+        path = "/work/source.txt"
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /outside.txt untouched")
+            self.shell.command(f"write {path} original")
+            self.create_goal("--egress guest-only")
+            self.expect_line(f'goal stage-write {path} "approved edit"', b"cannot stage replacement")
+            self.expect_line("goal diff", b"no staged changes")
+            self.expect_line("goal close", b"goal closed")
+            for case, contents in (
+                ("discard", "approved edit"), ("required-text", "ordinary edit"),
+                ("preserve", "approved edit"), ("conflict", "approved edit"),
+                ("publish", "approved edit"), ("empty", ""),
+            ):
+                with self.subTest(case=case):
+                    self.shell.command(f"write {path} original")
+                    contract = " --require-text approved" if case != "empty" else ""
+                    if case == "preserve":
+                        contract += f" --preserve-file {path}"
+                    goal = self.create_goal(f"--publish-under /work --require-rename-review echo{contract}")
+                    self.expect_line('goal stage-write /outside.txt "approved edit"', b"cannot stage replacement")
+                    self.expect_line(f'goal stage-write {path} "{contents}"', b"replacement staged")
+                    self.expect_line(f"cat {path}", b"original")
+                    self.expect_line("cat /outside.txt", b"untouched")
+                    self.expect_line('goal stage-write /work/source.txt "different edit"', b"cannot stage replacement")
+                    self.assertIn(b"goal monitor=0x", self.shell.command("goal observe --on-publication echo"))
+                    self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+                    self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+                    self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                    diff = self.shell.command("goal diff --via echo")
+                    self.assertIn(f'replace {path} with "{contents}"'.encode(), diff.splitlines())
+                    self.expect_line(f"cat {path}", b"original")
+                    if case in ("required-text", "preserve"):
+                        self.assertIn(b"postcondition failed", diff.splitlines())
+                        self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                    else:
+                        self.assertIn(b"ready to commit", diff)
+                    if case == "conflict":
+                        self.shell.command(f"write {path} changed after review")
+                        self.expect_line("goal commit", b"\x1b[31mcommit conflict\x1b[0m")
+                        self.expect_line(f"cat {path}", b"changed after review")
+                    if case in ("publish", "empty"):
+                        self.expect_line("goal commit", b"\x1b[32mreplacement committed\x1b[0m")
+                        output = self.shell.command(f"cat {path}").splitlines()
+                        self.assertNotIn(b"original", output)
+                        if contents:
+                            self.assertIn(contents.encode(), output)
+                        outcome = b"published"
+                    else:
+                        self.expect_line("goal discard", b"replacement discarded")
+                        expected = b"changed after review" if case == "conflict" else b"original"
+                        self.expect_line(f"cat {path}", expected)
+                        outcome = b"discarded"
+                    monitor = self.shell.command("goal observe --collect")
+                    self.assertIn(b"outcome=" + outcome + b" renames=0 replacements=1", monitor)
+                    audit = self.expect_transaction_audit(goal, "publication", 2 if case == "conflict" else 1)
+                    row = f'source="{path}" replacement_bytes={len(contents)}'.encode()
+                    self.assertIn(row, audit[-1])
+                    self.assertIn(b"outcome=" + outcome, audit[-1])
+                    self.expect_line("goal close", b"goal closed")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

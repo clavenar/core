@@ -7,7 +7,7 @@ use clv_abi::audit::{
 use clv_abi::goal::MAX_GOAL_RENAMES;
 use clv_abi::net::EncodedHttpsAuditWithTiming;
 
-use crate::fs::ramfs::{RamFs, StagedRename};
+use crate::fs::ramfs::{RamFs, StagedFileChange};
 use crate::scheduler::Scheduler;
 
 /// Histories retained together on close. `GoalReads` records file reads alongside their charges.
@@ -134,7 +134,7 @@ impl PublicationHistory {
     pub(super) fn record(
         &mut self,
         fs: &RamFs,
-        change: &StagedRename,
+        change: &StagedFileChange,
         outcome: PublicationOutcome,
         reviewer: Option<PublicationReviewer>,
     ) {

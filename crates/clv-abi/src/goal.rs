@@ -30,6 +30,8 @@ pub const MAX_GOAL_RENAMES: usize = 2;
 pub const STAGE_GRANTED_RENAME: usize = 1;
 /// Reads the calling agent's pending basename through its live file grant in call 64.
 pub const PREVIEW_GRANTED_RENAME: usize = 2;
+/// Stages replacement contents through call 61.
+pub const STAGE_FILE_REPLACEMENT: usize = 1;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 
@@ -144,6 +146,14 @@ impl RenameJournalStatus {
 pub const RENAME_DIFF_HEADER_BYTES: usize = 4;
 pub const RENAME_BATCH_DIFF_MAX_BYTES: usize =
     MAX_GOAL_RENAMES * (RENAME_DIFF_HEADER_BYTES + RENAME_DIFF_MAX_BYTES);
+
+pub const FILE_REPLACEMENT_MAX_BYTES: usize = 256;
+pub const FILE_CHANGE_DIFF_MAX_BYTES: usize = 640;
+pub const FILE_CHANGE_BATCH_MAX_BYTES: usize = RENAME_BATCH_DIFF_MAX_BYTES;
+// Replacements occupy a whole transaction and fit within the two-rename buffer.
+const _: () =
+    assert!(RENAME_DIFF_HEADER_BYTES + FILE_CHANGE_DIFF_MAX_BYTES <= FILE_CHANGE_BATCH_MAX_BYTES);
+const REPLACEMENT_FLAG: u16 = 1 << 15;
 
 /// Goal lifetime, independent of member completion and the lifetime of a review token.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -381,26 +391,92 @@ pub struct RenameDiff<'a> {
 
 pub type RenameBatchDiff<'a> = [Option<RenameDiff<'a>>; MAX_GOAL_RENAMES];
 
-pub fn decode_rename_batch(mut bytes: &[u8], count: usize) -> Option<RenameBatchDiff<'_>> {
-    let mut changes = [None; MAX_GOAL_RENAMES];
+#[derive(Clone, Copy)]
+pub enum FileChange<'a> {
+    Rename(&'a [u8]),
+    Replace(&'a [u8]),
+}
+
+pub struct FileChangeDiff<'a> {
+    pub source: &'a [u8],
+    pub change: FileChange<'a>,
+}
+
+pub type FileChangeBatch<'a> = [Option<FileChangeDiff<'a>>; MAX_GOAL_RENAMES];
+
+impl<'a> FileChangeDiff<'a> {
+    pub fn payload(&self) -> &'a [u8] {
+        match self.change {
+            FileChange::Rename(bytes) | FileChange::Replace(bytes) => bytes,
+        }
+    }
+
+    pub fn header(&self) -> [u8; RENAME_DIFF_HEADER_BYTES] {
+        let length = self.payload().len() as u16;
+        let flags = match self.change {
+            FileChange::Rename(_) => length,
+            FileChange::Replace(_) => REPLACEMENT_FLAG | length,
+        };
+        let [lo, hi] = (self.source.len() as u16).to_le_bytes();
+        let [payload_lo, payload_hi] = flags.to_le_bytes();
+        [lo, hi, payload_lo, payload_hi]
+    }
+}
+
+pub fn decode_file_changes(mut bytes: &[u8], count: usize) -> Option<FileChangeBatch<'_>> {
+    let mut changes = [const { None }; MAX_GOAL_RENAMES];
     for change in changes.get_mut(..count)? {
         let (&[source_lo, source_hi, name_lo, name_hi], names) =
             bytes.split_first_chunk::<RENAME_DIFF_HEADER_BYTES>()?;
         let source_len = u16::from_le_bytes([source_lo, source_hi]) as usize;
-        let name_len = u16::from_le_bytes([name_lo, name_hi]) as usize;
-        let total = source_len + name_len;
-        if !(1..=PATH_MAX_BYTES).contains(&name_len) || total > RENAME_DIFF_MAX_BYTES {
+        let tagged_len = u16::from_le_bytes([name_lo, name_hi]);
+        let length = usize::from(tagged_len & !REPLACEMENT_FLAG);
+        let replacement = tagged_len & REPLACEMENT_FLAG != 0;
+        let total = source_len + length;
+        let in_range = if replacement {
+            count == 1
+                && length <= FILE_REPLACEMENT_MAX_BYTES
+                && total <= FILE_CHANGE_DIFF_MAX_BYTES
+        } else {
+            (1..=PATH_MAX_BYTES).contains(&length) && total <= RENAME_DIFF_MAX_BYTES
+        };
+        if !in_range {
             return None;
         }
         let (entry, remaining) = names.split_at_checked(total)?;
-        let (source, new_name) = entry.split_at(source_len);
+        let (source, payload) = entry.split_at(source_len);
         if !source.starts_with(b"/") {
             return None;
         }
-        *change = Some(RenameDiff { source, new_name });
+        *change = Some(FileChangeDiff {
+            source,
+            change: if replacement {
+                FileChange::Replace(payload)
+            } else {
+                FileChange::Rename(payload)
+            },
+        });
         bytes = remaining;
     }
     bytes.is_empty().then_some(changes)
+}
+
+pub fn decode_rename_batch(bytes: &[u8], count: usize) -> Option<RenameBatchDiff<'_>> {
+    let mut result = [None; MAX_GOAL_RENAMES];
+    for (entry, slot) in decode_file_changes(bytes, count)?
+        .into_iter()
+        .flatten()
+        .zip(&mut result)
+    {
+        let FileChange::Rename(new_name) = entry.change else {
+            return None;
+        };
+        *slot = Some(RenameDiff {
+            source: entry.source,
+            new_name,
+        });
+    }
+    Some(result)
 }
 
 /// Cumulative RamFS byte limits for the whole goal and for its delegated helpers together.
@@ -410,7 +486,7 @@ pub struct ReadLimits {
     pub helpers: Option<usize>,
 }
 
-/// A nonempty byte literal required in every staged rename source.
+/// A nonempty byte literal required in every staged file's published contents.
 #[derive(Clone, Copy)]
 pub struct RenameText {
     bytes: [u8; MESSAGE_MAX_BYTES],

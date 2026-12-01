@@ -2,7 +2,9 @@ use core::num::NonZeroUsize;
 
 use crate::PATH_MAX_BYTES;
 use crate::budget::ReplyBudget;
-use crate::goal::{CommitResult, MAX_GOAL_RENAMES, RENAME_DIFF_MAX_BYTES};
+use crate::goal::{
+    CommitResult, FILE_REPLACEMENT_MAX_BYTES, MAX_GOAL_RENAMES, RENAME_DIFF_MAX_BYTES,
+};
 
 /// Decision, base and observed revisions, source and basename lengths, then the frozen diff.
 pub type EncodedPublicationRecord = [[u8; 8]; 5 + RENAME_DIFF_MAX_BYTES.div_ceil(8)];
@@ -90,13 +92,14 @@ impl PublicationOutcome {
 
 pub type EncodedPublicationObservation = [[u8; 8]; 8];
 
-/// Snapshot taken when a whole rename transaction is published or discarded.
+/// Snapshot taken when a whole file transaction is published or discarded.
 #[derive(Clone, Copy)]
 pub struct PublicationObservation {
     pub goal: usize,
     pub outcome: PublicationOutcome,
     pub reviewer: Option<PublicationReviewer>,
     pub renames: usize,
+    pub replacements: usize,
     pub budget: ReplyBudget,
 }
 
@@ -107,7 +110,7 @@ impl PublicationObservation {
             self.goal as u64,
             self.outcome.code(),
             self.reviewer.map_or(0, PublicationReviewer::register) as u64,
-            self.renames as u64,
+            self.renames as u64 | (self.replacements as u64) << 32,
             flags as u64,
             available as u64,
             reserved as u64,
@@ -125,15 +128,17 @@ impl PublicationObservation {
             goal,
             outcome,
             reviewer,
-            renames,
+            counts,
             flags,
             available,
             reserved,
             spent,
         ] = words.map(u64::from_le_bytes);
         let outcome = PublicationOutcome::from_code(outcome)?;
+        let renames = u64::from(counts as u32);
+        let replacements = counts >> 32;
         if goal == 0
-            || !(1..=MAX_GOAL_RENAMES as u64).contains(&renames)
+            || !(1..=MAX_GOAL_RENAMES as u64).contains(&(renames + replacements))
             || !matches!(
                 outcome,
                 PublicationOutcome::Commit(CommitResult::Committed)
@@ -150,6 +155,7 @@ impl PublicationObservation {
             outcome,
             reviewer: PublicationReviewer::from_register(reviewer as usize),
             renames: renames as usize,
+            replacements: replacements as usize,
             budget: ReplyBudget::from_registers(
                 flags as usize,
                 available as usize,
@@ -160,19 +166,29 @@ impl PublicationObservation {
     }
 }
 
+pub enum PublishedFileChange<'a> {
+    Rename(&'a [u8]),
+    Replace { length: usize },
+}
+
+const REPLACEMENT_FLAG: u64 = 1 << 63;
+
 pub struct PublicationRecord<'a> {
     pub outcome: PublicationOutcome,
     pub base_revision: u64,
     /// RamFS revision immediately after the decision, including the new version on success.
     pub revision: u64,
     pub source: &'a [u8],
-    pub new_name: &'a [u8],
+    pub change: PublishedFileChange<'a>,
 }
 
 impl<'a> PublicationRecord<'a> {
     fn valid(&self) -> bool {
         self.source.starts_with(b"/")
-            && (1..=PATH_MAX_BYTES).contains(&self.new_name.len())
+            && match self.change {
+                PublishedFileChange::Rename(name) => (1..=PATH_MAX_BYTES).contains(&name.len()),
+                PublishedFileChange::Replace { length } => length <= FILE_REPLACEMENT_MAX_BYTES,
+            }
             && self.revision >= self.base_revision
             && (self.outcome != PublicationOutcome::Commit(CommitResult::Committed)
                 || self.base_revision.checked_add(1) == Some(self.revision))
@@ -187,28 +203,39 @@ impl<'a> PublicationRecord<'a> {
         let (source, rest) = names
             .as_flattened_mut()
             .split_at_mut_checked(self.source.len())?;
-        rest.get_mut(..self.new_name.len())?
-            .copy_from_slice(self.new_name);
+        let tag = match self.change {
+            PublishedFileChange::Rename(name) => {
+                rest.get_mut(..name.len())?.copy_from_slice(name);
+                name.len() as u64
+            }
+            PublishedFileChange::Replace { length } => REPLACEMENT_FLAG | length as u64,
+        };
         source.copy_from_slice(self.source);
         *code = self.outcome.code().to_le_bytes();
         *base = self.base_revision.to_le_bytes();
         *revision = self.revision.to_le_bytes();
         *source_len = (source.len() as u64).to_le_bytes();
-        *name_len = (self.new_name.len() as u64).to_le_bytes();
+        *name_len = tag.to_le_bytes();
         Some(record)
     }
 
     pub fn decode(record: &'a EncodedPublicationRecord) -> Option<Self> {
         let [code, base, revision, source_len, name_len, names @ ..] = record;
         let source_len = usize::try_from(u64::from_le_bytes(*source_len)).ok()?;
-        let name_len = usize::try_from(u64::from_le_bytes(*name_len)).ok()?;
+        let tagged_len = u64::from_le_bytes(*name_len);
+        let length = usize::try_from(tagged_len & !REPLACEMENT_FLAG).ok()?;
         let (source, rest) = names.as_flattened().split_at_checked(source_len)?;
+        let change = if tagged_len & REPLACEMENT_FLAG == 0 {
+            PublishedFileChange::Rename(rest.get(..length)?)
+        } else {
+            PublishedFileChange::Replace { length }
+        };
         let row = Self {
             outcome: PublicationOutcome::from_code(u64::from_le_bytes(*code))?,
             base_revision: u64::from_le_bytes(*base),
             revision: u64::from_le_bytes(*revision),
             source,
-            new_name: rest.get(..name_len)?,
+            change,
         };
         row.valid().then_some(row)
     }

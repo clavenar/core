@@ -1,8 +1,10 @@
 use clv_abi::LaunchParent;
 use clv_abi::audit::{
-    EncodedPublicationRecord, PublicationOutcome, PublicationRecord, RenameDenial,
+    EncodedPublicationRecord, PublicationOutcome, PublicationRecord, PublishedFileChange,
+    RenameDenial,
 };
 use clv_abi::goal::{
+    FILE_CHANGE_DIFF_MAX_BYTES, FILE_REPLACEMENT_MAX_BYTES, FileChange, FileChangeDiff,
     MAX_GOAL_RENAMES, PublicationError, RENAME_DIFF_MAX_BYTES, RenameOptions, RenameText,
 };
 
@@ -12,8 +14,11 @@ use super::{
     WRITABLE_FILE_CAPACITY, WritableFile,
 };
 
-const DIFF_CAPACITY: usize = CWD_PATH_CAPACITY + 1 + 2 * NAME_LIMIT;
-const _: () = assert!(DIFF_CAPACITY <= RENAME_DIFF_MAX_BYTES);
+const SOURCE_CAPACITY: usize = CWD_PATH_CAPACITY + 1 + NAME_LIMIT;
+const DIFF_CAPACITY: usize = SOURCE_CAPACITY + FILE_REPLACEMENT_MAX_BYTES;
+const _: () = assert!(SOURCE_CAPACITY + NAME_LIMIT <= RENAME_DIFF_MAX_BYTES);
+const _: () = assert!(DIFF_CAPACITY <= FILE_CHANGE_DIFF_MAX_BYTES);
+const _: () = assert!(FILE_REPLACEMENT_MAX_BYTES == WRITABLE_FILE_CAPACITY);
 
 #[derive(Clone, Copy)]
 pub(crate) struct DurableRename {
@@ -105,17 +110,18 @@ impl PreservedFile {
 }
 
 /// A retained file and the names captured when this rename was staged.
-pub(crate) struct StagedRename {
+pub(crate) struct StagedFileChange {
     file_index: usize,
     caller: LaunchParent,
     parent: DirectoryId,
     base: Revision,
-    names: [u8; DIFF_CAPACITY],
+    bytes: [u8; DIFF_CAPACITY],
     source_len: usize,
-    new_name_len: usize,
+    payload_len: usize,
+    replacement: bool,
 }
 
-impl StagedRename {
+impl StagedFileChange {
     pub(crate) fn from_file_grant(&self) -> bool {
         matches!(self.caller, LaunchParent::Agent(_))
     }
@@ -128,9 +134,19 @@ impl StagedRename {
         self.base.0
     }
 
-    pub(crate) fn diff(&self) -> (&[u8], usize) {
-        let length = self.source_len + self.new_name_len;
-        (&self.names[self.names.len() - length..], self.source_len)
+    pub(crate) fn is_replacement(&self) -> bool {
+        self.replacement
+    }
+
+    pub(crate) fn diff(&self) -> FileChangeDiff<'_> {
+        let length = self.source_len + self.payload_len;
+        let (source, payload) = self.bytes[self.bytes.len() - length..].split_at(self.source_len);
+        let change = if self.replacement {
+            FileChange::Replace(payload)
+        } else {
+            FileChange::Rename(payload)
+        };
+        FileChangeDiff { source, change }
     }
 
     pub(crate) fn publication_record(
@@ -138,21 +154,42 @@ impl StagedRename {
         fs: &RamFs,
         outcome: PublicationOutcome,
     ) -> EncodedPublicationRecord {
-        let (names, split) = self.diff();
-        let (source, new_name) = names.split_at(split);
+        let diff = self.diff();
         PublicationRecord {
             outcome,
             base_revision: self.base_revision(),
             revision: fs.revision.0,
-            source,
-            new_name,
+            source: diff.source,
+            change: match diff.change {
+                FileChange::Rename(name) => PublishedFileChange::Rename(name),
+                FileChange::Replace(bytes) => PublishedFileChange::Replace {
+                    length: bytes.len(),
+                },
+            },
         }
         .encode()
-        .expect("a staged RamFS rename and its decision fit the audit record")
+        .expect("a staged file change and its decision fit the audit record")
     }
 
     pub(crate) fn discard(self, fs: &mut RamFs) {
         fs.release(Node::WritableFile(self.file_index));
+    }
+
+    fn checked_contents<'a>(&self, fs: &'a RamFs) -> Result<&'a [u8], PublicationError> {
+        let old_name = self
+            .diff()
+            .source
+            .rsplit(|&byte| byte == b'/')
+            .next()
+            .ok_or(PublicationError::Unavailable)?;
+        let source = Node::WritableFile(self.file_index);
+        if fs.revision != self.base || fs.lookup(self.parent, old_name) != Some(source) {
+            return Err(PublicationError::Conflict);
+        }
+        let (_, file) = fs
+            .rename_source(source)
+            .ok_or(PublicationError::PostconditionFailed)?;
+        Ok(&file.contents[..file.length])
     }
 
     fn checked_target(
@@ -160,42 +197,77 @@ impl StagedRename {
         fs: &RamFs,
         required_text: Option<&RenameText>,
     ) -> Result<Name, PublicationError> {
-        let (names, split) = self.diff();
-        let (path, new_name) = names.split_at(split);
-        let old_name = path
-            .rsplit(|&byte| byte == b'/')
-            .next()
-            .ok_or(PublicationError::Unavailable)?;
-        let source = Node::WritableFile(self.file_index);
-        if fs.revision != self.base
-            || fs.lookup(self.parent, old_name) != Some(source)
-            || fs.lookup(self.parent, new_name).is_some()
-        {
+        let FileChange::Rename(new_name) = self.diff().change else {
+            return Err(PublicationError::Unavailable);
+        };
+        let contents = self.checked_contents(fs)?;
+        if fs.lookup(self.parent, new_name).is_some() {
             return Err(PublicationError::Conflict);
         }
-        let (_, file) = fs
-            .rename_source(source)
-            .ok_or(PublicationError::PostconditionFailed)?;
-        if let Some(text) = required_text.map(RenameText::as_bytes)
-            && !file.contents[..file.length]
-                .windows(text.len())
-                .any(|window| window == text)
-        {
-            return Err(PublicationError::PostconditionFailed);
-        }
+        check_required_text(contents, required_text)?;
         Name::new(new_name).ok_or(PublicationError::Unavailable)
     }
 
-    pub(crate) fn destination(&self) -> &[u8] {
-        let (names, source_len) = self.diff();
-        &names[source_len..]
+    pub(crate) fn destination(&self) -> Option<&[u8]> {
+        match self.diff().change {
+            FileChange::Rename(name) => Some(name),
+            FileChange::Replace(_) => None,
+        }
     }
 }
 
-/// A nonempty set of renames against one RamFS revision.
-pub(crate) struct StagedRenames {
-    first: StagedRename,
-    second: Option<StagedRename>,
+fn check_required_text(
+    contents: &[u8],
+    required_text: Option<&RenameText>,
+) -> Result<(), PublicationError> {
+    if let Some(text) = required_text.map(RenameText::as_bytes)
+        && !contents.windows(text.len()).any(|window| window == text)
+    {
+        return Err(PublicationError::PostconditionFailed);
+    }
+    Ok(())
+}
+
+/// A nonempty set of file changes against one RamFS revision.
+pub(crate) struct StagedFileChanges {
+    first: StagedFileChange,
+    second: Option<StagedFileChange>,
+}
+
+pub(crate) enum PreparedFileChanges {
+    Renames(PreparedRenames),
+    Replacement(PreparedReplacement),
+}
+
+impl PreparedFileChanges {
+    pub(crate) fn durable_files(&self, fs: &RamFs) -> Option<EncodedFiles> {
+        match self {
+            Self::Renames(renames) => renames.durable_files(fs),
+            Self::Replacement(_) => None,
+        }
+    }
+
+    pub(crate) fn publish(self, fs: &mut RamFs) {
+        match self {
+            Self::Renames(renames) => renames.publish(fs),
+            Self::Replacement(replacement) => {
+                debug_assert!(fs.revision.next() == Some(replacement.revision));
+                let file = fs.writable[replacement.file_index]
+                    .as_mut()
+                    .expect("validated replacement source");
+                file.contents = replacement.contents;
+                file.length = replacement.length;
+                fs.revision = replacement.revision;
+            }
+        }
+    }
+}
+
+pub(crate) struct PreparedReplacement {
+    file_index: usize,
+    revision: Revision,
+    contents: [u8; FILE_REPLACEMENT_MAX_BYTES],
+    length: usize,
 }
 
 pub(crate) struct PreparedRenames {
@@ -262,8 +334,8 @@ fn renamed_entry<'a>(fs: &'a RamFs, index: usize, name: &'a Name) -> FileEntry<'
     }
 }
 
-impl StagedRenames {
-    pub(crate) fn new(first: StagedRename) -> Self {
+impl StagedFileChanges {
+    pub(crate) fn new(first: StagedFileChange) -> Self {
         Self {
             first,
             second: None,
@@ -274,7 +346,12 @@ impl StagedRenames {
         1 + usize::from(self.second.is_some())
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &StagedRename> {
+    pub(crate) fn change_counts(&self) -> (usize, usize) {
+        let replacements = self.iter().filter(|change| change.is_replacement()).count();
+        (self.len() - replacements, replacements)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &StagedFileChange> {
         core::iter::once(&self.first).chain(self.second.as_ref())
     }
 
@@ -285,7 +362,7 @@ impl StagedRenames {
     pub(crate) fn append(
         &mut self,
         fs: &mut RamFs,
-        rename: StagedRename,
+        rename: StagedFileChange,
     ) -> Result<(), RenameDenial> {
         if let Err(reason) = self.check_append(&rename) {
             rename.discard(fs);
@@ -295,8 +372,8 @@ impl StagedRenames {
         Ok(())
     }
 
-    fn check_append(&self, rename: &StagedRename) -> Result<(), RenameDenial> {
-        if self.second.is_some() {
+    fn check_append(&self, rename: &StagedFileChange) -> Result<(), RenameDenial> {
+        if self.second.is_some() || self.first.is_replacement() || rename.is_replacement() {
             return Err(RenameDenial::AlreadyStaged);
         }
         if self.first.base != rename.base {
@@ -322,7 +399,10 @@ impl StagedRenames {
         &self,
         fs: &RamFs,
         policy: &RenamePolicy,
-    ) -> Result<PreparedRenames, PublicationError> {
+    ) -> Result<PreparedFileChanges, PublicationError> {
+        if let FileChange::Replace(contents) = self.first.diff().change {
+            return self.prepare_replacement(fs, policy, contents);
+        }
         let mut names = [const { None }; MAX_GOAL_RENAMES];
         for (slot, rename) in names.iter_mut().zip(self.iter()) {
             *slot = Some((
@@ -355,11 +435,42 @@ impl StagedRenames {
             }
         }
         let revision = fs.revision.next().ok_or(PublicationError::Unavailable)?;
-        Ok(PreparedRenames {
+        Ok(PreparedFileChanges::Renames(PreparedRenames {
             names,
             revision,
             durable_format,
-        })
+        }))
+    }
+
+    fn prepare_replacement(
+        &self,
+        fs: &RamFs,
+        policy: &RenamePolicy,
+        contents: &[u8],
+    ) -> Result<PreparedFileChanges, PublicationError> {
+        let original = self.first.checked_contents(fs)?;
+        let file_index = self.first.file_index;
+        if policy.durable.is_some() || !policy.allows(fs, file_index, self.first.parent) {
+            return Err(PublicationError::PostconditionFailed);
+        }
+        check_required_text(contents, policy.required_text.as_ref())?;
+        for input in policy.preserved_files.iter().flatten() {
+            if input.file_index != file_index
+                || input.contents[..input.length] != *original
+                || original != contents
+            {
+                return Err(PublicationError::PostconditionFailed);
+            }
+        }
+        let revision = fs.revision.next().ok_or(PublicationError::Unavailable)?;
+        let mut bytes = [0; FILE_REPLACEMENT_MAX_BYTES];
+        bytes[..contents.len()].copy_from_slice(contents);
+        Ok(PreparedFileChanges::Replacement(PreparedReplacement {
+            file_index,
+            revision,
+            contents: bytes,
+            length: contents.len(),
+        }))
     }
 
     pub(crate) fn check(&self, fs: &RamFs, policy: &RenamePolicy) -> Result<(), PublicationError> {
@@ -368,50 +479,62 @@ impl StagedRenames {
 }
 
 impl RamFs {
-    pub(super) fn stage_rename(
+    pub(super) fn stage_file_change(
         &mut self,
         source: Node,
-        new_name: &[u8],
+        change: FileChange<'_>,
         policy: &RenamePolicy,
         caller: LaunchParent,
-    ) -> Result<StagedRename, RenameDenial> {
+    ) -> Result<StagedFileChange, RenameDenial> {
         let (index, file) = self
             .rename_source(source)
             .ok_or(RenameDenial::InvalidSource)?;
         if !policy.allows(self, index, file.parent) {
             return Err(RenameDenial::OutsideRenameScope);
         }
-        if !Name::valid(new_name) {
-            return Err(RenameDenial::InvalidBasename);
-        }
-        let saved_conflict = policy.durable.is_some_and(|durable| {
-            durable.format.retains_saved_files()
-                && durable.count == 1
-                && self
-                    .saved_name_owner(file.parent, new_name)
-                    .is_some_and(|owner| owner != index)
-        });
-        if saved_conflict || self.lookup(file.parent, new_name).is_some() {
-            return Err(RenameDenial::DestinationExists);
-        }
-        let mut names = [0; DIFF_CAPACITY];
+        let (payload, replacement) = match change {
+            FileChange::Rename(new_name) => {
+                if !Name::valid(new_name) {
+                    return Err(RenameDenial::InvalidBasename);
+                }
+                let saved_conflict = policy.durable.is_some_and(|durable| {
+                    durable.format.retains_saved_files()
+                        && durable.count == 1
+                        && self
+                            .saved_name_owner(file.parent, new_name)
+                            .is_some_and(|owner| owner != index)
+                });
+                if saved_conflict || self.lookup(file.parent, new_name).is_some() {
+                    return Err(RenameDenial::DestinationExists);
+                }
+                (new_name, false)
+            }
+            FileChange::Replace(contents) => {
+                if policy.durable.is_some() || contents.len() > FILE_REPLACEMENT_MAX_BYTES {
+                    return Err(RenameDenial::InvalidBuffer);
+                }
+                (contents, true)
+            }
+        };
+        let mut bytes = [0; DIFF_CAPACITY];
         let parent = file.parent;
-        let (path, destination) = names.split_at_mut(DIFF_CAPACITY - new_name.len());
-        destination.copy_from_slice(new_name);
-        // absolute_path writes backwards, placing the source directly before the new name.
+        let (path, destination) = bytes.split_at_mut(DIFF_CAPACITY - payload.len());
+        destination.copy_from_slice(payload);
+        // absolute_path writes backwards so the source directly precedes the payload.
         let source_len = self
             .absolute_path(parent, Some(file.name.as_bytes()), path)
             .ok_or(RenameDenial::InvalidSource)?
             .len();
         self.retain(source);
-        Ok(StagedRename {
+        Ok(StagedFileChange {
             file_index: index,
             caller,
             parent,
             base: self.revision,
-            names,
+            bytes,
             source_len,
-            new_name_len: new_name.len(),
+            payload_len: payload.len(),
+            replacement,
         })
     }
 }
