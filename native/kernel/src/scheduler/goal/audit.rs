@@ -1,11 +1,13 @@
+use clv_abi::LaunchParent;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DenialDetail, DenialEvent, EgressDenial, EgressOperation, EgressRecord,
     EncodedEgressRecord, EncodedPublicationRecordWithStager, EncodedRecordWithTool,
     EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
     GOAL_AUDIT_REPLACEMENTS, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
-    PublicationAuditView, PublicationOutcome, PublicationReviewer, ReplyRecord,
+    PublicationAuditView, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
+    ReplacementRecord, ReplyRecord,
 };
-use clv_abi::goal::MAX_GOAL_RENAMES;
+use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
 use clv_abi::net::EncodedHttpsAuditWithTiming;
 
 use crate::fs::ramfs::{RamFs, StagedFileChange};
@@ -22,6 +24,34 @@ pub(super) struct GoalAudit {
     pub(super) renames: AuditHistory<EncodedRenameRecord>,
     pub(super) replacements: AuditHistory<EncodedReplacementRecord>,
     pub(super) publication: PublicationHistory,
+}
+
+impl GoalAudit {
+    pub(super) fn record_exact_file_stage(
+        &mut self,
+        caller: LaunchParent,
+        change: FileChange<'_>,
+        outcome: Result<(), RenameDenial>,
+    ) {
+        match change {
+            FileChange::Rename(basename) => self.renames.record(
+                RenameRecord {
+                    caller,
+                    basename: Some(basename),
+                    outcome,
+                }
+                .encode(),
+            ),
+            FileChange::Replace(contents) => self.replacements.record(
+                ReplacementRecord {
+                    caller,
+                    bytes: Some(contents.len()),
+                    outcome,
+                }
+                .encode(),
+            ),
+        }
+    }
 }
 
 pub(super) struct AuditHistory<Record, const CAPACITY: usize = AUDIT_CAPACITY> {

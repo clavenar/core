@@ -54,12 +54,21 @@ impl FileGrantMode {
     }
 
     pub(crate) fn exact_file_change(&self) -> Option<GrantedFileChange> {
+        self.exact_change().map(|change| match change {
+            FileChange::Rename(_) => GrantedFileChange::Rename,
+            FileChange::Replace(_) => GrantedFileChange::Replace,
+        })
+    }
+
+    fn exact_change(&self) -> Option<FileChange<'_>> {
         match self {
             Self::StageRename {
-                destination: Some(_),
+                destination: Some(destination),
             }
-            | Self::StageRenameAndDelegate { .. } => Some(GrantedFileChange::Rename),
-            Self::StageReplacement(_) => Some(GrantedFileChange::Replace),
+            | Self::StageRenameAndDelegate { destination, .. } => {
+                Some(FileChange::Rename(destination.as_bytes()))
+            }
+            Self::StageReplacement(contents) => Some(FileChange::Replace(contents.as_bytes())),
             _ => None,
         }
     }
@@ -85,6 +94,22 @@ impl FileGrantMode {
             } => Some((FileRecipient::Program(*recipient), Some(argument))),
             _ => None,
         }
+    }
+}
+
+pub(crate) struct ExactFileStage<'a> {
+    node: Node,
+    pub(crate) change: FileChange<'a>,
+}
+
+impl ExactFileStage<'_> {
+    pub(crate) fn stage(
+        &self,
+        fs: &mut RamFs,
+        policy: &RenamePolicy,
+        caller: LaunchParent,
+    ) -> Result<StagedFileChange, RenameDenial> {
+        fs.stage_file_change(self.node, self.change, policy, caller)
     }
 }
 
@@ -119,6 +144,24 @@ struct Handle {
 impl Handle {
     fn is_goal_file(&self, goal: usize) -> bool {
         matches!(self.access, Access::GoalFile { goal: source, .. } if source == goal)
+    }
+
+    fn exact_file_stage(
+        &self,
+        fd: usize,
+        goal: usize,
+        expected: GrantedFileChange,
+    ) -> Option<ExactFileStage<'_>> {
+        let Access::GoalFile { goal: owner, mode } = &self.access else {
+            return None;
+        };
+        if self.id != fd || *owner != goal || mode.exact_file_change() != Some(expected) {
+            return None;
+        }
+        Some(ExactFileStage {
+            node: self.node,
+            change: mode.exact_change()?,
+        })
     }
 
     fn allocate(
@@ -465,6 +508,23 @@ impl TaskFs {
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn exact_file_pair(
+        &self,
+        goal: usize,
+        files: [usize; 2],
+        changes: [GrantedFileChange; 2],
+    ) -> Option<[ExactFileStage<'_>; 2]> {
+        let [first, second, ..] = &self.slots;
+        Some([
+            first
+                .as_ref()?
+                .exact_file_stage(files[0], goal, changes[0])?,
+            second
+                .as_ref()?
+                .exact_file_stage(files[1], goal, changes[1])?,
+        ])
     }
 
     pub(crate) fn granted_rename_destination(

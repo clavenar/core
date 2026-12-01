@@ -3746,6 +3746,46 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertTrue(all(row.endswith(b" staged_by=" + child) for row in rows), rows)
                 self.expect_line("goal close", b"goal closed")
 
+    def test_agent_exact_pair_rejection_leaves_no_partial_stage(self):
+        for case in ("outside", "duplicate-destination", "pending-owner-change"):
+            with self.subTest(case=case), self.boot_shell():
+                self.shell.command("mkdir /work")
+                self.shell.command("write /work/left.txt original-left")
+                right = "/outside.txt" if case == "outside" else "/work/right.txt"
+                self.shell.command(f"write {right} original-right")
+                goal = self.create_goal("--publish-under /work --publish-limit 2 --require-rename-review echo")
+                if case == "duplicate-destination":
+                    self.expect_line("goal grant-file --stage-rename --destination final.txt /work/left.txt", b"file granted")
+                    operations = "rename rename"
+                else:
+                    self.expect_line('goal grant-file --stage-write "proposed" /work/left.txt', b"file granted")
+                    operations = "write rename"
+                self.expect_line(f"goal grant-file --stage-rename --destination final.txt {right}", b"file granted")
+                if case == "pending-owner-change":
+                    self.expect_line("goal stage-rename /work/left.txt owner.txt", b"rename staged")
+                child = self.launch_agent(f"--stage-file-pair {operations}")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000001")
+                caller = b" caller=agent caller_child=" + child
+
+                if case == "pending-owner-change":
+                    self.expect_line("goal diff", b"rename /work/left.txt -> owner.txt")
+                    self.expect_transaction_audit(goal, "renames", 1)
+                else:
+                    self.expect_line("goal diff", b"no staged changes")
+                    renames = self.expect_transaction_audit(goal, "renames", 2 if case == "duplicate-destination" else 1)
+                    if case == "duplicate-destination":
+                        self.assertEqual(renames, [
+                            b'name="final.txt" denied=batch-aborted' + caller,
+                            b'name="final.txt" denied=destination-already-staged' + caller,
+                        ])
+                    else:
+                        self.assertEqual(renames, [b'name="final.txt" denied=outside-rename-scope' + caller])
+                        self.expect_line("goal audit --replacements", b"replacement_bytes=8 denied=batch-aborted" + caller)
+                self.expect_line("cat /work/left.txt", b"original-left")
+                self.expect_line(f"cat {right}", b"original-right")
+                self.expect_line("cat /work/final.txt", b"cannot open path")
+                self.expect_line("goal close", b"goal closed")
+
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():
             self.expect_line("goal audit --last-closed --publication", b"no closed goal to audit")

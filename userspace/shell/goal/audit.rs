@@ -337,6 +337,7 @@ fn staging_decision_label(outcome: Result<(), RenameDenial>) -> &'static [u8] {
         Err(RenameDenial::HostToolRequired) => b" denied=host-tool-required",
         Err(RenameDenial::NoReplacementGrant) => b" denied=no-replacement-grant",
         Err(RenameDenial::ReplacementTooLarge) => b" denied=replacement-too-large",
+        Err(RenameDenial::BatchAborted) => b" denied=batch-aborted",
     }
 }
 

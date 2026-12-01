@@ -14,8 +14,8 @@ pub use clv_abi::agent::{
     ORGANIZE_FILE_V4, PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::{
-    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, STAGE_GRANTED_RENAME,
-    STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
+    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, STAGE_GRANTED_FILE_PAIR,
+    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO};
 use clv_abi::{
@@ -244,20 +244,22 @@ pub fn stage_proposed_replacement(fd: usize, contents: &[u8]) -> bool {
     .0 == 0
 }
 
-/// Stages exact file effects in startup grant order. The caller should report failure if either fails.
+/// Stages both exact file effects together in startup grant order.
 pub fn stage_granted_file_pair(
     grant: usize,
     files: [usize; 2],
     changes: [GrantedFileChange; 2],
 ) -> bool {
     (grant == GrantKind::RenamePair as usize || grant == GrantKind::FileChangePair as usize)
-        && files
-            .into_iter()
-            .zip(changes)
-            .all(|(file, change)| match change {
-                GrantedFileChange::Rename => stage_granted_rename(file),
-                GrantedFileChange::Replace => stage_granted_replacement(file),
-            })
+        && ecall(
+            SYS_AGENT_STAGE_RENAME,
+            files[0],
+            files[1],
+            usize::from(encode_granted_file_pair(changes)[0]),
+            STAGE_GRANTED_FILE_PAIR,
+            0,
+        )
+        .0 == 0
 }
 
 /// Copies the pending basename for this agent's live rename grant and returns its base revision.

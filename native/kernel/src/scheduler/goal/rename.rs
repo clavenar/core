@@ -1,12 +1,12 @@
-use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4};
+use clv_abi::agent::{DefinitionPin, GrantedFileChange, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4};
 use clv_abi::audit::{
     PublicationObservation, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
     ReplacementRecord,
 };
 use clv_abi::goal::{
     CommitOutcome, CommitReceipt, CommitResult, DiscardResult, FileChange, GoalDeadline,
-    GoalStatus, PublicationError, RenameJournalStatus, RenameReviewReceipt, ReviewToken,
-    TimedRenameReview, TimedReviewToken,
+    GoalStatus, MAX_GOAL_RENAMES, PublicationError, RenameJournalStatus, RenameReviewReceipt,
+    ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::{LaunchParent, PATH_MAX_BYTES, ReplyKind};
 use core::num::{NonZeroU64, NonZeroUsize};
@@ -205,13 +205,17 @@ impl Goal {
             pending.changes.append(fs, change)?;
             return Ok(());
         }
+        self.install_file_changes(StagedFileChanges::new(change));
+        Ok(())
+    }
+
+    fn install_file_changes(&mut self, changes: StagedFileChanges) {
         self.publication_report = None;
         self.rename = Some(PendingRenames {
-            changes: StagedFileChanges::new(change),
+            changes,
             approval: None,
             reviewer: None,
         });
-        Ok(())
     }
 
     fn discard_rename(
@@ -361,6 +365,54 @@ impl Scheduler {
         self.tasks[self.current]
             .fs
             .staged_file_change(fd, goal.handle, member.handle, changes)
+    }
+
+    pub(crate) fn stage_agent_file_pair(
+        &mut self,
+        fs: &mut RamFs,
+        files: [usize; 2],
+        operations: [GrantedFileChange; 2],
+    ) -> Option<usize> {
+        let (_, member, binding) = self.current_agent_member()?;
+        let caller = LaunchParent::Agent(member.handle);
+        let goal = self.goal.as_mut()?;
+        if goal.guest_only
+            || !goal.is_active()
+            || goal.rename_limit != MAX_GOAL_RENAMES
+            || goal.rename.is_some()
+            || binding.definition.is_some()
+        {
+            return None;
+        }
+        let [first, second] =
+            self.tasks[self.current]
+                .fs
+                .exact_file_pair(goal.handle, files, operations)?;
+        let staged = match first.stage(fs, &goal.rename_policy, caller) {
+            Ok(staged) => staged,
+            Err(reason) => {
+                goal.audit
+                    .record_exact_file_stage(caller, first.change, Err(reason));
+                return None;
+            }
+        };
+        let mut batch = StagedFileChanges::new(staged);
+        let outcome = second
+            .stage(fs, &goal.rename_policy, caller)
+            .and_then(|staged| batch.append(fs, staged));
+        goal.audit.record_exact_file_stage(
+            caller,
+            first.change,
+            outcome.map_err(|_| RenameDenial::BatchAborted),
+        );
+        goal.audit
+            .record_exact_file_stage(caller, second.change, outcome);
+        if outcome.is_err() {
+            batch.discard(fs);
+            return None;
+        }
+        goal.install_file_changes(batch);
+        Some(0)
     }
 
     fn stage_rename(

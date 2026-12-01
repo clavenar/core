@@ -700,7 +700,7 @@ agent's reply-byte allowance.
 | 61 `goal_stage_rename` | `a0` goal handle and `a1` owner's file handle. Mode 0 in `a4` takes the new basename at `a2` and its length (1–64) in `a3`. Mode 1 takes replacement bytes at `a2` and their length (0–256) in `a5`, with `a3=0`. | 0 when staged, or -1 on rejection |
 | 62 `goal_commit` | `a0` goal handle, `a1` review token | 0 on publication, 1 on conflict, 2 on a failed postcondition, 3 on review expiry, 9 on storage failure before submission, 10 for an unknown storage outcome, or -1 on rejection. `a2` and `a3` carry the [durable receipt](#rename-review-and-publication) when available. |
 | 63 `goal_grant_file_for_rename` | `a0` goal handle, `a1` owner's file handle, input address and byte length in `a2` and `a3`. With `a4=0`, input is an optional destination basename. With `a4=1+program`, input encodes a bound basename and helper argument. With `a4=-1`, input contains the exact replacement bytes (0–256). With `a4=-2`, set `a2=0` and put the maximum proposed replacement length (0–256) in `a3`. | 0 when the ready goal receives the grant, or -1 on rejection |
-| 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
+| 64 `agent_stage_rename` | `a0` granted file handle. Mode 0 in `a3` takes the new basename address in `a1` and length (1–64 bytes) in `a2`. Mode 1 uses the granted basename. Mode 3 uses the granted replacement contents. Modes 1 and 3 require `a1=a2=0`. Modes 2 and 4 take an output address and capacity in `a1` and `a2` for a basename or replacement preview respectively. Mode 5 takes proposed replacement bytes at `a1` and their length (0–256 bytes) in `a2` under a size-limited grant. Mode 6 takes two exact startup handles in `a0` and `a1` and the operation mask in `a2`. | 0 after staging. Preview modes return the copied length in `a0` and the base revision in `a1`. Returns -1 on rejection. |
 | 65 `goal_rename_audit` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` staging view (0 rename, 1 replacement) | Retained staging decision count (0–4), with overwritten count in `a1`, or -1 on failure |
 | 66 `goal_discard` | `a0` goal handle | `a0` is 0 when a pending change was discarded, 1 when the diff was already empty, or -1 for an invalid caller or goal. `a1` is 1 if a replacement was discarded. |
 | 67 `goal_launch_observer` | `a0` open goal handle, `a1` program selector | Fresh shell-owned child handle, or -1 on rejection |
@@ -1474,9 +1474,10 @@ commit require successful goal completion.
 Tag 22 requires two exact grants of the requested kinds in grant order.
 The startup registers follow the same layout. `a2` is kind 3 for two
 renames or kind 4 if either grant is for a replacement. The SDK stages
-each file through call 64 mode 1 or 3. It reports failure if either call
-is rejected. An earlier stage stays private until the owner discards it
-or the goal is cleaned up. The supervisor reviews the resulting batch
+both files in one call 64, mode 6. Pass the original handles and the same
+operation mask used at launch. Mode 6 requires an empty pending batch.
+It checks each grant and the combined batch before installing it. A failure
+leaves the previous private state intact. The supervisor reviews the batch
 after successful completion. [Two exact file grants](qemu-walkthroughs.md#give-one-agent-both-file-grants)
 
 Call 59 returns lifecycle state and the original agent's definition pin in
@@ -2009,6 +2010,7 @@ copied bytes and displays `<unavailable>` when the row omits the name.
 | 14 | `destination-required` — the agent requested the granted basename from a staging grant without an exact destination |
 | 15 | `plan-required` — the model-backed organizer has yet to collect a valid `search` decision |
 | 16 | `host-tool-required` — the combined organizer has yet to collect a nonempty host tool reply |
+| 19 | `batch-aborted` — the file passed its staging checks but the second file failed in the same atomic staging call |
 
 Each row reports the first failed check. The kernel checks the guest-only
 policy before copying the bounded input, then checks the goal state and

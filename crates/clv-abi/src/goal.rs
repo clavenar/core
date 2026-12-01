@@ -42,6 +42,8 @@ pub const STAGE_GRANTED_REPLACEMENT: usize = 3;
 pub const PREVIEW_GRANTED_REPLACEMENT: usize = 4;
 /// Stages proposed replacement bytes through a size-limited grant in call 64.
 pub const STAGE_PROPOSED_REPLACEMENT: usize = 5;
+/// Stages both exact startup grants together in call 64.
+pub const STAGE_GRANTED_FILE_PAIR: usize = 6;
 
 pub const RENAME_DELEGATION_MAX_BYTES: usize = 1 + PATH_MAX_BYTES + MESSAGE_MAX_BYTES;
 

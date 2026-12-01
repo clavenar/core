@@ -27,6 +27,7 @@ pub enum RenameDenial {
     HostToolRequired = 16,
     NoReplacementGrant = 17,
     ReplacementTooLarge = 18,
+    BatchAborted = 19,
 }
 
 impl RenameDenial {
@@ -50,6 +51,7 @@ impl RenameDenial {
             16 => Self::HostToolRequired,
             17 => Self::NoReplacementGrant,
             18 => Self::ReplacementTooLarge,
+            19 => Self::BatchAborted,
             _ => return None,
         })
     }

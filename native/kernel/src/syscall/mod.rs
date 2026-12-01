@@ -6,7 +6,7 @@ use clv_abi::agent::{
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
     RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_GRANTED_FILE_PAIR,
     RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
-    decode_rename_pair,
+    decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, GOAL_AUDIT_EGRESS, GOAL_AUDIT_HTTPS,
@@ -24,8 +24,8 @@ use clv_abi::goal::{
     GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
     RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
     RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_REPLACEMENT,
-    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
+    STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -323,6 +323,11 @@ pub(crate) fn dispatch(
                     bytes.len()
                 })
         }
+        SYS_AGENT_STAGE_RENAME if a3 == STAGE_GRANTED_FILE_PAIR => u8::try_from(a2)
+            .ok()
+            .and_then(|mask| decode_granted_file_pair(&[mask]))
+            .and_then(|operations| scheduler.stage_agent_file_pair(fs, [a0, a1], operations))
+            .unwrap_or(SYSCALL_ERROR),
         SYS_AGENT_STAGE_RENAME
             if a3 == STAGE_PROPOSED_REPLACEMENT
                 || (a3 == STAGE_GRANTED_REPLACEMENT && a1 == 0 && a2 == 0) =>

@@ -6141,6 +6141,10 @@ and `keep`. Use `write write` for two exact replacements. A launch that
 names the operations in the wrong order leaves the goal ready. Revoking the
 grants before commit discards both staged effects. The independently built
 `stage_rename` example also accepts `agent run external --stage-file-pair`.
+If the second file falls outside the publication directory, the agent
+exits 1 and `goal diff` shows no staged changes. The first file's staging
+audit reports `batch-aborted`. The second file's audit reports the failed
+scope check.
 
 ### Observe a reviewed publication
 
