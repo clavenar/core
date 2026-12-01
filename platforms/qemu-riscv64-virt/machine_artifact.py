@@ -149,10 +149,14 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
     receipt = {"state": "committed", "generation": latest.generation,
                "checksum": f"{latest.checksum:08x}", "revision": revision, "batch_sha256": digest}
     if initial is not None and latest.generation <= initial.generation:
+        if path.read_bytes() != initial.image:
+            raise ValueError("scratch journal rolled back or changed its base generation")
         return {**receipt, "state": "unchanged"}, None
     if requested is None or requested.encode() not in files:
         return receipt, None
     data = files[requested.encode()]
+    if initial is not None and initial.files.get(requested.encode()) == data:
+        return receipt, None
     digest = sha256(data).hexdigest()
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("committed file differs from the publication grant")
