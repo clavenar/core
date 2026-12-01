@@ -46,5 +46,18 @@ def boot_bundle(directory, expected=None):
     revision = metadata.get("git_revision")
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")
+    release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
+    if "local_rank_model" in metadata:
+        name = metadata["local_rank_model"]
+        if name != "text_rank.wasm" or name not in sums:
+            raise ValueError("unrecognized local model in the release")
+        model = read_limited(directory / name, 512)
+        pin = sha256(model).hexdigest()
+        worker = metadata.get("portable_worker_sha256")
+        if not model or pin != sums[name] or pin != metadata.get("local_rank_model_sha256"):
+            raise ValueError("local model differs from its release measurement")
+        if not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{64}", worker):
+            raise ValueError("release is missing a measured portable worker")
+        release["local_rank"] = {"name": name, "sha256": pin, "bytes": len(model), "worker_sha256": worker}
     return (arch, directory / images[0], sums[images[0]], directory / "portable.cpio", sums["portable.cpio"],
-            {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]})
+            release)
