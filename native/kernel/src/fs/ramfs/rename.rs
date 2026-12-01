@@ -348,7 +348,14 @@ impl RamFs {
         if !Name::valid(new_name) {
             return Err(RenameDenial::InvalidBasename);
         }
-        if self.lookup(file.parent, new_name).is_some() {
+        let saved_conflict = policy.durable.is_some_and(|durable| {
+            durable.format == RenameJournalFormat::Snapshot
+                && durable.count == 1
+                && self
+                    .saved_name_owner(new_name)
+                    .is_some_and(|owner| owner != index)
+        });
+        if saved_conflict || self.lookup(file.parent, new_name).is_some() {
             return Err(RenameDenial::DestinationExists);
         }
         let mut names = [0; DIFF_CAPACITY];

@@ -184,17 +184,16 @@ impl RamFs {
         &self,
         changes: &[Option<(usize, Name)>; MAX_GOAL_RENAMES],
     ) -> bool {
-        self.durable_files.iter().enumerate().any(|(index, file)| {
-            file.as_ref().is_some_and(|file| {
-                !changes
-                    .iter()
-                    .flatten()
-                    .any(|(changed, _)| *changed == index)
-                    && changes
-                        .iter()
-                        .flatten()
-                        .any(|(_, name)| name.as_bytes() == file.name.as_bytes())
-            })
+        changes.iter().flatten().any(|(_, name)| {
+            self.saved_name_owner(name.as_bytes())
+                .is_some_and(|owner| !changes.iter().flatten().any(|(index, _)| *index == owner))
+        })
+    }
+
+    pub(super) fn saved_name_owner(&self, name: &[u8]) -> Option<usize> {
+        self.durable_files.iter().position(|file| {
+            file.as_ref()
+                .is_some_and(|file| file.name.as_bytes() == name)
         })
     }
 

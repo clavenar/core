@@ -5356,6 +5356,9 @@ The QEMU regression commits a pair and then two more files through
 separate goals. It overwrites and unlinks earlier files in live RamFS
 between commits. After reboot, all four files contain their most recently
 committed versions.
+An unlinked file still owns its saved name. A single-file durable goal
+cannot stage another file at that name. The audit reports
+`destination-exists`, and the shell can stage a different name.
 
 Another case rejects the third sector write of generation 2 after the
 first two sectors reach the backing image. The guest keeps the staged

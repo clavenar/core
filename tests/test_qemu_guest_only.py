@@ -2532,6 +2532,32 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line(f"cat /final-{suffix}.txt", text)
             self.assertEqual(journal.read_bytes(), contents)
 
+    def test_durable_snapshot_reserves_an_unlinked_saved_name(self):
+        with TemporaryDirectory(prefix="clavenar-saved-name-") as directory:
+            journal = Path(directory) / "snapshot.img"
+            journal.write_bytes(b"CLVRNM03".ljust(7 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+            original = journal.read_bytes()
+
+            with self.boot_shell(journal):
+                self.shell.command("rm /final-a.txt")
+                self.expect_line("cat /final-a.txt", b"cannot open path")
+                self.shell.command("write /replacement.txt live")
+                self.create_goal("--durable --preserve-file /replacement.txt")
+                self.expect_line("goal stage-rename /replacement.txt final-a.txt", b"cannot stage rename")
+                self.expect_line("goal audit --renames",
+                                 b'name="final-a.txt" denied=destination-exists caller=shell')
+                self.expect_line("goal diff", b"no staged changes")
+                self.expect_line("goal stage-rename /replacement.txt new.txt", b"rename staged")
+                self.expect_line("goal discard", b"rename discarded")
+                self.expect_line("goal close", b"goal closed")
+            self.assertEqual(journal.read_bytes(), original)
+            with self.boot_shell(journal, read_only=True):
+                self.expect_line("cat /final-a.txt", b"alpha")
+                self.expect_line("cat /final-b.txt", b"beta")
+
     def test_durable_snapshot_recovers_after_third_sector_write_fails(self):
         sources = ("/draft-c.txt", "/draft-d.txt")
         targets = ("final-c.txt", "final-d.txt")
