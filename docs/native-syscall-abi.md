@@ -512,7 +512,7 @@ HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired, 12 authentication required, 13 receive budget
-exhausted and 14 rate limited. Status 11 means
+exhausted, 14 rate limited and 15 redirect denied. Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
 Status 12 means authentication is required. A build profile can
@@ -525,6 +525,10 @@ the operation's grant available and sends zero frames.
 An authenticated HTTP 429 response returns status 14 and ends the
 operation. A later request requires another grant.
 [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+
+An authenticated HTTP 300, 301, 302, 303, 307 or 308 ends the
+operation with status 15. The configured peer and request path define
+the operation's destination authority. [HTTP redirection](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)
 
 Since 0.1.49, the kernel records a timeout at the exchange deadline even
 if `netd` has yet to complete it. An earlier goal deadline still cancels

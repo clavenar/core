@@ -65,6 +65,7 @@ enum Failure {
     SessionExpired,
     AuthenticationRequired,
     RateLimited,
+    RedirectDenied,
     TruncatedResponse,
     UnexpectedBody,
 }
@@ -162,6 +163,10 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
             b"netd HTTPS authentication required\r\n",
         ),
         Err(Failure::RateLimited) => (HttpsStatus::RateLimited, b"netd HTTPS rate limited\r\n"),
+        Err(Failure::RedirectDenied) => (
+            HttpsStatus::RedirectDenied,
+            b"netd HTTPS redirect denied\r\n",
+        ),
         Err(Failure::TruncatedResponse) => (
             HttpsStatus::InvalidResponse,
             b"netd HTTPS probe truncated response\r\n",
@@ -476,6 +481,7 @@ fn read_response(
                     ResponseError::NotFound => Failure::HttpNotFound,
                     ResponseError::AuthenticationRequired => Failure::AuthenticationRequired,
                     ResponseError::RateLimited => Failure::RateLimited,
+                    ResponseError::RedirectDenied => Failure::RedirectDenied,
                 })?
         {
             return Ok(response);

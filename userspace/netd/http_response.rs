@@ -16,6 +16,8 @@ pub(super) enum ResponseError {
     AuthenticationRequired,
     #[cfg(feature = "tls-probe")]
     RateLimited,
+    #[cfg(feature = "tls-probe")]
+    RedirectDenied,
 }
 
 use ResponseError::InvalidResponse;
@@ -155,6 +157,8 @@ fn response_head(
                 }
                 start = end;
             }
+            #[cfg(feature = "tls-probe")]
+            Some(300..=303 | 307 | 308) => return Err(ResponseError::RedirectDenied),
             #[cfg(feature = "tls-probe")]
             Some(401)
                 if response.headers.iter().any(|header| {

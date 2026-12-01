@@ -51,6 +51,7 @@ RATE_LIMIT_RESPONSE = (
 MCP_FIXTURE_BEARERS = {
     "bearer": "clavenar-qemu-fixture.".ljust(127, "x") + "=",
     "token-in-result": "clavenar-qemu-private-token",
+    "redirected-call": "clavenar-qemu-redirect-token",
 }
 
 
@@ -906,6 +907,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             "large-record": b"netd HTTPS probe invalid response",
             "authentication-required": b"netd HTTPS authentication required",
             "rate-limited": b"netd HTTPS rate limited",
+            "redirect-denied": b"netd HTTPS redirect denied",
             "missing-challenge": b"netd HTTPS probe invalid response",
             "truncated": b"netd HTTPS probe truncated response",
             "stalled": b"netd HTTPS probe timed out",
@@ -948,6 +950,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         chunks = (AUTHENTICATION_CHALLENGE,)
     elif case == "rate-limited":
         chunks = (RATE_LIMIT_RESPONSE,)
+    elif case == "redirect-denied":
+        chunks = (b"HTTP/1.1 302 Found\r\nLocation: /another-path\r\nContent-Length: 0\r\n\r\n",)
     elif case == "missing-challenge":
         chunks = (b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",)
     elif case == "wrong-body":
@@ -1009,12 +1013,16 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "complete": b"Hello from native HTTPS",
         "authentication-required": b"HTTPS probe authentication required",
         "rate-limited": b"HTTPS probe rate limited",
+        "redirect-denied": b"HTTPS probe redirect denied",
         "stalled": b"HTTPS probe timed out",
         "rejected": b"HTTPS probe TLS failed",
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
-    return finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
-                             log=log)
+    budget = finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
+                               log=log)
+    if case == "redirect-denied" and select([host], [], [], 0.1)[0]:
+        raise RuntimeError("Unexpected traffic after the HTTPS redirect was denied")
+    return budget
 
 
 def check_tls_prerequisite(host, guest, log, *, reason):
@@ -1180,6 +1188,10 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         return True
     if method == MCP_RATE_LIMITS.get(case):
         server.write(RATE_LIMIT_RESPONSE)
+        return True
+    if case == "redirected-call" and method == "tools/call":
+        server.write(b"HTTP/1.1 307 Temporary Redirect\r\n"
+                     b"Location: https://unapproved.clavenar.test/mcp\r\nContent-Length: 0\r\n\r\n")
         return True
 
     notification = method == "notifications/initialized"
@@ -1394,6 +1406,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "late-response": b"netd HTTPS probe cancelled",
                 "rate-limited-list": b"netd HTTPS rate limited",
                 "rate-limited-call": b"netd HTTPS rate limited",
+                "redirected-call": b"netd HTTPS redirect denied",
             }.get(case) if last else None
             respond = partial(relay_mcp, method=method, case=case, page=page, attempt=attempt, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
@@ -1424,6 +1437,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" authentication required", 1
         elif case in MCP_RATE_LIMITS:
             reply, spent = label + b" rate limited", 1
+        elif case == "redirected-call":
+            reply, spent = label + b" redirect denied", 1
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
@@ -2125,6 +2140,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                     ("mcp-call", "input-required"), ("mcp-call", "annotated-pattern"),
                     ("mcp-call", "invalid-pattern-header"), ("mcp-call", "bearer"),
                     ("mcp-call", "token-in-result"), ("mcp-call", "rate-limited-call"),
+                    ("mcp-call", "redirected-call"),
                 ):
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
@@ -2168,7 +2184,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "session-restored-list", "session-expired-list", "session-expired-call",
                              "stateless-not-found", "authentication-required-list", "authentication-required-call",
                              "rate-limited-list", "rate-limited-call",
-                             "bearer", "token-in-result",
+                             "bearer", "token-in-result", "redirected-call",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "unicode-result", "unicode-control", "unicode-linebreak",
@@ -2263,7 +2279,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
                      "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
                      "too-many-informational", "unexpected-upgrade", "large-record",
-                     "authentication-required", "missing-challenge", "rate-limited"):
+                     "authentication-required", "missing-challenge", "rate-limited", "redirect-denied"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)

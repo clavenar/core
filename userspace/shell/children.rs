@@ -915,6 +915,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(McpSessionExpired) => b" session expired",
                 Some(AuthenticationRequired) => b" authentication required",
                 Some(RateLimited) => b" rate limited",
+                Some(RedirectDenied) => b" redirect denied",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);

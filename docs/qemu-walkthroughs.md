@@ -384,6 +384,11 @@ An authenticated HTTP 429 reaches the goal as a rate-limit failure. The
 fixture sends a `Retry-After` header and sees a single attempt at the
 throttled GET, MCP discovery or MCP tool call.
 [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
+
+The TLS fixture returns HTTP 302 for a different path, and the MCP
+fixture returns HTTP 307 for a different host during a bearer-authorized
+call. Both report `redirect denied` with no follow-up traffic.
+[HTTP redirection](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)
 One deadline covers DNS resolution, TCP, TLS, the HTTP exchange and
 shutdown. It is five seconds from admission or the goal deadline,
 whichever comes first.

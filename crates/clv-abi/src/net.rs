@@ -147,6 +147,7 @@ pub enum HttpsStatus {
     AuthenticationRequired = 12,
     ReceiveBudgetExhausted = 13,
     RateLimited = 14,
+    RedirectDenied = 15,
 }
 
 impl HttpsStatus {
@@ -166,6 +167,7 @@ impl HttpsStatus {
             12 => Some(Self::AuthenticationRequired),
             13 => Some(Self::ReceiveBudgetExhausted),
             14 => Some(Self::RateLimited),
+            15 => Some(Self::RedirectDenied),
             _ => None,
         }
     }

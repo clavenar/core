@@ -247,6 +247,8 @@ and a usable guest RTC when booting the TLS image.
 At `clsh>`, select the peer when creating a goal with
 `--https-peer primary|secondary`. The default is primary. Each HTTPS
 operation still requires its own goal grant.
+Each operation uses its configured peer and path. An HTTPS redirect
+ends the operation with `redirect denied`.
 
 Use `--https-tx-bytes N` to limit Ethernet bytes sent and
 `--https-rx-bytes N` to limit Ethernet bytes delivered to `netd` across
