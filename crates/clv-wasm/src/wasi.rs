@@ -31,6 +31,8 @@ pub(crate) enum Import {
     Stat,
     ArgSizes,
     Args,
+    EnvSizes,
+    Env,
     Exit,
 }
 
@@ -43,6 +45,8 @@ impl Import {
             b"fd_fdstat_get" => Self::Stat,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
+            b"environ_sizes_get" => Self::EnvSizes,
+            b"environ_get" => Self::Env,
             b"proc_exit" => Self::Exit,
             _ => return None,
         })
@@ -52,7 +56,7 @@ impl Import {
         match self {
             Self::Read | Self::Write => (4, true),
             Self::Close => (1, true),
-            Self::Stat | Self::ArgSizes | Self::Args => (2, true),
+            Self::Stat | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env => (2, true),
             Self::Exit => (1, false),
         }
     }

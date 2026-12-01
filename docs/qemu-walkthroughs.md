@@ -311,8 +311,8 @@ result of 42 appears as exit status `0x000000000000002a`.
 The example links the allocation-free `clv-wasm` library into the worker.
 The profile accepts an import-free module of up to 256 bytes with one
 `run` export with up to four `i32` arguments and one `i32` result.
-Up to eight functions and six signatures can appear in the module, with
-up to seven supported WASI imports counted among the functions.
+Up to ten functions and six signatures can appear in the module, with
+up to nine supported WASI imports counted among the functions.
 The loader checks up to eight named function, memory and global exports.
 The evaluator enters through the function named `run`.
 Every body is validated before `run` executes.
@@ -418,6 +418,9 @@ by default. A caller of `run_wasi_command_with_args` can supply up to four
 byte strings, including any desired `argv[0]`. The strings and their NUL
 terminators share a 64-byte limit. The size query charges eight fuel
 units. Copying arguments charges one unit per pointer and string byte.
+`environ_sizes_get` and `environ_get` expose an empty environment in
+command mode. Shell and host environment variables remain outside the
+WASI process.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
 uses repeatable `--wasi-arg <literal>` options for its argument vector.
 For example, append `--wasi-command --wasi-arg 'demo tool' --wasi-arg ''`
