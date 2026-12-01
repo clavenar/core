@@ -308,8 +308,8 @@ between two `i32` values using a third operand as the condition.
 Signed and unsigned division and remainder follow Wasm integer rules.
 Division by zero and signed division overflow return `Wasm execution
 trapped` with a zero-byte reply.
-An evaluation can execute up to 64 instructions and hold up to eight
-operands. It can declare up to eight `i32` locals, initialized to zero on
+The interpreter decodes up to 64 instructions and holds up to eight
+operands. A function can declare up to eight `i32` locals, initialized to zero on
 each run, and access them with `local.get`, `local.set` and `local.tee`.
 An `if` with an `i32` result needs an `else` branch that returns the same
 type. An empty-result `if` can update locals and permits an omitted `else`.
@@ -318,6 +318,9 @@ leave the operand stack unchanged. The two forms share a limit of four
 nested control constructs.
 `br_if` can exit an enclosing block, conditional or function. A taken
 branch carries the target's result and discards its other operands.
+For an enclosing `loop`, the branch goes back to the loop entry with
+no arguments. Every evaluation allows 1,024 dispatched instructions.
+Exhaustion returns `Wasm execution limit reached` with a zero-byte reply.
 `clv-wasm` validates the complete function and its operand depths before
 execution. SDK callers can reuse the validated `Module` for another run.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)

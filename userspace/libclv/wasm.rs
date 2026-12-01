@@ -32,10 +32,10 @@ fn reply_value(module: &[u8], arguments: &[i32]) -> usize {
     match clv_wasm::eval_i32_with_args(module, arguments) {
         Ok(value) => usize::from(!send_reply(ReplyKind::WasmValue, &value.to_le_bytes())),
         Err(error) => {
-            let kind = if error == clv_wasm::Error::Trap {
-                ReplyKind::WasmTrapped
-            } else {
-                ReplyKind::WasmRejected
+            let kind = match error {
+                clv_wasm::Error::Trap => ReplyKind::WasmTrapped,
+                clv_wasm::Error::FuelExhausted => ReplyKind::WasmFuelExhausted,
+                _ => ReplyKind::WasmRejected,
             };
             send_reply(kind, &[]);
             1

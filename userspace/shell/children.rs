@@ -1077,6 +1077,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
         }
         ReplyKind::WasmRejected => print(b"Wasm module rejected\r\n"),
         ReplyKind::WasmTrapped => print(b"Wasm execution trapped\r\n"),
+        ReplyKind::WasmFuelExhausted => print(b"Wasm execution limit reached\r\n"),
         ReplyKind::HttpsFailed
         | ReplyKind::McpInitFailed
         | ReplyKind::McpListFailed

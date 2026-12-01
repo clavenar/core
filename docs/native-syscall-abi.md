@@ -329,6 +329,7 @@ queued reply.
 | 19 `WasmValue` | 4 bytes | WebAssembly function result as a signed little-endian `i32`. |
 | 20 `WasmRejected` | Empty | The worker rejected the supplied module. |
 | 21 `WasmTrapped` | Empty | A validated WebAssembly function hit a runtime trap. |
+| 22 `WasmFuelExhausted` | Empty | A WebAssembly evaluation exhausted its instruction allowance. |
 
 For `ReadFile`, `hello` and the external Rust example open the requested path
 through their directory grants using `open_at`. They exit with status 0

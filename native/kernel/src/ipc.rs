@@ -99,7 +99,8 @@ impl MessageKind {
                 | ReplyKind::ResultTooLarge
                 | ReplyKind::DelegationFailed
                 | ReplyKind::WasmRejected
-                | ReplyKind::WasmTrapped,
+                | ReplyKind::WasmTrapped
+                | ReplyKind::WasmFuelExhausted,
             ) => length == 0,
         }
     }

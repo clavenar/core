@@ -8,6 +8,7 @@
 
 pub const MAX_MODULE_BYTES: usize = 256;
 pub const MAX_PARAMETERS: usize = 4;
+pub const MAX_EXECUTION_STEPS: usize = 1_024;
 const MAX_INSTRUCTIONS: usize = 64;
 const MAX_OPERANDS: usize = 8;
 const MAX_LOCALS: usize = 8;
@@ -20,6 +21,7 @@ pub enum Error {
     UnsupportedModule,
     LimitExceeded,
     Trap,
+    FuelExhausted,
     ArgumentCount,
 }
 
@@ -149,7 +151,9 @@ impl Module {
         let mut depth = 0usize;
         // Parsing checked the stack height at every instruction.
         let mut pc = 0;
+        let mut fuel = MAX_EXECUTION_STEPS;
         while pc < self.length {
+            fuel = fuel.checked_sub(1).ok_or(Error::FuelExhausted)?;
             let instruction = self.instructions[pc];
             pc += 1;
             match instruction {
@@ -245,6 +249,7 @@ struct Label {
     base: u8,
     result: bool,
     first_branch: u8,
+    continue_at: Option<u8>,
 }
 
 impl Label {
@@ -255,16 +260,20 @@ impl Label {
             base: base as u8,
             result,
             first_branch: Self::NO_BRANCH,
+            continue_at: None,
         }
     }
 
     fn branch(&mut self, module: &mut Module) -> Result<(), Error> {
         // Until the label closes, each branch links to the previous one.
-        self.first_branch = module.push_instruction(Instruction::BranchIf {
-            target: self.first_branch,
+        let branch = module.push_instruction(Instruction::BranchIf {
+            target: self.continue_at.unwrap_or(self.first_branch),
             base: self.base,
             result: self.result,
-        })? as u8;
+        })?;
+        if self.continue_at.is_none() {
+            self.first_branch = branch as u8;
+        }
         Ok(())
     }
 
@@ -306,7 +315,7 @@ fn parse_sequence(
                 label.branch(module)?;
                 continue;
             }
-            0x02 | 0x04 => {
+            0x02..=0x04 => {
                 if nesting == MAX_NESTING {
                     return Err(Error::LimitExceeded);
                 }
@@ -316,8 +325,13 @@ fn parse_sequence(
                     _ => return Err(Error::UnsupportedModule),
                 };
                 let inner = nesting + 1;
-                if opcode == 0x02 {
-                    labels[inner] = Label::new(depth, results);
+                if opcode != 0x04 {
+                    // This profile has no block parameters. A loop branch goes
+                    // to the entry and therefore has no carried operands.
+                    labels[inner] = Label::new(depth, opcode == 0x02 && results);
+                    if opcode == 0x03 {
+                        labels[inner].continue_at = Some(module.length as u8);
+                    }
                     let end = parse_sequence(body, module, locals, labels, inner)?;
                     depth += usize::from(results);
                     if end != (Terminator::End, depth) {
@@ -845,6 +859,26 @@ mod tests {
         ] {
             assert_eq!(eval_i32(&module(invalid)), Err(Error::InvalidModule));
         }
+    }
+
+    #[test]
+    fn loops_share_fuel_and_restore_the_label_depth() {
+        let bytes = module(&[
+            0x03, 0x7f, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x41, 42, 0x0b, 0x0b,
+        ]);
+        let bytes = with_parameters(bytes, &[0x7f]);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[204]), Ok(42));
+        assert_eq!(
+            compiled.run_i32_with_args(&[205]),
+            Err(Error::FuelExhausted)
+        );
+        assert_eq!(compiled.run_i32_with_args(&[1]), Ok(42));
+
+        let bytes = module(&[
+            0x03, 0x40, 0x02, 0x40, 0x41, 11, 0x41, 1, 0x0d, 1, 0x1a, 0x0b, 0x0b, 0x41, 42, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&bytes), Err(Error::FuelExhausted));
     }
 
     #[test]

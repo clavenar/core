@@ -443,6 +443,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         void_if = module[:-16] + "0a11010f01017f41010440412a21000b20000b"
         block = module[:-16] + "0a0c010a004105027f41250b6a0b"
         branch_out = module[:-16] + "0a190117004105027f0240410b412541010d011a1a0b41070b6a0b"
+        loop = module[:-16] + "0a17011501017f0340200041016a2200412a490d000b20000b"
+        infinite = module[:-16] + "0a0d010b00034041010d000b412a0b"
         with self.boot_shell():
             cases = (
                 (module, 4, 0, b"Wasm result 42", 4),
@@ -457,6 +459,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (void_if, 4, 0, b"Wasm result 42", 4),
                 (block, 4, 0, b"Wasm result 42", 4),
                 (branch_out, 4, 0, b"Wasm result 42", 4),
+                (loop, 4, 0, b"Wasm result 42", 4),
+                (infinite, 4, 1, b"Wasm execution limit reached", 0),
                 (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
                 ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
                 (module, 3, 1, b"no message", 0),
