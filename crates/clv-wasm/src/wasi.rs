@@ -5,6 +5,9 @@ pub const MAX_STDOUT_BYTES: usize = 60;
 pub const MAX_STDIN_BYTES: usize = 64;
 const MAX_IOVECS: usize = 4;
 const IOVEC_BYTES: usize = 8;
+const FDSTAT_BYTES: usize = 24;
+const FD_READ: u64 = 1 << 1;
+const FD_WRITE: u64 = 1 << 6;
 
 const SUCCESS: i32 = 0;
 const BADF: i32 = 8;
@@ -23,6 +26,7 @@ pub(crate) enum Import {
     Read,
     Write,
     Close,
+    Stat,
     Exit,
 }
 
@@ -32,6 +36,7 @@ impl Import {
             b"fd_read" => Self::Read,
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
+            b"fd_fdstat_get" => Self::Stat,
             b"proc_exit" => Self::Exit,
             _ => return None,
         })
@@ -41,8 +46,13 @@ impl Import {
         match self {
             Self::Read | Self::Write => (4, true),
             Self::Close => (1, true),
+            Self::Stat => (2, true),
             Self::Exit => (1, false),
         }
+    }
+
+    pub(crate) fn requires_memory(self) -> bool {
+        matches!(self, Self::Read | Self::Write | Self::Stat)
     }
 }
 
@@ -57,6 +67,30 @@ pub(crate) fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut 
     } else {
         BADF
     }
+}
+
+pub(crate) fn fdstat(
+    [fd, result]: [i32; 2],
+    stdin: Option<&Stdin<'_>>,
+    stdout: Option<&Stdout>,
+    memory: &mut Memory,
+    fuel: &mut Fuel,
+) -> Result<i32, Error> {
+    let rights = match fd {
+        0 if stdin.is_some_and(|input| !input.closed) => FD_READ,
+        1 if stdout.is_some_and(|output| !output.closed) => FD_WRITE,
+        _ => return Ok(BADF),
+    };
+    let result = result as u32;
+    if memory.check_range(result, FDSTAT_BYTES).is_err() {
+        return Ok(FAULT);
+    }
+    // Unknown file type, zero flags and no inheriting rights for in-memory streams.
+    let mut stat = [0; FDSTAT_BYTES];
+    stat[8..16].copy_from_slice(&rights.to_le_bytes());
+    fuel.charge(stat.len())?;
+    memory.write(result, 0, &stat)?;
+    Ok(SUCCESS)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -212,6 +246,39 @@ impl Stdout {
 mod tests {
     use super::*;
     use crate::MemoryLimits;
+
+    #[test]
+    fn fdstat_uses_the_preview_1_layout_and_checks_the_destination() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        let mut fuel = Fuel::new(24).unwrap();
+        let mut input = Stdin::new(b"A").unwrap();
+        assert_eq!(
+            fdstat([0, -1], Some(&input), None, &mut memory, &mut fuel),
+            Ok(FAULT)
+        );
+        assert_eq!(
+            fdstat([1, 8], Some(&input), None, &mut memory, &mut fuel),
+            Ok(BADF)
+        );
+        assert_eq!(
+            fdstat([0, 8], Some(&input), None, &mut memory, &mut fuel),
+            Ok(SUCCESS)
+        );
+        assert_eq!(fuel.remaining(), 0);
+        let mut observed = [255; FDSTAT_BYTES];
+        memory.read(8, 0, &mut observed).unwrap();
+        let mut expected = [0; FDSTAT_BYTES];
+        expected[8..16].copy_from_slice(&FD_READ.to_le_bytes());
+        assert_eq!(observed, expected);
+        assert_eq!(close(0, Some(&mut input), None), SUCCESS);
+        assert_eq!(
+            fdstat([0, 8], Some(&input), None, &mut memory, &mut fuel),
+            Ok(BADF)
+        );
+    }
 
     #[test]
     fn closing_a_stream_preserves_prior_output_and_other_streams() {

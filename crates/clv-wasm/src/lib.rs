@@ -22,7 +22,7 @@ const MAX_LOCALS: usize = 8;
 const MAX_NESTING: usize = 4;
 const MAX_TYPES: usize = 6;
 const MAX_FUNCTIONS: usize = 6;
-const MAX_IMPORTS: usize = 4;
+const MAX_IMPORTS: usize = 5;
 const MAX_CALL_FRAMES: usize = 4;
 const MAX_GLOBALS: usize = 4;
 const MAX_MEMORY_PAGES: u32 = 1;
@@ -312,6 +312,7 @@ impl Module {
         let mut functions_by_index = [Function::default(); MAX_FUNCTIONS];
         let mut imported = 0;
         let mut used = WasiBindings::default();
+        let mut requires_memory = false;
         if let Some(mut imports) = module.optional_section(2)? {
             imported = imports.count(MAX_IMPORTS)?;
             for index in 0..imported {
@@ -323,7 +324,7 @@ impl Module {
                 match import {
                     wasi::Import::Read if bindings.stdin => used.stdin = true,
                     wasi::Import::Write if bindings.stdout => used.stdout = true,
-                    wasi::Import::Close
+                    wasi::Import::Close | wasi::Import::Stat
                         if bindings.stdin
                             || bindings.stdout
                             || entry_kind == EntryKind::Command => {}
@@ -347,6 +348,7 @@ impl Module {
                 if (signature.parameters, signature.result) != import.signature() {
                     return Err(Error::InvalidModule);
                 }
+                requires_memory |= import.requires_memory();
                 functions_by_index[index] = Function {
                     signature,
                     kind,
@@ -386,7 +388,7 @@ impl Module {
             }
             memories.finish()?;
         }
-        if (used.stdin || used.stdout) && decoded.memory.is_none() {
+        if requires_memory && decoded.memory.is_none() {
             return Err(Error::InvalidModule);
         }
         if let Some(mut globals) = module.optional_section(6)? {
@@ -757,6 +759,15 @@ impl Module {
                             execution.stdin.as_mut(),
                             execution.stdout.as_mut(),
                         ),
+                        FunctionKind::Wasi(wasi::Import::Stat) => wasi::fdstat(
+                            arguments
+                                .try_into()
+                                .expect("validated fd_fdstat_get signature"),
+                            execution.stdin.as_ref(),
+                            execution.stdout.as_ref(),
+                            &mut execution.memory,
+                            execution.fuel,
+                        )?,
                         FunctionKind::Wasi(wasi::Import::Exit) => {
                             return Ok(FunctionOutcome::Exited(arguments[0] as u32));
                         }

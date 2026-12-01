@@ -736,6 +736,26 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
                 self.expect_line("goal close", b"goal closed")
 
+    def test_wasi_fdstat_reports_only_bound_stdio_rights(self):
+        with TemporaryDirectory(prefix="clavenar-wasm-fdstat-") as directory:
+            path = Path(directory)
+            module = build_wasm_fixture(path, "fdstat").read_bytes()
+            archive = path / "fdstat.cpio"
+            archive.write_bytes(newc_archive(((b"wasm/fdstat.wasm", module), (b"wasm/empty.bin", b""))))
+            with self.boot_shell(qemu_args=("-initrd", str(archive))):
+                for bindings, fd, rights in (
+                    ("--wasi-stdout", 1, 64),
+                    ("--wasi-stdout", 0, -8),
+                    ("--wasi-stdin empty.bin", 0, 2),
+                    ("--wasi-stdin empty.bin", 1, -8),
+                ):
+                    self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
+                    self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                    self.launch_agent(f"--wasm-file fdstat.wasm {bindings} --fuel 64 {fd}")
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.expect_line("recv hello", f"Wasm result {rights}".encode())
+                    self.expect_line("goal close", b"goal closed")
+
     def test_wasi_command_replies_preserve_exit_status_and_stdout(self):
         empty_command = "0061736d0100000001040160000003020100070a01065f737461727400000a040102000b"
         with TemporaryDirectory(prefix="clavenar-wasm-command-") as directory:
