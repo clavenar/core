@@ -75,7 +75,7 @@ amd64_enter_user:
     // Build an IRET frame for the ring-three code and stack selectors.
     push 0x1b
     push rsi
-    push 2
+    push 0x202 // IF set, IOPL zero
     push 0x23
     push rdi
     mov ax, 0x1b

@@ -1,8 +1,10 @@
+mod io;
 mod paging;
 mod pvh;
 mod segments;
 mod serial;
 mod syscall;
+mod timer;
 mod trap;
 
 use core::arch::{asm, global_asm};
@@ -45,6 +47,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     };
     root.activate();
     syscall::initialize();
+    timer::initialize();
     let root = root.address();
     let _ = write!(
         serial::Writer,

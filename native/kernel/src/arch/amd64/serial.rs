@@ -1,21 +1,12 @@
-use core::arch::asm;
+use super::io::{read_u8, write_u8};
 
 const COM1: u16 = 0x3f8;
 
 fn output(offset: u16, value: u8) {
-    // SAFETY: The single boot CPU owns the QEMU PC's COM1 port range.
-    unsafe {
-        asm!("out dx, al", in("dx") COM1 + offset, in("al") value, options(nomem, nostack, preserves_flags))
-    }
+    write_u8(COM1 + offset, value);
 }
-
 fn input(offset: u16) -> u8 {
-    let value;
-    // SAFETY: The supplied offset names a COM1 register on the reference PC.
-    unsafe {
-        asm!("in al, dx", in("dx") COM1 + offset, out("al") value, options(nomem, nostack, preserves_flags))
-    };
-    value
+    read_u8(COM1 + offset)
 }
 
 pub(super) fn initialize() {

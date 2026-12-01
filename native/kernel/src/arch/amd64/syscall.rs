@@ -46,6 +46,7 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
         idle()
     }
     frame.rax = match frame.rax {
+        clv_abi::SYS_TIMER_FIRED => usize::from(super::timer::fired()),
         SYS_PROBE if frame.rdi == PROBE_ABI_VERSION => {
             frame.rsi = ABI_VERSION.major;
             frame.rdx = ABI_VERSION.minor;

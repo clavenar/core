@@ -1,0 +1,16 @@
+use core::arch::asm;
+
+// Callers use registers of devices owned by this single-CPU PC platform.
+pub(super) fn write_u8(port: u16, value: u8) {
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags))
+    }
+}
+
+pub(super) fn read_u8(port: u16) -> u8 {
+    let value;
+    unsafe {
+        asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack, preserves_flags))
+    };
+    value
+}
