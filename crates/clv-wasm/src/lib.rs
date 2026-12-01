@@ -17,6 +17,7 @@ const MAX_TYPES: usize = 4;
 const MAX_FUNCTIONS: usize = 4;
 const MAX_CALL_FRAMES: usize = 4;
 const MAX_GLOBALS: usize = 4;
+const MAX_MEMORY_PAGES: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -71,6 +72,7 @@ pub struct Module {
     entry: usize,
     globals: [Global; MAX_GLOBALS],
     global_count: usize,
+    memory: Option<MemoryLimits>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -135,6 +137,35 @@ impl Global {
 struct Execution<'a> {
     fuel: &'a mut Fuel,
     globals: [i32; MAX_GLOBALS],
+    memory_pages: u32,
+}
+
+#[derive(Clone, Copy)]
+struct MemoryLimits {
+    initial: u32,
+    maximum: u32,
+}
+
+impl MemoryLimits {
+    fn read(section: &mut Reader<'_>) -> Result<Self, Error> {
+        let flags = section.byte()?;
+        if flags > 1 {
+            return Err(Error::UnsupportedModule);
+        }
+        let initial = section.leb32(false)?;
+        let maximum = if flags == 1 {
+            section.leb32(false)?
+        } else {
+            MAX_MEMORY_PAGES
+        };
+        if initial > MAX_MEMORY_PAGES || maximum > MAX_MEMORY_PAGES {
+            return Err(Error::LimitExceeded);
+        }
+        if initial > maximum {
+            return Err(Error::InvalidModule);
+        }
+        Ok(Self { initial, maximum })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +188,8 @@ enum Instruction {
     LocalTee(u8),
     GlobalGet(u8),
     GlobalSet(u8),
+    MemorySize,
+    MemoryGrow,
     Call(u8),
     Const(i32),
     Unary(u8),
@@ -192,6 +225,7 @@ impl Module {
             entry: 0,
             globals: [Global::default(); MAX_GLOBALS],
             global_count: 0,
+            memory: None,
         };
         for function in &mut decoded.functions[..function_count] {
             let index = functions.leb32(false)? as usize;
@@ -201,6 +235,12 @@ impl Module {
         }
         functions.finish()?;
 
+        if let Some(mut memories) = module.optional_section(5)? {
+            if memories.count(1)? != 0 {
+                decoded.memory = Some(MemoryLimits::read(&mut memories)?);
+            }
+            memories.finish()?;
+        }
         if let Some(mut globals) = module.optional_section(6)? {
             decoded.global_count = globals.count(MAX_GLOBALS)?;
             for global in &mut decoded.globals[..decoded.global_count] {
@@ -284,6 +324,7 @@ impl Module {
         let mut execution = Execution {
             fuel,
             globals: self.globals.map(|global| global.initial),
+            memory_pages: self.memory.map_or(0, |memory| memory.initial),
         };
         self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)
     }
@@ -367,6 +408,22 @@ impl Module {
                 Instruction::GlobalSet(index) => {
                     depth -= 1;
                     execution.globals[usize::from(index)] = operands[depth];
+                }
+                Instruction::MemorySize => {
+                    operands[depth] = execution.memory_pages as i32;
+                    depth += 1;
+                }
+                Instruction::MemoryGrow => {
+                    let delta = operands[depth - 1] as u32;
+                    let old = execution.memory_pages;
+                    let maximum = self.memory.expect("validated memory").maximum;
+                    operands[depth - 1] = match old.checked_add(delta) {
+                        Some(pages) if pages <= maximum => {
+                            execution.memory_pages = pages;
+                            old as i32
+                        }
+                        _ => -1,
+                    };
                 }
                 Instruction::Call(index) => {
                     let callee = self.functions[usize::from(index)];
@@ -679,6 +736,16 @@ fn parse_sequence(
                         return Err(Error::InvalidModule);
                     }
                     (Instruction::GlobalSet(index as u8), 1, 0)
+                }
+            }
+            0x3f | 0x40 => {
+                if body.leb32(false)? != 0 || module.memory.is_none() {
+                    return Err(Error::InvalidModule);
+                }
+                if opcode == 0x3f {
+                    (Instruction::MemorySize, 0, 1)
+                } else {
+                    (Instruction::MemoryGrow, 1, 1)
                 }
             }
             0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
@@ -1379,6 +1446,26 @@ mod tests {
         assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
         assert_eq!(
             eval_i32(&module(&[0x23, 0, 0x0b])),
+            Err(Error::InvalidModule)
+        );
+    }
+
+    #[test]
+    fn memory_growth_respects_limits_and_resets_each_run() {
+        let instructions = [0x41, 1, 0x40, 0, 0x3f, 0, 0x6a, 0x0b];
+        let mut bytes = module(&instructions);
+        bytes.splice(19..19, [5, 4, 1, 1, 0, 1]);
+        let compiled = Module::parse(&bytes).unwrap();
+        assert_eq!(compiled.run_i32(), Ok(1));
+        assert_eq!(compiled.run_i32(), Ok(1));
+        bytes[24] = 0;
+        assert_eq!(eval_i32(&bytes), Ok(-1));
+        bytes[23] = 1;
+        assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+        bytes[24] = 2;
+        assert_eq!(eval_i32(&bytes), Err(Error::LimitExceeded));
+        assert_eq!(
+            eval_i32(&module(&[0x3f, 0, 0x0b])),
             Err(Error::InvalidModule)
         );
     }
