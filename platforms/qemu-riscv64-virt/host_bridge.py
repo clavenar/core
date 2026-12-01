@@ -501,6 +501,7 @@ def main() -> int:
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
+    lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
@@ -538,6 +539,8 @@ def main() -> int:
     if args.machine_status is not None:
         print(json.dumps(read_status(args.machine_status), sort_keys=True))
         return 0
+    if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):
+        parser.error("--scratch-tree requires a lease and its own durable disk slot")
     if args.machine_dir is not None and args.lease_ms is None:
         parser.error("--machine-dir requires --lease-ms")
     if args.lease_ms is not None:
@@ -546,7 +549,7 @@ def main() -> int:
         _, worker_args = lease_options.parse_known_args()
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
         try:
-            return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record)
+            return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record, scratch=args.scratch_tree)
         finally:
             if record:
                 record.close()

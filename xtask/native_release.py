@@ -16,6 +16,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
+from machine_artifact import EMPTY_TREE
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import build_cargo_example, build_wasm_fixture, newc_archive
 
@@ -115,7 +116,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
-        (output / metadata["ramfs_journal_template"]).write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+        (output / metadata["ramfs_journal_template"]).write_bytes(EMPTY_TREE)
         modules = {}
         for field, fixture in (
             ("wasm_fixture", "lookup"),

@@ -3,12 +3,14 @@
 import ctypes
 import json
 import os
+from pathlib import Path
 import sys
 import socket
 from signal import SIGHUP, SIGINT, SIGKILL, SIGTERM, signal
 from subprocess import Popen, TimeoutExpired
 from time import monotonic
 
+from machine_artifact import EMPTY_TREE
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 
 
@@ -54,7 +56,7 @@ def record_readiness(events, record):
         record.update("running", **json.loads(message))
 
 
-def supervise(command, milliseconds, record=None):
+def supervise(command, milliseconds, record=None, *, scratch=False):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -74,6 +76,10 @@ def supervise(command, milliseconds, record=None):
         with (owner_events, worker_events, control_endpoint(record) as control,
               runtime_directory(record) as directory):
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
+            if scratch:
+                disk = Path(directory) / "scratch-tree.img"
+                disk.write_bytes(EMPTY_TREE)
+                command = [*command, "--durable-disk", disk]
             descriptors = (worker_events.fileno(),) if record else ()
             if record:
                 env["CLV_MACHINE_EVENT_FD"] = str(worker_events.fileno())

@@ -375,6 +375,34 @@ class Amd64Boot(unittest.TestCase):
             self.assertFalse((record / "runtime").exists())
             self.assertFalse((record / "control.sock").exists())
 
+    def commit_workspace_file(self, guest):
+        for command, expected in (
+            ("mkdir /work", None),
+            ("goal create --durable --publish-under /work", b"goal created"),
+            ("goal stage-create note.txt approved", b"creation staged"),
+            ("goal run hello", b"goal child="),
+            ("wait hello", b"hello exited 0x0000000000000000"),
+            ("goal diff --via echo", b"ready to commit"),
+            ("goal commit", b"creation committed"),
+            ("goal close", b"goal closed"),
+        ):
+            output = guest.command(command)
+            if expected:
+                self.assertIn(expected, output)
+
+    def test_fresh_machine_scratch_tree(self):
+        args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "12000", "--scratch-tree"]
+        with TemporaryDirectory() as directory:
+            for name in ("first", "second"):
+                record = Path(directory) / name
+                with closing(QemuShell(broker_args=[*args, "--machine-dir", record])) as guest:
+                    self.assertIn(b"durable rename journal ready", guest.read_prompt("scratch boot"))
+                    self.assertIn(b"generation=none", guest.command("goal status --durable"))
+                    self.assertIn(b"cannot open path", guest.command("cat /work/note.txt"))
+                    if name == "first":
+                        self.commit_workspace_file(guest)
+                self.assertFalse((record / "runtime").exists())
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")
