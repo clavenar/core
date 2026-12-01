@@ -192,6 +192,13 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
             "recv external\n"
             "goal close\n"
             '\nExpect worker exit 1, WASI exit status 134 and Wasm stdout "exit!\\n".\n'
+            "\nRun the pinned local classifier with greeting and farewell token counts.\n"
+            f"goal create --agent-sha256 {worker_pin} --read-under /initrd "
+            f"--read-bytes {modules['text_rank'].stat().st_size} --reply-bytes 4\n"
+            "goal grant-file --directory /initrd\n"
+            f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
+            "--fuel 32 4 1\nwait external\nrecv external\ngoal close\n"
+            "\nExpect Wasm result 9. Negative values favor farewells, and zero is a tie.\n"
             "\nUse a copy of the blank RamFS journal for reviewed durable publication.\n"
             "cp ramfs-tree.img ramfs-work.img\n"
             f"{disk_launch}\n"
