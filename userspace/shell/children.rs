@@ -615,13 +615,15 @@ impl Children {
         let (kind, arguments) = request_kind(arguments, RequestKind::ReadFile);
         let (name, arguments) = split_word(arguments);
         let (directory, payload) = split_word(arguments);
-        if Program::named(name) != Some(Program::Hello) || payload.is_empty() {
+        let Some(program @ (Program::Hello | Program::External)) =
+            Program::named(name).filter(|_| !payload.is_empty())
+        else {
             return Entry::AskAt.usage();
-        }
-        if let Some(handle) = spawn_scoped(Program::Hello, directory, |program, fd| {
+        };
+        if let Some(handle) = spawn_scoped(program, directory, |program, fd| {
             clv::spawn_request(program, Some(fd), kind, payload)
         }) {
-            self.collect_reply(Program::Hello, handle);
+            self.collect_reply(program, handle);
         }
     }
 

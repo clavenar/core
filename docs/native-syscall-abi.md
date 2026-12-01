@@ -307,9 +307,10 @@ queued reply.
 | 17 `McpListFailed` | 1 byte | Failure status for [native MCP tool discovery](#goal-authorized-https). |
 | 18 `McpCallFailed` | 1 byte | Failure status for the [native MCP search call](#goal-authorized-https). |
 
-For `ReadFile`, `hello` opens the requested path through its directory grant
-using `open_at`. The child exits with status 0 after sending a successful reply
-and status 1 if the request or send fails.
+For `ReadFile`, `hello` and the external Rust example open the requested path
+through their directory grants using `open_at`. They exit with status 0
+after a successful reply or status 1 if the request or send fails. [External
+Rust example](qemu-walkthroughs.md#build-a-rust-program-with-libclv)
 
 For a child reply, call 27 (`reply_recv`) takes a writable user destination
 in `a0`, its capacity in `a1`, and a child handle owned by the caller in `a2`.

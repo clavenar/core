@@ -247,6 +247,19 @@ sends up to 64 bytes in one typed file reply. Expect `Hello from RamFS`, exit
 status zero and 18 bytes charged to each budget. For a plain `run external`,
 the program exits with status 2 because it received no file handle.
 
+The same ELF accepts a directory grant and a typed `ReadFile` request.
+
+```text
+mkdir /work
+write /work/message.txt inside the grant
+askat --read external /work message.txt
+wait external
+```
+
+The program opens the relative name with `open_at`. An absolute path or a
+parent traversal out of `/work` returns `cannot read requested file` and exit
+status 1. The directory grant issues read-only handles.
+
 ### Wait for UART input at the shell
 
 At `clsh>`, the shell parks on an empty UART input queue. On single-hart

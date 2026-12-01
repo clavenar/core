@@ -49,7 +49,7 @@ entries! {
         "ask --stdio echo [<text>]" => "Send input through stdin and print stdout",
     },
     AskAt {
-        "askat [--read | --echo] hello <dir> <payload>" =>
+        "askat [--read | --echo] hello|external <dir> <payload>" =>
             "Send a request with a directory grant (default --read)",
     },
     AskFile {

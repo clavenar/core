@@ -108,7 +108,8 @@ checksums and start QEMU. The bundle records the exact source revision,
 kernel and ABI versions, target and Rust toolchain in `build.json`.
 Successful `main` runs attach a bundle under **Artifacts** after QEMU boots
 its ELF, reads RamFS, relaunches an independently compiled program, and
-verifies a second independent program's typed reply from a granted file.
+checks file and directory grants and typed replies in a second independent
+program.
 [RV64 acceptance runs](https://github.com/clavenar/core/actions/workflows/riscv64.yml)
 
 ### Test the guest-only shell in QEMU
