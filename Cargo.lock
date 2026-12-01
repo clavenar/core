@@ -82,8 +82,9 @@ dependencies = [
 
 [[package]]
 name = "clavenar-kernel"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
+ "clavenar-kernel-portable",
  "clv-abi",
  "rustls-pki-types",
  "rustls-webpki",
@@ -91,6 +92,10 @@ dependencies = [
  "sha2",
  "toml",
 ]
+
+[[package]]
+name = "clavenar-kernel-portable"
+version = "0.0.0"
 
 [[package]]
 name = "clavenar-netd"

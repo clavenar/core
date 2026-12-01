@@ -2,6 +2,7 @@
 members = [
     "crates/clv-abi",
     "native/kernel",
+    "native/kernel/portable",
     "userspace/libclv",
     "userspace/netd",
 ]

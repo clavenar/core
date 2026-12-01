@@ -61,8 +61,8 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         let writable = (&raw const __writable_start).addr();
         let guard = supervisor_stack_guard_address();
         let end = (&raw const __kernel_end).addr();
-        let user_code =
-            user_code.map(|pages| pages.map(|frame| frame.map(Frame::physical_address)));
+        // Boot frames are identity-mapped, so these pointers are physical addresses.
+        let user_code = user_code.map(|pages| pages.map(|frame| frame.map(Frame::address)));
 
         map_range(kernel_leaves, text, rodata, READ | EXECUTE);
         map_range(kernel_leaves, rodata, writable, READ);
@@ -93,15 +93,14 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
             };
             map_range(leaves, window, window + FRAME_SIZE, READ | WRITE | DIRTY);
         }
-        kernel_middle.words_mut()[vpn_index(text, 1)] =
-            pte(kernel_leaves.physical_address(), VALID);
+        kernel_middle.words_mut()[vpn_index(text, 1)] = pte(kernel_leaves.address(), VALID);
 
         Some(Self {
             text,
             user_code,
-            kernel_middle: kernel_middle.physical_address(),
+            kernel_middle: kernel_middle.address(),
             mmio_tables: mmio_tables
-                .map(|entry| entry.map(|(index, frame)| (index, frame.physical_address()))),
+                .map(|entry| entry.map(|(index, frame)| (index, frame.address()))),
         })
     }
 
@@ -141,7 +140,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         }
         for (index, frame) in stack_frames.iter().enumerate() {
             entries[vpn_index(stack_base + index * FRAME_SIZE, 0)] = pte(
-                frame.physical_address(),
+                frame.address(),
                 VALID | ACCESSED | READ | WRITE | DIRTY | USER,
             );
         }
@@ -149,12 +148,11 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         for &(index, leaves) in self.mmio_tables.iter().flatten() {
             low_middle.words_mut()[index] = pte(leaves, VALID);
         }
-        low_middle.words_mut()[vpn_index(USER_TEXT_BASE, 1)] =
-            pte(user_leaves.physical_address(), VALID);
+        low_middle.words_mut()[vpn_index(USER_TEXT_BASE, 1)] = pte(user_leaves.address(), VALID);
         root.words_mut()[vpn_index(self.text, 2)] = pte(self.kernel_middle, VALID);
-        root.words_mut()[vpn_index(USER_TEXT_BASE, 2)] = pte(low_middle.physical_address(), VALID);
+        root.words_mut()[vpn_index(USER_TEXT_BASE, 2)] = pte(low_middle.address(), VALID);
         Some(AddressSpace {
-            root: root.physical_address(),
+            root: root.address(),
             stack: UserStack {
                 base: stack_base,
                 size: stack_bytes,

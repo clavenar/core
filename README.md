@@ -112,8 +112,14 @@ ELF and reading RamFS in QEMU.
 
 ### Test the guest-only shell in QEMU
 
-With Python 3 and the build and boot prerequisites above, run this from the
-`core` repository root.
+From `core`, test the boot frame allocator on the host.
+
+```sh
+cargo test --locked -p clavenar-kernel-portable
+```
+
+With Python 3 and the build and boot prerequisites above, run the RV64
+guest suite in QEMU.
 
 ```sh
 python3 -B -m unittest discover -s tests -v

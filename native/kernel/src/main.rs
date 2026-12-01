@@ -22,7 +22,7 @@ use drivers::virtio::console::{Console, Port, ProbeError};
 use drivers::virtio::{block, net, rng};
 use drivers::{plic, rtc, uart};
 use fs::ramfs::{RamFs, RenameJournalFormat, SavedFiles};
-use memory::frame::FrameAllocator;
+use memory::frame::{FrameAllocator, boot_pool};
 use memory::sv39;
 use memory::user_image;
 use scheduler::Scheduler;
@@ -64,7 +64,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     // SAFETY: The transport windows are still accessible before paging.
     let bridge = unsafe { Console::discover() };
     // SAFETY: The single boot hart claims the frame pool here once.
-    let mut frames = unsafe { FrameAllocator::from_boot_pool() };
+    let mut frames = unsafe { boot_pool() };
     // SAFETY: QEMU places the supplied payload and DTB in contiguous RAM.
     let external = unsafe { boot_payload(dtb, USER_IMAGE_MAX_BYTES * 2) };
     let images = programs::BOOT_IMAGES.map(|image| load_user_program(&mut frames, image, external));
