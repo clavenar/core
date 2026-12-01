@@ -209,7 +209,7 @@ def ollama_plan_fixture(actions):
 
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=KERNEL,
-                 qemu_args=(), pass_fds=()):
+                 qemu_args=(), pass_fds=(), env=None):
         self.pending = bytearray()
         self.broker_pending = bytearray()
         self.with_broker = bool(broker_args)
@@ -236,7 +236,7 @@ class QemuShell:
             stdout=PIPE,
             stderr=PIPE if self.with_broker else STDOUT,
             pass_fds=pass_fds,
-            start_new_session=True,
+            start_new_session=True, env=env,
         )
 
     def read_prompt(self, action):

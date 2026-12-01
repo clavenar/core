@@ -1,6 +1,6 @@
 """Boot the AMD64 PC and verify a separately linked native SDK program."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 from hashlib import sha256
 import os
 import re
@@ -258,6 +258,29 @@ class Amd64Boot(unittest.TestCase):
                         guest.guest.terminate()
                     self.assertEqual(guest.guest.wait(timeout=4), expected)
                     self.assertEqual(guest.guest.stdout.read(), b"")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux parent-death contract")
+    def test_supervisor_loss_closes_worker_and_guest(self):
+        def child(pid):
+            children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+            self.assertEqual(len(children), 1)
+            return int(children[0])
+
+        with TemporaryDirectory() as directory, ExitStack() as stack:
+            args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
+                    "--mode", "probe-only", "--lease-ms", "12000"]
+            guest = stack.enter_context(closing(QemuShell(
+                broker_args=args, env={**os.environ, "TMPDIR": directory})))
+            self.assertIn(b"host bridge ready", guest.read_prompt("boot"))
+            broker = child(guest.guest.pid)
+            qemu = child(broker)
+            descriptors = [os.pidfd_open(pid) for pid in (broker, qemu)]
+            for descriptor in descriptors:
+                stack.callback(os.close, descriptor)
+            guest.guest.kill()
+            self.assertEqual(guest.guest.wait(timeout=3), -9)
+            for descriptor in descriptors:
+                self.assertTrue(select([descriptor], [], [], 3)[0], "worker survived supervisor loss")
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

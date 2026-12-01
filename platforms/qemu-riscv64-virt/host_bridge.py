@@ -22,7 +22,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_lease import supervise
+from machine_lease import owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
@@ -461,14 +461,14 @@ def run_qemu(
             listener.settimeout(SOCKET_TIMEOUT)
             listener.bind(path)
             listener.listen(1)
-            guest = subprocess.Popen([
+            guest = subprocess.Popen(owned_command([
                 *machine(arch, accel), "-m", "128M", "-smp", "1", "-nographic",
                 "-nic", "none", *boot_files,
                 "-chardev", f"socket,id=bridge,path={path},server=off",
                 "-device", virtio(arch, "serial", "max_ports=1"),
                 "-device", "virtconsole,chardev=bridge,nr=0",
                 *drives,
-            ])
+            ]))
             try:
                 peer, _ = listener.accept()
                 with peer, peer.makefile("rb") as wire:
