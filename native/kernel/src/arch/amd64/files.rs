@@ -26,14 +26,14 @@ pub(super) fn dispatch(frame: &TrapFrame, memory: UserMemory, shell: bool) -> us
     // The syscall path runs on the single CPU with interrupts masked.
     let fs = unsafe { &mut *(&raw mut RAMFS) };
     let handles = unsafe { &mut *(&raw mut HANDLES) };
-    let (a0, a1, a2, flags) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
-    match frame.rax {
+    let [a0, a1, a2, flags, _, _] = frame.arguments();
+    match frame.syscall_number() {
         SYS_OPEN => open_mode(a2, shell).and_then(|mode| {
             with_user_path(memory, a0, a1, |path| handles.open(fs, path, mode, shell))
         }),
         SYS_WRITE => write_file(handles, fs, memory, a0, a1, a2),
         SYS_MKDIR | SYS_CHDIR | SYS_UNLINK => {
-            path_operation(frame.rax, handles, fs, memory, a0, a1)
+            path_operation(frame.syscall_number(), handles, fs, memory, a0, a1)
         }
         SYS_RMDIR => with_user_path(memory, a0, a1, |path| {
             handles.rmdir(fs, path, core::iter::once(&*handles), |_| false)
@@ -55,7 +55,7 @@ pub(super) fn dispatch(frame: &TrapFrame, memory: UserMemory, shell: bool) -> us
                     .then_some(())
                     .ok_or(FileReadError::Unavailable)
             };
-            let result = if frame.rax == SYS_READ {
+            let result = if frame.syscall_number() == SYS_READ {
                 handles.read(fs, a0, a2, false, deliver)
             } else {
                 handles.readdir(fs, a0, show, deliver)

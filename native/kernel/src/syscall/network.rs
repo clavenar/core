@@ -7,7 +7,6 @@ use clv_abi::net::{
     TAKE_HTTPS_PROBE,
 };
 
-use super::{REG_A0, REG_A1, REG_A2, REG_A3, REG_A4};
 use crate::arch::monotonic_nanos;
 use crate::arch::riscv64::trap::TrapFrame;
 use crate::drivers::uart;
@@ -22,26 +21,26 @@ pub(super) fn dispatch(
     interface: Option<&mut Nic>,
     frame: &mut TrapFrame,
 ) -> Result<WaitResult<usize>, NetError> {
-    let operation = frame.registers[REG_A0];
-    let argument = frame.registers[REG_A1];
+    let operation = frame.arguments()[0];
+    let argument = frame.arguments()[1];
     match operation {
         SUBMIT_HTTPS_PROBE => {
             let result = HttpsRequest::from_raw(argument)
                 .ok_or(HttpsStatus::Unavailable)
                 .and_then(|kind| scheduler.submit_https(fs, kind, interface.is_some()));
             return Ok(WaitResult::Ready(result.unwrap_or_else(|status| {
-                frame.registers[REG_A1] = status as usize;
+                frame.results()[1] = status as usize;
                 SYSCALL_ERROR
             })));
         }
         POLL_HTTPS_PROBE => {
-            let mode = frame.registers[REG_A4];
+            let mode = frame.arguments()[4];
             if mode & !(HTTPS_RESULT_WAIT | HTTPS_RESULT_BODY) != 0 {
                 return Ok(WaitResult::Unavailable);
             }
             let memory = scheduler.address_space().memory;
-            let address = frame.registers[REG_A2];
-            let capacity = frame.registers[REG_A3];
+            let address = frame.arguments()[2];
+            let capacity = frame.arguments()[3];
             let include_body = mode & HTTPS_RESULT_BODY != 0;
             let Some((status, length)) = scheduler.poll_https(argument, include_body, |result| {
                 memory.copy_to_user(result, address, capacity)
@@ -53,14 +52,14 @@ pub(super) fn dispatch(
                 return Ok(WaitResult::Blocked);
             }
             if let Some(length) = length {
-                frame.registers[REG_A1] = length;
+                frame.results()[1] = length;
             }
             return Ok(WaitResult::Ready(status));
         }
         SET_MCP_TOKEN => {
             let memory = scheduler.address_space().memory;
-            let address = frame.registers[REG_A2];
-            let length = frame.registers[REG_A3];
+            let address = frame.arguments()[2];
+            let length = frame.arguments()[3];
             return Ok(
                 if scheduler.set_mcp_token(argument, length, |bytes| {
                     memory.copy_from_user(address, bytes)
@@ -93,29 +92,29 @@ pub(super) fn dispatch(
         }
         TAKE_HTTPS_PROBE => {
             let memory = scheduler.address_space().memory;
-            let capacity = frame.registers[REG_A2];
+            let capacity = frame.arguments()[2];
             let Some((request, address, deadline, kind)) = scheduler.take_https(|token| {
                 capacity == MCP_TOKEN_BYTES && memory.copy_to_user(token, argument, capacity)
             }) else {
                 return Ok(WaitResult::Ready(0));
             };
-            frame.registers[REG_A1] = address;
-            frame.registers[REG_A2] = deadline as usize;
-            frame.registers[REG_A3] = kind as usize;
+            frame.results()[1] = address;
+            frame.results()[2] = deadline as usize;
+            frame.results()[3] = kind as usize;
             return Ok(WaitResult::Ready(request));
         }
         COMPLETE_HTTPS_PROBE => {
             let memory = scheduler.address_space().memory;
-            let address = frame.registers[REG_A3];
-            let length = frame.registers[REG_A4];
-            return Ok(HttpsStatus::from_raw(frame.registers[REG_A2])
+            let address = frame.arguments()[3];
+            let length = frame.arguments()[4];
+            return Ok(HttpsStatus::from_raw(frame.arguments()[2])
                 .and_then(|status| {
                     scheduler.complete_https(argument, status, length, |result| {
                         memory.copy_from_user(address, result)
                     })
                 })
                 .map_or(WaitResult::Unavailable, |status| {
-                    frame.registers[REG_A1] = status as usize;
+                    frame.results()[1] = status as usize;
                     WaitResult::Ready(0)
                 }));
         }
@@ -124,8 +123,8 @@ pub(super) fn dispatch(
     let Some(operation) = FrameOperation::from_register(operation) else {
         return Ok(WaitResult::Unavailable);
     };
-    let address = frame.registers[REG_A1];
-    let length = frame.registers[REG_A2];
+    let address = frame.arguments()[1];
+    let length = frame.arguments()[2];
     let memory = scheduler.address_space().memory;
     let valid = match operation {
         FrameOperation::Receive => length == MAX_FRAME_BYTES && memory.can_write(address, length),
@@ -140,10 +139,10 @@ pub(super) fn dispatch(
     let Some(nic) = interface else {
         return Ok(WaitResult::Unavailable);
     };
-    let requested = frame.registers[REG_A3] as u64;
+    let requested = frame.arguments()[3] as u64;
     let requested = (operation == FrameOperation::Receive && requested != NO_RECEIVE_DEADLINE)
         .then_some(requested);
-    let request = frame.registers[REG_A4];
+    let request = frame.arguments()[4];
     let scoped = if request == 0 {
         None
     } else {
@@ -182,7 +181,7 @@ pub(super) fn dispatch(
     };
     if operation == FrameOperation::Receive && length != SYSCALL_ERROR {
         // Return the time only on completion. A parked call keeps its buffer pointer in a1.
-        frame.registers[REG_A1] = monotonic_nanos() as usize;
+        frame.results()[1] = monotonic_nanos() as usize;
     }
     Ok(WaitResult::Ready(length))
 }

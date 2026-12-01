@@ -47,20 +47,20 @@ pub(super) fn activate(memory: UserMemory, shell: bool) {
 }
 
 pub(super) fn dispatch(frame: &mut TrapFrame) {
-    if frame.rax == SYS_EXIT {
-        let _ = write!(serial::Writer, "AMD64 user exited status={}\r\n", frame.rdi);
+    let [a0, a1, ..] = frame.arguments();
+    let number = frame.syscall_number();
+    if number == SYS_EXIT {
+        let _ = write!(serial::Writer, "AMD64 user exited status={}\r\n", a0);
         task::finish()
     }
     let task = unsafe { (&raw const CURRENT).read() }.expect("missing current task");
-    frame.rax = match frame.rax {
-        clv_abi::SYS_READ_CONSOLE
-            if task.shell && matches!(frame.rdi, 0 | clv_abi::READ_CONSOLE_WAIT) =>
-        {
+    frame.results()[0] = match number {
+        clv_abi::SYS_READ_CONSOLE if task.shell && matches!(a0, 0 | clv_abi::READ_CONSOLE_WAIT) => {
             loop {
                 if let Some(byte) = serial::read_byte() {
                     break usize::from(byte);
                 }
-                if frame.rdi == 0 {
+                if a0 == 0 {
                     break SYSCALL_ERROR;
                 }
                 // Arm RX while IF is clear; STI and HLT close the lost-wakeup window.
@@ -72,17 +72,17 @@ pub(super) fn dispatch(frame: &mut TrapFrame) {
             }
         }
         clv_abi::SYS_TIMER_FIRED => usize::from(super::timer::fired()),
-        SYS_PROBE if frame.rdi == PROBE_ABI_VERSION => {
-            frame.rsi = ABI_VERSION.major;
-            frame.rdx = ABI_VERSION.minor;
-            frame.r10 = ABI_VERSION.patch;
+        SYS_PROBE if a0 == PROBE_ABI_VERSION => {
+            frame.results()[1] = ABI_VERSION.major;
+            frame.results()[2] = ABI_VERSION.minor;
+            frame.results()[3] = ABI_VERSION.patch;
             PROBE_ABI_VERSION
         }
         SYS_PROBE => PROBE_VALUE,
         SYS_WRITE_CONSOLE => {
             let memory = task.memory;
             let mut buffer = [0; CONSOLE_WRITE_MAX_BYTES];
-            if let Some(bytes) = memory.read_buffer(frame.rdi, frame.rsi, &mut buffer) {
+            if let Some(bytes) = memory.read_buffer(a0, a1, &mut buffer) {
                 serial::write(bytes);
                 bytes.len()
             } else {

@@ -84,14 +84,6 @@ use crate::scheduler::{
     Scheduler, WaitResult,
 };
 
-const REG_A0: usize = 10;
-const REG_A1: usize = 11;
-const REG_A2: usize = 12;
-const REG_A3: usize = 13;
-const REG_A4: usize = 14;
-const REG_A5: usize = 15;
-const REG_A7: usize = 17;
-
 pub(crate) enum Outcome {
     Resume { deadline_ns: Option<u64> },
     Exit(usize),
@@ -105,18 +97,15 @@ pub(crate) fn dispatch(
     nic: &mut Option<Nic>,
     frame: &mut TrapFrame,
 ) -> Outcome {
-    let a0 = frame.registers[REG_A0];
-    let a1 = frame.registers[REG_A1];
-    let a2 = frame.registers[REG_A2];
-    let a3 = frame.registers[REG_A3];
-    let number = frame.registers[REG_A7];
+    let [a0, a1, a2, a3, a4, a5] = frame.arguments();
+    let number = frame.syscall_number();
     let memory = scheduler.address_space().memory;
     let mut deadline_ns = None;
-    frame.registers[REG_A0] = match number {
+    frame.results()[0] = match number {
         SYS_PROBE if a0 == PROBE_ABI_VERSION => {
-            frame.registers[REG_A1] = ABI_VERSION.major;
-            frame.registers[REG_A2] = ABI_VERSION.minor;
-            frame.registers[REG_A3] = ABI_VERSION.patch;
+            frame.results()[1] = ABI_VERSION.major;
+            frame.results()[2] = ABI_VERSION.minor;
+            frame.results()[3] = ABI_VERSION.patch;
             PROBE_ABI_VERSION
         }
         SYS_PROBE => {
@@ -174,7 +163,7 @@ pub(crate) fn dispatch(
             let wasi_stdin = a3 & READ_VERIFY_WASI_STDIN != 0;
             let mut expected = [0; SHA256_BYTES];
             if verify
-                && (!memory.copy_from_user(frame.registers[REG_A4], &mut expected)
+                && (!memory.copy_from_user(a4, &mut expected)
                     || wasi_stdin && !scheduler.matches_wasi_stdin_pin(&expected))
             {
                 SYSCALL_ERROR
@@ -277,8 +266,8 @@ pub(crate) fn dispatch(
         .unwrap_or(SYSCALL_ERROR),
         SYS_GOAL_MONITOR => match a2 {
             0 => GoalMonitorKind::from_register(a1).and_then(|kind| {
-                let action = DenialAction::from_register(frame.registers[REG_A4])?;
-                let options = GoalMonitorOptions::from_register(frame.registers[REG_A5]);
+                let action = DenialAction::from_register(a4)?;
+                let options = GoalMonitorOptions::from_register(a5);
                 scheduler.launch_goal_monitor(a0, kind, a3, action, options)
             }),
             RESTART_FINISH_MONITOR if a1 == 0 && a3 == 0 => scheduler.restart_finish_monitor(a0),
@@ -286,8 +275,8 @@ pub(crate) fn dispatch(
             DISARM_DENIAL_WATCH if a1 == 0 => scheduler.disarm_denial_watch(a0, fs),
             TAKE_DENIAL_WATCH_SUPPRESSED if a1 == 0 => {
                 scheduler.take_denial_outcome(a0).map(|outcome| {
-                    frame.registers[REG_A1] = outcome.would_revoke_descriptors;
-                    frame.registers[REG_A2] = usize::from(outcome.would_discard_rename);
+                    frame.results()[1] = outcome.would_revoke_descriptors;
+                    frame.results()[2] = usize::from(outcome.would_discard_rename);
                     outcome.suppressed
                 })
             }
@@ -305,9 +294,9 @@ pub(crate) fn dispatch(
             DENIAL_WATCH_STATUS if a1 == 0 && a3 == 0 => {
                 scheduler.denial_watch_status(a0).map(|status| {
                     let (goal, denials, rule, phase) = status.registers();
-                    frame.registers[REG_A1] = denials;
-                    frame.registers[REG_A2] = rule;
-                    frame.registers[REG_A3] = phase;
+                    frame.results()[1] = denials;
+                    frame.results()[2] = rule;
+                    frame.results()[3] = phase;
                     goal
                 })
             }
@@ -336,14 +325,14 @@ pub(crate) fn dispatch(
                 Some((digest.len() + length, entries))
             })
             .map_or(SYSCALL_ERROR, |(count, entries, base)| {
-                frame.registers[REG_A1] = entries;
-                frame.registers[REG_A2] = base as usize;
+                frame.results()[1] = entries;
+                frame.results()[2] = base as usize;
                 count
             }),
         SYS_GOAL_REVIEW_BATCH_GRANTED if a2 == READ_GRANTED_ORIGINAL => scheduler
             .read_granted_original(fs, a0, |bytes| memory.copy_to_user(bytes, a1, a3))
             .map_or(SYSCALL_ERROR, |(count, base)| {
-                frame.registers[REG_A1] = base as usize;
+                frame.results()[1] = base as usize;
                 count
             }),
         SYS_GOAL_REVIEW_BATCH_GRANTED
@@ -367,9 +356,8 @@ pub(crate) fn dispatch(
                         },
                     )
                     .map_or(SYSCALL_ERROR, |(count, entries, verdict)| {
-                        frame.registers[REG_A1] = entries;
-                        frame.registers[REG_A2] =
-                            verdict.map_or_else(|reason| reason as usize, |()| 1);
+                        frame.results()[1] = entries;
+                        frame.results()[2] = verdict.map_or_else(|reason| reason as usize, |()| 1);
                         count
                     })
             }
@@ -377,42 +365,30 @@ pub(crate) fn dispatch(
         SYS_GOAL_OBSERVE => scheduler
             .observe_goal(|bytes| memory.copy_to_user(bytes, a0, a1))
             .unwrap_or(SYSCALL_ERROR),
-        SYS_GOAL_STAGE_RENAME
-            if a2 == 0
-                && a3 == 0
-                && frame.registers[REG_A4] == STAGE_FILE_DELETION
-                && frame.registers[REG_A5] == 0 =>
-        {
+        SYS_GOAL_STAGE_RENAME if a2 == 0 && a3 == 0 && a4 == STAGE_FILE_DELETION && a5 == 0 => {
             scheduler
                 .stage_goal_deletion(a0, fs, a1)
                 .unwrap_or(SYSCALL_ERROR)
         }
-        SYS_GOAL_STAGE_RENAME if a3 == 0 && frame.registers[REG_A4] == STAGE_FILE_REPLACEMENT => {
-            scheduler
-                .stage_goal_replacement(a0, fs, a1, frame.registers[REG_A5], |contents| {
-                    memory.copy_from_user(a2, contents)
-                })
-                .unwrap_or(SYSCALL_ERROR)
-        }
-        SYS_GOAL_STAGE_RENAME
-            if matches!(
-                frame.registers[REG_A4],
-                STAGE_FILE_CREATION | GRANT_FILE_CREATION
-            ) =>
-        {
+        SYS_GOAL_STAGE_RENAME if a3 == 0 && a4 == STAGE_FILE_REPLACEMENT => scheduler
+            .stage_goal_replacement(a0, fs, a1, a5, |contents| {
+                memory.copy_from_user(a2, contents)
+            })
+            .unwrap_or(SYSCALL_ERROR),
+        SYS_GOAL_STAGE_RENAME if matches!(a4, STAGE_FILE_CREATION | GRANT_FILE_CREATION) => {
             let copy = |name: &mut [u8], contents: &mut [u8]| {
                 memory.copy_from_user(a1, name)
                     && (contents.is_empty() || memory.copy_from_user(a3, contents))
             };
-            let length = frame.registers[REG_A5];
-            if frame.registers[REG_A4] == GRANT_FILE_CREATION {
+            let length = a5;
+            if a4 == GRANT_FILE_CREATION {
                 scheduler.grant_goal_creation(a0, fs, a2, length, copy)
             } else {
                 scheduler.stage_goal_creation(a0, fs, a2, length, copy)
             }
             .unwrap_or(SYSCALL_ERROR)
         }
-        SYS_GOAL_STAGE_RENAME if frame.registers[REG_A4] == 0 => scheduler
+        SYS_GOAL_STAGE_RENAME if a4 == 0 => scheduler
             .stage_goal_rename(a0, fs, a1, a3, |name| memory.copy_from_user(a2, name))
             .unwrap_or(SYSCALL_ERROR),
         SYS_AGENT_STAGE_RENAME
@@ -432,7 +408,7 @@ pub(crate) fn dispatch(
                         && (bytes.is_empty() || memory.copy_to_user(bytes, a1, bytes.len()))
                 })
                 .map_or(SYSCALL_ERROR, |(bytes, base)| {
-                    frame.registers[REG_A1] = base as usize;
+                    frame.results()[1] = base as usize;
                     bytes.len()
                 })
         }
@@ -451,7 +427,7 @@ pub(crate) fn dispatch(
             .agent_file_change_preview(a0)
             .filter(|(change, _)| matches!(change, FileChange::Delete))
             .map_or(SYSCALL_ERROR, |(_, base)| {
-                frame.registers[REG_A1] = base as usize;
+                frame.results()[1] = base as usize;
                 0
             }),
         SYS_AGENT_STAGE_RENAME
@@ -479,20 +455,20 @@ pub(crate) fn dispatch(
                 copy_rename_diff(memory, a1, a2, changes)
             })
             .map_or(SYSCALL_ERROR, |(count, entries, review)| {
-                frame.registers[REG_A1] = entries;
-                (frame.registers[REG_A2], frame.registers[REG_A3]) = review.registers();
+                frame.results()[1] = entries;
+                (frame.results()[2], frame.results()[3]) = review.registers();
                 count
             }),
         SYS_GOAL_RENAME_DIFF if a3 == FILE_BATCH_DIGEST => scheduler
             .read_goal_batch_digest(a0, |digest| memory.copy_to_user(digest, a1, a2))
             .map_or(SYSCALL_ERROR, |(entries, base)| {
-                frame.registers[REG_A1] = entries;
-                frame.registers[REG_A2] = base as usize;
+                frame.results()[1] = entries;
+                frame.results()[2] = base as usize;
                 SHA256_BYTES
             }),
         SYS_GOAL_COMMIT => {
             let mut digest = [0; SHA256_BYTES];
-            let require_digest = frame.registers[REG_A4] == COMMIT_EXPECTED_DIGEST;
+            let require_digest = a4 == COMMIT_EXPECTED_DIGEST;
             let token = ReviewToken::new(a1).filter(|_| {
                 !require_digest || (a3 == digest.len() && memory.copy_from_user(a2, &mut digest))
             });
@@ -503,8 +479,8 @@ pub(crate) fn dispatch(
                 WaitResult::Blocked => return Outcome::Wait,
                 WaitResult::Ready(outcome) => {
                     let (result, generation, checksum) = outcome.registers();
-                    frame.registers[REG_A2] = generation;
-                    frame.registers[REG_A3] = checksum;
+                    frame.results()[2] = generation;
+                    frame.results()[3] = checksum;
                     result
                 }
             }
@@ -513,7 +489,7 @@ pub(crate) fn dispatch(
             scheduler
                 .discard_goal_rename(a0, fs)
                 .map_or(SYSCALL_ERROR, |(result, flags)| {
-                    frame.registers[REG_A1] = flags;
+                    frame.results()[1] = flags;
                     result as usize
                 })
         }
@@ -522,14 +498,14 @@ pub(crate) fn dispatch(
             .map_or(SYSCALL_ERROR, |budgets| match a1 {
                 HTTPS_TX_BUDGET => {
                     let (flags, remaining, sent) = budgets.https_tx.registers();
-                    frame.registers[REG_A1] = remaining;
-                    frame.registers[REG_A2] = sent;
+                    frame.results()[1] = remaining;
+                    frame.results()[2] = sent;
                     flags
                 }
                 HTTPS_RX_BUDGET => {
                     let (flags, remaining, received) = budgets.https_rx.registers();
-                    frame.registers[REG_A1] = remaining;
-                    frame.registers[REG_A2] = received;
+                    frame.results()[1] = remaining;
+                    frame.results()[2] = received;
                     flags
                 }
                 CPU_TIME_USAGE => {
@@ -538,9 +514,9 @@ pub(crate) fn dispatch(
                         CPU_TIME_NANOSECONDS => 1,
                         _ => return SYSCALL_ERROR,
                     };
-                    frame.registers[REG_A1] = budgets.cpu.limit_ns.unwrap_or(0) / divisor;
-                    frame.registers[REG_A2] = budgets.helper_cpu.used_ns / divisor;
-                    frame.registers[REG_A3] = budgets.helper_cpu.limit_ns.unwrap_or(0) / divisor;
+                    frame.results()[1] = budgets.cpu.limit_ns.unwrap_or(0) / divisor;
+                    frame.results()[2] = budgets.helper_cpu.used_ns / divisor;
+                    frame.results()[3] = budgets.helper_cpu.limit_ns.unwrap_or(0) / divisor;
                     budgets.cpu.used_ns / divisor
                 }
                 READ_BYTES_BUDGET => {
@@ -550,21 +526,21 @@ pub(crate) fn dispatch(
                         _ => return SYSCALL_ERROR,
                     };
                     let (flags, limit, spent) = budget.registers();
-                    frame.registers[REG_A1] = limit;
-                    frame.registers[REG_A2] = spent;
+                    frame.results()[1] = limit;
+                    frame.results()[2] = spent;
                     flags
                 }
                 REPLACEMENT_BYTES_BUDGET => {
                     let (flags, limit, staged) = budgets.replacement.registers();
-                    frame.registers[REG_A1] = limit;
-                    frame.registers[REG_A2] = staged;
+                    frame.results()[1] = limit;
+                    frame.results()[2] = staged;
                     flags
                 }
                 _ => {
                     let (flags, available, reserved, spent) = budgets.reply.registers();
-                    frame.registers[REG_A1] = available;
-                    frame.registers[REG_A2] = reserved;
-                    frame.registers[REG_A3] = spent;
+                    frame.results()[1] = available;
+                    frame.results()[2] = reserved;
+                    frame.results()[3] = spent;
                     flags
                 }
             }),
@@ -573,37 +549,33 @@ pub(crate) fn dispatch(
             let snapshot = match a3 {
                 0 => scheduler.goal_delegation_audit(a0, copy),
                 GOAL_AUDIT_EGRESS => {
-                    let operation = match frame.registers[REG_A4] {
+                    let operation = match a4 {
                         0 => Some(None),
                         code => EgressOperation::from_code(code as u64).map(Some),
                     };
                     operation
                         .and_then(|operation| scheduler.goal_egress_audit(a0, operation, copy))
                         .map(|(count, overwritten, total)| {
-                            frame.registers[REG_A2] = total;
+                            frame.results()[2] = total;
                             (count, overwritten)
                         })
                 }
                 GOAL_AUDIT_REFLEXES => scheduler.goal_reflex_audit(a0, copy),
-                GOAL_AUDIT_HTTPS => scheduler.goal_https_audit(a0, frame.registers[REG_A4], copy),
+                GOAL_AUDIT_HTTPS => scheduler.goal_https_audit(a0, a4, copy),
                 GOAL_AUDIT_HTTPS_DENIALS => {
-                    let operation = match frame.registers[REG_A4] {
+                    let operation = match a4 {
                         0 => Some(None),
                         code => clv_abi::net::HttpsRequest::from_raw(code - 1).map(Some),
                     };
                     operation
                         .and_then(|operation| scheduler.goal_https_denials(a0, operation, copy))
                         .map(|(count, overwritten, total)| {
-                            frame.registers[REG_A2] = total;
+                            frame.results()[2] = total;
                             (count, overwritten)
                         })
                 }
-                GOAL_AUDIT_FILE_GRANTS if frame.registers[REG_A4] == 0 => {
-                    scheduler.goal_file_grant_audit(a0, copy)
-                }
-                clv_abi::wasm::GOAL_AUDIT_WASM => {
-                    scheduler.goal_wasm_audit(a0, frame.registers[REG_A4], copy)
-                }
+                GOAL_AUDIT_FILE_GRANTS if a4 == 0 => scheduler.goal_file_grant_audit(a0, copy),
+                clv_abi::wasm::GOAL_AUDIT_WASM => scheduler.goal_wasm_audit(a0, a4, copy),
                 _ => None,
             };
             write_audit_result(frame, snapshot)
@@ -611,8 +583,8 @@ pub(crate) fn dispatch(
         SYS_GOAL_REPLY_AUDIT => scheduler
             .goal_reply_audit(a0, |bytes| memory.copy_to_user(bytes, a1, a2))
             .map_or(SYSCALL_ERROR, |(count, overwritten, denials)| {
-                frame.registers[REG_A1] = overwritten;
-                frame.registers[REG_A2] = denials;
+                frame.results()[1] = overwritten;
+                frame.results()[2] = denials;
                 count
             }),
         SYS_GOAL_RENAME_AUDIT => write_audit_result(
@@ -620,7 +592,7 @@ pub(crate) fn dispatch(
             scheduler.goal_staging_audit(a0, a3, |bytes| memory.copy_to_user(bytes, a1, a2)),
         ),
         SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER => {
-            let selector = frame.registers[REG_A4];
+            let selector = a4;
             let record_bytes = if selector & PUBLICATION_AUDIT_WITH_DIGEST != 0 {
                 size_of::<EncodedPublicationRecordWithDigest>()
             } else if selector & PUBLICATION_AUDIT_WITH_STAGER != 0 {
@@ -637,15 +609,15 @@ pub(crate) fn dispatch(
                 })
             })
             .map_or(SYSCALL_ERROR, |(count, overwritten, reviewer)| {
-                frame.registers[REG_A1] = overwritten;
-                frame.registers[REG_A2] = reviewer;
-                frame.registers[REG_A3] = a0;
+                frame.results()[1] = overwritten;
+                frame.results()[2] = reviewer;
+                frame.results()[3] = a0;
                 count
             })
         }
         SYS_GOAL_READ_AUDIT => ReadAuditView::from_register(a3)
             .and_then(|view| {
-                let selector = match frame.registers[REG_A4] {
+                let selector = match a4 {
                     0 => None,
                     code => Some(
                         GoalMonitorKind::from_register(code)
@@ -657,12 +629,12 @@ pub(crate) fn dispatch(
                 })
             })
             .map_or(SYSCALL_ERROR, |(count, overwritten, spent, denials)| {
-                frame.registers[REG_A1] = overwritten;
-                frame.registers[REG_A2] = spent;
-                frame.registers[REG_A3] = denials;
+                frame.results()[1] = overwritten;
+                frame.results()[2] = spent;
+                frame.results()[3] = denials;
                 count
             }),
-        SYS_GOAL_GRANT_FILE_FOR_RENAME if frame.registers[REG_A4] == GRANT_FILE_REPLACEMENT => {
+        SYS_GOAL_GRANT_FILE_FOR_RENAME if a4 == GRANT_FILE_REPLACEMENT => {
             GrantReplacement::copy_from(a3, |contents| {
                 contents.is_empty() || memory.copy_from_user(a2, contents)
             })
@@ -671,25 +643,18 @@ pub(crate) fn dispatch(
             })
             .map_or(SYSCALL_ERROR, |()| 0)
         }
-        SYS_GOAL_GRANT_FILE_FOR_RENAME
-            if frame.registers[REG_A4] == GRANT_FILE_REPLACEMENT_LIMIT && a2 == 0 =>
-        {
-            fs.limited_replacement_grant(a3)
-                .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
-                .map_or(SYSCALL_ERROR, |()| 0)
-        }
-        SYS_GOAL_GRANT_FILE_FOR_RENAME
-            if frame.registers[REG_A4] == GRANT_FILE_DELETION && a2 == 0 && a3 == 0 =>
-        {
+        SYS_GOAL_GRANT_FILE_FOR_RENAME if a4 == GRANT_FILE_REPLACEMENT_LIMIT && a2 == 0 => fs
+            .limited_replacement_grant(a3)
+            .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
+            .map_or(SYSCALL_ERROR, |()| 0),
+        SYS_GOAL_GRANT_FILE_FOR_RENAME if a4 == GRANT_FILE_DELETION && a2 == 0 && a3 == 0 => {
             scheduler
                 .grant_goal_file(a0, a1, fs.deletion_grant(), fs)
                 .map_or(SYSCALL_ERROR, |()| 0)
         }
-        SYS_GOAL_GRANT_FILE_FOR_RENAME if frame.registers[REG_A4] != 0 => {
-            rename_and_delegate_mode(memory, a2, a3, frame.registers[REG_A4])
-                .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
-                .map_or(SYSCALL_ERROR, |()| 0)
-        }
+        SYS_GOAL_GRANT_FILE_FOR_RENAME if a4 != 0 => rename_and_delegate_mode(memory, a2, a3, a4)
+            .and_then(|mode| scheduler.grant_goal_file(a0, a1, mode, fs))
+            .map_or(SYSCALL_ERROR, |()| 0),
         SYS_GOAL_GRANT_FILE | SYS_GOAL_GRANT_DELEGABLE_FILE | SYS_GOAL_GRANT_FILE_FOR_RENAME => {
             let mode = match number {
                 SYS_GOAL_GRANT_DELEGABLE_FILE => Some(FileGrantMode::Delegate {
@@ -718,10 +683,9 @@ pub(crate) fn dispatch(
         SYS_GOAL_GRANT_FILE_TO | SYS_GOAL_GRANT_FILE_TO_WITH_ARG => Program::from_raw(a2)
             .and_then(|program| {
                 let argument = if number == SYS_GOAL_GRANT_FILE_TO_WITH_ARG {
-                    Some(GrantArgument::copy_from(
-                        frame.registers[REG_A4],
-                        |bytes| memory.copy_from_user(a3, bytes),
-                    )?)
+                    Some(GrantArgument::copy_from(a4, |bytes| {
+                        memory.copy_from_user(a3, bytes)
+                    })?)
                 } else {
                     None
                 };
@@ -740,8 +704,8 @@ pub(crate) fn dispatch(
             scheduler
                 .revoke_goal_file(a0, fs)
                 .map_or(SYSCALL_ERROR, |(rename_discarded, flags)| {
-                    frame.registers[REG_A1] = usize::from(rename_discarded);
-                    frame.registers[REG_A2] = flags;
+                    frame.results()[1] = usize::from(rename_discarded);
+                    frame.results()[2] = flags;
                     0
                 })
         }
@@ -752,8 +716,8 @@ pub(crate) fn dispatch(
             scheduler
                 .goal_https_status(a0)
                 .map_or(SYSCALL_ERROR, |(peer, grants, timeout_ms)| {
-                    frame.registers[REG_A1] = usize::from(grants);
-                    frame.registers[REG_A2] = timeout_ms;
+                    frame.results()[1] = usize::from(grants);
+                    frame.results()[2] = timeout_ms;
                     peer as usize
                 })
         }
@@ -766,7 +730,7 @@ pub(crate) fn dispatch(
                     .durable_rename_status()
                     .map_or(SYSCALL_ERROR, |status| {
                         let (format, writable, generation, checksum) = status.registers();
-                        frame.registers[REG_A3] = checksum;
+                        frame.results()[3] = checksum;
                         write_status(frame, (format, writable, generation))
                     })
             } else {
@@ -785,8 +749,7 @@ pub(crate) fn dispatch(
                             .then_some((receipt, revision))
                     })
                     .map_or(SYSCALL_ERROR, |(receipt, revision)| {
-                        frame.registers[REG_A3] =
-                            revision.map_or(0, |revision| revision.get() as usize);
+                        frame.results()[3] = revision.map_or(0, |revision| revision.get() as usize);
                         write_status(
                             frame,
                             (
@@ -803,7 +766,7 @@ pub(crate) fn dispatch(
         SYS_GOAL_STATUS => scheduler
             .goal_status(a0)
             .map_or(SYSCALL_ERROR, |(status, deadline)| {
-                frame.registers[REG_A3] = deadline.register();
+                frame.results()[3] = deadline.register();
                 write_status(frame, status.registers())
             }),
         SYS_GOAL_CLOSE => scheduler
@@ -812,7 +775,7 @@ pub(crate) fn dispatch(
         SYS_GOAL_CANCEL if a0 == 0 && a1 == GOAL_CANCEL_CHECKPOINT => {
             match scheduler.cancel_recovered_checkpoint() {
                 Ok(Poll::Ready(())) => {
-                    frame.registers[REG_A1] = 0;
+                    frame.results()[1] = 0;
                     CancelResult::Cancelled as usize
                 }
                 Ok(Poll::Pending) => {
@@ -820,15 +783,15 @@ pub(crate) fn dispatch(
                     return Outcome::Wait;
                 }
                 Err(error) => {
-                    frame.registers[REG_A2] = error as usize;
+                    frame.results()[2] = error as usize;
                     SYSCALL_ERROR
                 }
             }
         }
         SYS_GOAL_CANCEL => match scheduler.cancel_goal(a0, fs) {
             Ok(Poll::Ready(outcome)) => {
-                frame.registers[REG_A1] = usize::from(outcome.rename_discarded);
-                frame.registers[REG_A3] = usize::from(outcome.replacement_discarded)
+                frame.results()[1] = usize::from(outcome.rename_discarded);
+                frame.results()[3] = usize::from(outcome.replacement_discarded)
                     * DISCARDED_REPLACEMENT
                     | usize::from(outcome.creation_discarded) * DISCARDED_CREATION
                     | usize::from(outcome.deletion_discarded) * DISCARDED_DELETION;
@@ -839,7 +802,7 @@ pub(crate) fn dispatch(
                 return Outcome::Wait;
             }
             Err(error) => {
-                frame.registers[REG_A2] = error as usize;
+                frame.results()[2] = error as usize;
                 SYSCALL_ERROR
             }
         },
@@ -893,7 +856,7 @@ pub(crate) fn dispatch(
                 _ => Err(BridgeFailure::Unavailable),
             };
             result.unwrap_or_else(|reason| {
-                frame.registers[REG_A1] = reason as usize;
+                frame.results()[1] = reason as usize;
                 SYSCALL_ERROR
             })
         }
@@ -912,7 +875,7 @@ pub(crate) fn dispatch(
             };
             let argument = if file_tool || number == SYS_AGENT_DELEGATE_WITH_FILE_ARG {
                 let kind = if file_tool {
-                    match frame.registers[REG_A5] {
+                    match a5 {
                         0 => Some(RequestKind::Argument),
                         FILE_TOOL_STDIO => Some(RequestKind::FileToolStdio),
                         FILE_TOOL_MCP => Some(RequestKind::FileToolMcp),
@@ -921,7 +884,7 @@ pub(crate) fn dispatch(
                 } else {
                     Some(RequestKind::Argument)
                 };
-                kind.and_then(|kind| copy_request(scheduler, kind, a3, frame.registers[REG_A4]))
+                kind.and_then(|kind| copy_request(scheduler, kind, a3, a4))
                     .map(Some)
                     .ok_or(DelegationDenial::InvalidArgument)
             } else {
@@ -935,14 +898,14 @@ pub(crate) fn dispatch(
             .checkpoint_status()
             .map_or(SYSCALL_ERROR, |status| {
                 let (state, policy, writable, generation) = status.registers();
-                frame.registers[REG_A3] = generation;
+                frame.results()[3] = generation;
                 write_status(frame, (state, policy, writable))
             }),
         SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT_EXECUTABLE => {
             scheduler
                 .checkpoint_executable(|digest| memory.copy_to_user(digest, a2, a3))
                 .map_or(SYSCALL_ERROR, |(program, matches, generation)| {
-                    frame.registers[REG_A3] = generation as usize;
+                    frame.results()[3] = generation as usize;
                     write_status(
                         frame,
                         (SHA256_BYTES, program as usize, usize::from(matches)),
@@ -957,7 +920,7 @@ pub(crate) fn dispatch(
                     if !memory.copy_to_user(&bytes, a2, a3) {
                         return SYSCALL_ERROR;
                     }
-                    frame.registers[REG_A3] = status.generation as usize;
+                    frame.results()[3] = status.generation as usize;
                     write_status(frame, (bytes.len(), status.peer as usize, status.flags()))
                 })
         }
@@ -970,7 +933,7 @@ pub(crate) fn dispatch(
                     {
                         return SYSCALL_ERROR;
                     }
-                    frame.registers[REG_A3] = agent.goal;
+                    frame.results()[3] = agent.goal;
                     write_status(frame, agent.registers())
                 })
         }
@@ -988,8 +951,8 @@ pub(crate) fn dispatch(
                     launch,
                     program,
                 })) => {
-                    frame.registers[REG_A2] = goal;
-                    frame.registers[REG_A3] = program as usize;
+                    frame.results()[2] = goal;
+                    frame.results()[3] = program as usize;
                     write_agent_launch(frame, Ok(launch))
                 }
                 Ok(Poll::Pending) => {
@@ -1001,7 +964,7 @@ pub(crate) fn dispatch(
                     return Outcome::Wait;
                 }
                 Err(reason) => {
-                    frame.registers[REG_A3] = reason as usize;
+                    frame.results()[3] = reason as usize;
                     SYSCALL_ERROR
                 }
             }
@@ -1063,7 +1026,7 @@ pub(crate) fn dispatch(
                 .unwrap_or(SYSCALL_ERROR)
         }
         SYS_SPAWN_REQUEST => {
-            let fd = frame.registers[REG_A4];
+            let fd = a4;
             let scope = if fd == NO_DIRECTORY_GRANT {
                 LaunchScope::Plain
             } else {
@@ -1085,8 +1048,8 @@ pub(crate) fn dispatch(
                 WaitResult::Blocked => return Outcome::Wait,
                 WaitResult::Ready(completion) => {
                     let (kind, value, protected) = completion.registers();
-                    frame.registers[REG_A1] = value;
-                    frame.registers[REG_A2] = protected;
+                    frame.results()[1] = value;
+                    frame.results()[2] = protected;
                     kind
                 }
             }
@@ -1095,11 +1058,11 @@ pub(crate) fn dispatch(
             WaitResult::Unavailable => SYSCALL_ERROR,
             WaitResult::Blocked => return Outcome::Wait,
             WaitResult::Ready(ChildEvent::Completed { handle, kind }) => {
-                frame.registers[REG_A1] = kind as usize;
+                frame.results()[1] = kind as usize;
                 handle
             }
             WaitResult::Ready(ChildEvent::Empty) => {
-                frame.registers[REG_A1] = 0;
+                frame.results()[1] = 0;
                 NO_CHILD_HANDLE
             }
         },
@@ -1143,9 +1106,9 @@ pub(crate) fn dispatch(
                     if !memory.copy_to_user(reply.bytes, a0, a1) {
                         return SYSCALL_ERROR;
                     }
-                    frame.registers[REG_A1] = reply.read_spent;
-                    frame.registers[REG_A2] = reply.reply_spent;
-                    frame.registers[REG_A3] = reply.metadata();
+                    frame.results()[1] = reply.read_spent;
+                    frame.results()[2] = reply.reply_spent;
+                    frame.results()[3] = reply.metadata();
                     reply.bytes.len()
                 })
         }
@@ -1177,9 +1140,9 @@ pub(crate) fn dispatch(
                     sender,
                     tag,
                 } => {
-                    frame.registers[REG_A1] = sender;
+                    frame.results()[1] = sender;
                     if !legacy {
-                        frame.registers[REG_A2] = tag;
+                        frame.results()[2] = tag;
                     }
                     length
                 }
@@ -1223,14 +1186,14 @@ fn copy_rename_diff(
 
 fn write_audit_result(frame: &mut TrapFrame, snapshot: Option<(usize, usize)>) -> usize {
     snapshot.map_or(SYSCALL_ERROR, |(count, overwritten)| {
-        frame.registers[REG_A1] = overwritten;
+        frame.results()[1] = overwritten;
         count
     })
 }
 
 fn write_status(frame: &mut TrapFrame, (state, child, value): (usize, usize, usize)) -> usize {
-    frame.registers[REG_A1] = child;
-    frame.registers[REG_A2] = value;
+    frame.results()[1] = child;
+    frame.results()[2] = value;
     state
 }
 
@@ -1240,11 +1203,11 @@ fn write_agent_launch(
 ) -> usize {
     match launch {
         Ok(launch) => {
-            frame.registers[REG_A1] = launch.child;
+            frame.results()[1] = launch.child;
             launch.agent
         }
         Err(reason) => {
-            frame.registers[REG_A1] = reason as usize;
+            frame.results()[1] = reason as usize;
             SYSCALL_ERROR
         }
     }
@@ -1255,16 +1218,16 @@ fn run_requested_agent(
     fs: &mut RamFs,
     frame: &TrapFrame,
 ) -> Result<Poll<AgentLaunch>, AgentLaunchError> {
-    let goal = frame.registers[REG_A0];
-    let program = frame.registers[REG_A1];
-    let flags = frame.registers[REG_A2];
+    let goal = frame.arguments()[0];
+    let program = frame.arguments()[1];
+    let flags = frame.arguments()[2];
     let checkpoint = flags & RUN_CHECKPOINT != 0;
     if checkpoint && let Some(saving) = scheduler.collect_checkpoint_launch(goal, fs) {
         // The saved ecall already admitted the child and reserved its budget.
         return Ok(saving);
     }
 
-    let length = frame.registers[REG_A5];
+    let length = frame.arguments()[5];
     let hello_or_external = program == PROGRAM_HELLO
         || Program::from_raw(program).is_some_and(|program| program.external_slot().is_some());
     let empty_agent_request = hello_or_external && length == 0;
@@ -1298,7 +1261,7 @@ fn run_requested_agent(
         }
         _ => return Err(AgentLaunchError::Unavailable),
     };
-    let address = frame.registers[REG_A4];
+    let address = frame.arguments()[4];
     let (replace_checkpoint_generation, request_length) =
         if kind == RequestKind::McpCall && length != 0 {
             let mut bytes = [0; size_of::<u64>()];
@@ -1334,7 +1297,7 @@ fn run_requested_agent(
         program,
         AgentRunOptions {
             suspended: flags & RUN_SUSPENDED != 0,
-            reply_bytes: (flags & RUN_REPLY_LIMIT != 0).then_some(frame.registers[REG_A3]),
+            reply_bytes: (flags & RUN_REPLY_LIMIT != 0).then_some(frame.arguments()[3]),
             request: Some(request),
             checkpoint,
             replace_checkpoint_generation,

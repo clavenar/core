@@ -25,7 +25,7 @@ timer_entry:
 
 exception_common:
     cld
-.irp register,rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
+.irp register,rbx,rcx,rdi,rbp,r8,r9,r11,r12,r13,r14,r15,r10,rdx,rsi,rax
     push \register
 .endr
     mov r12, rsp
@@ -33,7 +33,7 @@ exception_common:
     and rsp, -16
     call amd64_trap
     mov rsp, r12
-.irp register,r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax
+.irp register,rax,rsi,rdx,r10,r15,r14,r13,r12,r11,r9,r8,rbp,rdi,rcx,rbx
     pop \register
 .endr
     add rsp, 16

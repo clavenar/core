@@ -62,26 +62,43 @@ pub(super) unsafe fn install() {
 
 #[repr(C)]
 pub(super) struct TrapFrame {
-    pub(super) r15: usize,
-    pub(super) r14: usize,
-    pub(super) r13: usize,
-    pub(super) r12: usize,
-    pub(super) r11: usize,
-    pub(super) r10: usize,
-    pub(super) r9: usize,
-    pub(super) r8: usize,
-    pub(super) rbp: usize,
-    pub(super) rdi: usize,
-    pub(super) rsi: usize,
-    pub(super) rdx: usize,
-    pub(super) rcx: usize,
-    pub(super) rbx: usize,
-    pub(super) rax: usize,
+    // The syscall return words use RAX, RSI, RDX and R10 in this order.
+    result: [usize; 4],
+    r15: usize,
+    r14: usize,
+    r13: usize,
+    r12: usize,
+    r11: usize,
+    r9: usize,
+    r8: usize,
+    rbp: usize,
+    rdi: usize,
+    rcx: usize,
+    rbx: usize,
     vector: usize,
     error: usize,
     ip: usize,
     cs: usize,
     flags: usize,
+}
+
+impl TrapFrame {
+    pub(crate) fn syscall_number(&self) -> usize {
+        self.result[0]
+    }
+    pub(crate) fn arguments(&self) -> [usize; 6] {
+        [
+            self.rdi,
+            self.result[1],
+            self.result[2],
+            self.result[3],
+            self.r8,
+            self.r9,
+        ]
+    }
+    pub(crate) fn results(&mut self) -> &mut [usize; 4] {
+        &mut self.result
+    }
 }
 
 // SAFETY: The assembly stubs normalize the CPU error word and save all GPRs.

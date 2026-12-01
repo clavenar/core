@@ -40,6 +40,16 @@ pub(crate) struct TrapFrame {
 }
 
 impl TrapFrame {
+    pub(crate) fn syscall_number(&self) -> usize {
+        self.registers[17]
+    }
+    pub(crate) fn arguments(&self) -> [usize; 6] {
+        self.registers[10..16].try_into().unwrap()
+    }
+    pub(crate) fn results(&mut self) -> &mut [usize; 4] {
+        (&mut self.registers[10..14]).try_into().unwrap()
+    }
+
     pub(crate) fn new_user(entry: usize, stack_top: usize, task_id: usize, sstatus: usize) -> Self {
         let mut registers = [0; 32];
         registers[2] = stack_top;
