@@ -2925,7 +2925,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             profile_path.write_text(text)
         if packaged:
             bundle = Path(run([
-                sys.executable, "-B", core_root / "xtask/rv64_release.py",
+                sys.executable, "-B", core_root / "xtask/native_release.py", "--arch", arch,
                 "--network-profile", profile_path, "--bundle-dir", files,
                 "--verify-reproducible",
             ], cwd=core_root, check=True, stdout=PIPE, text=True).stdout.strip())
@@ -2937,7 +2937,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 "profile_sha256": sha256(profile_path.read_bytes()).hexdigest(),
                 "trust_anchor_sha256": {"https": sha256(ca.read_bytes()).hexdigest()},
             }
-            if (metadata["network_profile"] != expected or metadata["git_revision"] != revision or
+            if (metadata["target"] != target_triple or metadata["network_profile"] != expected or
+                    metadata["git_revision"] != revision or
                     metadata["kernel_features"] != ["tls-probe"] or metadata.get("rebuild_verified") is not True):
                 raise RuntimeError("The TLS bundle is missing verified build metadata")
             args = ("-object", "rng-random,id=rng0,filename=/dev/urandom",
