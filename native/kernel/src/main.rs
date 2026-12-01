@@ -20,7 +20,7 @@ use core::panic::PanicInfo;
 use drivers::virtio::console::{Console, Port, ProbeError};
 use drivers::virtio::{block, net, rng};
 use drivers::{plic, rtc, uart};
-use fs::ramfs::{RamFs, SavedFiles};
+use fs::ramfs::{RamFs, RenameJournalFormat, SavedFiles};
 use memory::frame::FrameAllocator;
 use memory::sv39;
 use memory::user_image;
@@ -130,13 +130,13 @@ fn probe_bridge(bridge: Console) -> Option<Port> {
 
 fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<block::JournalDisk> {
     use block::JournalLoadError;
-    let count = disk.file_count();
-    let (journal, saved, _) = match disk.open_journal(|payload| SavedFiles::decode(payload, count))
+    let format = disk.rename_format()?;
+    let (journal, saved, _) = match disk.open_journal(|payload| SavedFiles::decode(payload, format))
     {
         Ok(recovered) => recovered,
         Err(error) => {
             uart::write(match error {
-                JournalLoadError::TooSmall if count == 2 => {
+                JournalLoadError::TooSmall if matches!(format, RenameJournalFormat::Pair) => {
                     b"durable rename journal needs five sectors\r\n"
                 }
                 JournalLoadError::TooSmall => b"durable rename journal needs three sectors\r\n",

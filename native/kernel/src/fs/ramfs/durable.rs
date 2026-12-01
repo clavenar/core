@@ -8,15 +8,30 @@ const PAIR_ENTRY_HEADER_BYTES: usize = 2 * LENGTH_BYTES;
 const PAYLOAD_CAPACITY: usize =
     MAX_GOAL_RENAMES * (PAIR_ENTRY_HEADER_BYTES + NAME_LIMIT + WRITABLE_FILE_CAPACITY);
 
+#[derive(Clone, Copy)]
+pub(crate) enum RenameJournalFormat {
+    Single,
+    Pair,
+}
+
+impl RenameJournalFormat {
+    pub(crate) const fn batch_size(self) -> usize {
+        match self {
+            Self::Single => 1,
+            Self::Pair => 2,
+        }
+    }
+}
+
 pub(crate) struct SavedFiles {
     first: WritableFile,
     second: Option<WritableFile>,
 }
 
 impl SavedFiles {
-    pub(crate) fn decode(payload: &[u8], count: usize) -> Option<Self> {
-        match count {
-            1 => {
+    pub(crate) fn decode(payload: &[u8], format: RenameJournalFormat) -> Option<Self> {
+        match format {
+            RenameJournalFormat::Single => {
                 let (name_len, body) = decode_length(payload)?;
                 let (name, contents) = body.split_at_checked(name_len)?;
                 Some(Self {
@@ -24,7 +39,7 @@ impl SavedFiles {
                     second: None,
                 })
             }
-            2 => {
+            RenameJournalFormat::Pair => {
                 let (first, rest) = decode_pair_entry(payload)?;
                 let (second, rest) = decode_pair_entry(rest)?;
                 if !rest.is_empty() || first.name.as_bytes() == second.name.as_bytes() {
@@ -35,7 +50,6 @@ impl SavedFiles {
                     second: Some(second),
                 })
             }
-            _ => None,
         }
     }
 }

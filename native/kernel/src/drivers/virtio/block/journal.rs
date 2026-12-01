@@ -14,25 +14,24 @@ type Slot = [u8; MAX_SLOT_BYTES];
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(super) enum Format {
-    Single = 1,
-    Pair = 2,
+    SingleSector = 1,
+    TwoSectors = 2,
 }
 
 impl Format {
-    // The single-file and pair formats use slots of one and two sectors.
-    pub(super) const fn file_count(self) -> usize {
+    const fn slot_sectors(self) -> usize {
         match self {
-            Self::Single => 1,
-            Self::Pair => 2,
+            Self::SingleSector => 1,
+            Self::TwoSectors => 2,
         }
     }
 
     fn slot_bytes(self) -> usize {
-        self.file_count() * SECTOR_BYTES
+        self.slot_sectors() * SECTOR_BYTES
     }
 
     fn slot_start(self, slot: usize) -> u64 {
-        1 + (slot * self.file_count()) as u64
+        1 + (slot * self.slot_sectors()) as u64
     }
 
     fn checksum_offset(self) -> usize {
@@ -41,8 +40,8 @@ impl Format {
 
     fn payload_end(self) -> usize {
         match self {
-            Self::Single => self.checksum_offset(),
-            Self::Pair => self.checksum_offset() - size_of::<u64>(),
+            Self::SingleSector => self.checksum_offset(),
+            Self::TwoSectors => self.checksum_offset() - size_of::<u64>(),
         }
     }
 
@@ -79,7 +78,7 @@ impl<'a> Record<'a> {
         let (payload, padding) = body[RECORD_HEADER_BYTES..].split_at_checked(length)?;
         if version != format as u32
             || generation == 0
-            || (matches!(format, Format::Pair) && footer != generation.to_le_bytes())
+            || (matches!(format, Format::TwoSectors) && footer != generation.to_le_bytes())
             || padding.iter().any(|&byte| byte != 0)
             || crc32(record) != checksum
         {
@@ -104,7 +103,7 @@ impl<'a> Record<'a> {
         record[4..8].copy_from_slice(&(self.payload.len() as u32).to_le_bytes());
         record[8..16].copy_from_slice(&self.generation.to_le_bytes());
         record[RECORD_HEADER_BYTES..][..self.payload.len()].copy_from_slice(self.payload);
-        if matches!(format, Format::Pair) {
+        if matches!(format, Format::TwoSectors) {
             // Reject two sectors from different generations before checking the slot CRC.
             record[format.payload_end()..].copy_from_slice(&self.generation.to_le_bytes());
         }
@@ -188,7 +187,7 @@ impl Journal {
         require_intact_slots: bool,
         decode: impl Fn(&[u8]) -> Option<T>,
     ) -> Result<(Self, Option<T>, Option<T>), JournalLoadError> {
-        if block.sectors < 1 + 2 * format.file_count() as u64 {
+        if block.sectors < 1 + 2 * format.slot_sectors() as u64 {
             return Err(JournalLoadError::TooSmall);
         }
         let slots = [format.read_slot(block, 0)?, format.read_slot(block, 1)?];
@@ -303,7 +302,7 @@ impl Journal {
         if let Err(error) = result {
             return Poll::Ready(JournalUpdate::Unconfirmed(error, append.record));
         }
-        let sector_count = self.format.file_count();
+        let sector_count = self.format.slot_sectors();
         if append.offset == sector_count {
             self.latest = Some(append.record);
             return Poll::Ready(JournalUpdate::Flushed(append.record));
@@ -330,7 +329,7 @@ impl Journal {
 }
 
 pub(super) fn run(block: &mut Block) -> Result<JournalProbe, JournalLoadError> {
-    let (mut journal, _, _) = Journal::load(block, Format::Single, false, |_| Some(()))?;
+    let (mut journal, _, _) = Journal::load(block, Format::SingleSector, false, |_| Some(()))?;
     let recovered = journal.latest;
     let payload = DEMO_PAYLOADS[journal.next_slot()];
     let update = match journal.begin_append(block, payload) {

@@ -4,6 +4,7 @@ use super::mmio::Device;
 use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
 use crate::drivers::plic;
+use crate::fs::ramfs::RenameJournalFormat;
 use clv_abi::bridge::CheckpointId;
 use core::task::Poll;
 
@@ -153,7 +154,7 @@ pub(crate) struct JournalDevice {
 
 #[derive(Clone, Copy)]
 enum JournalKind {
-    Renames(Format),
+    Renames(RenameJournalFormat),
     Checkpoint(Option<CheckpointId>),
 }
 
@@ -167,8 +168,17 @@ enum DiskKind {
 impl JournalKind {
     fn format(self) -> Format {
         match self {
-            Self::Renames(format) => format,
-            Self::Checkpoint(_) => Format::Single,
+            Self::Renames(RenameJournalFormat::Single) | Self::Checkpoint(_) => {
+                Format::SingleSector
+            }
+            Self::Renames(RenameJournalFormat::Pair) => Format::TwoSectors,
+        }
+    }
+
+    fn rename_format(self) -> Option<RenameJournalFormat> {
+        match self {
+            Self::Renames(format) => Some(format),
+            Self::Checkpoint(_) => None,
         }
     }
 }
@@ -178,8 +188,8 @@ impl JournalDevice {
         self.block.device.base()
     }
 
-    pub(crate) fn file_count(&self) -> usize {
-        self.kind.format().file_count()
+    pub(crate) fn rename_format(&self) -> Option<RenameJournalFormat> {
+        self.kind.rename_format()
     }
 
     pub(crate) fn is_checkpoint(&self) -> bool {
@@ -214,6 +224,7 @@ impl JournalDevice {
         Ok((
             JournalDisk {
                 block: self.block,
+                kind: self.kind,
                 journal,
                 append: None,
                 failed: false,
@@ -226,6 +237,7 @@ impl JournalDevice {
 
 pub(crate) struct JournalDisk {
     block: Block,
+    kind: JournalKind,
     journal: Journal,
     append: Option<Append>,
     failed: bool,
@@ -259,7 +271,10 @@ impl JournalDisk {
     }
 
     pub(crate) fn supports_renames(&self, count: usize) -> bool {
-        count == self.journal.format.file_count() && self.is_writable()
+        self.kind
+            .rename_format()
+            .is_some_and(|format| count == format.batch_size())
+            && self.is_writable()
     }
 
     pub(crate) fn latest_record(&self) -> Option<JournalRecord> {
@@ -439,8 +454,10 @@ impl Block {
         let kind = match first {
             DEMO_HEADER => DiskKind::ScratchMarker,
             journal::HEADER => DiskKind::ScratchJournal,
-            DURABLE_HEADER => DiskKind::Durable(JournalKind::Renames(Format::Single)),
-            DURABLE_PAIR_HEADER => DiskKind::Durable(JournalKind::Renames(Format::Pair)),
+            DURABLE_HEADER => DiskKind::Durable(JournalKind::Renames(RenameJournalFormat::Single)),
+            DURABLE_PAIR_HEADER => {
+                DiskKind::Durable(JournalKind::Renames(RenameJournalFormat::Pair))
+            }
             CHECKPOINT_HEADER => DiskKind::Durable(JournalKind::Checkpoint(None)),
             _ => host_checkpoint_operation(&first).map_or(DiskKind::Other, |operation| {
                 DiskKind::Durable(JournalKind::Checkpoint(Some(operation)))

@@ -4,7 +4,7 @@ mod rename;
 
 use clv_abi::goal::MAX_GOAL_RENAMES;
 
-pub(crate) use durable::SavedFiles;
+pub(crate) use durable::{RenameJournalFormat, SavedFiles};
 pub(crate) use handles::{FileGrant, FileGrantMode, GrantArgument, TaskFs};
 pub(crate) use rename::{PreparedRenames, RenamePolicy, StagedRename, StagedRenames};
 
