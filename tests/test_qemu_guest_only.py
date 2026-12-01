@@ -1049,6 +1049,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             files = (
                 (b"wasm/const-v2.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"),
                 (b"wasm/input_2.bin", b""), (b"wasm/data.dat", b"constant"), (b"wasm/status.wasm", module),
+                (b"wasm/rank.wasm", module),
             )
             tree = bytearray(newc_archive(((b"wasm/", b""), *files)))
             tree[14:22] = b"000041ed"  # Directory with mode 0755.
@@ -1059,6 +1060,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("ls /initrd", b"const-v2.wasm")
                 self.expect_line("ls /initrd", b"data.dat")
                 self.expect_line("ls /initrd", b"status.wasm")
+                self.expect_line("ls /initrd", b"rank.wasm")
                 self.expect_line("cat /initrd/stdin.bin", b"boot input")
                 self.expect_line("write --hex /initrd/const-v2.wasm 41", b"cannot open path")
                 self.expect_line("write --hex /initrd/new.bin 41", b"cannot open path")
@@ -5948,8 +5950,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 check_ethernet_echo(peer)
             self.assertEqual(journal.read_bytes(), image)
 
-    def expect_checkpoint_unavailable(self):
-        resumed = self.expect_line("agent resume", b"no current agent")
+    def expect_checkpoint_unavailable(self, resume_reason=b"no current agent"):
+        resumed = self.expect_line("agent resume", resume_reason)
         self.assertNotIn(HELLO_TEXT, resumed)
         self.expect_line("goal status", b"no current goal")
         for command in ("recv --checkpoint hello", "recv --show-protected --checkpoint hello"):
@@ -6032,7 +6034,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertNotIn(b"agent checkpoint cancelled", result.splitlines())
                 self.expect_checkpoint_status(b"checkpoint=paused egress=guest-only journal_writes=unavailable")
                 self.expect_line("goal cancel --checkpoint", b"checkpoint journal writes unavailable")
-                self.expect_checkpoint_unavailable()
+                self.expect_checkpoint_unavailable(b"checkpoint journal writes unavailable")
 
     def test_live_checkpoint_cancel_reports_storage_failure(self):
         with self.local_checkpoint_journal() as journal:
@@ -6193,7 +6195,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 b"checkpoint=paused egress=guest-only journal_writes=unavailable",
                 generation=1,
             )
-            self.expect_checkpoint_unavailable()
+            self.expect_checkpoint_unavailable(b"checkpoint journal writes unavailable")
 
     def test_recovered_checkpoint_cancellation_write_error(self):
         with self.local_checkpoint_journal() as journal:

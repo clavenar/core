@@ -1,8 +1,9 @@
 # Clavenar Core
 
 Clavenar is a Rust operating system for running programs and agents with
-explicit authority and resource limits. The native RV64 prototype boots on
-QEMU `virt` with OpenSBI. It runs isolated ELF programs, a shell and RamFS.
+explicit authority and resource limits. The native kernel boots on RV64 QEMU `virt` with OpenSBI and on
+the AMD64 QEMU PC with TCG or KVM. Both targets run isolated ELF programs,
+the `clsh` shell and RamFS.
 The boot shell owns raw serial input. Launch pipes supply stdin to workloads.
 The goal owner can grant file access, set a deadline and limit CPU time,
 RamFS reads, replies and native HTTPS traffic in each direction.
@@ -440,6 +441,11 @@ them. A complete reply wakes the agent through a console receive interrupt.
 The broker journals requests in SQLite and can call Ollama and MCP over host
 loopback. The agents run in the guest. The planned Clavenar Hosted runtime
 will run agents directly on Linux. [Verify a blocking host-bridge wait](docs/qemu-walkthroughs.md#verify-a-blocking-host-bridge-wait) · [Deployment modes](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#311-three-deployment-modes-one-programming-model)
+
+A standalone Goal Machine boots with a serial terminal and omits the host
+service device and NIC. It can evaluate the bundled local classifier, retain
+a private checkpoint or recover a protected search from the other native
+architecture. [Local inference](docs/qemu-walkthroughs.md#run-inference-entirely-inside-a-native-guest) · [Checkpoint handoff](docs/qemu-walkthroughs.md#hand-a-paused-search-to-another-native-machine)
 
 After building the kernel, run this from `core` with Python 3.10 or later
 and its standard `sqlite3` module.

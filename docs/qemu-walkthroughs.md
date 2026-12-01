@@ -449,7 +449,7 @@ two programs. Run the second with `run external2`. Each ELF file has a
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
-The same archive can contain up to five regular files directly under
+The same archive can contain up to six regular files directly under
 `wasm/`. Boot copies them into read-only `/initrd` under their
 basenames. A file can hold up to 512 bytes. Names contain up to
 64 ASCII letters, digits, dots, underscores or hyphens. Use

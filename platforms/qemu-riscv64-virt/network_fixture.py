@@ -757,7 +757,15 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
 
     def audit_lines(*, last_closed=False):
         text = "goal audit --https" + (" --last-closed" if last_closed else "")
-        return [line for line in command(text).splitlines() if line.startswith((b"goal=", b"request="))]
+        # A device diagnostic can interrupt a shell row at its console write boundary.
+        # The exchange is settled. Retry a truncated transcript and still verify every field.
+        for _ in range(2):
+            rows = [line for line in command(text).splitlines() if line.startswith((b"goal=", b"request="))]
+            header = re.fullmatch(rb"goal=0x[0-9a-f]{16} entries=(\d+) overwritten=\d+", rows[0]) if rows else None
+            if (header and len(rows) == 1 + int(header[1]) and
+                    all(re.search(rb" elapsed_ms=\d+$", row) for row in rows[1:])):
+                return rows
+        raise RuntimeError(f"Incomplete HTTPS audit transcript: {rows!r}")
 
     guest_only = expected_denial is not None
     collect = "--show-protected " if guest_only else ""
@@ -816,10 +824,7 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
                 raise RuntimeError(f"Expected elapsed time in {https_elapsed!r} ms, got {completed[1]!r}")
     closed = command("goal close")
     if completed is not None and completed != audit_lines(last_closed=True):
-        # Device diagnostics can interrupt a multi-write shell row. The closed
-        # snapshot is immutable, so repeat its read once and require exact equality.
-        if completed != audit_lines(last_closed=True):
-            raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
+        raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
     if https_outcome is not None and https_outcome[0] == "mcp-call":
         results = command("goal audit --https-results --last-closed")
         collection = b"collected=yes" if cancel_reason is None else b"collected=no"
@@ -3014,14 +3019,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if mcp_operation == "mcp-call" and not routed:
                 copyfile(build_kernel(target, feature="tls-probe,qemu-organizer-policy-test", ca=ca),
                          organizer_policy_image)
-            if restart is True:
-                cases = ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
-                         "device-reset", "device-reset-syscall", "startup-delay", "startup-timeout",
-                         "claim-timeout")
+            if restart:
+                cases = ("claim-timeout",)
+                if restart is True:
+                    cases += ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
+                              "device-reset", "device-reset-syscall", "startup-delay", "startup-timeout")
                 for case in cases:
                     test_image = files / f"clavenar-kernel-{case}"
                     copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case=case), test_image)
                     netd_test_images[case] = test_image
+            if restart is True:
                 idle_features = f"{feature},qemu-retained-handle-test"
                 if arch == "amd64":
                     idle_features += ",qemu-scheduler-trace"
@@ -3051,7 +3058,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 boot(image, extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_restart, credentials=valid, first_stop="netd-restarted"))
                 boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
-                print("Verified one supervised network restart, a second fault and a clean service exit", flush=True)
+                boot(netd_test_images["claim-timeout"], extra_args=system_rng + rtc(now),
+                     verify=partial(check_netd_claim_timeout, credentials=valid))
+                print("Verified supervised restart, goal expiry before claim, and service timeout recovery",
+                      flush=True)
                 return
             first_stops = (("netd-restarted", "a fault"), ("netd-failed-exit", "exit status 1"),
                            ("transmit-timeout", "a transmit timeout"),

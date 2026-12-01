@@ -135,8 +135,8 @@ fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network, fram
         unsafe {
             asm!("sti", "hlt", "cli", options(nomem, nostack));
         }
-        service_events(scheduler, fs, network);
         expire(scheduler, fs);
+        service_events(scheduler, fs, network);
     }
     arm_timer(scheduler, network);
 }
@@ -149,8 +149,10 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
     let network = &mut state.network;
     let previous = scheduler.current_id();
     let spent = scheduler.charge_goal_cpu_time(timer::ticks_to_nanos(user_ticks), fs);
+    // A service cutoff can coincide with its owner's deadline. Cancel the goal first.
+    let expired = expire(scheduler, fs);
     service_events(scheduler, fs, network);
-    if expire(scheduler, fs) || spent || !scheduler.current_is_runnable() {
+    if expired || spent || !scheduler.current_is_runnable() {
         resume(scheduler, fs, network, frame);
     } else {
         match frame.vector {

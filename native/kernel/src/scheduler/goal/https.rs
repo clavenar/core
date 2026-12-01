@@ -428,6 +428,13 @@ impl Scheduler {
         if now < exchange.deadline {
             return None;
         }
+        // If the cutoff belongs to the owning goal, its cancellation settles this exchange.
+        // The clock can cross that boundary between the scheduler and device polls.
+        if self.goal.as_ref().is_some_and(|goal| {
+            goal.handle == exchange.goal && goal.deadline == GoalDeadline::At(exchange.deadline)
+        }) {
+            return None;
+        }
         let phase = exchange.phase;
         let status = match phase {
             Phase::Queued | Phase::Running => HttpsStatus::TimedOut,
