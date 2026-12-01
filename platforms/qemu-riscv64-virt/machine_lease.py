@@ -14,7 +14,7 @@ from time import monotonic
 from machine_account import accounting
 from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
-from machine_resources import Limits, worker_group
+from machine_resources import Limits, drain, worker_group
 
 
 def owned_command(command, *, cgroup_fd=None):
@@ -81,7 +81,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
         # broker is stopped in the middle of a host request.
         owner_events, worker_events = socket.socketpair(type=socket.SOCK_DGRAM)
         with (owner_events, worker_events, control_endpoint(record) as control,
-              runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as cgroup_fd):
+              runtime_directory(record) as directory, worker_group(cgroup_parent, record, limits) as domain):
+            cgroup_fd = domain.procs_fd if domain else None
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             if scratch:
                 disk = Path(directory) / "scratch-tree.img"
@@ -144,6 +145,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                 os.waitpid(-worker.pid, 0)
                             except ChildProcessError:
                                 break
+            # Detached descendants share the worker domain. Stop them before
+            # consuming either the broker ledger or the guest publication.
+            if domain:
+                drain(domain.path)
             if record and journal and record.data.get("broker_session"):
                 try:
                     record.data["accounting"] = accounting(journal, record.data["machine_id"],

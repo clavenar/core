@@ -11,6 +11,11 @@ from uuid import uuid4
 CGROUP2_SUPER_MAGIC = 0x63677270
 
 
+class WorkerDomain(NamedTuple):
+    path: Path
+    procs_fd: int
+
+
 class Limits(NamedTuple):
     tasks: int = 64
     memory_mib: int = 512
@@ -141,7 +146,7 @@ def worker_group(parent, record, limits):
                                                           "swap_bytes": 0, "cpu_percent": limits.cpu_percent})
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:
             try:
-                yield procs.fileno()
+                yield WorkerDomain(group, procs.fileno())
             finally:
                 drain(group)
                 if record:
