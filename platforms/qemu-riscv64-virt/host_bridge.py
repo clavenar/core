@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import BinaryIO, NamedTuple
 from uuid import uuid4
 
+from boot_images import digest_argument, snapshot
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
     HostRequest, INVALID_REPLY, MCP_SEARCH, MOCK_GREETING, MODEL_GREETING, ORGANIZER_MCP_PLAN,
@@ -472,6 +473,8 @@ def main() -> int:
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
     parser.add_argument("--initrd", type=Path, help="external ELF or newc boot archive")
+    parser.add_argument("--kernel-sha256", type=digest_argument, help="required digest of the boot ELF")
+    parser.add_argument("--initrd-sha256", type=digest_argument, help="required digest of the initial RAM disk")
     parser.add_argument("--journal", type=Path, help="SQLite journal for live requests or replay receipts")
     parser.add_argument("--checkpoint-disk", type=Path, help="host checkpoint image for MCP or recovery")
     parser.add_argument("--durable-disk", type=Path, help="existing raw rename journal image")
@@ -524,6 +527,8 @@ def main() -> int:
         parser.error(f"--mode {args.mode} requires --mcp-port between 1 and 65535")
     if not args.kernel.is_file():
         parser.error(f"{args.arch} kernel ELF does not exist ({args.kernel})")
+    if args.initrd_sha256 is not None and args.initrd is None:
+        parser.error("--initrd-sha256 requires --initrd")
     if args.initrd is not None and not args.initrd.is_file():
         parser.error(f"initial RAM disk does not exist ({args.initrd})")
 
@@ -543,9 +548,20 @@ def main() -> int:
         for sqlite_path in (path, args.replay_journal):
             if sqlite_path is not None and identity in journal_files(sqlite_path.resolve()):
                 parser.error("--durable-disk must be separate from SQLite journals and their sidecars")
-    boot = partial(run_qemu, durable_disk=durable_disk, kernel=args.kernel, initrd=args.initrd,
-                   arch=args.arch, accel=args.accel)
+    # Resolve release inputs before creating a journal session or checkpoint disk.
+    with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
+        root = Path(directory)
+        try:
+            kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
+            initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
+                       initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel)
+        return run_session(args, parser, path, checkpoint_disk, boot)
 
+
+def run_session(args, parser, path, checkpoint_disk, boot):
     if args.mode == "replay":
         source = args.replay_journal.resolve()
         if journal_files(source) & journal_files(path):

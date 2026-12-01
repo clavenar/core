@@ -207,6 +207,25 @@ class Amd64Boot(unittest.TestCase):
                 (b"clsh> ", b"run external\n"), (b"clsh> ", b"run external2\n"),
             ], required=[b"simd even preserved"])
 
+    def test_pinned_boot_inputs(self):
+        with TemporaryDirectory() as directory:
+            archive = Path(directory) / "assets"
+            journal = Path(directory) / "unused.sqlite"
+            archive.write_bytes(newc_archive([(b"wasm/pin.txt", b"verified input\r\n")]))
+            pins = ["--kernel-sha256", sha256(KERNEL.read_bytes()).hexdigest(),
+                    "--initrd", archive, "--initrd-sha256", sha256(archive.read_bytes()).hexdigest()]
+            args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"), *pins]
+            with closing(QemuShell(broker_args=[*args, "--mode", "probe-only"])) as guest:
+                self.assertIn(b"host bridge ready", guest.read_prompt("verified boot"))
+                self.assertIn(b"verified input", guest.command("cat /initrd/pin.txt"))
+            bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+            for option in ("--kernel-sha256", "--initrd-sha256"):
+                denied = run([sys.executable, bridge, *args, option, "0" * 64, "--mode", "search",
+                              "--journal", journal], cwd=ROOT, capture_output=True, timeout=5)
+                self.assertEqual(denied.returncode, 2)
+                self.assertIn(b"SHA-256 mismatch", denied.stderr)
+                self.assertFalse(journal.exists())
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")
