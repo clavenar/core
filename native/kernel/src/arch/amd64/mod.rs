@@ -45,11 +45,12 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     if let Some(assets) = assets {
         files::mount(assets);
     }
+    let shell_image = crate::programs::BOOT_IMAGES[crate::programs::SHELL_TASK_INDEX];
     let builtin = root
         .load_image(
             &mut frames,
-            include_bytes!(concat!(env!("OUT_DIR"), "/shell.elf")),
-            crate::image_limits::AMD64_SHELL_IMAGE_MAX_BYTES,
+            shell_image.elf.expect("missing boot shell"),
+            shell_image.max_bytes,
         )
         .expect("invalid boot shell");
     let shell = task::Task::new(builtin, true);
@@ -79,11 +80,12 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     } else {
         let hello_root =
             paging::PageTable::kernel(&mut frames).expect("could not map hello kernel");
+        let image = crate::programs::BOOT_IMAGES[crate::programs::INITIAL_TASK_INDEX];
         let hello = hello_root
             .load_image(
                 &mut frames,
-                include_bytes!(concat!(env!("OUT_DIR"), "/hello.elf")),
-                clv_abi::USER_IMAGE_MAX_BYTES,
+                image.elf.expect("missing hello image"),
+                image.max_bytes,
             )
             .expect("invalid hello image");
         task::queue_shell(shell);

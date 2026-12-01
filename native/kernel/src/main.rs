@@ -14,7 +14,6 @@ mod image_limits;
 #[cfg(target_arch = "riscv64")]
 mod ipc;
 mod memory;
-#[cfg(target_arch = "riscv64")]
 mod programs;
 #[cfg(target_arch = "riscv64")]
 mod rv64_boot;

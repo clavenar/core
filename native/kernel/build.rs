@@ -11,7 +11,7 @@ use clv_abi::agent::{
     ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, ORGANIZE_FILE_V5, SHA256_BYTES,
 };
 use clv_abi::tool::FILE_TOOLS;
-use image_limits::{NETD_IMAGE_MAX_BYTES, SHELL_IMAGE_MAX_BYTES, program_image_max_bytes};
+use image_limits::{NETD_IMAGE_MAX_BYTES, program_image_max_bytes, shell_image_max_bytes};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::fmt::Write;
@@ -40,24 +40,13 @@ fn main() {
     ] {
         definition::build(&userspace.join("hello/definitions"), &output, id);
     }
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+    let amd64 = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64");
+    if amd64 {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../linker/amd64.ld");
         println!("cargo:rerun-if-changed={}", script.display());
         // PVH enters at a physical address recorded in the ELF note.
         println!("cargo:rustc-link-arg=-no-pie");
         println!("cargo:rustc-link-arg=-T{}", script.display());
-        build_user_libraries(&root, &userspace, &output);
-        let linker = userspace.join("external.ld");
-        println!("cargo:rerun-if-changed={}", linker.display());
-        for (name, limit) in [
-            ("shell", image_limits::AMD64_SHELL_IMAGE_MAX_BYTES),
-            ("hello", clv_abi::USER_IMAGE_MAX_BYTES),
-        ] {
-            let source = userspace.join(name);
-            println!("cargo:rerun-if-changed={}", source.display());
-            build_program(&source.join("main.rs"), &linker, &output, name, limit);
-        }
-        return;
     }
     // The nested netd build uses the workspace profile and lockfile.
     for file in ["Cargo.toml", "Cargo.lock"] {
@@ -65,7 +54,7 @@ fn main() {
     }
     let profile = network_profile::build(userspace.join("netd/qemu-profile.rs"), &output);
     build_user_libraries(&root, &userspace, &output);
-    let linker_script = userspace.join("user.ld");
+    let linker_script = userspace.join(if amd64 { "external.ld" } else { "user.ld" });
     println!("cargo:rerun-if-changed={}", linker_script.display());
     let mut images = String::from("[\n");
     for &(program, name) in clv_abi::PROGRAMS {
@@ -81,7 +70,9 @@ fn main() {
         .iter()
         .filter(|(program, _)| program.external_slot().is_none())
         .map(|&(program, name)| (name, program_image_max_bytes(program)));
-    for (name, max_bytes) in std::iter::once(("shell", SHELL_IMAGE_MAX_BYTES)).chain(builtins) {
+    for (name, max_bytes) in
+        std::iter::once(("shell", shell_image_max_bytes(amd64))).chain(builtins)
+    {
         let program = userspace.join(name);
         println!("cargo:rerun-if-changed={}", program.display());
         let source = match name {
@@ -239,8 +230,11 @@ fn build_netd(
             .args(["--features", feature])
             .envs(profile.trust_anchors);
     }
+    cargo.arg("--");
+    if target == "x86_64-unknown-none" {
+        cargo.arg("-Crelocation-model=static");
+    }
     let status = cargo
-        .arg("--")
         .args(user_linker_args(linker_script, NETD_IMAGE_MAX_BYTES))
         .status()
         .expect("could not invoke Cargo for netd");
