@@ -14,7 +14,7 @@ from time import monotonic
 from machine_account import accounting
 from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
-from machine_resources import Limits, drain, worker_group
+from machine_resources import Limits, cpu_exhausted, drain, worker_group
 
 
 def owned_command(command, *, cgroup_fd=None):
@@ -108,11 +108,17 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         if cancellation_requested(control, record):
                             stopped = SIGTERM
                             continue
+                        if domain and cpu_exhausted(domain.path, limits.cpu_ms):
+                            code, result = 124, "cpu-exhausted"
+                            break
                         record_readiness(owner_events, record)
                         remaining = deadline - monotonic()
                         if remaining <= 0:
                             code, result = 124, "expired"
                             break
+                        if limits.cpu_ms is not None:
+                            # Linux reports cumulative CPU usage for all threads in this domain.
+                            remaining = min(remaining, 0.01)
                         if goal and goal.receipt["state"] == "running":
                             try:
                                 previous = goal.index
@@ -149,6 +155,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             # consuming either the broker ledger or the guest publication.
             if domain:
                 drain(domain.path)
+                if result == "finished" and cpu_exhausted(domain.path, limits.cpu_ms):
+                    code, result = 124, "cpu-exhausted"
             if record and journal and record.data.get("broker_session"):
                 try:
                     record.data["accounting"] = accounting(journal, record.data["machine_id"],

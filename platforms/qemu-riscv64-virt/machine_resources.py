@@ -20,6 +20,7 @@ class Limits(NamedTuple):
     tasks: int = 64
     memory_mib: int = 512
     cpu_percent: int = 100
+    cpu_ms: int | None = None
 
 
 def check_cgroup_parent(path):
@@ -54,6 +55,10 @@ def systemd_parent():
 
 def counters(path):
     return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
+
+
+def cpu_exhausted(group, limit_ms):
+    return limit_ms is not None and counters(group / "cpu.stat")["usage_usec"] >= limit_ms * 1000
 
 
 def final_usage(group):
@@ -142,8 +147,11 @@ def worker_group(parent, record, limits):
         (group / "memory.oom.group").write_text("1")
         if record:
             domain.update(state="active", id=node_id(group))
-            record.update(record.data["state"], resources={"pids_max": limits.tasks, "memory_bytes": memory_bytes,
-                                                          "swap_bytes": 0, "cpu_percent": limits.cpu_percent})
+            configured = {"pids_max": limits.tasks, "memory_bytes": memory_bytes, "swap_bytes": 0,
+                          "cpu_percent": limits.cpu_percent}
+            if limits.cpu_ms is not None:
+                configured["cpu_ms"] = limits.cpu_ms
+            record.update(record.data["state"], resources=configured)
         with (group / "cgroup.procs").open("wb", buffering=0) as procs:
             try:
                 yield WorkerDomain(group, procs.fileno())

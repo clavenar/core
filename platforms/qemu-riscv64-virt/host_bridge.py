@@ -514,6 +514,7 @@ def main() -> int:
     delegation = lease_options.add_mutually_exclusive_group()
     delegation.add_argument("--systemd-resources", action="store_true", help="use this systemd service's delegated controllers")
     delegation.add_argument("--cgroup-parent", type=Path, help="delegated Linux cgroup v2 parent for the worker")
+    lease_options.add_argument("--cpu-ms", type=int, help="cumulative worker CPU limit in milliseconds")
     lease_options.add_argument("--cpu-percent", type=int, help="aggregate worker CPU quota (100 is one logical CPU)")
     lease_options.add_argument("--memory-mib", type=int, help="host memory limit for the VM and broker (default 512 MiB)")
     lease_options.add_argument("--max-tasks", type=int, help="maximum broker and VM threads (default 64 with cgroups)")
@@ -660,6 +661,8 @@ def main() -> int:
             parser.error(str(error))
     if args.cgroup_parent is not None and (sys.platform != "linux" or args.lease_ms is None):
         parser.error("--cgroup-parent requires a Linux machine lease")
+    if args.cpu_ms is not None and (args.cgroup_parent is None or not 1 <= args.cpu_ms < 2**53):
+        parser.error("--cpu-ms requires a cgroup parent and a positive CPU allowance below 2^53 ms")
     if args.cpu_percent is not None and (args.cgroup_parent is None or not 1 <= args.cpu_percent <= (2**63-1)//1000):
         parser.error("--cpu-percent requires a cgroup parent and a positive CPU quota")
     if args.memory_mib is not None and (args.cgroup_parent is None or not 1 <= args.memory_mib < 2**43):
@@ -692,7 +695,7 @@ def main() -> int:
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
-                                                                         args.cpu_percent or 100), base=base)
+                                                                         args.cpu_percent or 100, args.cpu_ms), base=base)
         finally:
             if record:
                 record.close()
