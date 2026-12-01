@@ -7,7 +7,7 @@ mod monitor;
 mod reads;
 mod rename;
 
-use self::audit::GoalAudit;
+use self::audit::{GoalAudit, WasmReadPins};
 use self::budget::{CpuUsage, ReplyReservation};
 pub(super) use self::checkpoint::{CheckpointJournal, CheckpointLaunch};
 pub(crate) use self::https::HttpsServiceTimeout;
@@ -89,7 +89,7 @@ struct Member {
     completion: Option<TaskCompletion>,
     host_step: HostStep,
     native_search_source: Option<RenameSourceVersion>,
-    wasm_file_sha256: Option<[u8; SHA256_BYTES]>,
+    wasm_pins: WasmReadPins,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -414,7 +414,7 @@ impl Goal {
             self.members[slot]
                 .as_mut()
                 .expect("admitted child")
-                .wasm_file_sha256 = expected;
+                .wasm_pins = expected.unwrap_or_default();
         }
         Some(child_fs)
     }
@@ -440,7 +440,7 @@ impl Goal {
             completion: None,
             host_step: HostStep::Ready,
             native_search_source: None,
-            wasm_file_sha256: None,
+            wasm_pins: WasmReadPins::default(),
         });
         if slot + 1 == self.options.child_limit {
             // Launch slots are never reused. Issued handles keep their own file references.

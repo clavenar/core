@@ -708,6 +708,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertNotIn(b"expected_stdin_sha256=", wasm_audit)
                 else:
                     self.assertIn(f"expected_stdin_sha256={pin}".encode(), wasm_audit)
+                if code == 0:
+                    self.assertIn(b"verified_stdin_bytes=4", wasm_audit)
+                else:
+                    self.assertNotIn(b"verified_stdin_bytes=", wasm_audit)
                 self.expect_line("goal close", b"goal closed")
 
     def test_wasi_stdio_bindings_are_independent_and_compose(self):
@@ -739,6 +743,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                     audit = self.shell.command("goal audit --wasm")
                     self.assertIn(f"result_sha256={digest}".encode(), audit)
                     self.assertIn(f"stdin=bound expected_stdin_sha256={input_pin}".encode(), audit)
+                    self.assertIn(b"verified_stdin_bytes=3", audit)
                 else:
                     self.assertIn(b"Wasm module rejected", reply)
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
@@ -797,11 +802,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             module = build_wasm_fixture(path, "fdstat").read_bytes()
             archive = path / "fdstat.cpio"
             archive.write_bytes(newc_archive(((b"wasm/fdstat.wasm", module), (b"wasm/empty.bin", b""))))
+            empty_pin = sha256(b"").hexdigest()
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 for bindings, fd, rights in (
                     ("--wasi-stdout", 1, 64),
                     ("--wasi-stdout", 0, -8),
-                    ("--wasi-stdin empty.bin", 0, 2),
+                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 2),
                     ("--wasi-stdin empty.bin", 1, -8),
                 ):
                     self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
@@ -809,6 +815,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.launch_agent(f"--wasm-file fdstat.wasm {bindings} --fuel 64 {fd}")
                     self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                     self.expect_line("recv hello", f"Wasm result {rights}".encode())
+                    if "--stdin-sha256" in bindings:
+                        self.assertIn(b"verified_stdin_bytes=0", self.shell.command("goal audit --wasm"))
                     self.expect_line("goal close", b"goal closed")
 
     def test_wasi_command_replies_preserve_exit_status_and_stdout(self):

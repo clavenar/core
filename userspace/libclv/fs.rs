@@ -86,6 +86,19 @@ pub fn read_verified<'a>(
     )
 }
 
+pub(crate) fn read_verified_wasi_stdin<'a>(
+    handle: usize,
+    buffer: &'a mut [u8],
+    expected: &[u8; SHA256_BYTES],
+) -> Result<&'a [u8], FileReadError> {
+    read_request(
+        handle,
+        buffer,
+        READ_VERIFY_SHA256 | clv_abi::wasm::READ_VERIFY_WASI_STDIN,
+        expected.as_ptr().expose_provenance(),
+    )
+}
+
 /// Reads file bytes or reports that the shell needs to opt in to the read.
 pub fn read_with_options(
     handle: usize,

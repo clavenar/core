@@ -157,6 +157,7 @@ fn reply_from_file(
         path,
         &mut buffer,
         evaluation.expected_sha256.as_ref(),
+        fs::read_verified,
     );
     let status = match module {
         Ok(module) => {
@@ -168,6 +169,7 @@ fn reply_from_file(
                         path,
                         &mut input_buffer,
                         evaluation.stdin_sha256.as_ref(),
+                        fs::read_verified_wasi_stdin,
                     )?;
                     (bytes.len() <= MAX_STDIN_BYTES)
                         .then_some(bytes)
@@ -202,12 +204,13 @@ fn read_granted_file<'a>(
     path: &[u8],
     buffer: &'a mut [u8],
     digest: Option<&[u8; SHA256_BYTES]>,
+    verify: impl FnOnce(usize, &'a mut [u8], &[u8; SHA256_BYTES]) -> Result<&'a [u8], FileReadError>,
 ) -> Result<&'a [u8], FileReadError> {
     let handle = directory
         .and_then(|directory| fs::open_at(directory, path))
         .ok_or(FileReadError::Unavailable)?;
     let result = match digest {
-        Some(expected) => fs::read_verified(handle, buffer, expected),
+        Some(expected) => verify(handle, buffer, expected),
         None => fs::read_with_options(handle, buffer, false),
     };
     fs::close(handle);

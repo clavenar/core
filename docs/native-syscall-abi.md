@@ -130,6 +130,9 @@ bytes at the file cursor before copying. The whole range must fit the
 destination. The usual file policy, read scope and budgets apply before
 the digest comparison. A mismatch leaves the destination, cursor and
 byte balances unchanged. Rust callers can use `clv::fs::read_verified`.
+Bit 2 of `a3` classifies a verified read as WASI stdin. It requires bit 1
+and an expected hash matching the current launch's stdin pin. A matching
+delivery of up to 64 bytes also updates that launch's stdin audit.
 
 Call 7 includes protected filenames for live guest-only goal members.
 Use `a3=0` for the standard listing. The boot shell can use `a3=1` to
@@ -2258,6 +2261,8 @@ reach the most recently closed goal.
 
 Set selector `a4=1` to append five words to each launch row. Word 12 uses
 bit 0 for a bound stdin file and bit 1 for an expected stdin SHA-256.
+Bits 8–63 contain the verified stdin byte count plus one, or zero before
+delivery. This distinguishes a verified empty file from an unread one.
 Words 13–16 carry that hash or all zeros when bit 1 is clear. Guest-only
 rows clear the digest flag and words. The shell's `goal audit --wasm`
 uses the extended rows for open and closed goals.

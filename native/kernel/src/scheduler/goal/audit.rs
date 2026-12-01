@@ -26,6 +26,12 @@ use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
 use crate::ipc::{Message, MessageKind};
 use crate::scheduler::Scheduler;
 
+#[derive(Default)]
+pub(super) struct WasmReadPins {
+    module: Option<[u8; SHA256_BYTES]>,
+    stdin: Option<[u8; SHA256_BYTES]>,
+}
+
 /// Histories retained together on close. `GoalReads` records file reads alongside their charges.
 #[derive(Default)]
 pub(super) struct GoalAudit {
@@ -51,7 +57,7 @@ impl GoalAudit {
         child: usize,
         request: &Message,
         protected: bool,
-    ) -> Option<[u8; SHA256_BYTES]> {
+    ) -> Option<WasmReadPins> {
         let MessageKind::Request(kind) = request.kind else {
             return None;
         };
@@ -79,6 +85,7 @@ impl GoalAudit {
             command: false,
         };
         let mut stdin = None;
+        let mut stdin_sha256 = None;
         let bytes = request.bytes(false);
         let input = match kind {
             RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs => {
@@ -98,12 +105,14 @@ impl GoalAudit {
                 row.fuel = metered.fuel;
                 row.capture_stdout = metered.capture_stdout;
                 row.module_sha256 = metered.expected_sha256;
+                stdin_sha256 = metered.stdin_sha256;
                 stdin = metered.stdin_path.map(|_| StdinAudit {
                     expected_sha256: if protected {
                         None
                     } else {
                         metered.stdin_sha256
                     },
+                    verified_bytes: None,
                 });
                 input
             }
@@ -121,7 +130,10 @@ impl GoalAudit {
         }
         self.wasm
             .record(LaunchAuditWithStdin { launch: row, stdin }.encode());
-        expected
+        Some(WasmReadPins {
+            module: expected,
+            stdin: stdin_sha256,
+        })
     }
 
     fn wasm_row_mut(&mut self, child: usize) -> Option<&mut EncodedLaunchAuditWithStdin> {
@@ -454,7 +466,20 @@ impl super::Goal {
 }
 
 impl Scheduler {
-    pub(crate) fn record_verified_wasm_input(&mut self, digest: &[u8; SHA256_BYTES], bytes: usize) {
+    pub(crate) fn matches_wasi_stdin_pin(&self, digest: &[u8; SHA256_BYTES]) -> bool {
+        self.tasks[self.current]
+            .launch
+            .as_ref()
+            .and_then(|launch| self.goal.as_ref()?.live_member(launch.handle))
+            .is_some_and(|member| member.wasm_pins.stdin.as_ref() == Some(digest))
+    }
+
+    pub(crate) fn record_verified_wasm_input(
+        &mut self,
+        digest: &[u8; SHA256_BYTES],
+        bytes: usize,
+        stdin: bool,
+    ) {
         let Some(child) = self.tasks[self.current]
             .launch
             .as_ref()
@@ -462,10 +487,24 @@ impl Scheduler {
         else {
             return;
         };
-        if let Some(goal) = &mut self.goal
-            && goal
-                .live_member(child)
-                .is_some_and(|member| member.wasm_file_sha256.as_ref() == Some(digest))
+        let Some(goal) = &mut self.goal else {
+            return;
+        };
+        let Some(member) = goal.live_member(child) else {
+            return;
+        };
+        if stdin {
+            if member.wasm_pins.stdin.as_ref() == Some(digest)
+                && bytes <= clv_abi::wasm::MAX_STDIN_BYTES
+                && let Some(row) = goal.audit.wasm_row_mut(child)
+            {
+                let mut launch = LaunchAuditWithStdin::decode(row).expect("stored Wasm stdin row");
+                if let Some(binding) = &mut launch.stdin {
+                    binding.verified_bytes = Some(bytes as u16);
+                    *row = launch.encode();
+                }
+            }
+        } else if member.wasm_pins.module.as_ref() == Some(digest)
             && let Some(row) = goal.audit.wasm_launch_mut(child)
             && let Ok(bytes) = u16::try_from(bytes)
         {

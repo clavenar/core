@@ -279,6 +279,10 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
             line.write(b" expected_stdin_sha256=");
             line.write(&hex_digest(&digest));
         }
+        if let Some(bytes) = stdin.verified_bytes {
+            line.write(b" verified_stdin_bytes=");
+            line.write(decimal(usize::from(bytes), &mut [0; DIGITS]));
+        }
     }
     line.finish(&[]);
 }

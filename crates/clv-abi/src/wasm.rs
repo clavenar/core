@@ -22,6 +22,8 @@ const COMMAND_ENTRY: u16 = 1 << 11;
 const AUDIT_COMMAND: u8 = 0x80;
 pub const GOAL_AUDIT_WASM: usize = 6;
 pub const WASM_AUDIT_WITH_STDIN: usize = 1;
+/// Classifies a SHA-256 verified read as stdin for this launch's WASI audit.
+pub const READ_VERIFY_WASI_STDIN: usize = 1 << 2;
 
 pub const LAUNCH_AUDIT_WORDS: usize = 12;
 pub type EncodedLaunchAudit = [[u8; 8]; LAUNCH_AUDIT_WORDS];
@@ -223,6 +225,7 @@ pub struct LaunchAuditWithStdin {
 
 pub struct StdinAudit {
     pub expected_sha256: Option<[u8; SHA256_BYTES]>,
+    pub verified_bytes: Option<u16>,
 }
 
 impl LaunchAuditWithStdin {
@@ -231,7 +234,10 @@ impl LaunchAuditWithStdin {
         let (launch, stdin) = row.split_at_mut(LAUNCH_AUDIT_WORDS);
         launch.copy_from_slice(&self.launch.encode());
         if let Some(stdin_info) = self.stdin {
-            stdin[0][0] = 1;
+            let count = stdin_info
+                .verified_bytes
+                .map_or(0, |bytes| u64::from(bytes) + 1);
+            stdin[0] = ((count << 8) | 1).to_le_bytes();
             if let Some(digest) = stdin_info.expected_sha256 {
                 stdin[0][0] |= 2;
                 stdin[1..].as_flattened_mut().copy_from_slice(&digest);
@@ -243,10 +249,16 @@ impl LaunchAuditWithStdin {
     pub fn decode(row: &EncodedLaunchAuditWithStdin) -> Option<Self> {
         let (launch, stdin) = row.split_first_chunk::<LAUNCH_AUDIT_WORDS>()?;
         let launch = LaunchAudit::decode(launch)?;
-        let stdin = match u64::from_le_bytes(stdin[0]) {
-            0 if stdin[1..].iter().all(|word| *word == [0; 8]) => None,
+        let flags_and_count = u64::from_le_bytes(stdin[0]);
+        let count = flags_and_count >> 8;
+        if count > MAX_STDIN_BYTES as u64 + 1 {
+            return None;
+        }
+        let stdin = match flags_and_count & 0xff {
+            0 if count == 0 && stdin[1..].iter().all(|word| *word == [0; 8]) => None,
             flags @ (1 | 3) if launch.source == ModuleSource::File => Some(StdinAudit {
                 expected_sha256: decode_audit_digest(&stdin[1..], flags & 2 != 0)?,
+                verified_bytes: count.checked_sub(1).map(|bytes| bytes as u16),
             }),
             _ => return None,
         };

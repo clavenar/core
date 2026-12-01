@@ -40,6 +40,7 @@ use clv_abi::goal::{
     WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
+use clv_abi::wasm::READ_VERIFY_WASI_STDIN;
 use clv_abi::{
     ABI_VERSION, ChildEvent, FileReadError, NO_CHILD_HANDLE, NO_DIRECTORY_GRANT, OPEN_READ,
     OPEN_WRITE_GUEST_ONLY, OPEN_WRITE_TRUNCATE, PATH_MAX_BYTES, PROBE_ABI_VERSION, PROBE_VALUE,
@@ -163,14 +164,19 @@ pub(crate) fn dispatch(
         })
         .unwrap_or(SYSCALL_ERROR),
         SYS_READ | SYS_READDIR
-            if a3 & !(READ_SHOW_PROTECTED | READ_VERIFY_SHA256) == 0
+            if a3 & !(READ_SHOW_PROTECTED | READ_VERIFY_SHA256 | READ_VERIFY_WASI_STDIN) == 0
                 && (a3 & READ_SHOW_PROTECTED == 0 || scheduler.is_shell())
                 && (a3 & READ_VERIFY_SHA256 == 0 || number == SYS_READ)
+                && (a3 & READ_VERIFY_WASI_STDIN == 0 || a3 & READ_VERIFY_SHA256 != 0)
                 && memory.can_write(a1, a2) =>
         {
             let verify = a3 & READ_VERIFY_SHA256 != 0;
+            let wasi_stdin = a3 & READ_VERIFY_WASI_STDIN != 0;
             let mut expected = [0; SHA256_BYTES];
-            if verify && !memory.copy_from_user(frame.registers[REG_A4], &mut expected) {
+            if verify
+                && (!memory.copy_from_user(frame.registers[REG_A4], &mut expected)
+                    || wasi_stdin && !scheduler.matches_wasi_stdin_pin(&expected))
+            {
                 SYSCALL_ERROR
             } else {
                 let source = match (number, verify) {
@@ -198,7 +204,7 @@ pub(crate) fn dispatch(
                     },
                 );
                 if verify && let Ok(bytes) = delivery {
-                    scheduler.record_verified_wasm_input(&expected, bytes);
+                    scheduler.record_verified_wasm_input(&expected, bytes, wasi_stdin);
                 }
                 delivery.unwrap_or_else(|error| error as usize)
             }
