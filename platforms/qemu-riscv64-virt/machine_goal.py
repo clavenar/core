@@ -134,6 +134,7 @@ def rank_steps(spec, release):
         (f"agent run external --wasm-file {model['name']} --module-sha256 {model['sha256']} "
          f"--fuel 32 {counts[0]} {counts[1]}", LAUNCHED),
         ("wait external", b"external exited 0x0000000000000000"),
+        ("goal audit --wasm", rb"(?m)\bresult_sha256=(?P<result_sha256>[a-f0-9]{64})\b"),
         ("recv external", rb"(?m)^Wasm result (?P<score>-?[0-9]+)\r?$"),
         ("goal close", b"goal closed"),
     )
@@ -190,6 +191,11 @@ class MachineGoal:
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
             raise ValueError("guest review did not come from a separate launch in this goal")
+        if "score" in fields:
+            score = int(fields["score"])
+            if not -(2**31) <= score < 2**31 or sha256(score.to_bytes(4, "little", signed=True)).hexdigest() != self.receipt["result_sha256"]:
+                raise ValueError("local inference reply differs from its guest audit")
+            fields["score"] = score
         self.receipt.update(fields)
         self.index += 1
         self.receipt["steps_completed"] = self.index
