@@ -24,7 +24,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_artifact import artifact_path, decide_artifact, export_artifact, owner_status
+from machine_artifact import artifact_path, decide_artifact, export_artifact, load_base, owner_status
 from machine_record import MachineRecord, cancel_machine
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, SERVICE_MODES, default_goal, read_goal
@@ -525,6 +525,8 @@ def main() -> int:
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
     lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
+    lease_options.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
+    lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
@@ -620,6 +622,15 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or "search"
+    base = None
+    if args.scratch_base_sha256 and not args.scratch_base:
+        parser.error("--scratch-base-sha256 requires --scratch-base")
+    if args.scratch_base:
+        try:
+            base = load_base(args.scratch_base, args.scratch_base_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        args.scratch_tree = True
     if args.artifact_path and (not args.scratch_tree or args.machine_dir is None):
         parser.error("--artifact-path requires --scratch-tree and --machine-dir")
     if args.scratch_tree and (args.lease_ms is None or args.durable_disk is not None):
@@ -664,7 +675,7 @@ def main() -> int:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, goal=goal, journal=journal,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
-                                                                         args.cpu_percent or 100))
+                                                                         args.cpu_percent or 100), base=base)
         finally:
             if record:
                 record.close()

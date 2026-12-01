@@ -60,6 +60,29 @@ def artifact_path(value):
     return value
 
 
+class TreeBase(NamedTuple):
+    image: bytes
+    digest: str
+    generation: int
+    files: dict
+
+
+def tree_base(image, expected=None):
+    digest = sha256(image).hexdigest()
+    if expected is not None and digest != expected:
+        raise ValueError("scratch base SHA-256 mismatch")
+    latest = latest_tree(image)
+    files = published_files(latest.payload)[2] if latest else {}
+    return TreeBase(image, digest, latest.generation if latest else 0, files)
+
+
+def load_base(path, expected=None):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("expected a regular full-tree image")
+        return tree_base(source.read(len(EMPTY_TREE) + 1), expected)
+
+
 class Payload:
     def __init__(self, data):
         self.rest = data
@@ -118,13 +141,15 @@ def published_files(payload):
     return revision, digest, files
 
 
-def inspect_scratch(path, directory, requested, expected_sha256=None):
+def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None):
     latest = read_tree(path)
     if latest is None:
         return {"state": "empty"}, None
     revision, digest, files = published_files(latest.payload)
     receipt = {"state": "committed", "generation": latest.generation,
                "checksum": f"{latest.checksum:08x}", "revision": revision, "batch_sha256": digest}
+    if initial is not None and latest.generation <= initial.generation:
+        return {**receipt, "state": "unchanged"}, None
     if requested is None or requested.encode() not in files:
         return receipt, None
     data = files[requested.encode()]

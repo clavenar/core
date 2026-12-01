@@ -63,7 +63,7 @@ def record_readiness(events, record):
 
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
-              cgroup_parent=None, limits=Limits()):
+              cgroup_parent=None, limits=Limits(), base=None):
     deadline = monotonic() + milliseconds / 1000
     stopped = None
 
@@ -85,7 +85,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             if scratch:
                 disk = Path(directory) / "scratch-tree.img"
-                disk.write_bytes(EMPTY_TREE)
+                disk.write_bytes(base.image if base else EMPTY_TREE)
+                if base and record:
+                    record.update(record.data["state"], scratch_base={"sha256": base.digest,
+                                                                      "generation": base.generation})
                 command = [*command, "--durable-disk", disk]
             descriptors = (worker_events.fileno(),) if record else ()
             if record:
@@ -159,7 +162,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if result == "finished":
                     try:
                         storage, artifact = inspect_scratch(disk, record.directory, artifact_path,
-                                                            goal.output_sha256 if goal else None)
+                                                            goal.output_sha256 if goal else None, base)
                     except ValueError:
                         storage = {"state": "unconfirmed"}
                     if artifact_path and artifact is None:
