@@ -48,3 +48,50 @@ jobs:
           name: ${{ steps.bundle.outputs.name }}-attempt-${{ github.run_attempt }}
           path: ${{ steps.bundle.outputs.path }}
           if-no-files-found: error
+
+  native-mcp:
+    runs-on: ubuntu-24.04
+    container: debian:13-slim
+    timeout-minutes: 10
+    steps:
+      - name: Install build, QEMU and TLS dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates gcc git libc6-dev openssl python3 python3-pip qemu-system-riscv rustup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+      - name: Check native MCP and reviewed publication
+        env:
+          CLV_MCP_FIXTURE_PORT: "8765"
+        shell: bash
+        run: |
+          python3 -m pip --disable-pip-version-check install --target "$RUNNER_TEMP/mcp-deps" 'mcp==1.26.0'
+          PYTHONPATH="$RUNNER_TEMP/mcp-deps" python3 -B platforms/qemu-riscv64-virt/mcp_fixture.py \
+            > "$RUNNER_TEMP/mcp-fixture.log" 2>&1 &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true' EXIT
+          if ! python3 - <<'PY'
+          import os
+          import socket
+          import time
+
+          address = ("127.0.0.1", int(os.environ["CLV_MCP_FIXTURE_PORT"]))
+          for attempt in range(50):
+              try:
+                  with socket.create_connection(address, timeout=0.1):
+                      break
+              except OSError:
+                  time.sleep(0.1)
+          else:
+              raise SystemExit("The loopback MCP fixture did not start")
+          PY
+          then
+            cat "$RUNNER_TEMP/mcp-fixture.log"
+            exit 1
+          fi
+          python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-call
+          python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-routed

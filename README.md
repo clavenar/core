@@ -140,7 +140,9 @@ separate fixture images for cases that need a faulting child, a suspended
 helper or an injected storage error. A failed shell assertion reports the
 command and its console output.
 GitHub Actions runs the same suite for the latest push to `main` or update
-to a pull request in a Debian 13 container. [RV64 acceptance workflow](.github/workflows/riscv64.yml)
+to a pull request in a Debian 13 container. A separate job runs native MCP
+invocation, the reviewed organizer and routed destination checks against
+a loopback MCP SDK server. [RV64 acceptance workflow](.github/workflows/riscv64.yml)
 
 | Area | What the suite checks |
 | --- | --- |
