@@ -67,3 +67,24 @@ directory:
     .quad address + 0x83
     .set address, address + 0x200000
 .endr
+
+.section .text,"ax"
+.code64
+.global amd64_enter_user
+amd64_enter_user:
+    // Build an IRET frame for the ring-three code and stack selectors.
+    push 0x1b
+    push rsi
+    push 2
+    push 0x23
+    push rdi
+    mov ax, 0x1b
+    mov ds, ax
+    mov es, ax
+    xor eax, eax
+    mov fs, ax
+    mov gs, ax
+.irp register,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
+    xor \register, \register
+.endr
+    iretq

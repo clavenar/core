@@ -26,16 +26,22 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
     let root = paging::PageTable::kernel(&mut frames).expect("could not map kernel");
-    match map.payload() {
-        Ok(Some(bytes)) => match root.load_image(&mut frames, bytes) {
-            Some(entry) => {
-                let _ = write!(serial::Writer, "AMD64 user ELF entry={entry:#x}\r\n");
+    let user = match map.payload() {
+        Ok(Some(bytes)) => {
+            let user = root.load_image(&mut frames, bytes);
+            if let Some(user) = &user {
+                let _ = write!(serial::Writer, "AMD64 user ELF entry={:#x}\r\n", user.ip);
+            } else {
+                serial::write(b"AMD64 user ELF rejected\r\n");
             }
-            None => serial::write(b"AMD64 user ELF rejected\r\n"),
-        },
-        Err(()) => serial::write(b"AMD64 boot module rejected\r\n"),
-        Ok(None) => {}
-    }
+            user
+        }
+        Err(()) => {
+            serial::write(b"AMD64 boot module rejected\r\n");
+            None
+        }
+        Ok(None) => None,
+    };
     root.activate();
     let root = root.address();
     let _ = write!(
@@ -58,7 +64,16 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         unsafe { asm!("mov rsp, {}", "push 0", "ud2", in(reg) top, options(noreturn)) };
     }
     #[cfg(not(feature = "qemu-stack-guard-test"))]
-    idle()
+    {
+        if let Some(user) = user {
+            unsafe extern "C" {
+                fn amd64_enter_user(ip: usize, sp: usize) -> !;
+            }
+            // SAFETY: The user-only entry and private stack belong to the active root.
+            unsafe { amd64_enter_user(user.ip, user.sp) };
+        }
+        idle()
+    }
 }
 
 fn idle() -> ! {

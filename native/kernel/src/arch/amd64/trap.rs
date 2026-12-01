@@ -69,6 +69,16 @@ struct TrapFrame {
 // SAFETY: The assembly stubs normalize the CPU error word and save all GPRs.
 #[unsafe(no_mangle)]
 extern "C" fn amd64_trap(frame: &mut TrapFrame) {
+    if frame.cs & 3 == 3 {
+        let _ = write!(
+            serial::Writer,
+            "AMD64 user fault vector={} ip={:#x} error={:#x}\r\n",
+            frame.vector,
+            frame.ip,
+            frame.error
+        );
+        idle()
+    }
     if frame.vector == 3 {
         serial::write(b"AMD64 breakpoint resumed\r\n");
         return;

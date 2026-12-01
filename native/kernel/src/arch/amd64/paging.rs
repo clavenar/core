@@ -26,6 +26,11 @@ const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 
 pub(super) struct PageTable(usize);
 
+pub(super) struct UserEntry {
+    pub(super) ip: usize,
+    pub(super) sp: usize,
+}
+
 impl PageTable {
     pub(super) fn kernel(frames: &mut FrameAllocator<'_>) -> Option<Self> {
         unsafe extern "C" {
@@ -101,7 +106,7 @@ impl PageTable {
         &self,
         frames: &mut FrameAllocator<'_>,
         bytes: &[u8],
-    ) -> Option<usize> {
+    ) -> Option<UserEntry> {
         let image = elf::parse_for(Machine::Amd64, bytes, clv_abi::USER_IMAGE_MAX_BYTES, true)?;
         for (segment, flags) in core::iter::once((image.text, USER))
             .chain(image.data.map(|data| (data, USER | WRITE | NX)))
@@ -115,7 +120,17 @@ impl PageTable {
                 self.map(frames, segment.base + offset, frame.address(), flags)?;
             }
         }
-        Some(image.entry)
+        // The guard below the stack and the page above it remain unmapped.
+        const STACK_TOP: usize = 0x0080_0000;
+        for address in (STACK_TOP - 4 * FRAME_SIZE..STACK_TOP).step_by(FRAME_SIZE) {
+            let frame = frames.allocate_zeroed()?;
+            self.map(frames, address, frame.address(), USER | WRITE | NX)?;
+        }
+        // Clavenar invokes _start with the alignment of a SysV C function.
+        Some(UserEntry {
+            ip: image.entry,
+            sp: STACK_TOP - size_of::<usize>(),
+        })
     }
 
     pub(super) fn address(&self) -> usize {
