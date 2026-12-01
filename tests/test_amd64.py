@@ -604,15 +604,16 @@ class Amd64Boot(unittest.TestCase):
 
     def test_supervisor_page_protection_profiles(self):
         capable = "host" if os.getenv("CLV_AMD64_ACCEL") == "kvm" else "max"
-        profiles = [(f"{capable},smep=off,smap=off", False)]
+        profiles = [(f"{capable},smep=off,smap=off", False, False)]
         if capable == "max" or {"smep", "smap"} <= set(Path("/proc/cpuinfo").read_text().split()):
-            profiles.append((capable, True))
-        for cpu, enabled in profiles:
+            profiles.extend([(capable, True, True), (f"{capable},smap=off", True, False),
+                             (f"{capable},smep=off", False, True)])
+        for cpu, smep, smap in profiles:
             with self.subTest(cpu=cpu):
                 output = boot_until(None, b"Hello from RamFS", qemu_args=["-cpu", cpu],
                                     interactions=[(b"clsh> ", b"cat /hello.txt\n")])
-                self.assertEqual(b"supervisor execute protection enabled" in output, enabled)
-                self.assertEqual(b"supervisor user-copy protection enabled" in output, enabled)
+                self.assertEqual(b"supervisor execute protection enabled" in output, smep)
+                self.assertEqual(b"supervisor user-copy protection enabled" in output, smap)
 
     def test_terminal_idle_after_shell_exit(self):
         boot_until(None, b"all tasks exited\r\n", interactions=[(b"clsh> ", b"exit\n")])

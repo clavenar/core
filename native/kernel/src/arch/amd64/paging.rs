@@ -221,14 +221,19 @@ pub(super) fn enable_protection() -> bool {
         asm!("mov {tmp}, cr0", "bts {tmp}, 16", "mov cr0, {tmp}",
                  tmp = out(reg) _, options(nostack));
     }
-    let smep = __cpuid(0).eax >= 7 && __cpuid(7).ebx & (1 << 7) != 0;
+    let extended = if __cpuid(0).eax >= 7 {
+        core::arch::x86_64::__cpuid_count(7, 0).ebx
+    } else {
+        0
+    };
+    let smep = extended & (1 << 7) != 0;
     if smep {
         // Ring-zero instruction fetches must stay in supervisor pages.
         unsafe {
             asm!("mov {tmp}, cr4", "bts {tmp}, 20", "mov cr4, {tmp}", tmp = out(reg) _, options(nostack))
         };
     }
-    if __cpuid(0).eax >= 7 && __cpuid(7).ebx & (1 << 20) != 0 {
+    if extended & (1 << 20) != 0 {
         // Trap and syscall entry clear AC. Only a validated byte copy sets it.
         unsafe {
             asm!("mov {tmp}, cr4", "bts {tmp}, 21", "mov cr4, {tmp}", tmp = out(reg) _, options(nostack))
