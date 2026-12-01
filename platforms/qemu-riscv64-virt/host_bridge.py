@@ -23,7 +23,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_record import MachineRecord, read_status
+from machine_record import MachineRecord, cancel_machine, read_status
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -499,7 +499,9 @@ def main() -> int:
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
     lease_options.add_argument("--machine-dir", type=Path, help="new directory for the machine lifecycle record")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
-    parser.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
+    actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
     parser.add_argument("--arch", choices=TARGETS, default="rv64", help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
@@ -527,6 +529,9 @@ def main() -> int:
         help="host response to exercise",
     )
     args = parser.parse_args()
+    if args.cancel_machine is not None:
+        print(json.dumps(cancel_machine(args.cancel_machine), sort_keys=True))
+        return 0
     if args.machine_status is not None:
         print(json.dumps(read_status(args.machine_status), sort_keys=True))
         return 0

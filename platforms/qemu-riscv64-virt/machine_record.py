@@ -1,9 +1,11 @@
 """Durable owner-side state for one leased Goal Machine."""
 
+from contextlib import contextmanager
 import json
 import os
+import socket
 from pathlib import Path
-from time import time_ns
+from time import monotonic, sleep, time_ns
 from uuid import uuid4
 
 
@@ -41,3 +43,47 @@ def read_status(directory):
     if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("state"), str):
         raise ValueError("unrecognized machine record")
     return data
+
+ACTIVE = {"starting", "booting", "running"}
+
+
+@contextmanager
+def control_endpoint(record):
+    if record is None:
+        yield None
+        return
+    path = record.directory / "control.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+        control.bind(str(path))
+        try:
+            path.chmod(0o600)
+            yield control
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def cancellation_requested(control, record):
+    if control is None:
+        return False
+    try:
+        data = control.recv(128, socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        return False
+    return data == f"cancel {record.data['machine_id']}".encode("ascii")
+
+
+def cancel_machine(directory):
+    deadline = monotonic() + 5
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        client.setblocking(False)
+        while True:
+            state = read_status(directory)
+            if state["state"] not in ACTIVE:
+                return state
+            if monotonic() >= deadline:
+                raise RuntimeError("machine owner did not confirm cancellation")
+            try:
+                client.sendto(f"cancel {state['machine_id']}".encode("ascii"), str(directory / "control.sock"))
+            except (FileNotFoundError, ConnectionRefusedError, BlockingIOError):
+                pass
+            sleep(0.05)

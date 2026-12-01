@@ -333,6 +333,24 @@ class Amd64Boot(unittest.TestCase):
             self.assertNotEqual(retry.returncode, 0)
             self.assertEqual(json.loads((record / "machine.json").read_text()), finished)
 
+    def test_cancel_machine_by_identity(self):
+        bridge = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+        with TemporaryDirectory() as directory, ExitStack() as stack:
+            records = [Path(directory) / name for name in ("first", "second")]
+            guests = []
+            for record in records:
+                args = ["--arch", "amd64", "--mode", "probe-only", "--lease-ms", "12000",
+                        "--machine-dir", record]
+                guest = stack.enter_context(closing(QemuShell(broker_args=args)))
+                guest.read_prompt("machine boot")
+                guests.append(guest)
+            first = run([sys.executable, bridge, "--cancel-machine", records[0]], check=True, capture_output=True)
+            self.assertEqual(json.loads(first.stdout)["state"], "cancelled")
+            self.assertEqual(guests[0].guest.wait(timeout=2), 143)
+            again = run([sys.executable, bridge, "--cancel-machine", records[0]], check=True, capture_output=True)
+            self.assertEqual(first.stdout, again.stdout)
+            self.assertIn(b"Hello from RamFS", guests[1].command("cat /hello.txt"))
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")

@@ -10,6 +10,8 @@ from subprocess import Popen, TimeoutExpired
 from tempfile import TemporaryDirectory
 from time import monotonic
 
+from machine_record import cancellation_requested, control_endpoint
+
 
 def owned_command(command):
     if sys.platform != "linux":
@@ -70,7 +72,8 @@ def supervise(command, milliseconds, record=None):
         # The supervisor owns temporary boot inputs and sockets even if the
         # broker is stopped in the middle of a host request.
         owner_events, worker_events = socket.socketpair(type=socket.SOCK_DGRAM)
-        with owner_events, worker_events, TemporaryDirectory(prefix="clavenar-machine-") as directory:
+        with (owner_events, worker_events, control_endpoint(record) as control,
+              TemporaryDirectory(prefix="clavenar-machine-") as directory):
             env = {**os.environ, "TMPDIR": directory, "CLV_LEASED_WORKER": "1"}
             descriptors = (worker_events.fileno(),) if record else ()
             if record:
@@ -81,6 +84,9 @@ def supervise(command, milliseconds, record=None):
                     if record:
                         record.update("booting")
                     while stopped is None:
+                        if cancellation_requested(control, record):
+                            stopped = SIGTERM
+                            continue
                         record_readiness(owner_events, record)
                         remaining = deadline - monotonic()
                         if remaining <= 0:
