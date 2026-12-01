@@ -406,6 +406,10 @@ impl Goal {
         };
         let role = agent.map_or(MemberRole::Child, MemberRole::Agent);
         self.admit(slot, child, role, replies, fs);
+        if let (Some(agent), Some(request)) = (agent, request) {
+            self.audit
+                .record_wasm_launch(agent.handle, child, request, self.guest_only);
+        }
         Some(child_fs)
     }
 

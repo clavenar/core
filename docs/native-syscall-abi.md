@@ -722,7 +722,7 @@ agent's reply-byte allowance.
 | 47 `agent_delegate` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle, or -1 on rejection |
 | 48 `goal_grant_delegable_file` | `a0` goal handle, `a1` shell file handle | 0 when attached with permission for the goal's agent to delegate read access, or -1 on rejection |
 | 49 `agent_delegate_with_file` | `a0` live agent handle, `a1` program selector, `a2` reply bytes to transfer | Fresh helper launch handle with read access to the agent's file, or -1 on rejection |
-| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges, 4 for HTTPS admission denials, 5 for file grants). Views 1 and 4 use `a4` for the operation filter (0 for all). View 3 uses `a4` for the [HTTPS row layout](#https-exchange-audit). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. Views 1 and 4 also return the selected total in `a2`. |
+| 50 `goal_audit` | `a0` goal handle, `a1` shell stack destination, `a2` capacity in bytes, `a3` view (0 for delegations, 1 for egress denials, 2 for applied reflex actions, 3 for HTTPS exchanges, 4 for HTTPS admission denials, 5 for file grants, 6 for [Wasm launches](#webassembly-launch-audit)). Views 1 and 4 use `a4` for the operation filter (0 for all). View 3 uses `a4` for the [HTTPS row layout](#https-exchange-audit). | Retained entry count (0–4), with overwritten count in `a1`, or -1 on failure. Views 1 and 4 also return the selected total in `a2`. |
 | 51 `goal_reply_audit` | `a0`–`a2` as in call 50 | Retained reply-budget entry count (0–4), overwritten count in `a1` and total denied charges in `a2`, or -1 on failure |
 | 52 `goal_grant_file_to` | `a0` goal handle, `a1` shell file handle, `a2` allowed helper program selector | 0 when attached, -1 on rejection, including an unknown selector |
 | 53 `spawn_with_file_arg` | `a0` program selector, `a1` shell file handle, `a2` argument address, `a3` argument length | Fresh child handle with a read-only file and an `Argument` request |
@@ -2213,6 +2213,18 @@ its final saved audit. Both commands show byte counts and `elapsed_ms`
 rounded down to a whole millisecond.
 Use `goal audit --https-results` to include collection status and the
 verified result size and SHA-256 when available.
+
+### WebAssembly launch audit
+
+Call 50 with view 6 and selector 0 reads up to four admitted launches
+from the open or most recently closed goal. Each 56-byte row holds
+the 64-bit agent and child handles, then eight option bytes containing
+source (1 inline, 2 file), argument count, little-endian 16-bit fuel,
+stdout enable, digest presence and two zero bytes. The last 32 bytes
+hold the inline module's measured digest or the expected file digest.
+Guest-only rows set digest presence and the digest bytes to zero.
+The history stores launch metadata and omits module bytes, paths and
+argument values.
 
 ### Reflex action audit
 

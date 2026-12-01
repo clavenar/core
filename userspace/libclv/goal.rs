@@ -868,6 +868,21 @@ pub fn https_denial_rows_with_total(
     Some((rows, overwritten, total))
 }
 
+/// Reads admitted Wasm launches from the open or last closed goal.
+pub fn wasm_audit_rows(
+    goal: usize,
+    records: &mut [clv_abi::wasm::EncodedLaunchAudit; AUDIT_CAPACITY],
+) -> Option<(&[clv_abi::wasm::EncodedLaunchAudit], usize)> {
+    let (rows, overwritten, _, _) = audit_rows_with_selector(
+        SYS_GOAL_AUDIT,
+        goal,
+        clv_abi::wasm::GOAL_AUDIT_WASM,
+        0,
+        records,
+    )?;
+    Some((rows, overwritten))
+}
+
 /// Reads the goal members' reply-budget decisions in send-attempt order.
 pub fn reply_audit(goal: usize) -> Option<AuditSnapshot<ReplyRecord>> {
     Some(snapshot(SYS_GOAL_REPLY_AUDIT, goal, 0, ReplyRecord::decode)?.0)

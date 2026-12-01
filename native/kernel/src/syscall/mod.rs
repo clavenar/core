@@ -584,6 +584,9 @@ pub(crate) fn dispatch(
                 GOAL_AUDIT_FILE_GRANTS if frame.registers[REG_A4] == 0 => {
                     scheduler.goal_file_grant_audit(a0, copy)
                 }
+                clv_abi::wasm::GOAL_AUDIT_WASM if frame.registers[REG_A4] == 0 => {
+                    scheduler.goal_wasm_audit(a0, copy)
+                }
                 _ => None,
             };
             write_audit_result(frame, snapshot)

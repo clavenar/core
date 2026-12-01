@@ -558,7 +558,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("recv hello", result)
                 self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
                 self.expect_line("goal budget", f"available={4 - spent} reserved=0 spent={spent}".encode())
+                metadata = f"source=file args=0 fuel=1024 stdout=disabled expected_sha256={digest}".encode()
+                self.assertIn(metadata, self.shell.command("goal audit --wasm"))
                 self.expect_line("goal close", b"goal closed")
+                self.assertIn(metadata, self.shell.command("goal audit --last-closed --wasm"))
 
     def test_agent_runs_a_rust_compiled_wasm_module(self):
         with TemporaryDirectory(prefix="clavenar-wasm-lookup-") as directory:
@@ -579,6 +582,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_wasi_stdout_uses_the_goal_reply_allowance_and_protection(self):
         with TemporaryDirectory(prefix="clavenar-wasm-stdout-") as directory:
             module = build_wasm_fixture(Path(directory), "stdout").read_bytes()
+        digest = sha256(module).hexdigest()
         cases = (
             ("1", 8, 1, b"Wasm module rejected", 0, False),
             ("--wasi-stdout --fuel 64 1", 8, 0, b"Wasm result 4", 8, True),
@@ -592,7 +596,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.create_goal(
                     f"--egress guest-only --read-under /code --read-bytes {len(module)} --reply-bytes {limit}")
                 self.expect_line("goal grant-file --directory /code", b"file granted")
-                self.launch_agent(f"--wasm-file stdout.wasm {arguments}")
+                self.launch_agent(f"--wasm-file stdout.wasm --module-sha256 {digest} {arguments}")
                 self.expect_line("wait --show-protected hello", f"hello exited 0x{code:016x}".encode())
                 if result != b"no message":
                     self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
@@ -600,6 +604,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(result, output.splitlines(), output)
                 self.assertEqual(b'Wasm stdout "Hi\\x1b\\n"' in output.splitlines(), visible, output)
                 self.assertNotIn(b"Hi\x1b", output)
+                audit = self.shell.command("goal audit --wasm")
+                self.assertIn(b"source=file args=1", audit)
+                self.assertNotIn(digest.encode(), audit)
+                self.assertNotIn(b"expected_sha256", audit)
                 self.expect_line("goal budget", f"available={limit - spent} reserved=0 spent={spent}".encode())
                 self.expect_line("goal close", b"goal closed")
 
@@ -613,6 +621,9 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("wait hello", b"hello exited 0x0000000000000000")
             self.expect_line("recv hello", b"Wasm result 42")
             self.expect_line("goal budget", b"available=0 reserved=0 spent=4")
+            digest = sha256(bytes.fromhex(module)).hexdigest().encode()
+            self.assertIn(b"source=inline args=2 fuel=1024 stdout=disabled module_sha256=" + digest,
+                          self.shell.command("goal audit --wasm"))
             self.expect_line("goal close", b"goal closed")
 
             self.create_goal("--reply-bytes 4")

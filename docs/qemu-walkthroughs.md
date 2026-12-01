@@ -151,9 +151,9 @@ buffers can use private writable data or the stack. The kernel, UART, PLIC
 registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
 frames per task, nine task stacks, up to seven images and private writable
-pages for both external tasks. The standard build reserves 200 frames of
-4 KiB each, `http-probe` alone reserves 202, and any build with `tls-probe`
-reserves 256.
+pages for both external tasks. The shell image limit is 100 KiB.
+The standard build reserves 201 frames of 4 KiB each, `http-probe` alone
+reserves 203, and any build with `tls-probe` reserves 257.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
@@ -366,6 +366,12 @@ Use `--module-sha256 HEX` after a file-backed module path to require the
 expected 32-byte digest. The kernel checks the actual bytes during the
 authorized read. A changed file produces `Wasm module digest mismatch`
 without delivering its bytes or spending the read allowance.
+
+`goal audit --wasm` shows the admitted launch's handles, module source,
+argument count, fuel and stdout option. Inline modules have a measured
+digest and file-backed modules show the expected digest when supplied.
+Guest-only rows omit digests. Use `goal audit --last-closed --wasm` after
+the goal closes.
 
 SDK callers can opt into `parse_with_wasi_stdout` and provide an output
 slice to `run_i32_with_stdout`. This profile recognizes the WASI Preview 1

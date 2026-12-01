@@ -1,4 +1,3 @@
-use clv_abi::LaunchParent;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DeletionRecord, DenialDetail, DenialEvent, EgressDenial, EgressOperation,
     EgressRecord, EncodedDeletionRecord, EncodedDenialEvent, EncodedEgressRecord,
@@ -14,8 +13,12 @@ use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
 use clv_abi::net::{
     EncodedHttpsAuditWithCollection, EncodedHttpsDenial, HttpsDenial, HttpsRequest,
 };
+use clv_abi::wasm::{Arguments, EncodedLaunchAudit, LaunchAudit, MAX_FUEL, Metered, ModuleSource};
+use clv_abi::{LaunchParent, RequestKind};
+use sha2::{Digest, Sha256};
 
 use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
+use crate::ipc::{Message, MessageKind};
 use crate::scheduler::Scheduler;
 
 /// Histories retained together on close. `GoalReads` records file reads alongside their charges.
@@ -33,9 +36,67 @@ pub(super) struct GoalAudit {
     deletions: AuditHistory<EncodedDeletionRecord>,
     pub(super) file_stage_denials: AuditHistory<EncodedDenialEvent>,
     pub(super) publication: PublicationHistory,
+    wasm: AuditHistory<EncodedLaunchAudit>,
 }
 
 impl GoalAudit {
+    pub(super) fn record_wasm_launch(
+        &mut self,
+        agent: usize,
+        child: usize,
+        request: &Message,
+        protected: bool,
+    ) {
+        let MessageKind::Request(kind) = request.kind else {
+            return;
+        };
+        let source = match kind {
+            RequestKind::Wasm | RequestKind::WasmWithArgs | RequestKind::WasmMetered => {
+                ModuleSource::Inline
+            }
+            RequestKind::WasmFile
+            | RequestKind::WasmFileWithArgs
+            | RequestKind::WasmFileMetered => ModuleSource::File,
+            _ => return,
+        };
+        let mut row = LaunchAudit {
+            agent,
+            child,
+            source,
+            arguments: 0,
+            fuel: MAX_FUEL,
+            capture_stdout: false,
+            module_sha256: None,
+        };
+        let bytes = request.bytes(false);
+        let input = match kind {
+            RequestKind::WasmWithArgs | RequestKind::WasmFileWithArgs => {
+                let Some((arguments, input)) = Arguments::decode(bytes) else {
+                    return;
+                };
+                row.arguments = arguments.values().len() as u8;
+                input
+            }
+            RequestKind::WasmMetered | RequestKind::WasmFileMetered => {
+                let Some((metered, input)) = Metered::decode(bytes) else {
+                    return;
+                };
+                row.arguments = metered.arguments.values().len() as u8;
+                row.fuel = metered.fuel;
+                row.capture_stdout = metered.capture_stdout;
+                row.module_sha256 = metered.expected_sha256;
+                input
+            }
+            _ => bytes,
+        };
+        if protected {
+            row.module_sha256 = None;
+        } else if source == ModuleSource::Inline {
+            row.module_sha256 = Some(Sha256::digest(input).into());
+        }
+        self.wasm.record(row.encode());
+    }
+
     pub(super) fn record_https_collection(&mut self, request: usize) {
         // The outstanding exchange is exclusive, so its terminal row is the most recent row.
         if let Some([row @ .., collected]) = self.https.entries[..self.https.len].last_mut()
@@ -304,6 +365,21 @@ impl PublicationHistory {
 }
 
 impl Scheduler {
+    pub(crate) fn goal_wasm_audit(
+        &self,
+        handle: usize,
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> Option<(usize, usize)> {
+        let history = self
+            .shell_goal(handle)
+            .map(|goal| &goal.audit.wasm)
+            .or_else(|| {
+                self.shell_closed_goal_audit(handle)
+                    .map(|closed| &closed.audit.wasm)
+            })?;
+        history.read(copy)
+    }
+
     fn shell_audit(&self, handle: usize) -> Option<&GoalAudit> {
         self.shell_goal(handle).map(|goal| &goal.audit).or_else(|| {
             self.shell_closed_goal_audit(handle)

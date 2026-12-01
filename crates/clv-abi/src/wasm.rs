@@ -11,6 +11,88 @@ pub const RESULT_BYTES: usize = size_of::<i32>();
 pub const MAX_STDOUT_BYTES: usize = MESSAGE_MAX_BYTES - RESULT_BYTES;
 const CAPTURE_STDOUT: u16 = 1 << 15;
 const PIN_MODULE: u16 = 1 << 14;
+pub const GOAL_AUDIT_WASM: usize = 6;
+
+pub type EncodedLaunchAudit = [[u8; 8]; 7];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ModuleSource {
+    Inline = 1,
+    File = 2,
+}
+
+pub struct LaunchAudit {
+    pub agent: usize,
+    pub child: usize,
+    pub source: ModuleSource,
+    pub arguments: u8,
+    pub fuel: u16,
+    pub capture_stdout: bool,
+    pub module_sha256: Option<[u8; SHA256_BYTES]>,
+}
+
+impl LaunchAudit {
+    pub fn encode(self) -> EncodedLaunchAudit {
+        let mut row = [[0; 8]; 7];
+        let [agent, child, options, digest @ ..] = &mut row;
+        *agent = (self.agent as u64).to_le_bytes();
+        *child = (self.child as u64).to_le_bytes();
+        let [low, high] = self.fuel.to_le_bytes();
+        *options = [
+            self.source as u8,
+            self.arguments,
+            low,
+            high,
+            u8::from(self.capture_stdout),
+            u8::from(self.module_sha256.is_some()),
+            0,
+            0,
+        ];
+        if let Some(sha256) = self.module_sha256 {
+            digest.as_flattened_mut().copy_from_slice(&sha256);
+        }
+        row
+    }
+
+    pub fn decode(row: &EncodedLaunchAudit) -> Option<Self> {
+        let [agent, child, options, digest @ ..] = row;
+        let [source, arguments, low, high, stdout, hashed, 0, 0] = *options else {
+            return None;
+        };
+        let source = match source {
+            1 => ModuleSource::Inline,
+            2 => ModuleSource::File,
+            _ => return None,
+        };
+        let fuel = u16::from_le_bytes([low, high]);
+        let agent = usize::try_from(u64::from_le_bytes(*agent)).ok()?;
+        let child = usize::try_from(u64::from_le_bytes(*child)).ok()?;
+        if agent == 0
+            || child == 0
+            || usize::from(arguments) > MAX_ARGUMENTS
+            || fuel > MAX_FUEL
+            || stdout > 1
+        {
+            return None;
+        }
+        let digest: [u8; SHA256_BYTES] = digest.as_flattened().try_into().ok()?;
+        let module_sha256 = match hashed {
+            0 if digest == [0; SHA256_BYTES] => None,
+            1 => Some(digest),
+            _ => return None,
+        };
+        Some(Self {
+            agent,
+            child,
+            source,
+            arguments,
+            fuel,
+            capture_stdout: stdout == 1,
+            module_sha256,
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Arguments {
@@ -144,6 +226,34 @@ impl Metered {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_wasm_launch_audit_words() {
+        let mut row = LaunchAudit {
+            agent: 17,
+            child: 18,
+            source: ModuleSource::File,
+            arguments: 2,
+            fuel: 19,
+            capture_stdout: true,
+            module_sha256: Some([9; SHA256_BYTES]),
+        }
+        .encode();
+        let decoded = LaunchAudit::decode(&row).unwrap();
+        assert_eq!(
+            (
+                decoded.agent,
+                decoded.child,
+                decoded.arguments,
+                decoded.fuel
+            ),
+            (17, 18, 2, 19)
+        );
+        assert!(decoded.source == ModuleSource::File && decoded.capture_stdout);
+        assert_eq!(decoded.module_sha256, Some([9; SHA256_BYTES]));
+        row[2][5] = 0;
+        assert!(LaunchAudit::decode(&row).is_none());
+    }
 
     #[test]
     fn encodes_and_validates_the_bounded_request() {

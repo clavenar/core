@@ -26,6 +26,7 @@ enum View {
     Https,
     HttpsResults,
     HttpsDenials,
+    Wasm,
     Reflexes,
     Replies,
     Reads,
@@ -48,6 +49,7 @@ pub(super) fn show(handle: Option<usize>, closed_handle: Option<usize>, argument
         b"--https" => View::Https,
         b"--https-results" => View::HttpsResults,
         b"--https-denials" => View::HttpsDenials,
+        b"--wasm" => View::Wasm,
         b"--reflexes" => View::Reflexes,
         b"--replies" => View::Replies,
         b"--reads" => View::Reads,
@@ -199,7 +201,37 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
                 print_reflex,
             )
         }
+        View::Wasm => {
+            let mut records = [Default::default(); AUDIT_CAPACITY];
+            let (rows, overwritten) = goal::wasm_audit_rows(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(clv_abi::wasm::LaunchAudit::decode), print_wasm_launch)
+        }
     }
+}
+
+fn print_wasm_launch(row: clv_abi::wasm::LaunchAudit) {
+    use clv_abi::wasm::ModuleSource;
+    let (source, hash_label): (&[u8], &[u8]) = match row.source {
+        ModuleSource::Inline => (b"inline", b" module_sha256="),
+        ModuleSource::File => (b"file", b" expected_sha256="),
+    };
+    let mut line = ConsoleLine::new();
+    line.write(b"agent=");
+    line.write(&hex(row.agent));
+    line.write(b" child=");
+    line.write(&hex(row.child));
+    line.write(b" source=");
+    line.write(source);
+    line.write(b" args=");
+    line.write(decimal(usize::from(row.arguments), &mut [0; DIGITS]));
+    line.write(b" fuel=");
+    line.write(decimal(usize::from(row.fuel), &mut [0; DIGITS]));
+    line.write(if row.capture_stdout { b" stdout=enabled" } else { b" stdout=disabled" });
+    if let Some(digest) = row.module_sha256 {
+        line.write(hash_label);
+        line.write(&hex_digest(&digest));
+    }
+    line.finish(&[]);
 }
 
 fn print_snapshot<Record>(

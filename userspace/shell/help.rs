@@ -177,6 +177,7 @@ entries! {
         "goal audit --publication-digest" => "Show publication decisions with their batch digests",
         "goal audit --https-denials" => "Show native HTTPS requests refused before admission",
         "goal audit --https-results" => "Show HTTPS exchange metadata and verified result fingerprints",
+        "goal audit --wasm" => "Show Wasm launch settings and module pins",
         "goal audit --file-grants" => "Show shell file grant decisions",
         "goal audit --last-closed [view]" =>
             "Show saved audit records (default is delegations)",
