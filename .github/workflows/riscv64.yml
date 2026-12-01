@@ -109,3 +109,24 @@ jobs:
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-routed
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-packaged
+
+  native-pair:
+    name: Native release interoperability
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    container: debian:13-slim
+    timeout-minutes: 15
+    steps:
+      - name: Install both native emulators
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates gcc git libc6-dev python3 qemu-system-riscv qemu-system-x86 rustup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exchange native journals between the packaged targets
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          rv=$(python3 -B xtask/native_release.py --arch rv64 --bundle-dir target/release-bundles)
+          pc=$(python3 -B xtask/native_release.py --arch amd64 --bundle-dir target/release-bundles)
+          python3 -B tests/verify_native_pair.py "$rv" "$pc" --revision "$GITHUB_SHA"
