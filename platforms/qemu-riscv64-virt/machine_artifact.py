@@ -141,12 +141,14 @@ def published_files(payload):
     return revision, digest, files
 
 
-def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None):
+def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None, expected_batch=None):
     image = tree_image(path)
     latest = latest_tree(image)
     if latest is None:
         return {"state": "empty"}, None
     revision, digest, files = published_files(latest.payload)
+    if expected_batch is not None and digest != expected_batch:
+        raise ValueError("durable batch differs from the reviewed guest transaction")
     receipt = {"state": "committed", "generation": latest.generation,
                "checksum": f"{latest.checksum:08x}", "revision": revision, "batch_sha256": digest}
     if initial is not None and latest.generation <= initial.generation:
