@@ -1,7 +1,7 @@
 //! MCP initialization, tool discovery and search over HTTPS.
 
 use clv::mcp::{self, FRAME_BYTES, Frame, Value};
-use clv::net::{MCP_TOKEN_BYTES, MESSAGE_MAX_BYTES, erase_secret};
+use clv::net::{MAX_MCP_CATALOG_PAGES, MCP_TOKEN_BYTES, MESSAGE_MAX_BYTES, erase_secret};
 use core::fmt::{self, Write};
 
 use super::{ExpectedResponse, Failure, HttpsConnection, RESPONSE_BYTES, sse};
@@ -12,7 +12,7 @@ const PER_REQUEST_VERSION: &str = "2026-07-28";
 const PATTERN_HEADER_BYTES: usize = 64;
 const REQUEST_HEADER_BYTES: usize = FRAME_BYTES + MCP_TOKEN_BYTES + 32;
 // Invocation keeps ID 3 on both the single-page and paginated paths.
-const PAGE_IDS: [(u8, &str); 3] = [(2, "2"), (4, "4"), (5, "5")];
+const PAGE_IDS: [(u8, &str); MAX_MCP_CATALOG_PAGES] = [(2, "2"), (4, "4"), (5, "5")];
 // Two setup attempts may each use two initialization requests and all discovery pages.
 pub(super) const MAX_HTTPS_REQUESTS: usize = 2 * (2 + PAGE_IDS.len()) + 1;
 
@@ -233,6 +233,7 @@ fn find_search(
 ) -> Result<PreparedSearch, Failure> {
     let version = https.endpoint.mcp_version;
     let per_request = version == McpVersion::PerRequest;
+    let pages = &PAGE_IDS[..https.endpoint.mcp_catalog_pages];
     let mut buffer = [0; FRAME_BYTES];
     let mut request = if per_request {
         list_per_request(&mut buffer, PAGE_IDS[0].0, None)?
@@ -241,7 +242,7 @@ fn find_search(
     };
     let mut found = false;
     let mut pattern_header = None;
-    for (index, &(_, response_id)) in PAGE_IDS.iter().enumerate() {
+    for (index, &(_, response_id)) in pages.iter().enumerate() {
         let result = https.post(Method::List, request, session.as_ref(), response)?;
         let list = result.result(response_id, version, Method::List)?;
         let page = mcp::validate_search_page(list, per_request).ok_or(Failure::InvalidResponse)?;
@@ -260,7 +261,7 @@ fn find_search(
                 })
                 .ok_or(Failure::InvalidResponse);
         };
-        let &(id, _) = PAGE_IDS.get(index + 1).ok_or(Failure::InvalidResponse)?;
+        let &(id, _) = pages.get(index + 1).ok_or(Failure::McpCatalogLimit)?;
         request = if per_request {
             list_per_request(&mut buffer, id, Some(cursor))?
         } else {

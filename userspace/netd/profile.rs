@@ -19,12 +19,13 @@ pub(crate) struct HttpsEndpoint {
     pub leaf_sha256: &'static [[u8; 32]],
     pub mcp_path: &'static str,
     pub mcp_pattern: &'static str,
+    pub mcp_catalog_pages: usize,
     pub mcp_version: McpVersion,
 }
 
 #[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
-    ($hostname:literal, $port:literal, $ca:expr, $mcp_path:literal, $pattern:expr, $mcp_version:ident, $pins:expr) => {
+    ($hostname:literal, $port:literal, $ca:expr, $mcp_path:literal, $pattern:expr, $pages:expr, $mcp_version:ident, $pins:expr) => {
         HttpsEndpoint {
             hostname: $hostname,
             port: $port,
@@ -35,6 +36,7 @@ macro_rules! https_endpoint {
                 Some(pattern) => pattern,
                 None => "Hello",
             },
+            mcp_catalog_pages: $pages,
             mcp_version: McpVersion::$mcp_version,
         }
     };

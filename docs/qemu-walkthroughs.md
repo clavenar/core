@@ -802,6 +802,9 @@ and each successful search spends 14 reply bytes.
 The fourth peer sets `mcp_pattern` to a string with spaces, quotes and a
 backslash. The fixture checks the decoded JSON argument and the matching
 `Mcp-Param-Search-Pattern` header.
+That peer also sets `mcp_catalog_pages = 1`. When its first catalog page
+carries a cursor, the call reports `MCP call catalog page limit reached`.
+A fresh goal succeeds when the same peer returns a complete first page.
 
 The fixture exercises calls to all four peers and a secondary HTTPS GET in one
 VM. A primary MCP call succeeds with a 32,768-byte transmit allowance. The

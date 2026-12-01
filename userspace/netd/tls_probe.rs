@@ -69,6 +69,7 @@ enum Failure {
     McpToolFailed,
     McpRpcError,
     McpInputRequired,
+    McpCatalogLimit,
     TruncatedResponse,
     UnexpectedBody,
 }
@@ -175,6 +176,10 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
         Err(Failure::McpInputRequired) => (
             HttpsStatus::McpInputRequired,
             b"netd MCP input required\r\n",
+        ),
+        Err(Failure::McpCatalogLimit) => (
+            HttpsStatus::McpCatalogLimit,
+            b"netd MCP catalog page limit reached\r\n",
         ),
         Err(Failure::TruncatedResponse) => (
             HttpsStatus::InvalidResponse,

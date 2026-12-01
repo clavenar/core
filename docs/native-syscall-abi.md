@@ -514,7 +514,7 @@ out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
 response, 9 transmit budget exhausted, 10 guest-only egress denied,
 11 MCP session expired, 12 authentication required, 13 receive budget
 exhausted, 14 rate limited, 15 redirect denied, 16 MCP tool failed,
-17 MCP RPC error and 18 MCP input required.
+17 MCP RPC error, 18 MCP input required and 19 MCP catalog page limit.
 Status 11 means
 the authenticated peer returned HTTP 404 to a POST carrying a negotiated
 MCP session ID.
@@ -547,6 +547,11 @@ A matching per-request MCP invocation can end with status 18 if the peer
 returns an `input_required` result with an input-request object or
 continuation state. The goal's one invocation ends with that status.
 [MCP multi round-trip requests](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
+
+Discovery returns status 19 when another catalog page would exceed the
+selected peer's build-approved page limit. The limit applies per
+discovery attempt and defaults to three.
+[MCP tool discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#listing-tools)
 
 Since 0.1.49, the kernel records a timeout at the exchange deadline even
 if `netd` has yet to complete it. An earlier goal deadline still cancels

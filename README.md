@@ -230,6 +230,9 @@ Set `mcp_pattern` in a peer section to pin the string passed to
 `text.search`. The default is `Hello`. The value takes 1–64 printable
 ASCII bytes with no leading or trailing spaces. A declared
 `Mcp-Param-*` header carries the same value as the JSON argument.
+Use `mcp_catalog_pages` to set the peer's discovery limit from one to
+three pages. The default is three. A cursor on the last allowed page
+ends the operation with a catalog page limit result.
 
 For an MCP peer that requires a bearer token, the boot shell can give the
 ready goal a one-use credential with `goal mcp-token <token>`. The shell

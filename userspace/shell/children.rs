@@ -919,6 +919,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(McpToolFailed) => b" tool failed",
                 Some(McpRpcError) => b" RPC error",
                 Some(McpInputRequired) => b" input required",
+                Some(McpCatalogLimit) => b" catalog page limit reached",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);

@@ -1,4 +1,4 @@
-use clv_abi::net::{HTTPS_PROBE_IPV4, HttpsPeer};
+use clv_abi::net::{HTTPS_PROBE_IPV4, HttpsPeer, MAX_MCP_CATALOG_PAGES};
 use rustls_pki_types::{CertificateDer, DnsName};
 use serde::Deserialize;
 use std::env;
@@ -58,6 +58,7 @@ struct Peer {
     leaf_sha256: Option<LeafFingerprints>,
     mcp_path: Option<String>,
     mcp_pattern: Option<String>,
+    mcp_catalog_pages: Option<usize>,
     #[serde(default)]
     mcp_version: McpVersion,
     #[serde(default)]
@@ -182,11 +183,17 @@ impl Peer {
                 "network profile {field}.mcp_pattern must be 1–{MCP_PATTERN_MAX_BYTES} printable ASCII bytes with no leading or trailing spaces"
             );
         }
+        assert!(
+            self.mcp_catalog_pages
+                .is_none_or(|pages| (1..=MAX_MCP_CATALOG_PAGES).contains(&pages)),
+            "network profile {field}.mcp_catalog_pages must be between 1 and {MAX_MCP_CATALOG_PAGES}"
+        );
     }
 
     fn source(&self, field: &str, ca_env: &str) -> String {
         let path = self.mcp_path.as_deref().unwrap_or("/mcp");
         let pattern = self.mcp_pattern.as_deref();
+        let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
         let fingerprints = match &self.leaf_sha256 {
             None => &[],
             Some(LeafFingerprints::Single(text)) => std::slice::from_ref(text),
@@ -215,7 +222,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {pattern:?}, {:?}, &{pins:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
             self.hostname, self.port, self.mcp_version,
         )
     }

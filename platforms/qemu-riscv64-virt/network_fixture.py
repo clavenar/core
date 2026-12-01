@@ -69,6 +69,7 @@ class HttpsFixture(NamedTuple):
     mcp_bearer_required: bool = False
     leaf_sha256: str | tuple[str, str] | None = None
     mcp_pattern: str = "Hello"
+    mcp_catalog_pages: int | None = None
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -91,6 +92,7 @@ quaternary_https = routed_https._replace(
     port=9446, selection="quaternary", result_text="Hello from Sun", mcp_path="/rpc/text",
     mcp_version="2026-07-28",
     mcp_pattern='Read "this" \\ file',
+    mcp_catalog_pages=1,
 )
 
 
@@ -1277,7 +1279,7 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     elif method == "tools/list" and case in (
         "list-wrong-id", "wrong-schema", "wide-catalog", "duplicate-search", "missing-search",
         "paginated", "cross-page-duplicate", "page-limit", "invalid-cursor", "oversized-cursor",
-        "annotated-pattern",
+        "annotated-pattern", "catalog-budget",
     ):
         result = json.loads(reply)
         if case == "list-wrong-id":
@@ -1295,6 +1297,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
             result["result"]["nextCursor"] = 2
         elif case == "oversized-cursor":
             result["result"]["nextCursor"] = "x" * 550
+        elif case == "catalog-budget":
+            result["result"]["nextCursor"] = MCP_CURSORS[0]
         else:
             tools = result["result"]["tools"]
             unrelated = {"name": "other.find", "inputSchema": {"type": "object"}}
@@ -1421,6 +1425,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "cross-page-duplicate": "tools/list",
             "missing-search": "tools/list",
             "invalid-pattern-header": "tools/list",
+            "catalog-budget": "tools/list",
             "sse-duplicate": "tools/list",
             "sse-incomplete": "tools/list",
             "sse-request": "tools/list",
@@ -1497,6 +1502,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" tool failed", 1
         elif case == "input-required":
             reply, spent = label + b" input required", 1
+        elif case in ("catalog-budget", "page-limit"):
+            reply, spent = label + b" catalog page limit reached", 1
         elif case in MCP_RPC_ERRORS and case not in ("rpc-error-wrong-id", "rpc-error-malformed"):
             reply, spent = label + b" RPC error", 1
         elif case == "unicode-result":
@@ -1513,7 +1520,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
         else:
             reply, spent = label + b" invalid response", 1
     https_status = None
-    if case in ("complete", "configured-pattern"):
+    if case in ("complete", "configured-pattern", "catalog-budget", "page-limit"):
         https_status = f"https_peer={profile.selection or 'primary'} grants=none".encode()
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
                                cancel_reason=cancel_reason, https_status=https_status, log=log)
@@ -1963,9 +1970,10 @@ def profile_endpoint(section, profile, ca):
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
     pin = "" if profile.leaf_sha256 is None else f"leaf_sha256 = {json.dumps(profile.leaf_sha256)}\n"
     pattern = "" if profile.mcp_pattern == "Hello" else f"mcp_pattern = {json.dumps(profile.mcp_pattern)}\n"
+    pages = "" if profile.mcp_catalog_pages is None else f"mcp_catalog_pages = {profile.mcp_catalog_pages}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}{bearer}{pin}{pattern}'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}{bearer}{pin}{pattern}{pages}'
     )
 
 
@@ -2205,6 +2213,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="complete", cached=True)
                 for peer, credentials, _ in additional:
+                    if peer.mcp_catalog_pages == 1:
+                        check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,
+                                       operation="mcp-call", case="catalog-budget", cached=True)
+                        print("Host verified the peer's catalog page limit stopped discovery before invocation",
+                              flush=True)
                     case = "complete" if peer.mcp_pattern == "Hello" else "configured-pattern"
                     check_mcp_peer(host, guest, bytearray(), credentials=credentials,
                                    profile=peer, operation="mcp-call", case=case, cached=True)

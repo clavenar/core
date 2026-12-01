@@ -30,6 +30,7 @@ pub const COMPLETE_HTTPS_PROBE: usize = 6;
 pub const ACK_NETD_READY: usize = 7;
 pub const SET_MCP_TOKEN: usize = 8;
 pub const MCP_TOKEN_BYTES: usize = 128;
+pub const MAX_MCP_CATALOG_PAGES: usize = 3;
 pub const HTTPS_PROBE_IPV4: [u8; 4] = [192, 0, 2, 3];
 pub const HTTPS_PROBE_TIMEOUT_NS: u64 = 5_000_000_000;
 pub const HTTPS_PROBE_BODY: &[u8] = b"Hello from native HTTPS\n";
@@ -169,6 +170,7 @@ pub enum HttpsStatus {
     McpToolFailed = 16,
     McpRpcError = 17,
     McpInputRequired = 18,
+    McpCatalogLimit = 19,
 }
 
 impl HttpsStatus {
@@ -192,6 +194,7 @@ impl HttpsStatus {
             16 => Some(Self::McpToolFailed),
             17 => Some(Self::McpRpcError),
             18 => Some(Self::McpInputRequired),
+            19 => Some(Self::McpCatalogLimit),
             _ => None,
         }
     }
