@@ -12,13 +12,43 @@ pub fn is_newc(bytes: &[u8]) -> bool {
 /// The parser walks the complete archive before returning any payload.
 /// Unknown names are skipped and paths are never used for filesystem lookup.
 pub fn regular_files<'a, const N: usize>(
-    mut archive: &'a [u8],
+    archive: &'a [u8],
     names: [&[u8]; N],
 ) -> Option<[Option<&'a [u8]>; N]> {
     let mut files = [None; N];
+    scan(archive, |entry| {
+        if let Some(slot) = names.iter().position(|&wanted| entry.name == wanted) {
+            if !entry.is_regular() || files[slot].is_some() {
+                return None;
+            }
+            files[slot] = Some(entry.contents);
+        }
+        Some(())
+    })?;
+    Some(files)
+}
+
+pub struct Entry<'a> {
+    pub name: &'a [u8],
+    pub contents: &'a [u8],
+    mode: usize,
+}
+
+impl Entry<'_> {
+    pub fn is_regular(&self) -> bool {
+        self.mode & FILE_TYPE == REGULAR_FILE
+    }
+}
+
+/// Visits normalized entries in one uncompressed archive.
+/// A failed scan invalidates any results collected by the caller.
+pub fn scan<'a>(
+    mut archive: &'a [u8],
+    mut visit: impl FnMut(Entry<'a>) -> Option<()>,
+) -> Option<()> {
     loop {
         if archive.is_empty() || (archive[0] == 0 && archive.iter().all(|&byte| byte == 0)) {
-            return Some(files);
+            return Some(());
         }
         let (_, words) = archive.get(..HEADER_BYTES)?.split_at(MAGIC.len());
         if !is_newc(archive) {
@@ -42,15 +72,14 @@ pub fn regular_files<'a, const N: usize>(
         let body = data.get(..size)?;
         archive = aligned_tail(data, size)?;
         if name == b"TRAILER!!!" {
-            return (body.is_empty() && archive.iter().all(|&byte| byte == 0)).then_some(files);
+            return (body.is_empty() && archive.iter().all(|&byte| byte == 0)).then_some(());
         }
         let name = name.strip_prefix(b"./").unwrap_or(name);
-        if let Some(slot) = names.iter().position(|&wanted| name == wanted) {
-            if mode & FILE_TYPE != REGULAR_FILE || files[slot].is_some() {
-                return None;
-            }
-            files[slot] = Some(body);
-        }
+        visit(Entry {
+            name,
+            contents: body,
+            mode,
+        })?;
     }
 }
 

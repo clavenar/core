@@ -212,11 +212,13 @@ two programs. Run the second with `run external2`. Each ELF file has a
 or duplicate entry disables both external slots. If the archive is valid,
 a malformed ELF disables its own slot. [CPIO format](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
 
-The same archive can contain `wasm/lookup.wasm`, `wasm/stdout.wasm`,
-`wasm/stream.wasm` and `wasm/stdin.bin`. Boot copies these regular files
-into read-only `/initrd` under their basenames. Each file can hold up to
-256 bytes. Use `goal grant-file --directory /initrd` for their scoped
-reads. An oversized asset invalidates the archive. If journal recovery
+The same archive can contain up to four regular files directly under
+`wasm/`. Boot copies them into read-only `/initrd` under their
+basenames. A file can hold up to 256 bytes. Names contain up to
+64 ASCII letters, digits, dots, underscores or hyphens. Use
+`goal grant-file --directory /initrd` for scoped reads. An oversized
+asset, reserved basename or invalid path invalidates the archive.
+If journal recovery
 already occupies `/initrd`, boot retains the recovered path and reports
 the mount conflict.
 

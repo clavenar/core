@@ -159,19 +159,26 @@ fn boot_files(payload: &[u8]) -> BootFiles<'_> {
 }
 
 fn initramfs_files(payload: &[u8]) -> Option<BootFiles<'_>> {
-    let [external, external2, lookup, stdout, stream, stdin] = cpio::regular_files(
-        payload,
-        [
-            EXTERNAL_FILE_NAMES[0],
-            EXTERNAL_FILE_NAMES[1],
-            b"wasm/lookup.wasm",
-            b"wasm/stdout.wasm",
-            b"wasm/stream.wasm",
-            b"wasm/stdin.bin",
-        ],
-    )?;
-    let assets = InitrdAssets::from_files([lookup, stdout, stream, stdin])?;
-    Some(([external, external2], assets))
+    let mut external = [None; EXTERNAL_IMAGE_COUNT];
+    let mut assets = InitrdAssets::empty();
+    cpio::scan(payload, |entry| {
+        if let Some(slot) = EXTERNAL_FILE_NAMES
+            .iter()
+            .position(|&name| entry.name == name)
+        {
+            if !entry.is_regular() || external[slot].is_some() {
+                return None;
+            }
+            external[slot] = Some(entry.contents);
+        } else if let Some(basename) = entry.name.strip_prefix(b"wasm/") {
+            if !entry.is_regular() {
+                return None;
+            }
+            assets.insert(basename, entry.contents)?;
+        }
+        Some(())
+    })?;
+    Some((external, assets))
 }
 
 fn probe_bridge(bridge: Console) -> Option<Port> {

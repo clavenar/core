@@ -907,14 +907,18 @@ class GuestOnlyShellTest(unittest.TestCase):
         digest = sha256(module).hexdigest()
         with TemporaryDirectory(prefix="clavenar-initrd-assets-") as directory:
             path = Path(directory) / "assets.cpio"
-            files = ((b"wasm/lookup.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"))
+            files = (
+                (b"wasm/const-v2.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"),
+                (b"wasm/input_2.bin", b""), (b"wasm/data.dat", b"constant"),
+            )
             path.write_bytes(newc_archive(files))
             args = ("-initrd", str(path))
             with self.boot_shell(qemu_args=args):
                 self.expect_line("ls /", b"initrd")
-                self.expect_line("ls /initrd", b"lookup.wasm")
+                self.expect_line("ls /initrd", b"const-v2.wasm")
+                self.expect_line("ls /initrd", b"data.dat")
                 self.expect_line("cat /initrd/stdin.bin", b"boot input")
-                self.expect_line("write --hex /initrd/lookup.wasm 41", b"cannot open path")
+                self.expect_line("write --hex /initrd/const-v2.wasm 41", b"cannot open path")
                 self.expect_line("write --hex /initrd/new.bin 41", b"cannot open path")
                 self.expect_line("mkdir /initrd/new", b"cannot create directory")
                 self.expect_line("rm /initrd/stdin.bin", b"cannot remove path")
@@ -927,15 +931,18 @@ class GuestOnlyShellTest(unittest.TestCase):
 
                 self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
                 self.expect_line("goal grant-file --directory /initrd", b"file granted")
-                self.launch_agent(f"--wasm-file lookup.wasm --module-sha256 {digest}")
+                self.launch_agent(f"--wasm-file const-v2.wasm --module-sha256 {digest}")
                 self.expect_line("wait hello", b"hello exited 0x0000000000000000")
                 self.expect_line("recv hello", b"Wasm result 42")
                 self.expect_line("goal audit --reads", f"read_bytes={len(module)}".encode())
                 self.expect_line("goal close", b"goal closed")
 
             for invalid in (
-                files + ((b"./wasm/lookup.wasm", module),),
+                files[:1] + ((b"./wasm/const-v2.wasm", module),),
                 (files[0], (b"wasm/stdin.bin", bytes(257))),
+                files + ((b"wasm/fifth.bin", b"extra"),),
+                (files[0], (b"wasm/nested/module.wasm", module)),
+                (files[0], (b"wasm/control\x1b.bin", b"bad name")),
             ):
                 path.write_bytes(newc_archive(invalid))
                 with self.boot_shell(qemu_args=args) as boot:

@@ -18,36 +18,47 @@ pub(crate) const HELLO_FILE_CONTENTS: &[u8] = b"Hello from RamFS\r\n";
 const GUEST_ONLY_FILE_NAME: &[u8] = b"guest-only.txt";
 const INITRD_DIRECTORY_NAME: &[u8] = b"initrd";
 const INITRD_FILE_MAX_BYTES: usize = 256;
-pub(crate) const INITRD_FILE_NAMES: [&[u8]; 4] =
-    [b"lookup.wasm", b"stdout.wasm", b"stream.wasm", b"stdin.bin"];
+const INITRD_FILE_COUNT: usize = 4;
 
-pub(crate) struct InitrdAssets([Option<InitrdFile>; INITRD_FILE_NAMES.len()]);
+pub(crate) struct InitrdAssets([Option<InitrdFile>; INITRD_FILE_COUNT]);
 
 struct InitrdFile {
+    name: Name,
     contents: [u8; INITRD_FILE_MAX_BYTES],
     length: usize,
 }
 
 impl InitrdAssets {
     pub(crate) const fn empty() -> Self {
-        Self([const { None }; INITRD_FILE_NAMES.len()])
+        Self([const { None }; INITRD_FILE_COUNT])
     }
 
-    pub(crate) fn from_files(files: [Option<&[u8]>; INITRD_FILE_NAMES.len()]) -> Option<Self> {
-        let mut assets = Self::empty();
-        for (slot, contents) in assets.0.iter_mut().zip(files) {
-            if let Some(contents) = contents {
-                let mut file = InitrdFile {
-                    contents: [0; INITRD_FILE_MAX_BYTES],
-                    length: contents.len(),
-                };
-                file.contents
-                    .get_mut(..file.length)?
-                    .copy_from_slice(contents);
-                *slot = Some(file);
-            }
+    pub(crate) fn insert(&mut self, basename: &[u8], contents: &[u8]) -> Option<()> {
+        if !basename
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            || self.index(basename).is_some()
+        {
+            return None;
         }
-        Some(assets)
+        let slot = self.0.iter_mut().find(|file| file.is_none())?;
+        let mut file = InitrdFile {
+            name: Name::new(basename)?,
+            contents: [0; INITRD_FILE_MAX_BYTES],
+            length: contents.len(),
+        };
+        file.contents
+            .get_mut(..file.length)?
+            .copy_from_slice(contents);
+        *slot = Some(file);
+        Some(())
+    }
+
+    fn index(&self, name: &[u8]) -> Option<usize> {
+        self.0.iter().position(|file| {
+            file.as_ref()
+                .is_some_and(|file| file.name.as_bytes() == name)
+        })
     }
 
     fn is_mounted(&self) -> bool {
@@ -494,13 +505,7 @@ impl RamFs {
 
     fn lookup(&self, parent: DirectoryId, name: &[u8]) -> Option<Node> {
         if parent == DirectoryId::Initrd {
-            return self
-                .initrd
-                .0
-                .iter()
-                .zip(INITRD_FILE_NAMES)
-                .position(|(file, basename)| file.is_some() && basename == name)
-                .map(Node::InitrdFile);
+            return self.initrd.index(name).map(Node::InitrdFile);
         }
         if parent == DirectoryId::Root && name == INITRD_DIRECTORY_NAME && self.initrd.is_mounted()
         {
@@ -625,12 +630,10 @@ impl RamFs {
         });
         let mount = (parent == DirectoryId::Root && self.initrd.is_mounted())
             .then_some(INITRD_DIRECTORY_NAME);
-        let initrd_names = self
-            .initrd
-            .0
-            .iter()
-            .zip(INITRD_FILE_NAMES)
-            .map(|(file, name)| (parent == DirectoryId::Initrd && file.is_some()).then_some(name));
+        let initrd_names = self.initrd.0.iter().map(|file| {
+            let file = file.as_ref().filter(|_| parent == DirectoryId::Initrd)?;
+            Some(file.name.as_bytes())
+        });
         // Keep cursor positions tied to slots across removals.
         boot_names
             .chain(file_names)
