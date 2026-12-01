@@ -55,6 +55,12 @@ def boot_until(payload, marker, *, interactions=(), required=(), kernel=KERNEL, 
         return bytes(data)
 
 
+def pci_disk(image, *, name="disk", slot=6, readonly=False):
+    mode = ",readonly=on" if readonly else ""
+    return ["-drive", f"if=none,id={name},format=raw,file={image},cache=writeback{mode}",
+            "-device", f"virtio-blk-pci,drive={name},addr={slot:x}.0,disable-legacy=on"]
+
+
 class Amd64Boot(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -154,6 +160,28 @@ class Amd64Boot(unittest.TestCase):
                 self.assertIn(b"PCI virtio type=4 version1=1", output)
                 self.assertIn(b"virtio rng ready", output)
                 self.assertRegex(output, rb"PCI modern transport capabilities present common=0x[1-9a-f][0-9a-f]+ notify=0x[1-9a-f][0-9a-f]+")
+
+    def test_durable_commit_survives_reboot(self):
+        with TemporaryDirectory() as directory:
+            journal = Path(directory) / "rename.raw"
+            journal.write_bytes(b"CLVRNM01".ljust(3 * 512, b"\0"))
+            boot_until(None, b"rename committed", qemu_args=pci_disk(journal), interactions=[
+                (b"durable rename journal ready", None),
+                (b"clsh> ", b"write /draft.txt keep\n"),
+                (b"clsh> ", b"goal create --durable --preserve-file /draft.txt --reply-bytes 0\n"),
+                (b"goal created", None), (b"clsh> ", b"goal grant-file --stage-rename /draft.txt\n"),
+                (b"file granted", None), (b"clsh> ", b"agent run hello --stage-rename final.txt\n"),
+                (b"clsh> ", b"wait hello\n"), (b"hello exited 0x0000000000000000", None),
+                (b"clsh> ", b"goal diff --via echo\n"), (b"ready to commit", None),
+                (b"clsh> ", b"goal commit\n"),
+            ])
+            saved = journal.read_bytes()
+            boot_until(None, b"keep\r\n", qemu_args=pci_disk(journal, readonly=True), interactions=[
+                (b"durable rename recovered generation=0x0000000000000001", None),
+                (b"durable rename journal writes unavailable", None),
+                (b"clsh> ", b"cat /final.txt\n"),
+            ])
+            self.assertEqual(journal.read_bytes(), saved)
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

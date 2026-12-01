@@ -3,6 +3,7 @@
 
 mod arch;
 mod boot_files;
+mod boot_storage;
 mod console;
 mod drivers;
 mod fs;

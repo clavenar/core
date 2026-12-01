@@ -14,7 +14,7 @@ pub(crate) use journal::{JournalLoadError, JournalProbe, JournalRecord, JournalU
 const BLOCK_DEVICE: u32 = 2;
 const BLOCK_READ_ONLY: u32 = 1 << 5;
 const BLOCK_FLUSH: u32 = 1 << 9;
-const JOURNAL_TYPES: usize = 2;
+pub(crate) const JOURNAL_TYPES: usize = 2;
 const DMA_SLOTS: usize = JOURNAL_TYPES + 1;
 const REQUEST_QUEUE: u32 = 0;
 const IO_TIMEOUT_NS: u64 = 500_000_000;

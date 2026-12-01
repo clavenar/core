@@ -1,0 +1,166 @@
+//! Boot-time journal selection, recovery and RamFS publication for native guests.
+use crate::console::write_hex;
+use crate::drivers::{uart, virtio::block};
+use crate::fs::ramfs::{InitrdAssets, RamFs, RenameJournalFormat, SavedFiles};
+use crate::scheduler::Scheduler;
+
+pub(crate) struct Storage([Option<block::JournalDevice>; block::JOURNAL_TYPES]);
+
+impl Storage {
+    /// The boot CPU must have exclusive access to transport registers and DMA buffers.
+    pub(crate) unsafe fn discover() -> Self {
+        Self(unsafe { block::probe() }.map(|result| result.and_then(report_block_probe)))
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn bases(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().flatten().map(block::JournalDevice::base)
+    }
+
+    pub(crate) fn install(self, scheduler: &mut Scheduler, fs: &mut RamFs, assets: InitrdAssets) {
+        for disk in self.0.into_iter().flatten() {
+            if disk.is_checkpoint() {
+                scheduler.attach_checkpoint_disk(disk);
+            } else {
+                scheduler.attach_durable_disk(recover_durable_disk(disk, fs));
+            }
+        }
+        if !fs.mount_initrd(assets) {
+            uart::write(b"User initramfs assets conflict with the recovered /initrd path\r\n");
+        }
+    }
+}
+
+fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<block::JournalDisk> {
+    use block::JournalLoadError;
+    let format = disk.rename_format()?;
+    let (journal, saved, _) = match disk.open_journal(|payload| SavedFiles::decode(payload, format))
+    {
+        Ok(recovered) => recovered,
+        Err(error) => {
+            uart::write(match error {
+                JournalLoadError::TooSmall => match format {
+                    RenameJournalFormat::Single => {
+                        b"durable rename journal needs three sectors\r\n"
+                    }
+                    RenameJournalFormat::Pair => b"durable rename journal needs five sectors\r\n",
+                    RenameJournalFormat::Snapshot => {
+                        b"durable rename journal needs seven sectors\r\n"
+                    }
+                    RenameJournalFormat::Tree
+                    | RenameJournalFormat::TreeWithDigest
+                    | RenameJournalFormat::TreeWithRevision
+                    | RenameJournalFormat::FullTree => {
+                        b"durable rename journal needs nine sectors\r\n"
+                    }
+                },
+                JournalLoadError::InvalidSlots => b"durable rename journal invalid slots\r\n",
+                JournalLoadError::Io(error) => error.diagnostic(),
+            });
+            return None;
+        }
+    };
+    if let Some(files) = saved {
+        fs.restore_durable_files(files, format);
+        let record = journal
+            .latest_record()
+            .expect("recovered files have a journal record");
+        uart::write(b"durable rename recovered generation=");
+        write_hex(record.generation as usize);
+        uart::write(b" checksum=");
+        write_hex(record.checksum as usize);
+        uart::write(b"\r\n");
+    }
+    if journal.had_read_error() {
+        uart::write(b"durable rename journal degraded after read error\r\n");
+    }
+    if let Some(sector) = journal.invalid_slot_sector() {
+        uart::write(b"durable rename journal ignored invalid slot sector=");
+        write_hex(sector as usize);
+        uart::write(b"\r\n");
+    }
+    uart::write(if journal.is_writable() {
+        b"durable rename journal ready\r\n"
+    } else {
+        b"durable rename journal writes unavailable\r\n"
+    });
+    Some(journal)
+}
+
+fn report_block_probe(
+    result: Result<block::Probe, block::ProbeError>,
+) -> Option<block::JournalDevice> {
+    match result {
+        Ok(probe) => {
+            uart::write(b"virtio block sectors=");
+            write_hex(probe.sectors as usize);
+            uart::write(b" sector0=");
+            write_hex(u64::from_be_bytes(probe.prefix) as usize);
+            uart::write(b"\r\n");
+            use block::{DemoOutcome, JournalLoadError, ScratchProbe, WriteRestriction};
+            match probe.scratch {
+                Some(ScratchProbe::Marker(demo)) => uart::write(match demo {
+                    Ok(DemoOutcome::Flushed) => b"virtio block demo flushed\r\n",
+                    Ok(DemoOutcome::Recovered) => b"virtio block demo recovered\r\n",
+                    Ok(DemoOutcome::Blocked(WriteRestriction::ReadOnly)) => {
+                        b"virtio block demo read-only\r\n"
+                    }
+                    Ok(DemoOutcome::Blocked(WriteRestriction::FlushUnavailable)) => {
+                        b"virtio block demo flush unavailable\r\n"
+                    }
+                    Ok(DemoOutcome::Occupied) => b"virtio block demo sector 1 occupied\r\n",
+                    Ok(DemoOutcome::TooSmall) => b"virtio block demo needs two sectors\r\n",
+                    Err(error) => error.diagnostic(),
+                }),
+                Some(ScratchProbe::Journal(Ok(probe))) => report_journal(probe),
+                Some(ScratchProbe::Journal(Err(error))) => uart::write(match error {
+                    JournalLoadError::TooSmall => b"virtio block journal needs three sectors\r\n",
+                    JournalLoadError::InvalidSlots => b"virtio block journal invalid slots\r\n",
+                    JournalLoadError::Io(error) => error.diagnostic(),
+                }),
+                None => {}
+            }
+            probe.journal
+        }
+        Err(error) => {
+            uart::write(error.diagnostic());
+            None
+        }
+    }
+}
+
+fn report_journal(probe: block::JournalProbe) {
+    use block::{JournalUpdate, WriteRestriction};
+
+    if let Some(record) = &probe.recovered {
+        write_journal_record(b"recovered", record);
+    }
+    match probe.update {
+        JournalUpdate::Flushed(record) => write_journal_record(b"flushed", &record),
+        JournalUpdate::Blocked(WriteRestriction::ReadOnly) if probe.recovered.is_none() => {
+            uart::write(b"virtio block journal empty\r\n");
+        }
+        JournalUpdate::Blocked(WriteRestriction::ReadOnly) => {}
+        JournalUpdate::Blocked(WriteRestriction::FlushUnavailable) => {
+            uart::write(b"virtio block journal flush unavailable\r\n");
+        }
+        JournalUpdate::GenerationExhausted => {
+            uart::write(b"virtio block journal generation exhausted\r\n");
+        }
+        JournalUpdate::Failed(error) | JournalUpdate::Unconfirmed(error, _) => {
+            uart::write(error.diagnostic());
+        }
+    }
+}
+
+fn write_journal_record(action: &[u8], record: &block::JournalRecord) {
+    uart::write(b"virtio block journal ");
+    uart::write(action);
+    uart::write(b" generation=");
+    write_hex(record.generation as usize);
+    uart::write(b" sector=");
+    write_hex(record.sector as usize);
+    uart::write(b" payload_prefix=");
+    write_hex(u64::from_be_bytes(record.prefix) as usize);
+    uart::write(b"\r\n");
+}

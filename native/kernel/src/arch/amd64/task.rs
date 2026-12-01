@@ -28,7 +28,8 @@ pub(super) fn start(
 ) -> ! {
     // Boot owns all task frames and the kernel state until the first IRET.
     let state = unsafe { &mut *(&raw mut STATE) };
-    assert!(state.ramfs.mount_initrd(assets));
+    // The active supervisor root maps PCI windows and identity-mapped DMA buffers.
+    let disks = unsafe { crate::boot_storage::Storage::discover() };
     state.scheduler = Some(unsafe {
         Scheduler::new(
             tasks.map(|task| (task.space, task.ip)),
@@ -37,6 +38,10 @@ pub(super) fn start(
         )
     });
     let scheduler = state.scheduler.as_mut().unwrap();
+    disks.install(scheduler, &mut state.ramfs, assets);
+    for disk in scheduler.journal_disks() {
+        disk.enable_interrupt();
+    }
     if direct {
         scheduler.start_external_boot(digests.map(|digest| digest.is_some()));
     }
@@ -53,7 +58,11 @@ fn expire(scheduler: &mut Scheduler, fs: &mut RamFs) -> bool {
     goal || watch || review
 }
 
-fn wake_console(scheduler: &mut Scheduler) {
+fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs) {
+    for source in super::pic::take_pending() {
+        scheduler.wake_journal_saves(Some(source), fs);
+    }
+    scheduler.wake_journal_saves(None, fs);
     if serial::take_receive_event() {
         scheduler.wake_console();
     }
@@ -65,7 +74,7 @@ fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, frame: &mut TrapFrame) {
         unsafe {
             asm!("sti", "hlt", "cli", options(nomem, nostack));
         }
-        wake_console(scheduler);
+        service_events(scheduler, fs);
         expire(scheduler, fs);
     }
 }
@@ -76,7 +85,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
     let scheduler = state.scheduler.as_mut().expect("user trap before startup");
     let fs = &mut state.ramfs;
     let previous = scheduler.current_id();
-    wake_console(scheduler);
+    service_events(scheduler, fs);
     let spent = scheduler.charge_goal_cpu_time(timer::ticks_to_nanos(user_ticks), fs);
     if expire(scheduler, fs) || spent {
         resume(scheduler, fs, frame);
