@@ -4,7 +4,6 @@ mod journal;
 use super::Device;
 use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
-use crate::drivers::plic;
 use crate::fs::ramfs::RenameJournalFormat;
 use clv_abi::bridge::CheckpointId;
 use core::task::Poll;
@@ -316,7 +315,7 @@ impl JournalDisk {
         // Recovery polls at boot. Runtime interrupts advance journal appends.
         if self.is_writable() {
             self.block.queue.enable_interrupts();
-            plic::enable(self.interrupt_source());
+            self.block.device.set_interrupt(true);
         }
     }
 
@@ -389,7 +388,7 @@ impl JournalDisk {
         // A timed-out request may still own the DMA buffers. Stop using the
         // journal for this boot and keep the buffers reserved even if reset fails.
         self.failed = true;
-        plic::disable(self.interrupt_source());
+        self.block.device.set_interrupt(false);
         self.block.device.request_reset();
     }
 }

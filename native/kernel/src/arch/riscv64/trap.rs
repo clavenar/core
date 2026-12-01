@@ -300,7 +300,7 @@ pub(crate) unsafe fn start(
     uart::set_receive_interrupt(false);
     plic::configure_uart();
     if let Some(port) = scheduler.host_bridge_port() {
-        plic::enable(port.interrupt_source());
+        port.enable_interrupt();
     }
     for disk in scheduler.journal_disks() {
         disk.enable_interrupt();

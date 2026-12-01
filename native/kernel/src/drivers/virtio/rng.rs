@@ -5,7 +5,7 @@ use core::task::Poll;
 use super::Device;
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
-use crate::drivers::{plic, uart};
+use crate::drivers::uart;
 
 const ENTROPY_DEVICE: u32 = 4;
 const REQUEST_QUEUE: u32 = 0;
@@ -79,7 +79,7 @@ impl Rng {
         let deadline = monotonic_nanos().saturating_add(PROBE_TIMEOUT_NS);
         self.device.request_reset();
         if interrupting {
-            plic::enable(self.interrupt_source());
+            self.device.set_interrupt(true);
         }
         self.request = Some(SeedRequest {
             phase: SeedPhase::ResetBeforeRead,
@@ -104,7 +104,7 @@ impl Rng {
             return Poll::Pending;
         };
         if request.interrupting {
-            plic::disable(self.interrupt_source());
+            self.device.set_interrupt(false);
         }
         self.request = None;
         Poll::Ready(match result {

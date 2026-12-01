@@ -30,7 +30,17 @@ impl Device {
     }
 
     pub(super) fn interrupt_source(&self) -> u32 {
-        u32::from(self.0.function.read8(0x3c))
+        self.0.irq.map(u32::from).unwrap_or(u32::MAX)
+    }
+
+    pub(super) fn set_interrupt(&self, enabled: bool) {
+        if let Some(line) = self.0.irq {
+            if enabled {
+                crate::arch::amd64::pic::enable(line);
+            }
+            // Mask this function independently of peers sharing the same INTx line.
+            self.0.function.set_interrupt(enabled);
+        }
     }
 
     pub(super) fn acknowledge_interrupt(&self) {

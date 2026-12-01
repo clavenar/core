@@ -71,6 +71,10 @@ pub(crate) struct Port {
 }
 
 impl Port {
+    pub(crate) fn enable_interrupt(&self) {
+        self.device.set_interrupt(true);
+    }
+
     pub(crate) fn interrupt_source(&self) -> u32 {
         self.device.interrupt_source()
     }

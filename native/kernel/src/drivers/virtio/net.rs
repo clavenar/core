@@ -7,7 +7,7 @@ use super::Device;
 use super::control::DeviceStatus;
 use super::queue::{Queue, QueueError, QueueMemory};
 use crate::arch::monotonic_nanos;
-use crate::drivers::{plic, uart};
+use crate::drivers::uart;
 
 const NETWORK_DEVICE: u32 = 1;
 const MAC_FEATURE: u32 = 1 << 5;
@@ -196,7 +196,7 @@ impl Nic {
     }
 
     pub(crate) fn begin_restart(self) -> NicStartup {
-        plic::disable(self.interrupt_source());
+        self.device.set_interrupt(false);
         let startup = NicStartup::new(self.device);
         // QEMU acknowledges reset immediately. Hold its observation in the fixture image.
         #[cfg(feature = "qemu-netd-restart-test")]
@@ -222,7 +222,7 @@ impl Nic {
     }
 
     pub(crate) fn enable_interrupt(&self) {
-        plic::enable(self.interrupt_source());
+        self.device.set_interrupt(true);
     }
 
     pub(crate) fn acknowledge_interrupt(&self) {
@@ -243,7 +243,7 @@ impl Nic {
     }
 
     pub(crate) fn shutdown(self) {
-        plic::disable(self.interrupt_source());
+        self.device.set_interrupt(false);
         // Keep the DMA buffers reserved while reset takes effect.
         self.device.request_reset();
     }

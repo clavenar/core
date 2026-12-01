@@ -1,4 +1,6 @@
+#[cfg(target_arch = "riscv64")]
 pub(crate) mod plic;
+#[cfg(target_arch = "riscv64")]
 pub(crate) mod rtc;
 #[cfg(target_arch = "riscv64")]
 pub(crate) mod uart;

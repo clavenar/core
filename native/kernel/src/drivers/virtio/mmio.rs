@@ -71,6 +71,15 @@ impl Device {
         FIRST_INTERRUPT + ((self.base - FIRST_WINDOW) / WINDOW_SIZE) as u32
     }
 
+    pub(super) fn set_interrupt(&self, enabled: bool) {
+        use crate::drivers::plic;
+        if enabled {
+            plic::enable(self.interrupt_source());
+        } else {
+            plic::disable(self.interrupt_source());
+        }
+    }
+
     pub(super) fn acknowledge_interrupt(&self) {
         let pending =
             self.read(INTERRUPT_STATUS) & (USED_BUFFER_INTERRUPT | CONFIG_CHANGE_INTERRUPT);

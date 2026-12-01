@@ -48,6 +48,15 @@ impl Function {
         self.set_command(self.read32(4) as u16 | 6);
     }
 
+    pub(crate) fn set_interrupt(self, enabled: bool) {
+        let cmd = self.read32(4) as u16;
+        self.set_command(if enabled {
+            cmd & !(1 << 10)
+        } else {
+            cmd | (1 << 10)
+        });
+    }
+
     fn set_command(self, command: u16) {
         self.select(4);
         // A 16-bit write avoids acknowledging write-one-to-clear PCI status bits.
@@ -199,6 +208,7 @@ impl Transport {
 pub(crate) struct Endpoint {
     pub(crate) function: Function,
     pub(crate) kind: u16,
+    pub(crate) irq: Option<u8>,
     pub(crate) transport: Transport,
 }
 
@@ -236,6 +246,7 @@ impl Devices {
             *slot = Some(Endpoint {
                 function,
                 kind,
+                irq: super::pic::pci_line(function.read8(0x3c), function.read8(0x3d)),
                 transport,
             });
         }
@@ -250,6 +261,7 @@ impl Devices {
         // All task roots now map these BARs. Discovery finishes before driver use.
         unsafe { (&raw mut ENDPOINTS).write(self.0) };
         for dev in self.iter() {
+            dev.function.set_interrupt(false);
             dev.function.set_command(dev.function.read32(4) as u16 | 2);
             let high = dev.transport.device_features(1);
             let _ = write!(

@@ -85,7 +85,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
             32 => {
                 scheduler.preempt(frame);
             }
-            36 => {}
+            33..=47 => {}
             256 => match syscall::dispatch(scheduler, fs, &mut state.nic, frame) {
                 Outcome::Resume { .. } => {}
                 Outcome::Exit(status) => {

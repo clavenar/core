@@ -2,6 +2,7 @@ mod images;
 mod io;
 pub(super) mod paging;
 pub(crate) mod pci;
+pub(crate) mod pic;
 mod pvh;
 mod segments;
 pub(crate) mod serial;

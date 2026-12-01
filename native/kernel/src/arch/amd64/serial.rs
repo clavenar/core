@@ -27,7 +27,6 @@ pub(super) fn interrupt() {
     // Deassert the level before acknowledging IRQ4. The waiter drains RX.
     set_receive_interrupt(false);
     RECEIVED.store(true, core::sync::atomic::Ordering::Relaxed);
-    write_u8(0x20, 0x20);
 }
 
 pub(crate) fn read_byte() -> Option<u8> {
