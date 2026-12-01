@@ -81,7 +81,8 @@ the Cargo command with `--profile dev`. Pass
 
 ### Build a distributable RV64 ELF
 
-With Python 3 and the build prerequisites above, run this from `core`.
+With Python 3.11 or later and the build prerequisites above, run this from
+`core`.
 
 ```sh
 python3 -B xtask/rv64_release.py
@@ -91,6 +92,16 @@ The command builds the default image with the workspace lockfile and
 normalizes source paths in the output. It prints the path to the stripped ELF
 under `target/rv64-release/`. Use that path with the quickstart's QEMU
 `-kernel` option. Pass `--target-dir DIR` to write the build outputs elsewhere.
+
+From a clean Git checkout, build a versioned boot bundle.
+
+```sh
+python3 -B xtask/rv64_release.py --bundle-dir target/release-bundles
+```
+
+In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
+checksums and start QEMU. The bundle records the exact source revision,
+kernel and ABI versions, target and Rust toolchain in `build.json`.
 
 ### Test the guest-only shell in QEMU
 
