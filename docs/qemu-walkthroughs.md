@@ -307,7 +307,8 @@ Signed and unsigned division and remainder follow Wasm integer rules.
 Division by zero and signed division overflow return `Wasm execution
 trapped` with a zero-byte reply.
 An evaluation can execute up to 64 instructions and hold up to eight
-operands.
+operands. It can declare up to eight `i32` locals, initialized to zero on
+each run, and access them with `local.get`, `local.set` and `local.tee`.
 `clv-wasm` validates the complete function and its operand depths before
 execution. SDK callers can reuse the validated `Module` for another run.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)

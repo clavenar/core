@@ -9,6 +9,7 @@
 pub const MAX_MODULE_BYTES: usize = 256;
 const MAX_INSTRUCTIONS: usize = 64;
 const MAX_OPERANDS: usize = 8;
+const MAX_LOCALS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -35,6 +36,9 @@ enum Instruction {
     Nop,
     Drop,
     Select,
+    LocalGet(u8),
+    LocalSet(u8),
+    LocalTee(u8),
     Const(i32),
     Unary(u8),
     Binary(u8),
@@ -84,14 +88,13 @@ impl Module {
         }
         let mut body = Reader(code.vector()?);
         code.finish()?;
-        if body.leb32(false)? != 0 {
-            return Err(Error::UnsupportedModule);
-        }
-        parse_body(body)
+        let locals = parse_locals(&mut body)?;
+        parse_body(body, locals)
     }
 
     pub fn run_i32(&self) -> Result<i32, Error> {
         let mut operands = [0i32; MAX_OPERANDS];
+        let mut locals = [0i32; MAX_LOCALS];
         let mut depth = 0usize;
         // Parsing checked the stack height at every instruction.
         for &instruction in &self.instructions[..self.length] {
@@ -104,6 +107,17 @@ impl Module {
                         operands[first] = operands[first + 1];
                     }
                     depth -= 2;
+                }
+                Instruction::LocalGet(index) => {
+                    operands[depth] = locals[usize::from(index)];
+                    depth += 1;
+                }
+                Instruction::LocalSet(index) => {
+                    depth -= 1;
+                    locals[usize::from(index)] = operands[depth];
+                }
+                Instruction::LocalTee(index) => {
+                    locals[usize::from(index)] = operands[depth - 1];
                 }
                 Instruction::Const(value) => {
                     operands[depth] = value;
@@ -124,7 +138,26 @@ impl Module {
     }
 }
 
-fn parse_body(mut body: Reader<'_>) -> Result<Module, Error> {
+fn parse_locals(body: &mut Reader<'_>) -> Result<usize, Error> {
+    let groups = body.leb32(false)? as usize;
+    if groups > MAX_LOCALS {
+        return Err(Error::LimitExceeded);
+    }
+    let mut total = 0usize;
+    for _ in 0..groups {
+        let count = body.leb32(false)? as usize;
+        if body.byte()? != 0x7f {
+            return Err(Error::UnsupportedModule);
+        }
+        total = total
+            .checked_add(count)
+            .filter(|&count| count <= MAX_LOCALS)
+            .ok_or(Error::LimitExceeded)?;
+    }
+    Ok(total)
+}
+
+fn parse_body(mut body: Reader<'_>, locals: usize) -> Result<Module, Error> {
     let mut instructions = [Instruction::Nop; MAX_INSTRUCTIONS];
     let mut depth = 0usize;
     for length in 0..=MAX_INSTRUCTIONS {
@@ -147,6 +180,18 @@ fn parse_body(mut body: Reader<'_>) -> Result<Module, Error> {
                     return Err(Error::UnsupportedModule);
                 }
                 (Instruction::Select, 3, 1)
+            }
+            0x20..=0x22 => {
+                let index = body.leb32(false)? as usize;
+                if index >= locals {
+                    return Err(Error::InvalidModule);
+                }
+                let index = index as u8;
+                match opcode {
+                    0x20 => (Instruction::LocalGet(index), 0, 1),
+                    0x21 => (Instruction::LocalSet(index), 1, 0),
+                    _ => (Instruction::LocalTee(index), 1, 1),
+                }
             }
             0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
             0x45 | 0x67..=0x69 => (Instruction::Unary(opcode), 1, 1),
@@ -289,9 +334,14 @@ mod tests {
         b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x03\x02\x01\0\x07\x07\x01\x03run\0\0";
 
     fn module(instructions: &[u8]) -> Vec<u8> {
+        module_with_locals(&[0], instructions)
+    }
+
+    fn module_with_locals(locals: &[u8], instructions: &[u8]) -> Vec<u8> {
         let mut bytes = MODULE_HEADER.to_vec();
-        let body = 1 + instructions.len();
-        bytes.extend([10, (body + 2) as u8, 1, body as u8, 0]);
+        let body = locals.len() + instructions.len();
+        bytes.extend([10, (body + 2) as u8, 1, body as u8]);
+        bytes.extend(locals);
         bytes.extend(instructions);
         bytes
     }
@@ -438,6 +488,25 @@ mod tests {
         assert_eq!(eval_i32(&remainder), Ok(0));
         let malformed = module(&[0x41, 1, 0x41, 0, 0x6d, 0xff, 0x0b]);
         assert_eq!(eval_i32(&malformed), Err(Error::UnsupportedModule));
+    }
+
+    #[test]
+    fn validates_local_indices_and_resets_values_between_runs() {
+        let locals = [1, 1, 0x7f];
+        let module = module_with_locals(&locals, &[0x20, 0, 0x41, 1, 0x6a, 0x22, 0, 0x0b]);
+        let compiled = Module::parse(&module).unwrap();
+        assert_eq!(compiled.run_i32(), Ok(1));
+        assert_eq!(compiled.run_i32(), Ok(1));
+
+        let multiple = [2, 1, 0x7f, 1, 0x7f];
+        let set_get = module_with_locals(&multiple, &[0x41, 42, 0x21, 1, 0x20, 1, 0x0b]);
+        assert_eq!(eval_i32(&set_get), Ok(42));
+        let absent = module_with_locals(&locals, &[0x20, 1, 0x0b]);
+        assert_eq!(eval_i32(&absent), Err(Error::InvalidModule));
+        let overflow = module_with_locals(&[1, (MAX_LOCALS + 1) as u8, 0x7f], &[0x20, 0, 0x0b]);
+        assert_eq!(eval_i32(&overflow), Err(Error::LimitExceeded));
+        let wrong_type = module_with_locals(&[1, 1, 0x7e], &[0x20, 0, 0x0b]);
+        assert_eq!(eval_i32(&wrong_type), Err(Error::UnsupportedModule));
     }
 
     #[test]
