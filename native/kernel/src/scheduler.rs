@@ -1100,6 +1100,11 @@ impl Scheduler {
             {
                 // SAFETY: The same stopped service still owns its stack frames.
                 assert!(unsafe { task.address_space.user_stack_is_clear() });
+                if let TaskCompletion::Exited(status) = completion {
+                    crate::drivers::uart::write(b"netd exit status=");
+                    crate::console::write_hex(status);
+                    crate::drivers::uart::write(b"\r\n");
+                }
                 crate::drivers::uart::write(b"netd stopped stack cleared\r\n");
             }
         }

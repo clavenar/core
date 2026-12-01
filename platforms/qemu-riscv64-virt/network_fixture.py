@@ -495,9 +495,7 @@ def build_kernel(target, *, feature=None, ca=None, profile=None, netd_test_case=
 
 
 def service_exit(status):
-    if arch == "amd64":
-        return f"AMD64 user exited status={status} task=".encode()
-    return f" user exit status=0x{status:016x}\r\n".encode()
+    return f"netd exit status=0x{status:016x}\r\n".encode()
 
 
 def task_exit(task, status=0):
@@ -565,16 +563,23 @@ def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), veri
 
         def supply():
             for index, chunk in enumerate(chunks):
-                request = bytearray()
-                while len(request) < 2:
-                    data = peer.recv(2 - len(request))
-                    if not data:
-                        raise RuntimeError("QEMU closed the entropy backend")
-                    request.extend(data)
-                if request != bytes([2, len(chunk)]):
-                    raise RuntimeError(f"Unexpected entropy request {request.hex()}")
-                if on_request is None or on_request(index):
-                    peer.sendall(chunk)
+                remaining = memoryview(chunk)
+                first = True
+                while remaining:
+                    request = bytearray()
+                    while len(request) < 2:
+                        data = peer.recv(2 - len(request))
+                        if not data:
+                            raise RuntimeError("QEMU closed the entropy backend")
+                        request.extend(data)
+                    count = request[1]
+                    if request[0] != 2 or not 0 < count <= len(remaining):
+                        raise RuntimeError(f"Unexpected entropy request {request.hex()}")
+                    if first and on_request is not None and not on_request(index):
+                        return
+                    peer.sendall(remaining[:count])
+                    remaining = remaining[count:]
+                    first = False
 
         pending = workers.submit(supply)
         fd = source.fileno()
@@ -949,7 +954,8 @@ class TlsPeer:
 
     def exchange(self, guest, log, respond, *, terminal=None, cancel_on_fin=False):
         deadline = monotonic() + 7
-        while terminal is None or terminal not in log:
+        start = len(log)
+        while terminal is None or log.find(terminal, start) < 0:
             ready = select([self.host, guest.stdout], [], [], max(0, deadline - monotonic()))[0]
             if not ready or monotonic() >= deadline:
                 raise RuntimeError(f"Timed out during TLS exchange waiting for {terminal!r}")

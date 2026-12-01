@@ -104,6 +104,7 @@ jobs:
             cat "$RUNNER_TEMP/mcp-fixture.log"
             exit 1
           fi
+          python3 -B platforms/qemu-riscv64-virt/network_fixture.py netd-restart-smoke
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-call
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-routed
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
