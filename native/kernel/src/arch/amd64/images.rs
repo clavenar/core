@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 pub(super) fn prepare(
     frames: &mut FrameAllocator<'_>,
     external: [Option<&[u8]>; 2],
+    devices: &super::pci::Devices,
 ) -> (
     [UserEntry; programs::TASK_COUNT],
     [Option<[u8; 32]>; boot_files::EXTERNAL_IMAGE_COUNT],
@@ -49,7 +50,7 @@ pub(super) fn prepare(
                 serial::write(b"AMD64 user ELF rejected\r\n");
             }
         }
-        let root = PageTable::kernel(frames).expect("could not map task kernel");
+        let root = PageTable::kernel(frames, devices).expect("could not map task kernel");
         root.task_space(frames, parsed, programs::task_stack_pages(task).max(4))
             .expect("insufficient AMD64 task frames")
     });

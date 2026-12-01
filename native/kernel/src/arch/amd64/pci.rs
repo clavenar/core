@@ -1,7 +1,9 @@
 //! PCI configuration mechanism one on the reference PC's root bus.
 use super::io::{read_u32, write_u16, write_u32};
-use super::pvh::BootInfo;
+use super::{pvh::BootInfo, serial};
+use clavenar_kernel_portable::frame::FRAME_SIZE;
 use clavenar_kernel_portable::virtio_pci::Region;
+use core::fmt::Write;
 
 #[derive(Clone, Copy)]
 pub(super) struct Function {
@@ -92,9 +94,13 @@ impl Function {
             let length = region.length as usize;
             let base = bar.base.checked_add(offset)?;
             let end = base.checked_add(length)?;
-            if offset.checked_add(length)? > bar.length
+            if base < 1 << 30
+                || offset.checked_add(length)? > bar.length
                 || end > 1usize << 47
-                || map.overlaps_ram(base, end)
+                || map.overlaps_ram(
+                    base & !(FRAME_SIZE - 1),
+                    end.checked_next_multiple_of(FRAME_SIZE)?,
+                )
             {
                 return None;
             }
@@ -156,4 +162,98 @@ pub(super) struct Transport {
     pub(super) multiplier: u32,
     pub(super) isr: Window,
     pub(super) device: Option<Window>,
+}
+
+impl Window {
+    pub(super) fn pages(self) -> impl Iterator<Item = usize> {
+        let start = self.base & !(FRAME_SIZE - 1);
+        let end = (self.base + self.length).next_multiple_of(FRAME_SIZE);
+        (start..end).step_by(FRAME_SIZE)
+    }
+}
+
+impl Transport {
+    pub(super) fn windows(self) -> impl Iterator<Item = Window> {
+        [
+            Some(self.common),
+            Some(self.notify),
+            Some(self.isr),
+            self.device,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn feature_high(self) -> u32 {
+        // The capability parser checked the common configuration size and alignment.
+        unsafe {
+            (self.common.base as *mut u32).write_volatile(1);
+            ((self.common.base + 4) as *const u32).read_volatile()
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Device {
+    pub(super) function: Function,
+    pub(super) kind: u16,
+    pub(super) transport: Transport,
+}
+
+pub(super) struct Devices([Option<Device>; 8]);
+
+impl Devices {
+    pub(super) fn discover(map: &BootInfo) -> Self {
+        let mut devices = [None; 8];
+        let mut slots = devices.iter_mut();
+        for (function, kind) in virtio_functions() {
+            let _ = write!(
+                serial::Writer,
+                "PCI virtio 00:{:02x}.{} type={kind}\r\n",
+                function.slot,
+                function.function
+            );
+            let Some(mut transport) = function.transport(map) else {
+                continue;
+            };
+            // Only the defined common registers, ISR byte and bounded queue/config
+            // windows are mapped. Device accessors check offsets against these spans.
+            transport.common.length = 56;
+            transport.isr.length = 1;
+            transport.notify.length = transport.notify.length.min(64 * 1024);
+            if let Some(window) = &mut transport.device {
+                window.length = window.length.min(FRAME_SIZE);
+            }
+            let Some(slot) = slots.next() else { break };
+            let _ = write!(
+                serial::Writer,
+                "PCI modern transport capabilities present common={:#x} notify={:#x}\r\n",
+                transport.common.base,
+                transport.notify.base
+            );
+            *slot = Some(Device {
+                function,
+                kind,
+                transport,
+            });
+        }
+        Self(devices)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = Device> + '_ {
+        self.0.iter().flatten().copied()
+    }
+
+    pub(super) fn enable_memory(&self) {
+        for dev in self.iter() {
+            dev.function.set_command(dev.function.read32(4) as u16 | 2);
+            let high = dev.transport.feature_high();
+            let _ = write!(
+                serial::Writer,
+                "PCI virtio type={} version1={}\r\n",
+                dev.kind,
+                high & 1
+            );
+        }
+    }
 }

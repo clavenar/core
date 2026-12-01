@@ -29,22 +29,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let map = unsafe { pvh::BootInfo::from_loader(start_info) }.expect("invalid PVH memory map");
     let bytes = map.usable_bytes().expect("invalid PVH RAM size");
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
-    for (device, kind) in pci::virtio_functions() {
-        let _ = write!(
-            serial::Writer,
-            "PCI virtio 00:{:02x}.{} type={kind}\r\n",
-            device.slot,
-            device.function
-        );
-        if let Some(transport) = device.transport(&map) {
-            let _ = write!(
-                serial::Writer,
-                "PCI modern transport capabilities present common={:#x} notify={:#x}\r\n",
-                transport.common.base,
-                transport.notify.base
-            );
-        }
-    }
+    let devices = pci::Devices::discover(&map);
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
     let payload = map.payload().ok().and_then(|bytes| match bytes {
@@ -56,10 +41,11 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         crate::boot_files::empty()
     });
     let direct = external.iter().any(Option::is_some);
-    let (tasks, digests) = images::prepare(&mut frames, external);
+    let (tasks, digests) = images::prepare(&mut frames, external, &devices);
     paging::enable_protection();
     let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
     assert!(space.activate());
+    devices.enable_memory();
     syscall::initialize();
     timer::initialize();
     let hz = timer::calibrate().expect("could not calibrate TSC against PIT channel two");

@@ -151,6 +151,7 @@ class Amd64Boot(unittest.TestCase):
                     "-device", f"virtio-rng-pci,addr=06.0,disable-legacy={mode}",
                 ])
                 self.assertIn(b"PCI virtio 00:06.0 type=4\r\n", output)
+                self.assertIn(b"PCI virtio type=4 version1=1", output)
                 self.assertRegex(output, rb"PCI modern transport capabilities present common=0x[1-9a-f][0-9a-f]+ notify=0x[1-9a-f][0-9a-f]+")
 
     def test_native_abi(self):
