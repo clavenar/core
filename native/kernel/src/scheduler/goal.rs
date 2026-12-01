@@ -35,7 +35,7 @@ use clv_abi::goal::{
     DiscardResult, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus,
     MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
-use clv_abi::net::{HttpsPeer, McpToken};
+use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
@@ -129,10 +129,7 @@ pub(super) struct Goal {
     https_peer: HttpsPeer,
     https_tx: HttpsTxBudget,
     https_rx: HttpsRxBudget,
-    https_available: bool,
-    mcp_init_available: bool,
-    mcp_list_available: bool,
-    mcp_call_available: bool,
+    https_grants: u8,
     mcp_token: Option<McpToken>,
     reads: GoalReads,
     cpu: CpuUsage,
@@ -185,6 +182,15 @@ impl Goal {
         reads: GoalReads,
         rename_policy: RenamePolicy,
     ) -> Self {
+        let https_grants = [
+            (policy.allow_https_probe, HttpsRequest::Probe),
+            (policy.allow_mcp_init, HttpsRequest::McpInit),
+            (policy.allow_mcp_list, HttpsRequest::McpList),
+            (policy.allow_mcp_call, HttpsRequest::McpCall),
+        ]
+        .into_iter()
+        .filter(|(allowed, _)| *allowed)
+        .fold(0, |grants, (_, operation)| grants | operation.grant_bit());
         Self {
             handle,
             options: policy.options,
@@ -200,10 +206,7 @@ impl Goal {
                 remaining: policy.https_rx_limit,
                 received: 0,
             },
-            https_available: policy.allow_https_probe,
-            mcp_init_available: policy.allow_mcp_init,
-            mcp_list_available: policy.allow_mcp_list,
-            mcp_call_available: policy.allow_mcp_call,
+            https_grants,
             mcp_token: None,
             reads,
             cpu: CpuUsage::new(policy.cpu_limit_ms),
@@ -487,6 +490,11 @@ impl Scheduler {
 
     pub(crate) fn goal_guest_only(&self, handle: usize) -> Option<bool> {
         Some(self.shell_goal(handle)?.guest_only)
+    }
+
+    pub(crate) fn goal_https_status(&self, handle: usize) -> Option<(HttpsPeer, u8)> {
+        let goal = self.shell_goal(handle)?;
+        Some((goal.https_peer, goal.https_grants))
     }
 
     pub(crate) fn current_guest_only_launch(&self) -> Option<usize> {

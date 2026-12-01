@@ -15,6 +15,7 @@ use clv_abi::audit::{
     AUDIT_CAPACITY, DenialAlert, DenialDetail, DenialEvent, DenialReason, EgressOperation,
     EgressRecord, PublicationObservation, ReadDecision, ReplyRecord,
 };
+use clv_abi::net::{HttpsPeer, HttpsRequest};
 use clv_abi::{CompletionKind, OPEN_READ, Program};
 pub(super) use options::{GoalCommand, GoalOptions};
 
@@ -104,6 +105,9 @@ pub(super) fn command(
             GoalBudgetScope::LastClosed,
         ),
         (Subcommand::Status, b"") => with_current(current, |goal| show_status(goal.handle)),
+        (Subcommand::Status, b"--https") => {
+            with_current(current, |goal| show_https_status(goal.handle))
+        }
         (Subcommand::Close, b"") => match handle.and_then(goal::close) {
             Some(CloseResult::Closed) => {
                 if let Some(goal) = current.take() {
@@ -601,6 +605,35 @@ fn show_status(handle: usize) {
     if goal::guest_only(handle) == Some(true) {
         print(b"egress=guest-only\r\n");
     }
+}
+
+fn show_https_status(handle: usize) {
+    let Some((peer, grants)) = goal::https_status(handle) else {
+        return print(b"no current goal\r\n");
+    };
+    let peer: &[u8] = match peer {
+        HttpsPeer::Primary => b"primary",
+        HttpsPeer::Secondary => b"secondary",
+        HttpsPeer::Tertiary => b"tertiary",
+        HttpsPeer::Quaternary => b"quaternary",
+    };
+    let mut line = ConsoleLine::new();
+    line.write(b"https_peer=");
+    line.write(peer);
+    line.write(b" grants=");
+    if grants == 0 {
+        return line.finish(&[b"none"]);
+    }
+    let labels: [&[u8]; 4] = [b"https-probe", b"mcp-init", b"mcp-list", b"mcp-call"];
+    let mut separator: &[u8] = b"";
+    for (operation, label) in HttpsRequest::ALL.into_iter().zip(labels) {
+        if grants & operation.grant_bit() != 0 {
+            line.write(separator);
+            line.write(label);
+            separator = b",";
+        }
+    }
+    line.finish(&[]);
 }
 
 fn print_deadline(deadline: GoalDeadline) {

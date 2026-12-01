@@ -21,9 +21,10 @@ pub use clv_abi::goal::{
 };
 use clv_abi::goal::{
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY,
-    GoalCreateRequest, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
+    GOAL_STATUS_HTTPS, GoalCreateRequest, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_rename_batch,
 };
+use clv_abi::net::{HttpsPeer, HttpsRequest};
 use clv_abi::tool::ToolId;
 use clv_abi::{
     MESSAGE_MAX_BYTES, Program, SYS_GOAL_AUDIT, SYS_GOAL_BUDGET, SYS_GOAL_CANCEL, SYS_GOAL_CLOSE,
@@ -893,6 +894,14 @@ pub fn guest_only(goal: usize) -> Option<bool> {
         1 => Some(true),
         _ => None,
     }
+}
+
+/// Reads the selected peer and the unused HTTPS grants for an open goal.
+pub fn https_status(goal: usize) -> Option<(HttpsPeer, u8)> {
+    let (peer, grants, _, _) = ecall(SYS_GOAL_STATUS, goal, GOAL_STATUS_HTTPS, 0, 0, 0);
+    let peer = HttpsPeer::from_selector(peer as u64)?;
+    let grants = (grants < 1 << HttpsRequest::ALL.len()).then_some(grants as u8)?;
+    Some((peer, grants))
 }
 
 pub fn close(goal: usize) -> Option<CloseResult> {

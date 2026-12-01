@@ -891,8 +891,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(saved_command, b"no closed goal to inspect")
             first = self.create_goal(
                 "--children 2 --allow-helper echo --reply-bytes 32 "
-                "--https-tx-bytes 128 --https-rx-bytes 0 --cpu-ms 100 --helper-cpu-ms 20"
+                "--https-tx-bytes 128 --https-rx-bytes 0 --cpu-ms 100 --helper-cpu-ms 20 "
+                "--allow-https-probe --allow-mcp-init --allow-mcp-list --allow-mcp-call"
             )
+            self.expect_line("goal status --https",
+                             b"https_peer=primary grants=https-probe,mcp-init,mcp-list,mcp-call")
             self.agent_child_handle(self.shell.command("agent run --suspended hello"))
             launched = self.shell.command("agent delegate --reply-bytes 4 echo")
             self.assertIn(b"delegated child=0x", launched)
@@ -913,6 +916,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             second = self.create_goal("--reply-bytes 7 --https-tx-bytes 256 --cpu-ms 50 --helper-cpu-ms 10")
             self.expect_line("goal budget", b"available=7 reserved=0 spent=0")
+            self.expect_line("goal status --https", b"https_peer=primary grants=none")
             expect_saved(first, final)
             self.agent_child_handle(self.shell.command("agent run --suspended hello"))
             self.expect_line("goal close", b"goal busy")

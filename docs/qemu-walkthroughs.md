@@ -804,9 +804,11 @@ Use this sequence for a secondary search with a finite allowance.
 
 ```text
 goal create --https-peer secondary --allow-mcp-call --reply-bytes 14 --https-tx-bytes 32768
+goal status --https
 agent run hello --mcp-call
 wait hello
 recv hello
+goal status --https
 goal budget
 goal close
 ```
@@ -814,6 +816,8 @@ goal close
 `goal budget` prints the reply charge and a separate line with
 `https_tx_sent` and `https_tx_remaining`. An omitted `--https-tx-bytes`
 prints an unlimited balance and still counts sent bytes.
+The status view prints `https_peer=secondary grants=mcp-call` before
+admission and `https_peer=secondary grants=none` after the call.
 
 Other boots check that the secondary requires the call grant. Separate
 secondary and fourth-peer cases reject an A record pointing to the primary

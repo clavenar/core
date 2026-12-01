@@ -660,7 +660,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
 
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
-                      expected_denial=None, log=None):
+                      expected_denial=None, https_status=None, log=None):
     guest_only = expected_denial is not None
     status = guest_command(guest, "wait --show-protected hello" if guest_only else "wait hello")
     if guest_only:
@@ -669,6 +669,10 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
             raise RuntimeError("Unexpected result from the protected HTTPS reply check")
     reply = guest_command(guest, "recv --show-protected hello" if guest_only else "recv hello")
     budget = guest_command(guest, "goal budget")
+    if https_status is not None:
+        show = guest_command(guest, "goal status --https")
+        if https_status not in show.splitlines():
+            raise RuntimeError(f"Expected HTTPS grant status {https_status!r}")
     audit = guest_command(guest, "goal audit --egress")
     audit_counts = f"entries={int(guest_only)} overwritten=0".encode()
     if audit_counts not in audit or (guest_only and expected_denial not in audit.splitlines()):
@@ -1461,8 +1465,11 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             spent, exit_status = allowance, 0
         else:
             reply, spent = label + b" invalid response", 1
+    https_status = None
+    if case == "complete":
+        https_status = f"https_peer={profile.selection or 'primary'} grants=none".encode()
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
-                               cancel_reason=cancel_reason, log=log)
+                               cancel_reason=cancel_reason, https_status=https_status, log=log)
     bearer = MCP_FIXTURE_BEARERS.get(case)
     if bearer is not None and bearer.encode() in log:
         raise RuntimeError("The guest console displayed the MCP credential")
@@ -1915,7 +1922,9 @@ def check_required_mcp_token(host, guest, log, *, credentials, profile):
         allowance = start_https_goal(
             guest, log, operation="mcp-call", peer=profile.selection, grant=grant, tx_limit=limit,
         )
-        budget = finish_https_goal(guest, reason, spent=1, allowance=allowance)
+        remaining = "mcp-call" if grant else "mcp-list"
+        https_status = f"https_peer={profile.selection or 'primary'} grants={remaining}".encode()
+        budget = finish_https_goal(guest, reason, spent=1, allowance=allowance, https_status=https_status)
         require_transmit_balance(budget, 0, limit)
         if select([host], [], [], 0.1)[0]:
             raise RuntimeError("The denied MCP goal sent network traffic")

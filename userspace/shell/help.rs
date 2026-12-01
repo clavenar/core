@@ -141,7 +141,7 @@ entries! {
     GoalActions {
         "goal commit" => "Publish the rename before the review expires",
         "goal discard" => "Drop the staged rename",
-        "goal status" => "Show goal state and cancellation reason",
+        "goal status [--https]" => "Show goal state or the selected HTTPS peer and unused grants",
         "goal budget [--last-closed]" => "Show reply, HTTPS traffic, CPU and read budgets",
     },
     Audit {

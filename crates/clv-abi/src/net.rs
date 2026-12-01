@@ -131,6 +131,12 @@ pub enum HttpsRequest {
 }
 
 impl HttpsRequest {
+    pub const ALL: [Self; 4] = [Self::Probe, Self::McpInit, Self::McpList, Self::McpCall];
+
+    pub const fn grant_bit(self) -> u8 {
+        1 << self as u8
+    }
+
     pub const fn from_raw(value: usize) -> Option<Self> {
         match value {
             0 => Some(Self::Probe),

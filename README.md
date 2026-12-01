@@ -249,6 +249,7 @@ and a usable guest RTC when booting the TLS image.
 At `clsh>`, use `--https-peer PEER` on goal creation. The choices are
 `primary` (the default), `secondary`, `tertiary`, and `quaternary`.
 Each HTTPS operation requires its own goal grant.
+Use `goal status --https` to see the selected peer and unused grants.
 Each operation uses its configured peer and path. An HTTPS redirect
 ends the operation with `redirect denied`.
 

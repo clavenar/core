@@ -12,6 +12,9 @@ pub const MAX_CHILDREN: usize = 3;
 /// Select the guest-only policy in SYS_GOAL_STATUS.
 pub const GOAL_STATUS_GUEST_ONLY: usize = 1;
 
+/// Select the HTTPS peer and unused grants in SYS_GOAL_STATUS.
+pub const GOAL_STATUS_HTTPS: usize = 2;
+
 /// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
 pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
 

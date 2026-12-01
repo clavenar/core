@@ -90,13 +90,8 @@ impl Scheduler {
         }
         let (ipv4, bearer_required) = peer_settings(goal.https_peer).ok_or(HttpsStatus::Denied)?;
         let address = goal.https_peer.address_register(ipv4);
-        let grant = match kind {
-            HttpsRequest::Probe => &mut goal.https_available,
-            HttpsRequest::McpInit => &mut goal.mcp_init_available,
-            HttpsRequest::McpList => &mut goal.mcp_list_available,
-            HttpsRequest::McpCall => &mut goal.mcp_call_available,
-        };
-        if !*grant {
+        let grant = kind.grant_bit();
+        if goal.https_grants & grant == 0 {
             return Err(HttpsStatus::Denied);
         }
         if kind != HttpsRequest::Probe && bearer_required && goal.mcp_token.is_none() {
@@ -143,7 +138,7 @@ impl Scheduler {
             exchange.token.insert(McpToken::empty()).buffer()[..bytes.len()].copy_from_slice(bytes);
             goal.mcp_token = None;
         }
-        *grant = false;
+        goal.https_grants &= !grant;
         self.wake_netd(true, false);
         Ok(id)
     }
@@ -204,7 +199,7 @@ impl Scheduler {
             goal.handle == handle
                 && goal.status() == GoalStatus::Ready
                 && !goal.guest_only
-                && (goal.mcp_init_available || goal.mcp_list_available || goal.mcp_call_available)
+                && goal.https_grants & !HttpsRequest::Probe.grant_bit() != 0
         }) else {
             return false;
         };
