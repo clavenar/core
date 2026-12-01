@@ -146,6 +146,7 @@ pub enum HttpsStatus {
     McpSessionExpired = 11,
     AuthenticationRequired = 12,
     ReceiveBudgetExhausted = 13,
+    RateLimited = 14,
 }
 
 impl HttpsStatus {
@@ -164,6 +165,7 @@ impl HttpsStatus {
             11 => Some(Self::McpSessionExpired),
             12 => Some(Self::AuthenticationRequired),
             13 => Some(Self::ReceiveBudgetExhausted),
+            14 => Some(Self::RateLimited),
             _ => None,
         }
     }

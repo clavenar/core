@@ -64,6 +64,7 @@ enum Failure {
     HttpNotFound,
     SessionExpired,
     AuthenticationRequired,
+    RateLimited,
     TruncatedResponse,
     UnexpectedBody,
 }
@@ -160,6 +161,7 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
             HttpsStatus::AuthenticationRequired,
             b"netd HTTPS authentication required\r\n",
         ),
+        Err(Failure::RateLimited) => (HttpsStatus::RateLimited, b"netd HTTPS rate limited\r\n"),
         Err(Failure::TruncatedResponse) => (
             HttpsStatus::InvalidResponse,
             b"netd HTTPS probe truncated response\r\n",
@@ -473,6 +475,7 @@ fn read_response(
                     ResponseError::InvalidResponse => Failure::InvalidResponse,
                     ResponseError::NotFound => Failure::HttpNotFound,
                     ResponseError::AuthenticationRequired => Failure::AuthenticationRequired,
+                    ResponseError::RateLimited => Failure::RateLimited,
                 })?
         {
             return Ok(response);

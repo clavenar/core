@@ -14,6 +14,8 @@ pub(super) enum ResponseError {
     NotFound,
     #[cfg(feature = "tls-probe")]
     AuthenticationRequired,
+    #[cfg(feature = "tls-probe")]
+    RateLimited,
 }
 
 use ResponseError::InvalidResponse;
@@ -163,6 +165,8 @@ fn response_head(
                 return Err(ResponseError::AuthenticationRequired);
             }
             Some(404) => return Err(ResponseError::NotFound),
+            #[cfg(feature = "tls-probe")]
+            Some(429) => return Err(ResponseError::RateLimited),
             _ => return Err(InvalidResponse),
         }
     }

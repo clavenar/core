@@ -44,6 +44,10 @@ AUTHENTICATION_CHALLENGE = (
     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"fixture\"\r\n"
     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
 )
+RATE_LIMIT_RESPONSE = (
+    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\n"
+    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+)
 MCP_FIXTURE_BEARERS = {
     "bearer": "clavenar-qemu-fixture.".ljust(127, "x") + "=",
     "token-in-result": "clavenar-qemu-private-token",
@@ -901,6 +905,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             "unexpected-upgrade": b"netd HTTPS probe invalid response",
             "large-record": b"netd HTTPS probe invalid response",
             "authentication-required": b"netd HTTPS authentication required",
+            "rate-limited": b"netd HTTPS rate limited",
             "missing-challenge": b"netd HTTPS probe invalid response",
             "truncated": b"netd HTTPS probe truncated response",
             "stalled": b"netd HTTPS probe timed out",
@@ -941,6 +946,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         chunks = (head + b"x" * 16000,)
     elif case == "authentication-required":
         chunks = (AUTHENTICATION_CHALLENGE,)
+    elif case == "rate-limited":
+        chunks = (RATE_LIMIT_RESPONSE,)
     elif case == "missing-challenge":
         chunks = (b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",)
     elif case == "wrong-body":
@@ -1001,6 +1008,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     reply = {
         "complete": b"Hello from native HTTPS",
         "authentication-required": b"HTTPS probe authentication required",
+        "rate-limited": b"HTTPS probe rate limited",
         "stalled": b"HTTPS probe timed out",
         "rejected": b"HTTPS probe TLS failed",
     }.get(case, b"HTTPS probe invalid response")
@@ -1071,6 +1079,7 @@ MCP_AUTHENTICATION_CHALLENGES = {
     "authentication-required-list": "tools/list",
     "authentication-required-call": "tools/call",
 }
+MCP_RATE_LIMITS = {"rate-limited-list": "tools/list", "rate-limited-call": "tools/call"}
 MCP_SESSION_RESTARTS = {
     "session-restored-notification": "notifications/initialized",
     "session-restored-list": "tools/list",
@@ -1114,7 +1123,8 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
     protocol_header = None if method == "initialize" else version
     session = f"clavenar-qemu-session-{attempt}"
     stateful = not modern and (case in ("stateful", "session-changed", "paginated", "chunked", "sse")
-                               or case in MCP_SESSION_RESTARTS or case == "session-expired-call")
+                               or case in MCP_SESSION_RESTARTS or case in MCP_RATE_LIMITS
+                               or case == "session-expired-call")
     expected_session = [session] if stateful and method != "initialize" else []
     expected_params = (
         [("mcp-param-search-pattern", "Hello")] if case == "annotated-pattern" and method == "tools/call" else []
@@ -1167,6 +1177,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
         return True
     if method == MCP_AUTHENTICATION_CHALLENGES.get(case):
         server.write(AUTHENTICATION_CHALLENGE)
+        return True
+    if method == MCP_RATE_LIMITS.get(case):
+        server.write(RATE_LIMIT_RESPONSE)
         return True
 
     notification = method == "notifications/initialized"
@@ -1348,6 +1361,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "sse-request": "tools/list",
             **MCP_NOT_FOUND,
             **MCP_AUTHENTICATION_CHALLENGES,
+            **MCP_RATE_LIMITS,
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
         steps = [(method, 1, 1) for method in methods[:count]]
@@ -1378,6 +1392,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                 "nonempty-accepted": b"netd HTTPS probe invalid response",
                 "duplicate-session": b"netd HTTPS probe invalid response",
                 "late-response": b"netd HTTPS probe cancelled",
+                "rate-limited-list": b"netd HTTPS rate limited",
+                "rate-limited-call": b"netd HTTPS rate limited",
             }.get(case) if last else None
             respond = partial(relay_mcp, method=method, case=case, page=page, attempt=attempt, profile=profile,
                               hold_reply=hold_reply if last and case == "late-response" else None)
@@ -1406,6 +1422,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = label + b" session expired", 1
         elif case in MCP_AUTHENTICATION_CHALLENGES:
             reply, spent = label + b" authentication required", 1
+        elif case in MCP_RATE_LIMITS:
+            reply, spent = label + b" rate limited", 1
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
@@ -2106,7 +2124,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                     ("mcp-list", "paginated"), ("mcp-list", "unexpected-session"),
                     ("mcp-call", "input-required"), ("mcp-call", "annotated-pattern"),
                     ("mcp-call", "invalid-pattern-header"), ("mcp-call", "bearer"),
-                    ("mcp-call", "token-in-result"),
+                    ("mcp-call", "token-in-result"), ("mcp-call", "rate-limited-call"),
                 ):
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
@@ -2149,6 +2167,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "sse", "sse-duplicate", "sse-incomplete", "sse-notifications", "sse-request",
                              "session-restored-list", "session-expired-list", "session-expired-call",
                              "stateless-not-found", "authentication-required-list", "authentication-required-call",
+                             "rate-limited-list", "rate-limited-call",
                              "bearer", "token-in-result",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
@@ -2244,7 +2263,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
                      "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
                      "too-many-informational", "unexpected-upgrade", "large-record",
-                     "authentication-required", "missing-challenge"):
+                     "authentication-required", "missing-challenge", "rate-limited"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)

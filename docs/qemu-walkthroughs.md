@@ -380,6 +380,10 @@ as the plain HTTP probe. The fixture rejects conflicting length and
 transfer headers, an oversized chunk and an invalid chunk delimiter.
 It also rejects body framing on informational responses, a third
 informational response and protocol upgrades.
+An authenticated HTTP 429 reaches the goal as a rate-limit failure. The
+fixture sends a `Retry-After` header and sees a single attempt at the
+throttled GET, MCP discovery or MCP tool call.
+[HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4)
 One deadline covers DNS resolution, TCP, TLS, the HTTP exchange and
 shutdown. It is five seconds from admission or the goal deadline,
 whichever comes first.
