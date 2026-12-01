@@ -1,7 +1,8 @@
 #![no_std]
 #![no_main]
 
-use clv::LaunchRequest;
+use clv::{LaunchRequest, agent};
+use clv_abi::tool::TEXT_SEARCH_V1;
 use clv_abi::{ABI_VERSION, GrantKind, MESSAGE_MAX_BYTES, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
 
@@ -13,7 +14,16 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
     }
 
     let file = match grant {
-        kind if kind == GrantKind::File as usize => handle,
+        kind if kind == GrantKind::File as usize => {
+            let mut request = [0; 2];
+            if let Some(LaunchRequest::Received { kind, bytes, .. }) =
+                clv::receive_request(&mut request)
+                && agent::DefinitionId::from_request(kind, bytes) == Some(agent::FIND_GREETING_V2)
+            {
+                search_granted_file();
+            }
+            handle
+        }
         kind if kind == GrantKind::Directory as usize => {
             let Some(file) = open_requested_file(handle) else {
                 read_failed();
@@ -27,6 +37,19 @@ extern "C" fn _start(_task: usize, handle: usize, grant: usize) -> ! {
         read_failed();
     };
     clv::exit(usize::from(!clv::send_reply(ReplyKind::FileData, bytes)));
+}
+
+fn search_granted_file() -> ! {
+    let invocation = agent::FileToolInvocation {
+        tool: TEXT_SEARCH_V1.id,
+        argument: b"Hello",
+        reply_bytes: 18,
+    };
+    let Some(helper) = agent::invoke_file_tool(agent::CURRENT_AGENT, &invocation) else {
+        clv::send_reply(ReplyKind::DelegationFailed, &[]);
+        clv::exit(1);
+    };
+    clv::exit(agent::forward_helper_reply(helper).unwrap_or(2));
 }
 
 fn open_requested_file(directory: usize) -> Option<usize> {

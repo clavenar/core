@@ -52,9 +52,10 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
 
         target_dir = Path(directory) / "cargo"
         grant_example = build_cargo_example(target_dir, "read_grant")
+        grant_elf = grant_example.read_bytes()
         archive = Path(directory) / "programs.cpio"
-        archive.write_bytes(newc_archive(((b"external.elf", grant_example.read_bytes()),)))
-        verify_external_grants(kernel, archive)
+        archive.write_bytes(newc_archive(((b"external.elf", grant_elf),)))
+        verify_external_grants(kernel, archive, sha256(grant_elf).hexdigest())
         stager = build_cargo_example(target_dir, "stage_rename")
         verify_external_publication(kernel, stager, Path(directory) / "publication.img")
         reviewer = build_cargo_example(target_dir, "review_publication")
@@ -87,7 +88,7 @@ def build_cargo_example(target_dir, example):
     return target_dir / TARGET / "release" / "examples" / example
 
 
-def verify_external_grants(kernel, program):
+def verify_external_grants(kernel, program, program_digest):
     with closing(QemuShell(kernel=kernel, qemu_args=("-initrd", str(program)))) as guest:
         boot = guest.read_prompt("external grant boot")
         assert b" program=external" in boot, boot
@@ -110,6 +111,27 @@ def verify_external_grants(kernel, program):
         assert b"available=0 reserved=0 spent=18" in budget, budget
         closed = guest.command("goal close").splitlines()
         assert b"goal closed" in closed, closed
+
+        search_goal = "goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36"
+        assert b"goal created 0x" in guest.command(search_goal)
+        denied = guest.command("agent run external --mock find-greeting@2")
+        assert b"cannot start agent" in denied.splitlines(), denied
+        assert b"goal closed" in guest.command("goal close").splitlines()
+
+        assert b"goal created 0x" in guest.command(search_goal + " --agent-sha256 " + program_digest)
+        grant = guest.command("goal grant-file --delegate-to grep --argument Hello /hello.txt")
+        assert b"file granted" in grant, grant
+        launch = guest.command("agent run external --mock find-greeting@2")
+        assert b"agent=0x" in launch, launch
+        status = guest.command("agent status")
+        assert b"definition=find-greeting@2 sha256=" in status, status
+        assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+        assert HELLO_TEXT in guest.command("recv external").splitlines()
+        assert b"tool=text.search@1" in guest.command("goal audit")
+        budget = guest.command("goal budget")
+        assert b"available=0 reserved=0 spent=36" in budget, budget
+        assert b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0" in budget, budget
+        assert b"goal closed" in guest.command("goal close").splitlines()
 
         guest.command("mkdir /work")
         guest.command("mkdir /private")

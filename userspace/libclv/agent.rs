@@ -30,7 +30,8 @@ use clv_abi::{
 };
 
 use super::{
-    ReceiveError, ecall, ecall6, received_bytes, syscall, syscall_result, with_stack_bytes,
+    ChildReply, ChildStatus, ReceiveError, ecall, ecall6, received_bytes, syscall, syscall_result,
+    with_stack_bytes,
 };
 
 /// Creates the goal's agent and starts its child in one call.
@@ -370,6 +371,20 @@ pub fn invoke_file_tool(agent: usize, request: &FileToolInvocation<'_>) -> Optio
         request.argument,
         0,
     )
+}
+
+/// Waits for the helper's reservation to settle, then forwards its typed reply.
+pub fn forward_helper_reply(helper: usize) -> Option<usize> {
+    let status = super::wait(helper);
+    let mut buffer = [0; MESSAGE_MAX_BYTES];
+    match (status, super::receive_reply(helper, &mut buffer)) {
+        (Some(ChildStatus::Exited(code)), Some(ChildReply::Received { kind, bytes, .. }))
+            if super::send_reply(kind, bytes) =>
+        {
+            Some(code)
+        }
+        _ => None,
+    }
 }
 
 /// Invokes the file tool with stdin and stdout using its approved literal.

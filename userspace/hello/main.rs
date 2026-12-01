@@ -356,17 +356,7 @@ fn supervise_helper(helper: Option<usize>) -> usize {
     let Some(helper) = helper else {
         return delegation_failed();
     };
-    // Finish the helper and return its unused reservation before forwarding the reply.
-    let status = clv::wait(helper);
-    let mut buffer = [0; MESSAGE_MAX_BYTES];
-    match (status, clv::receive_reply(helper, &mut buffer)) {
-        (Some(ChildStatus::Exited(code)), Some(ChildReply::Received { kind, bytes, .. }))
-            if clv::send_reply(kind, bytes) =>
-        {
-            code
-        }
-        _ => 2,
-    }
+    agent::forward_helper_reply(helper).unwrap_or(2)
 }
 
 fn supervise_stdio_tool(request: &agent::FileToolInvocation<'_>) -> usize {

@@ -607,6 +607,10 @@ impl Scheduler {
             if loaded != Some(expected) {
                 return Err(ProgramDigestMismatch);
             }
+            if options.checkpoint {
+                // Recovery currently reconstructs the embedded hello launch.
+                return Err(Unavailable);
+            }
         }
         let agent = self.next_handle;
         let binding =

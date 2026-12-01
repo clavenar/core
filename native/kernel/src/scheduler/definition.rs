@@ -32,11 +32,11 @@ impl AgentBinding {
             && let MessageKind::Request(kind) = message.kind
         {
             let id = DefinitionId::from_request(kind, message.bytes(false)).filter(|id| {
-                // The owner must pin an external organizer's boot ELF before it can use this definition.
+                // The owner pins an external agent's boot ELF before it can use these definitions.
                 program == id.intent.program() as usize
                     || (pinned_external
                         && kind == RequestKind::PlanDefinition
-                        && *id == ORGANIZE_FILE_V4)
+                        && matches!(*id, FIND_GREETING_V2 | ORGANIZE_FILE_V4))
             });
             definition = match id {
                 Some(FIND_GREETING_V1) => Some(include_bytes!(concat!(

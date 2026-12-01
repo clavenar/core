@@ -288,6 +288,28 @@ The program opens the relative name with `open_at`. An absolute path or a
 parent traversal out of `/work` returns `cannot read requested file` and exit
 status 1. The directory grant issues read-only handles.
 
+#### Run a pinned local search as an independent agent
+
+Boot the `read_grant` ELF from the previous example. Compute its SHA-256
+with `sha256sum` on Linux and substitute it for `SHA256` in the guest.
+
+```text
+goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36 --agent-sha256 SHA256
+goal grant-file --delegate-to grep --argument Hello /hello.txt
+agent run external --mock find-greeting@2
+wait external
+recv external
+agent status
+goal audit
+goal budget
+goal close
+```
+
+The independent agent calls the same pinned `text.search@1` helper and
+receives `Hello from RamFS`. The budgets show 18 read bytes and 36 reply
+bytes spent. The definition appears in `agent status` and the audit
+attributes the tool to the agent's launch.
+
 #### Stage a reviewed rename as an independent agent
 
 Build the `stage_rename` Cargo example using the same command with
