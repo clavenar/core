@@ -426,6 +426,13 @@ fixture response puts a 16,000-byte body in a single record. After
 decryption the HTTP layer rejects it under the 1 KiB response body limit.
 [TLS 1.3 record limits](https://www.rfc-editor.org/rfc/rfc9846.html#section-5.2)
 
+An HTTP 401 with a `WWW-Authenticate` challenge from the verified peer
+ends the request and reports `authentication required`. The HTTPS
+fixture also checks a 401 with no challenge, which reports an invalid
+response. The MCP fixture stops at the challenge during discovery or
+invocation and observes the original request once.
+[HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)
+
 ### Restart netd after a fault
 
 With the HTTPS fixture prerequisites, run this at the Linux prompt in `core`.

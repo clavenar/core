@@ -12,6 +12,8 @@ pub(super) const MAX_SESSION_ID_BYTES: usize = 128;
 pub(super) enum ResponseError {
     InvalidResponse,
     NotFound,
+    #[cfg(feature = "tls-probe")]
+    AuthenticationRequired,
 }
 
 use ResponseError::InvalidResponse;
@@ -150,6 +152,15 @@ fn response_head(
                     return Err(InvalidResponse);
                 }
                 start = end;
+            }
+            #[cfg(feature = "tls-probe")]
+            Some(401)
+                if response.headers.iter().any(|header| {
+                    header.name.eq_ignore_ascii_case("WWW-Authenticate")
+                        && !header.value.trim_ascii().is_empty()
+                }) =>
+            {
+                return Err(ResponseError::AuthenticationRequired);
             }
             Some(404) => return Err(ResponseError::NotFound),
             _ => return Err(InvalidResponse),

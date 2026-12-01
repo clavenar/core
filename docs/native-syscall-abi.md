@@ -501,9 +501,14 @@ and the goal deadline.
 
 HTTPS status values are 1 complete, 2 grant denied, 3 unavailable, 4 timed
 out, 5 DNS failure, 6 destination denied, 7 TLS failure, 8 invalid
-response, 9 transmit budget exhausted, 10 guest-only egress denied and
-11 MCP session expired. Status 11 means the authenticated peer returned
-HTTP 404 to a POST carrying a negotiated MCP session ID.
+response, 9 transmit budget exhausted, 10 guest-only egress denied,
+11 MCP session expired and 12 authentication required. Status 11 means
+the authenticated peer returned HTTP 404 to a POST carrying a negotiated
+MCP session ID.
+Status 12 means the authenticated HTTPS peer sent HTTP 401 with a
+nonempty `WWW-Authenticate` header. The request ends with that status.
+[HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)
+
 Since 0.1.49, the kernel records a timeout at the exchange deadline even
 if `netd` has yet to complete it. An earlier goal deadline still cancels
 the goal. Since 0.1.51, a request that stays queued to its five-second

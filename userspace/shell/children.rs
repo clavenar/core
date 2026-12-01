@@ -912,6 +912,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 Some(TransmitBudgetExhausted) => b" transmit budget exhausted",
                 Some(EgressDenied) => b" denied by guest-only egress policy",
                 Some(McpSessionExpired) => b" session expired",
+                Some(AuthenticationRequired) => b" authentication required",
                 _ => b" invalid response",
             };
             print_line(&[operation, reason]);

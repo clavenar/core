@@ -47,6 +47,7 @@ enum Failure {
     InvalidResponse,
     HttpNotFound,
     SessionExpired,
+    AuthenticationRequired,
     TruncatedResponse,
     UnexpectedBody,
 }
@@ -136,6 +137,10 @@ fn report(result: Result<usize, Failure>, kind: HttpsRequest) -> (HttpsStatus, &
         Err(Failure::SessionExpired) => (
             HttpsStatus::McpSessionExpired,
             b"netd MCP session expired\r\n",
+        ),
+        Err(Failure::AuthenticationRequired) => (
+            HttpsStatus::AuthenticationRequired,
+            b"netd HTTPS authentication required\r\n",
         ),
         Err(Failure::TruncatedResponse) => (
             HttpsStatus::InvalidResponse,
@@ -306,10 +311,12 @@ impl HttpsConnection<'_, '_> {
         tls.write_all(body)?;
         tls.flush()?;
         let result = read_response(&mut tls, expected, response);
-        if result
-            .as_ref()
-            .is_err_and(|error| !matches!(error, Failure::HttpNotFound))
-        {
+        if result.as_ref().is_err_and(|error| {
+            !matches!(
+                error,
+                Failure::HttpNotFound | Failure::AuthenticationRequired
+            )
+        }) {
             return result;
         }
         if let Ok(head) = &result
@@ -439,6 +446,7 @@ fn read_response(
                 .map_err(|error| match error {
                     ResponseError::InvalidResponse => Failure::InvalidResponse,
                     ResponseError::NotFound => Failure::HttpNotFound,
+                    ResponseError::AuthenticationRequired => Failure::AuthenticationRequired,
                 })?
         {
             return Ok(response);

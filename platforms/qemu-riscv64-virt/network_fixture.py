@@ -39,6 +39,10 @@ dns_port = 53
 http_port = 8080
 tcp_fin, tcp_syn, tcp_rst, tcp_ack = 0x01, 0x02, 0x04, 0x10
 prompt = b"\x1b[32mclsh> \x1b[0m"
+AUTHENTICATION_CHALLENGE = (
+    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"fixture\"\r\n"
+    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+)
 
 
 class HttpsFixture(NamedTuple):
@@ -879,6 +883,8 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
             "too-many-informational": b"netd HTTPS probe invalid response",
             "unexpected-upgrade": b"netd HTTPS probe invalid response",
             "large-record": b"netd HTTPS probe invalid response",
+            "authentication-required": b"netd HTTPS authentication required",
+            "missing-challenge": b"netd HTTPS probe invalid response",
             "truncated": b"netd HTTPS probe truncated response",
             "stalled": b"netd HTTPS probe timed out",
             "wrong-body": b"netd HTTPS probe unexpected body",
@@ -916,6 +922,10 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     elif case == "large-record":
         head = b"HTTP/1.1 200 OK\r\nContent-Length: 16000\r\nConnection: close\r\n\r\n"
         chunks = (head + b"x" * 16000,)
+    elif case == "authentication-required":
+        chunks = (AUTHENTICATION_CHALLENGE,)
+    elif case == "missing-challenge":
+        chunks = (b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",)
     elif case == "wrong-body":
         chunks = chunks[:-1] + (body[5:].upper(),)
 
@@ -973,6 +983,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
 
     reply = {
         "complete": b"Hello from native HTTPS",
+        "authentication-required": b"HTTPS probe authentication required",
         "stalled": b"HTTPS probe timed out",
         "rejected": b"HTTPS probe TLS failed",
     }.get(case, b"HTTPS probe invalid response")
@@ -1037,6 +1048,10 @@ MCP_NOT_FOUND = {
     "session-expired-list": "tools/list",
     "session-expired-call": "tools/call",
     "stateless-not-found": "tools/list",
+}
+MCP_AUTHENTICATION_CHALLENGES = {
+    "authentication-required-list": "tools/list",
+    "authentication-required-call": "tools/call",
 }
 MCP_SESSION_RESTARTS = {
     "session-restored-notification": "notifications/initialized",
@@ -1127,6 +1142,9 @@ def relay_mcp(server, request, *, method, case, page=1, attempt=1, profile=defau
 
     if method == MCP_NOT_FOUND.get(case) or (attempt == 1 and method == MCP_SESSION_RESTARTS.get(case)):
         server.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        return True
+    if method == MCP_AUTHENTICATION_CHALLENGES.get(case):
+        server.write(AUTHENTICATION_CHALLENGE)
         return True
 
     notification = method == "notifications/initialized"
@@ -1301,6 +1319,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             "sse-incomplete": "tools/list",
             "sse-request": "tools/list",
             **MCP_NOT_FOUND,
+            **MCP_AUTHENTICATION_CHALLENGES,
         }.get(case, methods[count - 1])
         page_count = MCP_PAGE_COUNTS.get(case, 1)
         steps = [(method, 1, 1) for method in methods[:count]]
@@ -1357,6 +1376,8 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
             reply, spent = b"no message", 0
         elif case.startswith("session-expired-"):
             reply, spent = label + b" session expired", 1
+        elif case in MCP_AUTHENTICATION_CHALLENGES:
+            reply, spent = label + b" authentication required", 1
         elif case == "unicode-result":
             reply, spent, exit_status = MCP_UNICODE_RESULT.encode(), allowance, 0
         elif case in ("complete", "stateful", "wide-catalog", "paginated", "chunked", "sse", "sse-notifications",
@@ -1993,7 +2014,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
                              "paginated", "cross-page-duplicate", "chunked", "informational",
                              "sse", "sse-duplicate", "sse-incomplete", "sse-notifications", "sse-request",
                              "session-restored-list", "session-expired-list", "session-expired-call",
-                             "stateless-not-found",
+                             "stateless-not-found", "authentication-required-list", "authentication-required-call",
                              "missing-grant", "guest-only", "wrong-schema", "call-wrong-id",
                              "tool-error", "max-result", "oversized", "control-text",
                              "unicode-result", "unicode-control", "unicode-linebreak",
@@ -2072,7 +2093,8 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
 
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
                      "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
-                     "too-many-informational", "unexpected-upgrade", "large-record"):
+                     "too-many-informational", "unexpected-upgrade", "large-record",
+                     "authentication-required", "missing-challenge"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
             print(f"Host verified HTTPS response case {case}", flush=True)
