@@ -3703,6 +3703,7 @@ Run the same workspace and grant commands above, then launch
 `agent run hello --plan organize-file@2`. [Broker setup](#run-a-model-backed-plan) · [Revision 2 definition](../userspace/hello/definitions/organize-file-v2.toml)
 
 The broker submits a fixed organizer task with `search` and `skip` choices.
+The adapter rejects model replies that carry structured tool calls.
 The guest's file and destination stay in RamFS and its grant. A `search`
 decision runs the same local check, staging and review sequence. A `skip`
 decision spends zero read bytes and leaves an empty diff. Use `recv hello` after

@@ -303,6 +303,10 @@ class OllamaPlannerTest(unittest.TestCase):
             {"function": {"name": "text.search", "arguments": {"pattern": "Hello"}}}
         ]
         self.assertIsNone(read_decision(reply))
+        for malformed in ("", {}, False):
+            with self.subTest(tool_calls=malformed):
+                message["tool_calls"] = malformed
+                self.assertIsNone(read_decision(reply))
 
 
 class HostJournalTest(unittest.TestCase):

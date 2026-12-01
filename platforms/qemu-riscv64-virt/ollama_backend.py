@@ -137,7 +137,11 @@ def choose_action(
 
 def read_decision(reply: dict) -> str | None:
     message = reply.get("message")
-    if reply.get("done_reason") != "stop" or not isinstance(message, dict):
+    if (
+        reply.get("done_reason") != "stop"
+        or not isinstance(message, dict)
+        or message.get("tool_calls") not in (None, [])
+    ):
         return None
     content = message.get("content")
     if not isinstance(content, str):
