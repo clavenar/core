@@ -1,7 +1,7 @@
 use super::pvh::BootInfo;
 use crate::memory::address_space::AddressSpace;
 use crate::memory::usercopy::{UserMemory, UserRange};
-use clavenar_kernel_portable::elf::{self, Machine};
+use clavenar_kernel_portable::elf;
 use clavenar_kernel_portable::frame::{FRAME_SIZE, Frame, FrameAllocator};
 use core::arch::{asm, x86_64::__cpuid};
 use core::ptr;
@@ -30,6 +30,7 @@ const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 #[derive(Clone, Copy)]
 pub(super) struct PageTable(usize);
 
+#[derive(Clone, Copy)]
 pub(super) struct UserEntry {
     pub(super) ip: usize,
     pub(super) space: AddressSpace,
@@ -106,29 +107,40 @@ impl PageTable {
         None
     }
 
-    pub(super) fn load_image(
+    pub(super) fn task_space(
         &self,
         frames: &mut FrameAllocator<'_>,
-        bytes: &[u8],
-        maximum: usize,
+        image: Option<elf::Image<'_>>,
+        stack_pages: usize,
     ) -> Option<UserEntry> {
-        let image = elf::parse_for(Machine::Amd64, bytes, maximum, true)?;
+        let ip = image.as_ref().map_or(0, |image| image.entry);
         const STACK_TOP: usize = 0x0080_0000;
-        const STACK_SIZE: usize = 4 * FRAME_SIZE;
+        let stack_size = stack_pages.checked_mul(FRAME_SIZE)?;
         let range = |segment: &elf::Segment<'_>| UserRange {
             base: segment.base,
             size: segment.memory_size,
         };
         let memory = UserMemory {
-            text: range(&image.text),
-            data: image.data.as_ref().map(range),
+            text: image
+                .as_ref()
+                .map(|image| range(&image.text))
+                .unwrap_or(UserRange {
+                    base: elf::USER_TEXT_BASE,
+                    size: 0,
+                }),
+            data: image
+                .as_ref()
+                .and_then(|image| image.data.as_ref())
+                .map(range),
             stack: UserRange {
-                base: STACK_TOP - STACK_SIZE,
-                size: STACK_SIZE,
+                base: STACK_TOP.checked_sub(stack_size)?,
+                size: stack_size,
             },
         };
-        self.load_segment(frames, &image.text, USER)?;
-        let data = if let Some(segment) = image.data {
+        if let Some(image) = &image {
+            self.load_segment(frames, &image.text, USER)?;
+        }
+        let data = if let Some(segment) = image.and_then(|image| image.data) {
             let current = self.load_segment(frames, &segment, USER | WRITE | NX)?;
             let initial = frames.allocate_zeroed_frames(current.len())?;
             for (dest, source) in initial.iter_mut().zip(current.iter_mut()) {
@@ -138,7 +150,7 @@ impl PageTable {
         } else {
             None
         };
-        let stack = frames.allocate_zeroed_frames(STACK_SIZE / FRAME_SIZE)?;
+        let stack = frames.allocate_zeroed_frames(stack_pages)?;
         for (index, frame) in stack.iter().enumerate() {
             self.map(
                 frames,
@@ -148,10 +160,7 @@ impl PageTable {
             )?;
         }
         let space = AddressSpace::new(self.0, memory, stack, data);
-        Some(UserEntry {
-            ip: image.entry,
-            space,
-        })
+        Some(UserEntry { ip, space })
     }
 
     fn load_segment<'a>(

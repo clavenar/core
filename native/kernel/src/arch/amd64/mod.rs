@@ -1,4 +1,5 @@
 mod files;
+mod images;
 mod io;
 pub(super) mod paging;
 mod pvh;
@@ -30,72 +31,39 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
-    let root = paging::PageTable::kernel(&mut frames).expect("could not map kernel");
     let payload = map.payload().ok().and_then(|bytes| match bytes {
         Some(bytes) => crate::boot_files::parse(bytes),
         None => Some(crate::boot_files::empty()),
     });
-    let (external, assets) = match payload {
-        Some(([external, None], assets)) => (external, Some(assets)),
-        _ => {
-            serial::write(b"AMD64 boot module rejected\r\n");
-            (None, None)
-        }
-    };
-    if let Some(assets) = assets {
-        files::mount(assets);
-    }
-    let shell_image = crate::programs::BOOT_IMAGES[crate::programs::SHELL_TASK_INDEX];
-    let builtin = root
-        .load_image(
-            &mut frames,
-            shell_image.elf.expect("missing boot shell"),
-            shell_image.max_bytes,
-        )
-        .expect("invalid boot shell");
-    let shell = task::Task::new(builtin, true);
-    let launch = if let Some(bytes) = external {
-        let external_root =
-            paging::PageTable::kernel(&mut frames).expect("could not map external task kernel");
-        let image = (bytes.len() <= crate::boot_files::MAX_EXTERNAL_ELF_BYTES)
-            .then(|| external_root.load_image(&mut frames, bytes, clv_abi::USER_IMAGE_MAX_BYTES))
-            .flatten();
-        if let Some(image) = image {
-            use sha2::{Digest, Sha256};
-            let _ = write!(
-                serial::Writer,
-                "AMD64 user ELF entry={:#x}\r\nAMD64 user ELF sha256=",
-                image.ip
-            );
-            for byte in Sha256::digest(bytes) {
-                let _ = write!(serial::Writer, "{byte:02x}");
-            }
-            serial::write(b"\r\n");
-            task::queue_shell(shell);
-            task::Task::new(image, false)
+    let (external, assets) = payload.unwrap_or_else(|| {
+        serial::write(b"AMD64 boot module rejected\r\n");
+        crate::boot_files::empty()
+    });
+    files::mount(assets);
+    let tasks = images::prepare(&mut frames, external);
+    let shell = task::Task::new(tasks[crate::programs::SHELL_TASK_INDEX], true);
+    let launch = if external.iter().any(Option::is_some) {
+        let mut ready = [clv_abi::Program::External, clv_abi::Program::External2]
+            .into_iter()
+            .map(|program| tasks[crate::programs::task_index(program)])
+            .filter(|image| image.ip != 0)
+            .map(|image| task::Task::new(image, false));
+        if let Some(first) = ready.next() {
+            task::queue([ready.next(), Some(shell)]);
+            first
         } else {
-            serial::write(b"AMD64 user ELF rejected\r\n");
             shell
         }
     } else {
-        let hello_root =
-            paging::PageTable::kernel(&mut frames).expect("could not map hello kernel");
-        let image = crate::programs::BOOT_IMAGES[crate::programs::INITIAL_TASK_INDEX];
-        let hello = hello_root
-            .load_image(
-                &mut frames,
-                image.elf.expect("missing hello image"),
-                image.max_bytes,
-            )
-            .expect("invalid hello image");
-        task::queue_shell(shell);
-        task::Task::new(hello, false)
+        task::queue([None, Some(shell)]);
+        task::Task::new(tasks[crate::programs::INITIAL_TASK_INDEX], false)
     };
     paging::enable_protection();
-    assert!(paging::activate_root(root.address()));
+    let space = tasks[crate::programs::SHELL_TASK_INDEX].space;
+    assert!(space.activate());
     syscall::initialize();
     timer::initialize();
-    let root = root.address();
+    let root = space.root_address();
     let _ = write!(
         serial::Writer,
         "AMD64 kernel page table={root:#x} W^X enabled\r\n"

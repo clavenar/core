@@ -25,16 +25,15 @@ impl Task {
     }
 }
 
-static mut BOOT_SHELL: Option<Task> = None;
+static mut READY: [Option<Task>; 2] = [None, None];
 
-pub(super) fn queue_shell(shell: Task) {
-    // The single boot CPU prepares the shell before launching external code.
-    unsafe { (&raw mut BOOT_SHELL).write(Some(shell)) };
+pub(super) fn queue(ready: [Option<Task>; 2]) {
+    unsafe { (&raw mut READY).write(ready) };
 }
 
 pub(super) fn finish() -> ! {
     // Trap entry masks interrupts. Each task can be selected only once.
-    if let Some(task) = unsafe { (*(&raw mut BOOT_SHELL)).take() } {
+    if let Some(task) = unsafe { (*(&raw mut READY)).iter_mut().find_map(Option::take) } {
         task.enter()
     }
     idle()

@@ -120,6 +120,18 @@ class Amd64Boot(unittest.TestCase):
         boot_until(None, b"Hello from RamFS", kernel=BUILD / TARGET / "debug/clavenar-kernel",
                    interactions=[(b"clsh> ", b"cat /hello.txt\n")])
 
+    def test_two_independent_archive_programs(self):
+        first = build_cargo_example(BUILD, "fault_probe", target=TARGET)
+        second = build_cargo_example(BUILD, "abi_probe", target=TARGET)
+        with TemporaryDirectory() as directory:
+            archive = Path(directory) / "boot.cpio"
+            archive.write_bytes(newc_archive([(b"external.elf", first.read_bytes()),
+                                             (b"external2.elf", second.read_bytes())]))
+            boot_until(archive, b"Hello from RamFS", interactions=[
+                (b"AMD64 user fault vector=6 ", None), (b"AMD64 user exited status=0", None),
+                (b"clsh> ", b"cat /hello.txt\n"),
+            ])
+
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
         output = boot_until(image, b"AMD64 user exited status=0\r\n")
