@@ -6,7 +6,7 @@ use crate::drivers::virtio::{
 use crate::fs::ramfs::{InitrdAssets, RamFs};
 use crate::network::Network;
 use crate::programs::{EXTERNAL_IMAGE_COUNT, TASK_COUNT};
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Scheduler, deadline::next_deadline};
 use crate::syscall::{self, Outcome};
 use clv_abi::TaskCompletion;
 use clv_abi::agent::SHA256_BYTES;
@@ -110,6 +110,10 @@ fn service_events(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Netwo
 
 fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network, frame: &mut TrapFrame) {
     while !scheduler.resume_runnable(frame) {
+        timer::arm_idle(
+            next_deadline(scheduler, network),
+            network.needs_timer_poll(),
+        );
         // Kernel-mode IRQ stubs only acknowledge hardware and set wake flags.
         unsafe {
             asm!("sti", "hlt", "cli", options(nomem, nostack));
@@ -117,6 +121,7 @@ fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network, fram
         service_events(scheduler, fs, network);
         expire(scheduler, fs);
     }
+    timer::arm_quantum();
 }
 
 pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
@@ -134,6 +139,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
         match frame.vector {
             32 | super::apic::TIMER_VECTOR => {
                 scheduler.preempt(frame);
+                timer::arm_quantum();
             }
             33..=47 => {}
             256 => match syscall::dispatch(scheduler, fs, &mut network.nic, frame) {

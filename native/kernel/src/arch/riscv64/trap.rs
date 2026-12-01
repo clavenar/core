@@ -11,7 +11,7 @@ use crate::fs::ramfs::RamFs;
 use crate::memory::address_space::AddressSpace;
 use crate::memory::usercopy::SSTATUS_SUM;
 use crate::programs::{INITIAL_TASK_INDEX, NETD_TASK_INDEX, TASK_COUNT};
-use crate::scheduler::Scheduler;
+use crate::scheduler::{Scheduler, deadline::next_deadline};
 use crate::syscall;
 
 #[cfg(feature = "qemu-supervisor-memory-test")]
@@ -426,23 +426,6 @@ fn arm_timer(scheduler: &Scheduler, network: &Network) {
         next_deadline(scheduler, network),
         scheduler.current_cpu_remaining_ns(),
     );
-}
-
-fn next_deadline(scheduler: &Scheduler, network: &Network) -> Option<u64> {
-    let restart_deadline = network.restart_deadline();
-    scheduler
-        .goal_deadline_ns()
-        .into_iter()
-        .chain(scheduler.netd_deadline())
-        .chain(scheduler.netd_startup_deadline())
-        .chain(scheduler.https_service_deadline())
-        .chain(scheduler.host_reply_deadline())
-        .chain(scheduler.journal_save_deadline())
-        .chain(scheduler.denial_watch_deadline())
-        .chain(scheduler.external_review_deadline_ns())
-        .chain(network.nic.as_ref().and_then(Nic::deadline))
-        .chain(restart_deadline)
-        .min()
 }
 
 // SAFETY: The trap stub uses this unique symbol with the RISC-V C ABI.

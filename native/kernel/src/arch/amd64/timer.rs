@@ -32,6 +32,19 @@ fn arm_after(interval_ns: u64) {
     }
 }
 
+pub(super) fn arm_idle(deadline: Option<u64>, poll_devices: bool) {
+    let now = monotonic_nanos();
+    let interval = deadline.map(|deadline| deadline.saturating_sub(now));
+    match (poll_devices, interval) {
+        (true, ns) => arm_after(ns.unwrap_or(QUANTUM_NS).min(QUANTUM_NS)),
+        (false, Some(ns)) => arm_after(ns),
+        (false, None) if LOCAL_HZ.load(Ordering::Relaxed) != 0 => {
+            super::apic::LocalApic::mapped().unwrap().count_down(0);
+        }
+        (false, None) => super::pic::set_pit_enabled(false),
+    }
+}
+
 pub(super) fn arm_quantum() {
     arm_after(QUANTUM_NS);
 }

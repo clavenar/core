@@ -150,9 +150,6 @@ extern "C" fn amd64_trap(frame: &mut TrapFrame, user_ticks: u64) {
     } else if (32..48).contains(&frame.vector) {
         super::pic::acknowledge((frame.vector - 32) as u8);
     }
-    if local_timer || frame.vector == 32 {
-        super::timer::arm_quantum();
-    }
     if frame.cs & 3 == 3 {
         return super::task::handle(frame, user_ticks);
     }

@@ -202,6 +202,23 @@ class Amd64Boot(unittest.TestCase):
                 self.assertIn(expected, guest.read_prompt("boot"))
                 self.assertIn(b"Hello from RamFS", guest.command("cat /hello.txt"))
 
+    def test_idle_deadlines_are_ordered(self):
+        args = ["--arch", "amd64", "--accel", os.getenv("CLV_AMD64_ACCEL", "tcg"), "--mode", "probe-only"]
+        with closing(QemuShell(broker_args=args)) as guest:
+            guest.read_prompt("boot")
+            for command, expected in (
+                ("goal create --timeout-ms 900", b"goal created"),
+                ("agent run --suspended hello", b"child=0x"),
+                ("goal observe --on-read-budget-denial echo --timeout-ms 100", b"goal monitor=0x"),
+                ("event", b"goal monitor cancelled"),
+                ("goal observe --collect", b"read-denial watch expired"),
+                ("agent status", b"Suspended child="),
+                ("event", b"hello cancelled"),
+                ("wait hello", b"hello cancelled reason=deadline"),
+                ("goal close", b"goal closed"),
+            ):
+                self.assertIn(expected, guest.command(command), command)
+
     def test_preempted_simd_contexts(self):
         image = build_cargo_example(BUILD, "simd_probe", target=TARGET).read_bytes()
         with TemporaryDirectory() as directory:

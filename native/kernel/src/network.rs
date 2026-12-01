@@ -51,14 +51,12 @@ impl Network {
         }
     }
 
-    #[cfg(target_arch = "riscv64")]
     pub(crate) fn restart_deadline(&self) -> Option<u64> {
         self.pending_restart
             .as_ref()
             .and_then(NetdRestart::deadline)
     }
 
-    #[cfg(target_arch = "riscv64")]
     pub(crate) fn needs_timer_poll(&self) -> bool {
         self.pending_restart
             .as_ref()
