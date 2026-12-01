@@ -487,6 +487,18 @@ def build_kernel(target, *, feature=None, ca=None, profile=None, netd_test_case=
     return core_root / target / target_triple / "release/clavenar-kernel"
 
 
+def service_exit(status):
+    if arch == "amd64":
+        return f"AMD64 user exited status={status} task=".encode()
+    return f" user exit status=0x{status:016x}\r\n".encode()
+
+
+def task_exit(task, status=0):
+    if arch == "amd64":
+        return f"AMD64 user exited status={status} task={task}\r\n".encode()
+    return f"task {task} user exit status=0x{status:016x}\r\n".encode()
+
+
 def boot(image, *, exercise_network=False, http_case=None, response_delay=0, extra_args=(),
          extra_fds=(), verify=None, shell_exits=False):
     host, nic = socketpair(type=SOCK_DGRAM)
@@ -503,7 +515,7 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
         ], stdin=PIPE, stdout=PIPE, stderr=STDOUT, pass_fds=(fd, *extra_fds))
         nic.close()
         try:
-            ready = b"task 2 user exit status=0x0000000000000000\r\n" if shell_exits else prompt
+            ready = task_exit(2) if shell_exits else prompt
             boot_log = wait_for_serial(guest, ready)
             if b"virtio net ready mac=52:54:00:12:34:56" not in boot_log:
                 raise RuntimeError("VirtIO-net did not report the configured MAC")
@@ -1000,7 +1012,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     fault = b"AMD64 user fault vector=6 " if arch == "amd64" else b" fault scause=0x0000000000000003"
     fault_body = b"Clavenar netd restart test\n"
     restarted = b"netd restarted\r\n"
-    clean_exit = b" user exit status=0x0000000000000000\r\n"
+    clean_exit = service_exit(0)
     stalled = b"netd HTTPS test stalled\r\n"
     hang = (b"Clavenar netd hang test\n", stalled, stalled)
     termination = {
@@ -1008,7 +1020,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         "netd-offline": (fault_body, fault, b"netd restart unavailable\r\n"),
         "netd-waiting": (fault_body, fault, fault),
         "netd-failed-exit": (
-            b"Clavenar netd exit 1 test\n", b" user exit status=0x0000000000000001\r\n", restarted,
+            b"Clavenar netd exit 1 test\n", service_exit(1), restarted,
         ),
         "netd-clean-exit": (b"Clavenar netd exit 0 test\n", clean_exit, clean_exit),
         "netd-hung": hang,
@@ -2299,7 +2311,7 @@ def check_netd_entropy_wait(host, guest, log, *, credentials, requested, release
 def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release):
     if b"retained handle test passed" not in boot_log:
         raise RuntimeError("The test shell did not finish before recovery")
-    initial_exit = b"task 1 user exit status=0x0000000000000000\r\n"
+    initial_exit = task_exit(1)
     if initial_exit not in boot_log:
         wait_for_serial(guest, initial_exit)
     check_ethernet_echo(host)

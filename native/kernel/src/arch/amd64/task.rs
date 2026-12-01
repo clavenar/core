@@ -161,7 +161,10 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                     if !scheduler.has_active_pipe_reader()
                         && scheduler.current_guest_only_launch().is_none()
                     {
-                        let _ = write!(serial::Writer, "AMD64 user exited status={status}\r\n");
+                        let _ = write!(
+                            serial::Writer,
+                            "AMD64 user exited status={status} task={previous}\r\n"
+                        );
                     }
                     scheduler.stop_current(fs, TaskCompletion::Exited(status));
                     if scheduler.is_netd() {
@@ -188,7 +191,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                 if scheduler.current_guest_only_launch().is_none() {
                     let _ = write!(
                         serial::Writer,
-                        "AMD64 user fault vector={vector} ip={:#x} error={:#x}\r\n",
+                        "AMD64 user fault vector={vector} ip={:#x} error={:#x} task={previous}\r\n",
                         frame.ip,
                         frame.error
                     );

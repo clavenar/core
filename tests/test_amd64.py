@@ -604,7 +604,7 @@ class Amd64Boot(unittest.TestCase):
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)
-        output = boot_until(image, b"AMD64 user exited status=0\r\n")
+        output = boot_until(image, b"AMD64 user exited status=0 task=")
         with (ROOT / "native/kernel/Cargo.toml").open("rb") as source:
             version = tomllib.load(source)["package"]["version"]
         self.assertIn(f"Clavenar kernel booted (v{version})".encode(), output)
