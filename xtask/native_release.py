@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_artifact import EMPTY_TREE
 from qemu_native import TARGETS, machine, virtio
-from qemu_artifacts import build_cargo_example, build_wasm_fixture, newc_archive
+from qemu_artifacts import build_cargo_example, build_wasm_fixture, build_wasm_module, newc_archive
 
 
 def build(target_dir, profile, network, arch):
@@ -60,6 +60,12 @@ def source_revision(staging=None):
 def package_version(manifest):
     with (ROOT / manifest).open("rb") as source:
         return tomllib.load(source)["package"]["version"]
+
+
+def portable_module(directory, name):
+    if name == "text_rank":
+        return build_wasm_module(directory, name, ROOT / "userspace/portable/text_rank.rs")
+    return build_wasm_fixture(directory, name)
 
 
 def network_inputs(profile):
@@ -122,9 +128,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
             ("wasm_fixture", "lookup"),
             ("wasi_stdout_fixture", "stdout"),
             ("wasi_stream_fixture", "stream"),
-            ("wasi_command_fixture", "command"),
+            ("wasi_command_fixture", "command"), ("local_rank_model", "text_rank"),
         ):
-            module = build_wasm_fixture(output, fixture)
+            module = portable_module(output, fixture)
             modules[fixture] = module
             metadata[field] = module.name
             metadata[f"{field}_sha256"] = sha256(module.read_bytes()).hexdigest()
@@ -144,7 +150,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
                 for fixture, module in modules.items():
-                    second = build_wasm_fixture(Path(rebuild_dir), fixture)
+                    second = portable_module(Path(rebuild_dir), fixture)
                     if module.read_bytes() != second.read_bytes():
                         raise SystemExit(f"{module.name} differs from an independent release build.")
                 second_worker = build_cargo_example(Path(rebuild_dir) / "cargo", "wasm_const", target=TARGETS[arch]).read_bytes()
