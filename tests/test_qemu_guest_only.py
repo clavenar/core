@@ -439,6 +439,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         signed_div = module[:-16] + "0a09010700417941036d0b"
         div_zero = module[:-16] + "0a09010700412a41006d0b"
         local = module[:-16] + "0a0c010a01017f412a210020000b"
+        branch = module[:-16] + "0a11010f004100047f410141006d05412a0b0b"
         with self.boot_shell():
             cases = (
                 (module, 4, 0, b"Wasm result 42", 4),
@@ -449,6 +450,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 (signed_div, 4, 0, b"Wasm result -2", 4),
                 (div_zero, 4, 1, b"Wasm execution trapped", 0),
                 (local, 4, 0, b"Wasm result 42", 4),
+                (branch, 4, 0, b"Wasm result 42", 4),
                 (module[:-4] + "7f0b", 4, 0, b"Wasm result -1", 4),
                 ("0061736d01000000", 4, 1, b"Wasm module rejected", 0),
                 (module, 3, 1, b"no message", 0),

@@ -11,6 +11,7 @@ pub const MAX_PARAMETERS: usize = 4;
 const MAX_INSTRUCTIONS: usize = 64;
 const MAX_OPERANDS: usize = 8;
 const MAX_LOCALS: usize = 8;
+const MAX_NESTING: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -44,6 +45,8 @@ enum Instruction {
     Nop,
     Drop,
     Select,
+    If(u8),
+    Jump(u8),
     LocalGet(u8),
     LocalSet(u8),
     LocalTee(u8),
@@ -105,7 +108,27 @@ impl Module {
         let mut body = Reader(code.vector()?);
         code.finish()?;
         let locals = parameters + parse_locals(&mut body)?;
-        parse_body(body, locals, parameters)
+        let mut decoded = Self {
+            instructions: [Instruction::Nop; MAX_INSTRUCTIONS],
+            length: 0,
+            parameters,
+        };
+        let end = parse_sequence(&mut body, &mut decoded, locals, 0, 0)?;
+        if end != (Terminator::End, 1) {
+            return Err(Error::InvalidModule);
+        }
+        body.finish()?;
+        Ok(decoded)
+    }
+
+    fn push_instruction(&mut self, instruction: Instruction) -> Result<usize, Error> {
+        let index = self.length;
+        *self
+            .instructions
+            .get_mut(index)
+            .ok_or(Error::LimitExceeded)? = instruction;
+        self.length += 1;
+        Ok(index)
     }
 
     pub fn run_i32(&self) -> Result<i32, Error> {
@@ -121,7 +144,10 @@ impl Module {
         locals[..arguments.len()].copy_from_slice(arguments);
         let mut depth = 0usize;
         // Parsing checked the stack height at every instruction.
-        for &instruction in &self.instructions[..self.length] {
+        let mut pc = 0;
+        while pc < self.length {
+            let instruction = self.instructions[pc];
+            pc += 1;
             match instruction {
                 Instruction::Nop => {}
                 Instruction::Drop => depth -= 1,
@@ -132,6 +158,13 @@ impl Module {
                     }
                     depth -= 2;
                 }
+                Instruction::If(otherwise) => {
+                    depth -= 1;
+                    if operands[depth] == 0 {
+                        pc = usize::from(otherwise);
+                    }
+                }
+                Instruction::Jump(target) => pc = usize::from(target),
                 Instruction::LocalGet(index) => {
                     operands[depth] = locals[usize::from(index)];
                     depth += 1;
@@ -181,22 +214,53 @@ fn parse_locals(body: &mut Reader<'_>) -> Result<usize, Error> {
     Ok(total)
 }
 
-fn parse_body(mut body: Reader<'_>, locals: usize, parameters: usize) -> Result<Module, Error> {
-    let mut instructions = [Instruction::Nop; MAX_INSTRUCTIONS];
-    let mut depth = 0usize;
-    for length in 0..=MAX_INSTRUCTIONS {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Terminator {
+    End,
+    Else,
+}
+
+fn parse_sequence(
+    body: &mut Reader<'_>,
+    module: &mut Module,
+    locals: usize,
+    floor: usize,
+    nesting: usize,
+) -> Result<(Terminator, usize), Error> {
+    let mut depth = floor;
+    loop {
         let opcode = body.byte()?;
-        if opcode == 0x0b {
-            body.finish()?;
-            return (depth == 1)
-                .then_some(Module {
-                    instructions,
-                    length,
-                    parameters,
-                })
-                .ok_or(Error::InvalidModule);
+        match opcode {
+            0x0b => return Ok((Terminator::End, depth)),
+            0x05 => return Ok((Terminator::Else, depth)),
+            0x04 => {
+                if nesting == MAX_NESTING {
+                    return Err(Error::LimitExceeded);
+                }
+                if body.byte()? != 0x7f {
+                    return Err(Error::UnsupportedModule);
+                }
+                let base = depth
+                    .checked_sub(1)
+                    .filter(|&depth| depth >= floor)
+                    .ok_or(Error::InvalidModule)?;
+                let condition = module.push_instruction(Instruction::If(0))?;
+                let consequent = parse_sequence(body, module, locals, base, nesting + 1)?;
+                if consequent != (Terminator::Else, base + 1) {
+                    return Err(Error::InvalidModule);
+                }
+                let jump = module.push_instruction(Instruction::Jump(0))?;
+                module.instructions[condition] = Instruction::If(module.length as u8);
+                let alternative = parse_sequence(body, module, locals, base, nesting + 1)?;
+                if alternative != (Terminator::End, base + 1) {
+                    return Err(Error::InvalidModule);
+                }
+                module.instructions[jump] = Instruction::Jump(module.length as u8);
+                depth = base + 1;
+                continue;
+            }
+            _ => {}
         }
-        let slot = instructions.get_mut(length).ok_or(Error::LimitExceeded)?;
         let (instruction, inputs, outputs) = match opcode {
             0x01 => (Instruction::Nop, 0, 0),
             0x1a => (Instruction::Drop, 1, 0),
@@ -223,13 +287,16 @@ fn parse_body(mut body: Reader<'_>, locals: usize, parameters: usize) -> Result<
             0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), 2, 1),
             _ => return Err(Error::UnsupportedModule),
         };
-        depth = depth.checked_sub(inputs).ok_or(Error::InvalidModule)? + outputs;
+        depth = depth
+            .checked_sub(inputs)
+            .filter(|&depth| depth >= floor)
+            .ok_or(Error::InvalidModule)?
+            + outputs;
         if depth > MAX_OPERANDS {
             return Err(Error::LimitExceeded);
         }
-        *slot = instruction;
+        module.push_instruction(instruction)?;
     }
-    Err(Error::LimitExceeded)
 }
 
 fn unary(opcode: u8, value: i32) -> i32 {
@@ -563,6 +630,46 @@ mod tests {
         );
         let overflow = with_parameters(module(&[0x20, 0, 0x0b]), &[0x7f; MAX_PARAMETERS + 1]);
         assert_eq!(eval_i32(&overflow), Err(Error::LimitExceeded));
+    }
+
+    #[test]
+    fn validates_both_branches_and_runs_only_the_selected_branch() {
+        let instructions = [
+            0x20, 0, 0x04, 0x7f, 0x41, 1, 0x41, 0, 0x6d, 0x05, 0x41, 42, 0x0b, 0x0b,
+        ];
+        let module = with_parameters(module(&instructions), &[0x7f]);
+        let compiled = Module::parse(&module).unwrap();
+        assert_eq!(compiled.run_i32_with_args(&[0]), Ok(42));
+        assert_eq!(compiled.run_i32_with_args(&[-1]), Err(Error::Trap));
+
+        let mut malformed = module;
+        let alternative_opcode = malformed.len() - 4;
+        malformed[alternative_opcode] = 0xff;
+        assert!(matches!(
+            Module::parse(&malformed),
+            Err(Error::UnsupportedModule)
+        ));
+    }
+
+    #[test]
+    fn enforces_branch_stack_and_nesting_limits() {
+        let absent_else = module(&[0x41, 1, 0x04, 0x7f, 0x41, 42, 0x0b, 0x0b]);
+        assert_eq!(eval_i32(&absent_else), Err(Error::InvalidModule));
+        let consumes_outer = module(&[
+            0x41, 7, 0x41, 1, 0x04, 0x7f, 0x1a, 0x41, 42, 0x05, 0x41, 1, 0x0b, 0x1a, 0x0b,
+        ]);
+        assert_eq!(eval_i32(&consumes_outer), Err(Error::InvalidModule));
+
+        for (depth, expected) in [
+            (MAX_NESTING, Ok(42)),
+            (MAX_NESTING + 1, Err(Error::LimitExceeded)),
+        ] {
+            let mut instructions = [0x41, 1, 0x04, 0x7f].repeat(depth);
+            instructions.extend([0x41, 42]);
+            instructions.extend([0x05, 0x41, 7, 0x0b].repeat(depth));
+            instructions.push(0x0b);
+            assert_eq!(eval_i32(&module(&instructions)), expected);
+        }
     }
 
     #[test]
