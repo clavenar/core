@@ -135,6 +135,7 @@ def rank_steps(spec, release):
     policy = " --egress guest-only" if private else ""
     collection = (
         (("wait external", rb"external exited \(detail protected\)"),
+         ("goal audit --wasm", rb"queued=yes collected=no completion=exited"),
          ("recv external", b"protected reply pending")) if private else
         (("wait external", b"external exited 0x0000000000000000"),
          ("goal audit --wasm", rb"(?m)\bresult_sha256=(?P<result_sha256>[a-f0-9]{64})\b"),
