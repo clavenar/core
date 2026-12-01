@@ -532,6 +532,9 @@ fn show_budget(handle: Option<usize>, scope: GoalBudgetScope) {
             amount(https.remaining, &mut [0; DIGITS]),
         ]);
     }
+    if let Some(received) = goal::https_rx_received(handle, scope) {
+        print_line(&[b"https_rx_received=", decimal(received, &mut [0; DIGITS])]);
+    }
     if let Some((cpu, helpers)) = goal::cpu_budget(handle, scope) {
         print_line(&[b"cpu_ms=", decimal(cpu.used_ms, &mut [0; DIGITS])]);
         print_line(&[

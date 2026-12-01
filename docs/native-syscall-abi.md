@@ -605,7 +605,7 @@ agent's reply-byte allowance.
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
-| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. |
+| 43 `goal_budget` | `a0` goal handle, `a1` view (0 for reply, 1 for HTTPS transmit, 2 for CPU time, 3 for RamFS reads, 4 for HTTPS receive), `a2` scope (0 for open, 1 for most recently closed), `a3` read allowance (0 for the whole goal, 1 for helpers) in view 3 | Reply limit flags with available, reserved and spent bytes in `a1`–`a3`. The transmit view returns 0 for unlimited or 1 for finite, with remaining bytes in `a1` (zero for unlimited) and sent bytes in `a2`. The CPU view returns whole-goal used time and limit in `a0` and `a1`, followed by helper used time and limit in `a2` and `a3`. CPU fields use milliseconds and a zero limit means unlimited. The [read view](#ramfs-read-balances) returns 0 for unlimited or 1 for finite, with the limit in `a1` (zero for unlimited) and spent bytes in `a2`. The HTTPS receive view returns zero in `a0` and `a1` and received bytes in `a2`. |
 | 44 `goal_run_with_reply_budget` | `a0` goal handle, `a1` program selector, `a2` requested reply bytes | Fresh ordinary child launch handle |
 | 45 `agent_run_with_reply_budget` | Same as call 44, plus `a3` start mode (0 runnable, 1 suspended) | Fresh agent handle, with the child launch handle in `a1` |
 | 46 `goal_grant_file` | `a0` goal handle, `a1` open RamFS file handle owned by the shell | 0 when attached, -1 on rejection |
@@ -1741,7 +1741,7 @@ against the denial total and reports the first retained match when available.
 
 On a successful call 36, the kernel keeps the delegation, read, reply,
 egress, reflex action, rename staging and publication histories in one
-read-only snapshot. It saves the final reply and HTTPS transmit balances
+read-only snapshot. It saves the final reply and HTTPS byte counts and balances
 and the whole-goal and helper balances for CPU and RamFS reads. Calls 50
 (views 0–2), 51, 55, 65 and 73 accept the snapshot's original goal handle
 from the boot shell.
@@ -1941,6 +1941,12 @@ The HTTPS transmit view of call 43 reports this goal's cumulative
 request-tagged bytes and its remaining balance. Sent bytes saturate at the
 RV64 unsigned maximum for an unlimited goal. The shell prints
 `https_tx_sent` and `https_tx_remaining` on a separate line.
+
+The HTTPS receive view counts the full Ethernet length of each frame
+successfully copied to `netd` under the running request ID. The count
+includes link control and DNS frames delivered on those receives. The
+shell prints `https_rx_received`. The counter saturates at the RV64
+unsigned maximum.
 
 Each successful `message_send` or `reply_send` moves the byte count returned
 by the call from reserved to spent. A valid zero-byte reply costs zero. A

@@ -126,6 +126,7 @@ pub(super) struct Goal {
     guest_only: bool,
     https_peer: HttpsPeer,
     https_tx: HttpsTxBudget,
+    https_rx_received: usize,
     https_available: bool,
     mcp_init_available: bool,
     mcp_list_available: bool,
@@ -155,6 +156,7 @@ pub(super) struct Goal {
 pub(crate) struct GoalBudgets {
     pub(crate) reply: ReplyBudget,
     pub(crate) https_tx: HttpsTxBudget,
+    pub(crate) https_rx_received: usize,
     pub(crate) cpu: CpuTimeBudget,
     pub(crate) helper_cpu: CpuTimeBudget,
     pub(crate) read: ReadBudget,
@@ -192,6 +194,7 @@ impl Goal {
                 remaining: policy.https_tx_limit,
                 sent: 0,
             },
+            https_rx_received: 0,
             https_available: policy.allow_https_probe,
             mcp_init_available: policy.allow_mcp_init,
             mcp_list_available: policy.allow_mcp_list,
@@ -260,6 +263,7 @@ impl Goal {
         GoalBudgets {
             reply: self.budget(),
             https_tx: self.https_tx,
+            https_rx_received: self.https_rx_received,
             cpu: self.cpu.balance(),
             helper_cpu: self.helper_cpu.balance(),
             read,

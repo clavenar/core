@@ -1049,6 +1049,7 @@ def check_guest_only_https(host, guest, log, *, operation, profile=default_https
         allowance=allowance, expected_denial=expected_denial,
     )
     require_transmit_balance(budget, 0, tx_limit)
+    require_receive_count(budget, 0)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError(f"The denied guest-only {operation} sent network traffic")
     return budget
@@ -1442,6 +1443,7 @@ class CountingLink:
     def __init__(self, host):
         self.host = host
         self.guest_bytes = 0
+        self.host_bytes = 0
 
     def recv(self, size):
         frame = self.host.recv(size)
@@ -1449,7 +1451,9 @@ class CountingLink:
         return frame
 
     def send(self, frame):
-        return self.host.send(frame)
+        length = self.host.send(frame)
+        self.host_bytes += length
+        return length
 
     def fileno(self):
         return self.host.fileno()
@@ -1460,6 +1464,12 @@ def require_transmit_balance(output, sent, tx_limit):
     expected = f"https_tx_sent={sent} https_tx_remaining={remaining}".encode()
     if expected not in output.splitlines():
         raise RuntimeError(f"Goal transmit balance differs from link traffic: expected {expected!r}")
+
+
+def require_receive_count(output, received):
+    expected = f"https_rx_received={received}".encode()
+    if expected not in output.splitlines():
+        raise RuntimeError(f"Goal receive count differs from link traffic: expected {expected!r}")
 
 
 def check_netd_interrupted_request(host, guest, log, *, credentials, case, cached=False, on_stop=None):
@@ -2189,11 +2199,13 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, rest
             require_transmit_balance(budget, link.guest_bytes, tx_limit)
             saved = guest_command(guest, "goal budget --last-closed")
             require_transmit_balance(saved, link.guest_bytes, tx_limit)
+            require_receive_count(budget, link.host_bytes)
+            require_receive_count(saved, link.host_bytes)
             log.extend(saved)
 
         interrupt_trace = ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
         boot(image, extra_args=system_rng + rtc(now) + interrupt_trace, verify=check_guest_only_then_get)
-        print("Host verified the HTTPS response and final transmit balance after goal close", flush=True)
+        print("Host verified both HTTPS byte counts against link traffic after goal close", flush=True)
 
         for command, expected in (("wait hello", b"hello exited 0x0000000000000001"),
                                   ("recv hello", b"HTTPS probe DNS lookup failed"),

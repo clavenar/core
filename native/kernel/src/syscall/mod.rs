@@ -12,7 +12,9 @@ use clv_abi::audit::{
     GOAL_AUDIT_REFLEXES, PublicationAuditView, ReadAuditView, ReadLimitScope,
 };
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
-use clv_abi::budget::{CPU_TIME_USAGE, GoalBudgetScope, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
+use clv_abi::budget::{
+    CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET,
+};
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
     FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_GUEST_ONLY, GoalCreateRequest,
@@ -313,6 +315,11 @@ pub(crate) fn dispatch(
                     frame.registers[REG_A1] = remaining;
                     frame.registers[REG_A2] = sent;
                     flags
+                }
+                HTTPS_RX_BUDGET => {
+                    frame.registers[REG_A1] = 0;
+                    frame.registers[REG_A2] = budgets.https_rx_received;
+                    0
                 }
                 CPU_TIME_USAGE => {
                     frame.registers[REG_A1] = budgets.cpu.limit_ms.unwrap_or(0);

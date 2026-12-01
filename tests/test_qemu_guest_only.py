@@ -876,8 +876,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         qemu_args = shell_instruction_clock(3)
         saved_command = "goal budget --last-closed"
         prefixes = (
-            b"available=", b"https_tx_sent=", b"cpu_ms=", b"cpu_limit_ms=", b"helper_cpu_ms=",
-            b"read_bytes=", b"helper_read_bytes=",
+            b"available=", b"https_tx_sent=", b"https_rx_received=", b"cpu_ms=", b"cpu_limit_ms=",
+            b"helper_cpu_ms=", b"read_bytes=", b"helper_read_bytes=",
         )
 
         def balances(output):
@@ -904,6 +904,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertEqual(len(balances(final)), len(prefixes), final)
             self.assertIn(b"available=21 reserved=0 spent=11", balances(final))
             self.assertIn(b"https_tx_sent=0 https_tx_remaining=128", balances(final))
+            self.assertIn(b"https_rx_received=0", balances(final))
             self.assertRegex(final, rb"(?m)^cpu_ms=[1-9][0-9]*\r?$")
             self.assertIn(b"helper_cpu_ms=2 helper_cpu_limit_ms=20 helper_cpu_remaining_ms=18", balances(final))
             self.expect_line("goal close", b"goal closed")

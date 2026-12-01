@@ -152,7 +152,7 @@ pub(super) fn dispatch(
             Ok(Some(0))
         }
         FrameOperation::Transmit if expired => return Ok(WaitResult::Unavailable),
-        FrameOperation::Receive => receive(nic, stack, address),
+        FrameOperation::Receive => receive(scheduler, nic, stack, address, request),
         FrameOperation::Transmit => {
             let budget = if request == 0 {
                 None
@@ -180,10 +180,19 @@ pub(super) fn dispatch(
     Ok(WaitResult::Ready(length))
 }
 
-fn receive(nic: &mut Nic, stack: UserStack, address: usize) -> Result<Option<usize>, NetError> {
+fn receive(
+    scheduler: &mut Scheduler,
+    nic: &mut Nic,
+    stack: UserStack,
+    address: usize,
+    request: usize,
+) -> Result<Option<usize>, NetError> {
     let mut packet = [0; BUFFER_BYTES];
     Ok(nic.receive_frame(&mut packet)?.map(|frame| {
         if stack.copy_to_user(frame, address, MAX_FRAME_BYTES) {
+            if request != 0 {
+                scheduler.record_https_received(request, frame.len());
+            }
             frame.len()
         } else {
             SYSCALL_ERROR

@@ -251,6 +251,7 @@ operation still requires its own goal grant.
 Set `--https-tx-bytes N` on the goal to limit the Ethernet bytes sent for
 all its native HTTPS and MCP exchanges. The default allowance is unlimited.
 `goal budget` shows bytes sent and remaining alongside the reply budget.
+It also counts Ethernet bytes delivered to `netd` on request-tagged receives.
 `goal budget --last-closed` shows the most recently closed goal's final
 balances for the current boot.
 

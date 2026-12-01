@@ -66,6 +66,9 @@ pub const CPU_TIME_USAGE: usize = 2;
 /// Selects the whole-goal or helper RamFS read balance in SYS_GOAL_BUDGET.
 pub const READ_BYTES_BUDGET: usize = 3;
 
+/// Selects the HTTPS receive balance in SYS_GOAL_BUDGET.
+pub const HTTPS_RX_BUDGET: usize = 4;
+
 /// RamFS bytes delivered to the goal or its delegated helpers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReadBudget {

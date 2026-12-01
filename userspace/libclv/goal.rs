@@ -7,7 +7,7 @@ use clv_abi::audit::{
     PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
     ReadRecordWithLimit, ReplyRecord,
 };
-use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
+use clv_abi::budget::{CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET};
 pub use clv_abi::budget::{CpuTimeBudget, GoalBudgetScope, HttpsTxBudget, ReadBudget, ReplyBudget};
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitResult,
@@ -320,6 +320,12 @@ pub fn https_tx_budget(goal: usize, scope: GoalBudgetScope) -> Option<HttpsTxBud
     let (flags, remaining, sent, _) =
         ecall(SYS_GOAL_BUDGET, goal, HTTPS_TX_BUDGET, scope as usize, 0, 0);
     HttpsTxBudget::from_registers(flags, remaining, sent)
+}
+
+pub fn https_rx_received(goal: usize, scope: GoalBudgetScope) -> Option<usize> {
+    let (flags, _, received, _) =
+        ecall(SYS_GOAL_BUDGET, goal, HTTPS_RX_BUDGET, scope as usize, 0, 0);
+    (flags == 0).then_some(received)
 }
 
 /// Reads CPU balances for the whole goal and its delegated helpers, respectively.

@@ -335,6 +335,24 @@ impl Scheduler {
         Some(budget)
     }
 
+    pub(crate) fn record_https_received(&mut self, request: usize, length: usize) {
+        let Some(exchange) = self
+            .https
+            .exchange
+            .as_ref()
+            .filter(|exchange| exchange.id == request && exchange.phase == Phase::Running)
+        else {
+            return;
+        };
+        if let Some(goal) = self
+            .goal
+            .as_mut()
+            .filter(|goal| goal.handle == exchange.goal)
+        {
+            goal.https_rx_received = goal.https_rx_received.saturating_add(length);
+        }
+    }
+
     pub(crate) fn complete_https(
         &mut self,
         request: usize,
