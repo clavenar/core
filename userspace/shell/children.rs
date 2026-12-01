@@ -754,7 +754,7 @@ fn agent_run_args(
                 agent::RunRequest::DelegateWithFile(Helper::parse(args)?.file_request()?)
             }
             option @ (GoalFlag::Mock | GoalFlag::Plan) => {
-                let definition = greeting_definition(args)?;
+                let definition = named_definition(args)?;
                 let live = matches!(
                     definition,
                     agent::FIND_GREETING_V6 | agent::FIND_GREETING_V7 | agent::FIND_GREETING_V8
@@ -804,18 +804,19 @@ fn agent_run_args(
     Some((options, program, request))
 }
 
-fn greeting_definition(name: &[u8]) -> Option<agent::DefinitionId> {
-    let default = agent::FIND_GREETING_V1;
-    let suffix = name.strip_prefix(default.intent.name().as_bytes())?;
-    let revision = match suffix {
-        b"" => default.revision,
-        [b'@', digits @ ..] => u8::try_from(super::number(digits)?).ok()?,
+fn named_definition(input: &[u8]) -> Option<agent::DefinitionId> {
+    let (name, revision) = if let Some(separator) = input.iter().position(|&byte| byte == b'@') {
+        let revision = u8::try_from(super::number(&input[separator + 1..])?).ok()?;
+        (&input[..separator], revision)
+    } else {
+        (input, 1)
+    };
+    let intent = match name {
+        b"find-greeting" => agent::PlanIntent::FindGreeting,
+        b"organize-file" => agent::PlanIntent::OrganizeFile,
         _ => return None,
     };
-    Some(agent::DefinitionId {
-        revision,
-        ..default
-    })
+    Some(agent::DefinitionId { intent, revision })
 }
 
 fn goal_program(

@@ -3286,6 +3286,34 @@ On success, `grep` sends 18 bytes and `hello` forwards them, then exits 0.
 On denial, `hello` sends an empty failure reply and exits 1. Both
 delegation records identify the requesting `hello` launch in `caller_child`.
 
+### Run a pinned file organizer
+
+The `organize-file@1` definition scans up to 256 bytes of its granted file
+for the literal `Hello`. A match proposes the exact destination stored in
+the grant. The storage and review checks apply before publication.
+[Pinned definition](../userspace/hello/definitions/organize-file-v1.toml)
+
+```text
+mkdir /work
+write /work/source.txt Hello from work
+goal create --read-under /work --rename-under /work --read-bytes 64 --preserve-file /work/source.txt --require-rename-review echo
+goal grant-file --stage-rename --destination final.txt /work/source.txt
+agent run hello --mock organize-file@1
+agent status
+wait hello
+goal audit --renames
+goal diff --via echo
+goal commit
+cat /work/final.txt
+goal close
+```
+
+`agent status` shows `organize-file@1` and the definition digest. A match
+stages `final.txt` and the supervisor reviews the diff. Expect the same
+contents at `/work/final.txt` after commit. A file without `Hello` completes
+with status zero and an empty diff. Exhausting the read budget before the
+scan returns status 1 and leaves the original name and contents visible.
+
 ### Inspect a pinned agent definition
 
 The build compiles the helper request from the TOML definition and records

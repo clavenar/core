@@ -1,0 +1,4 @@
+name = "organize-file"
+revision = 1
+agent = "hello"
+rename_when_contains = "Hello"

@@ -163,6 +163,7 @@ entries! {
         "  --checkpoint" => "Pause at a durable checkpoint for find-greeting@2 or @7",
         "  --stage-rename [<new-name>]" => "Use the granted name or supply one (repeat with names for two files)",
         "  --mock find-greeting[@REV]" => "Run revision 1 (default), 2, 3 (stdio), 4 (MCP) or 5 (host)",
+        "  --mock organize-file@1" => "Stage a granted name when the file contains Hello",
         "  --plan find-greeting@6" => "Use the host model to choose the pinned search",
         "  --plan find-greeting@7" => "Call host.text.search@1 with an explicit goal grant",
         "  --plan find-greeting@8" => "Use the host model and both granted MCP searches",

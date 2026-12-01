@@ -62,7 +62,7 @@ extern "C" fn reply_or_report_ready(handle: usize, grant_kind: usize, extra: usi
             kind: kind @ (RequestKind::PlanIntent | RequestKind::PlanDefinition),
             bytes,
             ..
-        }) => run_plan(kind, bytes),
+        }) => run_plan(kind, bytes, handle, grant_kind),
         Some(LaunchRequest::Received {
             kind: RequestKind::HttpsProbe,
             ..
@@ -141,7 +141,7 @@ fn delegate_file(bytes: &[u8]) -> Option<usize> {
     agent::delegate_from_current(&agent::FileDelegation::decode(bytes)?)
 }
 
-fn run_plan(kind: RequestKind, bytes: &[u8]) -> usize {
+fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize {
     match agent::DefinitionId::from_request(kind, bytes) {
         Some(agent::FIND_GREETING_V1) => {
             let action = include_bytes!(concat!(env!("OUT_DIR"), "/find-greeting-v1.action"));
@@ -200,8 +200,24 @@ fn run_plan(kind: RequestKind, bytes: &[u8]) -> usize {
                 Err(reason) => host_failure(ReplyKind::HostToolFailed, reason),
             }
         }
+        Some(agent::ORGANIZE_FILE_V1) => organize_file(file, grant),
         _ => delegation_failed(),
     }
+}
+
+fn organize_file(file: usize, grant: usize) -> usize {
+    if grant != GrantKind::File as usize {
+        return 1;
+    }
+    let mut buffer = [0; 256];
+    let Some(contents) = fs::read(file, &mut buffer) else {
+        return 1;
+    };
+    let literal = include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v1.action"));
+    if contents.windows(literal.len()).any(|window| window == literal) {
+        return usize::from(!agent::stage_granted_rename(file));
+    }
+    0
 }
 
 fn plan_search() -> Result<(), bridge::BridgeFailure> {

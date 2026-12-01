@@ -75,24 +75,27 @@ pub fn decode_rename_pair(bytes: &[u8]) -> Option<[&[u8]; 2]> {
 #[repr(u8)]
 pub enum PlanIntent {
     FindGreeting = 1,
+    OrganizeFile = 2,
 }
 
 impl PlanIntent {
     pub const fn name(self) -> &'static str {
         match self {
             Self::FindGreeting => "find-greeting",
+            Self::OrganizeFile => "organize-file",
         }
     }
 
     pub const fn program(self) -> Program {
         match self {
-            Self::FindGreeting => Program::Hello,
+            Self::FindGreeting | Self::OrganizeFile => Program::Hello,
         }
     }
 
     pub const fn from_raw(id: usize) -> Option<Self> {
         match id {
             id if id == Self::FindGreeting as usize => Some(Self::FindGreeting),
+            id if id == Self::OrganizeFile as usize => Some(Self::OrganizeFile),
             _ => None,
         }
     }
@@ -147,6 +150,11 @@ pub const FIND_GREETING_V7: DefinitionId = DefinitionId {
 pub const FIND_GREETING_V8: DefinitionId = DefinitionId {
     intent: PlanIntent::FindGreeting,
     revision: 8,
+};
+
+pub const ORGANIZE_FILE_V1: DefinitionId = DefinitionId {
+    intent: PlanIntent::OrganizeFile,
+    revision: 1,
 };
 
 impl DefinitionId {

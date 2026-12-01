@@ -1,6 +1,7 @@
 """Exercise RV64 guest-only boundaries, goal monitors and durable recovery in QEMU."""
 
 from contextlib import closing, contextmanager, suppress
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -3137,6 +3138,43 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal diff --via echo", b"rename /source.txt -> final.txt")
             self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
             self.expect_line("cat /final.txt", b"keep")
+
+    def test_pinned_organizer_stages_only_a_matching_granted_file(self):
+        definition = ROOT / "userspace/hello/definitions/organize-file-v1.toml"
+        pin = b"definition=organize-file@1 sha256=" + sha256(definition.read_bytes()).hexdigest().encode()
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            for case, contents in (("skip", "ordinary note"), ("budget", "Hello from work"),
+                                   ("stage", "Hello from work")):
+                with self.subTest(case=case):
+                    self.shell.command(f"write /work/source.txt {contents}")
+                    size = len(contents) + 2
+                    limit = size - 1 if case == "budget" else size
+                    spent = 0 if case == "budget" else size
+                    self.create_goal(
+                        f"--read-bytes {limit} --read-under /work --rename-under /work "
+                        "--preserve-file /work/source.txt --require-rename-review echo"
+                    )
+                    self.expect_line("goal grant-file --stage-rename --destination final.txt /work/source.txt",
+                                     b"file granted")
+                    self.expect_line("agent run hello --mock organize-file@255", b"cannot start agent")
+                    child = self.launch_agent("--mock organize-file@1")
+                    self.expect_line("agent status", pin)
+                    status = 1 if case == "budget" else 0
+                    self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                    self.expect_line("goal budget",
+                                     f"read_bytes={spent} read_limit_bytes={limit} read_remaining_bytes={limit - spent}".encode())
+                    self.expect_line("cat /work/source.txt", contents.encode())
+                    self.expect_line("cat /work/final.txt", b"cannot open path")
+                    if case == "stage":
+                        self.expect_line("goal audit --renames", b'name="final.txt" staged caller=agent caller_child=' + child)
+                        self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                        self.expect_line("goal diff --via echo", b"rename /work/source.txt -> final.txt")
+                        self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                        self.expect_line("cat /work/final.txt", contents.encode())
+                    else:
+                        self.expect_line("goal diff", b"no staged changes")
+                    self.expect_line("goal close", b"goal closed")
 
     def test_rename_discard_audit_after_goal_close(self):
         with self.boot_shell():

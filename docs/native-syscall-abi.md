@@ -1372,7 +1372,7 @@ the request format. Bit 6 requests a durable checkpoint for the revision 2 or 7
 | --- | --- | --- |
 | All clear | `DelegateWithFile` (tag 4) | Two little-endian RV64 words for the helper selector and its reply allowance, followed by 0–64 literal argument bytes |
 | Bit 2 only | `PlanIntent` (tag 5) | One intent byte. Intent 1 for `hello` pins `find-greeting@1`. Other legacy intents retain their original delivery behavior. |
-| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects the corresponding `find-greeting` definition for `hello`. |
+| Bit 3 only | `PlanDefinition` (tag 6) | Two unsigned bytes for the intent and revision. Intent 1 with revision 1–8 selects a `find-greeting` definition for `hello`. Intent 2 with revision 1 selects `organize-file@1` for `hello`. |
 | Bit 4 only | `StageRename` (tag 7) | 1–64 bytes for a proposed basename, or zero bytes to use the exact basename bound to the grant. The agent calls 64 with its startup file descriptor. |
 | Bit 5 only | `StageRenamePair` (tag 11) | One byte with the first basename's length, followed by both basenames in grant order. Each basename is 1–64 bytes. The request length determines the second length. |
 | Bit 7 only | `HttpsProbe` (tag 16) | Empty request for `hello`. It asks call 77 to admit the [goal's HTTPS operation](#goal-authorized-https). |
@@ -1385,7 +1385,9 @@ length fail before admission. For tag 6 the kernel also verifies that the
 definition exists for the selected executable before consuming handles,
 reserving bytes or launching the child. The kernel supplies the digest
 from its boot image. The agent interprets the workflow and the kernel
-checks the live grant when the agent requests delegation.
+checks the live grant at each effect. `organize-file@1` reads its startup
+file and requests call 64, mode 1 when the pinned literal matches.
+[File organizer walkthrough](qemu-walkthroughs.md#run-a-pinned-file-organizer)
 
 Tag 11 requires two rename grants and two basenames of valid lengths.
 The kernel supplies both task-local handles before scheduling the agent.

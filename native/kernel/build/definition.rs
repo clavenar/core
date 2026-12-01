@@ -1,10 +1,10 @@
-use clv_abi::Program;
 use clv_abi::agent::{
     DELEGATION_REQUEST_MAX_BYTES, DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2,
     FIND_GREETING_V3, FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7,
-    FIND_GREETING_V8, FileDelegation, FileToolInvocation,
+    FIND_GREETING_V8, FileDelegation, FileToolInvocation, ORGANIZE_FILE_V1,
 };
 use clv_abi::tool::{FileTool, HOST_TEXT_SEARCH_NAME};
+use clv_abi::{MESSAGE_MAX_BYTES, Program};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
@@ -21,6 +21,7 @@ struct Definition {
     host_model: bool,
     host_tool: Option<String>,
     delegate_with_file: Option<Delegation>,
+    rename_when_contains: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -40,8 +41,8 @@ pub(super) fn build(directory: &Path, output: &Path, id: DefinitionId) {
     let stem = format!("{}-v{}", id.intent.name(), id.revision);
     let path = directory.join(format!("{stem}.toml"));
     println!("cargo:rerun-if-changed={}", path.display());
-    let source = fs::read_to_string(path).expect("could not read the find-greeting definition");
-    let definition: Definition = toml::from_str(&source).expect("invalid find-greeting definition");
+    let source = fs::read_to_string(path).expect("could not read the agent definition");
+    let definition: Definition = toml::from_str(&source).expect("invalid agent definition");
     assert_eq!(definition.name, id.intent.name());
     assert_eq!(definition.revision, id.revision);
     assert_eq!(definition.agent, id.intent.program().name());
@@ -59,10 +60,21 @@ pub(super) fn build(directory: &Path, output: &Path, id: DefinitionId) {
         matches!(id, FIND_GREETING_V7 | FIND_GREETING_V8).then_some(HOST_TEXT_SEARCH_NAME),
         "wrong host tool for {stem}"
     );
-    match definition.delegate_with_file {
-        None if id == FIND_GREETING_V7 => {}
-        Some(step) if id != FIND_GREETING_V7 => build_delegation(output, &stem, id, step),
-        _ => panic!("wrong file delegation for {stem}"),
+    match (
+        id,
+        definition.delegate_with_file,
+        definition.rename_when_contains,
+    ) {
+        (FIND_GREETING_V7, None, None) => {}
+        (ORGANIZE_FILE_V1, None, Some(literal)) => {
+            assert!(
+                (1..=MESSAGE_MAX_BYTES).contains(&literal.len()),
+                "invalid rename literal for {stem}"
+            );
+            fs::write(output.join(format!("{stem}.action")), literal).unwrap();
+        }
+        (_, Some(step), None) => build_delegation(output, &stem, id, step),
+        _ => panic!("wrong file action for {stem}"),
     }
     let sha256 = Sha256::digest(source.as_bytes()).into();
     let pin = DefinitionPin {
