@@ -16,17 +16,19 @@ pub(crate) struct HttpsEndpoint {
     pub hostname: &'static str,
     pub port: u16,
     pub trust_anchor: &'static [u8],
+    pub leaf_sha256: Option<[u8; 32]>,
     pub mcp_path: &'static str,
     pub mcp_version: McpVersion,
 }
 
 #[cfg(feature = "tls-probe")]
 macro_rules! https_endpoint {
-    ($hostname:literal, $port:literal, $ca:expr, $mcp_path:literal, $mcp_version:ident) => {
+    ($hostname:literal, $port:literal, $ca:expr, $mcp_path:literal, $mcp_version:ident, $pin:expr) => {
         HttpsEndpoint {
             hostname: $hostname,
             port: $port,
             trust_anchor: include_bytes!($ca),
+            leaf_sha256: $pin,
             mcp_path: $mcp_path,
             mcp_version: McpVersion::$mcp_version,
         }

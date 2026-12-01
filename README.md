@@ -196,6 +196,19 @@ Hostnames are limited
 to 64 bytes by the TLS verifier. A relative `ca_der` path resolves from the
 profile's directory. The kernel build checks that each trust anchor is an
 X.509 certificate in DER form and reports its path if parsing fails.
+An optional `leaf_sha256` in either peer section adds a 64-digit
+hexadecimal fingerprint of the complete DER leaf certificate. TLS also
+checks the certificate chain and hostname. Compute the fingerprint from
+the approved certificate with the command below.
+
+```sh
+openssl x509 -in leaf.pem -outform DER | sha256sum
+```
+
+Copy the first field into the peer's profile. A renewed certificate has
+its own fingerprint and requires rebuilding the image with that value.
+[OpenSSL certificate fingerprints](https://docs.openssl.org/3.5/man1/openssl-x509/#output-options)
+
 Each peer can set `mcp_path` to its Streamable HTTP endpoint. It defaults
 to `/mcp` and accepts an absolute path of up to 128 ASCII bytes using
 letters, digits, `/`, `-`, `.`, `_` or `~`, without dot segments or a

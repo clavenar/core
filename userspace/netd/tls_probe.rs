@@ -8,7 +8,7 @@ use core::time::Duration;
 use embedded_io::{ErrorKind, ErrorType, Read, Write};
 use embedded_tls::blocking::{
     Aes128GcmSha256, Certificate, CertificateEntryRef, CertificateRef, CertificateVerifyRef,
-    CryptoProvider, Sha256, TlsClock, TlsConfig, TlsConnection, TlsContext, TlsError, TlsVerifier,
+    CryptoProvider, TlsClock, TlsConfig, TlsConnection, TlsContext, TlsError, TlsVerifier,
 };
 use embedded_tls::pki::CertVerifier;
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
@@ -17,6 +17,7 @@ use rustls_pki_types::{
     AlgorithmIdentifier, CertificateDer, InvalidSignature, ServerName,
     SignatureVerificationAlgorithm, UnixTime, alg_id,
 };
+use sha2::{Digest, Sha256};
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::{dns, tcp};
 use smoltcp::time::Instant;
@@ -322,8 +323,7 @@ impl HttpsConnection<'_, '_> {
             rng: self.rng,
             peer: PeerVerifier {
                 inner: CertVerifier::new(Certificate::X509(self.endpoint.trust_anchor)),
-                trust_anchor: self.endpoint.trust_anchor,
-                hostname: self.endpoint.hostname,
+                endpoint: self.endpoint,
                 state: Verification::Certificate,
             },
         };
@@ -541,8 +541,7 @@ impl SignatureVerificationAlgorithm for P256Sha256 {
 
 struct PeerVerifier {
     inner: CertVerifier<'static, Aes128GcmSha256, Clock, CERTIFICATE_BYTES>,
-    trust_anchor: &'static [u8],
-    hostname: &'static str,
+    endpoint: &'static HttpsEndpoint,
     state: Verification,
 }
 
@@ -569,9 +568,9 @@ impl TlsVerifier<Aes128GcmSha256> for PeerVerifier {
             [CertificateEntryRef::X509(issuer)] => Some(CertificateDer::from(*issuer)),
             _ => return Err(TlsError::InvalidCertificate),
         };
-        let leaf = CertificateDer::from(*leaf);
-        let leaf = EndEntityCert::try_from(&leaf).map_err(|_| TlsError::InvalidCertificate)?;
-        let ca = CertificateDer::from(self.trust_anchor);
+        let leaf_der = CertificateDer::from(*leaf);
+        let leaf = EndEntityCert::try_from(&leaf_der).map_err(|_| TlsError::InvalidCertificate)?;
+        let ca = CertificateDer::from(self.endpoint.trust_anchor);
         let anchor = anchor_from_trusted_cert(&ca).map_err(|_| TlsError::InvalidCertificate)?;
         let now = net::unix_time().ok_or(TlsError::InvalidCertificate)?;
         let now = UnixTime::since_unix_epoch(Duration::from_secs(now));
@@ -587,9 +586,16 @@ impl TlsVerifier<Aes128GcmSha256> for PeerVerifier {
         .map_err(|_| TlsError::InvalidCertificate)?;
 
         // Require the configured DNS name in a subject alternative name.
-        let name = ServerName::try_from(self.hostname).map_err(|_| TlsError::InvalidCertificate)?;
+        let name = ServerName::try_from(self.endpoint.hostname)
+            .map_err(|_| TlsError::InvalidCertificate)?;
         leaf.verify_is_valid_for_subject_name(&name)
             .map_err(|_| TlsError::InvalidCertificate)?;
+        if self.endpoint.leaf_sha256.is_some_and(|pin| {
+            let actual: [u8; 32] = Sha256::digest(leaf_der.as_ref()).into();
+            actual != pin
+        }) {
+            return Err(TlsError::InvalidCertificate);
+        }
         self.inner.verify_certificate(transcript, certificate)?;
         self.state = Verification::Signature;
         Ok(())

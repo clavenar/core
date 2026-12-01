@@ -28,6 +28,7 @@ struct Peer {
     ipv4: Ipv4Addr,
     port: u16,
     ca_der: PathBuf,
+    leaf_sha256: Option<String>,
     mcp_path: Option<String>,
     #[serde(default)]
     mcp_version: McpVersion,
@@ -134,10 +135,19 @@ impl Peer {
         );
     }
 
-    fn source(&self, ca_env: &str) -> String {
+    fn source(&self, field: &str, ca_env: &str) -> String {
         let path = self.mcp_path.as_deref().unwrap_or("/mcp");
+        let pin: Option<[u8; 32]> = self.leaf_sha256.as_deref().map(|text| {
+            assert!(
+                text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "network profile {field}.leaf_sha256 must contain exactly 64 hexadecimal digits"
+            );
+            core::array::from_fn(|index| {
+                u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("validated hex")
+            })
+        });
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {:?}, {pin:?})",
             self.hostname, self.port, self.mcp_version,
         )
     }
@@ -166,10 +176,15 @@ pub(super) fn build(default_source: PathBuf, output: &Path) -> BuildProfile {
             .unwrap_or_else(|error| panic!("parse network profile {}: {error}", path.display()));
         profile.validate();
         let source = output.join("network-profile.rs");
-        let primary = profile.https.source("CLV_TLS_CA_DER");
+        let primary = profile.https.source("https", "CLV_TLS_CA_DER");
         let secondary = profile.https_secondary.as_ref().map_or_else(
             || String::from("None"),
-            |peer| format!("Some({})", peer.source("CLV_TLS_SECONDARY_CA_DER")),
+            |peer| {
+                format!(
+                    "Some({})",
+                    peer.source("https_secondary", "CLV_TLS_SECONDARY_CA_DER")
+                )
+            },
         );
         fs::write(
             &source,
