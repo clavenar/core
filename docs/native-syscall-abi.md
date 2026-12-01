@@ -675,7 +675,7 @@ agent's reply-byte allowance.
 | 36 `goal_close` | `a0` goal handle | 0 on release with a [saved goal snapshot](#replay-after-goal-close), 1 while running |
 | 37 `goal_cancel` | `a0` goal handle, or `a0=0` and `a1=1` to cancel a recovered checkpoint. [Checkpoint mode](#local-search-checkpoint) | `a0` is 0 for cancellation, 1 for an already completed or failed goal, or -1 on error. On success in goal mode, `a1` is 1 if this call discarded a staged batch, and `a3` holds its discarded content flags. On error, `a2` carries the cancellation reason. |
 | 38 `agent_run` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its child launch handle in `a1` |
-| 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for the checkpoint view. [Checkpoint mode](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. Checkpoint mode returns its state in `a0`, policy in `a1`, write availability in `a2` and the confirmed generation in `a3`. |
+| 39 `agent_status` | `a0` agent handle, or `a0=0` and `a1=1` for checkpoint status. With `a0=0` and `a1=2`, set the executable digest output address and capacity in `a2` and `a3`. [Checkpoint modes](#local-search-checkpoint) | Agent state tag, with the original child in `a1`, detail in `a2` and owning goal in `a3`. View 1 returns checkpoint state, policy, write availability and confirmed generation in `a0`–`a3`. View 2 returns 32 bytes copied, program selector, boot image match (0 or 1) and confirmed generation in the same registers. |
 | 40 `agent_suspend` | `a0` agent handle | 0 when suspended, 1 if the agent already finished |
 | 41 `agent_resume` | `a0` agent handle, or 0 to resume a recovered checkpoint. `a1` selects how to collect a host receipt (0 to poll once, 1 to wait). [Host checkpoint](#host-mcp-search-checkpoint) | 0 when applied, 1 if the agent already finished, or fresh agent, child and goal handles in `a0`–`a2` and the program selector in `a3` for a recovered checkpoint. On -1, `a3` carries the resume status. |
 | 42 `agent_run_suspended` | `a0` goal handle, `a1` program selector | Fresh agent handle, with its suspended child launch handle in `a1` |
@@ -1816,6 +1816,11 @@ of the confirmed record. An unconfirmed write leaves this generation in
 place until recovery validates the disk again. An unavailable record or
 unauthorized caller gets -1 in `a0`.
 
+View 2 is available for paused or completed external checkpoints. It
+copies the saved ELF digest and reports whether the original slot holds
+that image in the current boot. It returns -1 for a missing record,
+destination failure, unauthorized caller or open goal.
+
 The boot shell can cancel a recovered paused local checkpoint or pending host
 checkpoint with call 37 using `a0=0` and `a1=GOAL_CANCEL_CHECKPOINT` (1)
 while no goal is open.
@@ -1833,7 +1838,9 @@ when cancellation could not be confirmed.
 [Checkpoint cancellation disk wait](qemu-walkthroughs.md#verify-a-checkpoint-cancellation-disk-wait)
 
 To read a completed checkpoint, the shell uses call 27 with mode 1 or 3
-in `a3` and `NO_CHILD_HANDLE` in `a2`. Mode 3 combines `RECV_CHECKPOINT`
+in `a3`. Set `a2` to one plus the program selector to require a matching
+record, or to `NO_CHILD_HANDLE` to accept any completed checkpoint.
+Mode 3 combines `RECV_CHECKPOINT`
 and `RECV_SHOW_PROTECTED`. A saved guest-only reply returns -2 in mode 1
 before copying bytes. This protection follows the record after reboot.
 Registers `a0` and `a1` supply the user stack destination and capacity.

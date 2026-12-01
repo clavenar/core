@@ -1,13 +1,13 @@
 mod network;
 
 use clv_abi::agent::{
-    AGENT_STATUS_CHECKPOINT, AgentLaunch, AgentLaunchError, CURRENT_AGENT, CheckpointResumeError,
-    NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
-    RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
-    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
-    RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
-    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES, decode_granted_file_pair,
-    decode_rename_pair,
+    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, AgentLaunch, AgentLaunchError,
+    CURRENT_AGENT, CheckpointResumeError, NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED,
+    RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
+    RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
+    RUN_REPLY_LIMIT, RUN_STAGE_CREATION, RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR,
+    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES,
+    decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::audit::{
     DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
@@ -872,6 +872,17 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A3] = generation;
                 write_status(frame, (state, policy, writable))
             }),
+        SYS_AGENT_STATUS if a0 == CURRENT_AGENT && a1 == AGENT_STATUS_CHECKPOINT_EXECUTABLE => {
+            scheduler
+                .checkpoint_executable(|digest| memory.copy_to_user(digest, a2, a3))
+                .map_or(SYSCALL_ERROR, |(program, matches, generation)| {
+                    frame.registers[REG_A3] = generation as usize;
+                    write_status(
+                        frame,
+                        (SHA256_BYTES, program as usize, usize::from(matches)),
+                    )
+                })
+        }
         SYS_AGENT_STATUS | SYS_AGENT_STATUS_WITH_DEFINITION => {
             scheduler
                 .agent_status(a0)
@@ -1038,12 +1049,15 @@ pub(crate) fn dispatch(
             .unwrap_or(SYSCALL_ERROR)
         }
         SYS_REPLY_RECV
-            if a3 & !RECV_SHOW_PROTECTED == RECV_CHECKPOINT
-                && a2 == NO_CHILD_HANDLE
-                && memory.can_write(a0, a1) =>
+            if a3 & !RECV_SHOW_PROTECTED == RECV_CHECKPOINT && memory.can_write(a0, a1) =>
         {
-            scheduler
-                .checkpoint_reply()
+            let program = if a2 == NO_CHILD_HANDLE {
+                Some(None)
+            } else {
+                Program::from_raw(a2 - 1).map(Some)
+            };
+            program
+                .and_then(|program| scheduler.checkpoint_reply(program))
                 .map_or(SYSCALL_ERROR, |(reply, guest_only)| {
                     if guest_only && a3 & RECV_SHOW_PROTECTED == 0 {
                         return RECV_PROTECTED;

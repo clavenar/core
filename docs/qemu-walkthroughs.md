@@ -3653,7 +3653,11 @@ same `read_grant` ELF through `-initrd` on both boots. After recovery,
 `agent resume`, `wait external` and `recv external` collect the
 saved result. A boot with a missing or changed ELF reports
 `checkpoint program digest mismatch` at resume and preserves the paused
-record. [Build the external worker](#run-a-pinned-local-search-as-an-independent-agent)
+record. With no goal open, `agent status` also shows the saved program
+name, ELF digest and whether the boot image matches. After completion,
+`recv --checkpoint external` reads the saved result and charges, including
+on a read-only boot.
+[Build the external worker](#run-a-pinned-local-search-as-an-independent-agent)
 
 To exercise egress recovery, include `--egress guest-only` in the initial
 `goal create` on a fresh checkpoint image. Run `goal status` after

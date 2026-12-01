@@ -168,6 +168,7 @@ def verify_external_grants(kernel, program, program_digest):
 def verify_external_checkpoint(kernel, archive, other_program, program_digest, journal):
     journal.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
     options = ("-initrd", str(archive))
+    executable = b"checkpoint_program=external elf_sha256=" + program_digest.encode()
     with closing(QemuShell(journal, kernel=kernel, qemu_args=options)) as guest:
         boot = guest.read_prompt("external checkpoint boot")
         assert b"agent checkpoint journal ready" in boot.splitlines(), boot
@@ -190,6 +191,8 @@ def verify_external_checkpoint(kernel, archive, other_program, program_digest, j
         with closing(QemuShell(journal, kernel=kernel, qemu_args=args)) as guest:
             boot = guest.read_prompt("external checkpoint with mismatched image")
             assert b"agent checkpoint recovered (paused)" in boot.splitlines(), boot
+            status = guest.command("agent status")
+            assert executable + b" boot_image_matches=no" in status.splitlines(), status
             denied = guest.command("agent resume")
             assert b"checkpoint program digest mismatch" in denied.splitlines(), denied
             assert b"no current goal" in guest.command("goal status").splitlines()
@@ -198,6 +201,8 @@ def verify_external_checkpoint(kernel, archive, other_program, program_digest, j
     with closing(QemuShell(journal, kernel=kernel, qemu_args=options)) as guest:
         boot = guest.read_prompt("external checkpoint recovery")
         assert b"agent checkpoint recovered (paused)" in boot.splitlines(), boot
+        status = guest.command("agent status")
+        assert executable + b" boot_image_matches=yes" in status.splitlines(), status
         resumed = guest.command("agent resume")
         assert b"agent checkpoint resumed" in resumed.splitlines(), resumed
         assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
@@ -208,6 +213,17 @@ def verify_external_checkpoint(kernel, archive, other_program, program_digest, j
         assert b"read_bytes=18 read_limit_bytes=18 read_remaining_bytes=0" in budget, budget
         assert b"entries=0 overwritten=0" in guest.command("goal audit")
         assert b"goal closed" in guest.command("goal close").splitlines()
+
+    completed = journal.read_bytes()
+    with closing(QemuShell(journal, read_only=True, kernel=kernel)) as guest:
+        boot = guest.read_prompt("read-only external checkpoint receipt")
+        assert b"agent checkpoint completed" in boot.splitlines(), boot
+        status = guest.command("agent status")
+        assert executable + b" boot_image_matches=no" in status.splitlines(), status
+        assert b"no completed checkpoint reply" in guest.command("recv --checkpoint hello").splitlines()
+        receipt = guest.command("recv --checkpoint external").splitlines()
+        assert HELLO_TEXT in receipt and b"read_bytes=18 reply_bytes=36" in receipt, receipt
+    assert journal.read_bytes() == completed
 
 
 def verify_external_publication(kernel, program, journal):

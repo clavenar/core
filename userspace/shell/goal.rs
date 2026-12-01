@@ -680,14 +680,16 @@ fn decimal(mut value: usize, buf: &mut [u8; DIGITS]) -> &[u8] {
     }
 }
 
-pub(super) fn recv_checkpoint(show_protected: bool) {
+pub(super) fn recv_checkpoint(program: Program, show_protected: bool) {
     let mut buffer = [0; clv_abi::MESSAGE_MAX_BYTES];
-    let reply = match agent::receive_checkpoint_reply(&mut buffer, show_protected) {
+    let reply = match agent::receive_checkpoint_reply_for(&mut buffer, show_protected, program) {
         Ok(reply) => reply,
         Err(ReceiveError::Protected) => {
-            return print(
-                b"protected checkpoint reply. Use recv --show-protected --checkpoint hello.\r\n",
-            );
+            return print_line(&[
+                b"protected checkpoint reply. Use recv --show-protected --checkpoint ",
+                program.name().as_bytes(),
+                b".",
+            ]);
         }
         Err(ReceiveError::Unavailable) => return print(b"no completed checkpoint reply\r\n"),
     };
@@ -1338,6 +1340,16 @@ fn print_checkpoint_status() {
     };
     print_line(&[b"checkpoint=", state, policy, b" journal_writes=", writes]);
     print_line(&[b"checkpoint_generation=", &hex(status.generation as usize)]);
+    if let Some(executable) = agent::checkpoint_executable().filter(|saved| saved.generation == status.generation) {
+        print_line(&[
+            b"checkpoint_program=",
+            executable.program.name().as_bytes(),
+            b" elf_sha256=",
+            &hex_digest(&executable.digest),
+            b" boot_image_matches=",
+            if executable.boot_image_matches { b"yes" } else { b"no" },
+        ]);
+    }
 }
 
 fn print_agent_status(agent_handle: Option<usize>) {

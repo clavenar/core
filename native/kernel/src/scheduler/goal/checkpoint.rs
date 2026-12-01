@@ -336,6 +336,13 @@ impl CheckpointRecord {
         }
     }
 
+    fn executable(&self) -> Option<CheckpointExecutable> {
+        match self {
+            Self::Paused(saved) | Self::Completed(saved) => saved.executable,
+            _ => None,
+        }
+    }
+
     fn message(&self, slot: usize) -> Option<(Message, TaskCompletion)> {
         let reply = self.reply()?;
         let status = match reply.kind {
@@ -850,11 +857,36 @@ impl Scheduler {
         })
     }
 
-    pub(crate) fn checkpoint_reply(&self) -> Option<(CheckpointReply<'_>, bool)> {
+    pub(crate) fn checkpoint_executable(
+        &self,
+        deliver: impl FnOnce(&[u8; SHA256_BYTES]) -> bool,
+    ) -> Option<(Program, bool, u64)> {
+        let status = self.checkpoint_status()?;
+        let executable = self
+            .checkpoint_disk
+            .as_ref()?
+            .record
+            .as_ref()?
+            .executable()?;
+        let slot = executable.program.external_slot()?;
+        let matches = self.external_elf_digests[slot] == Some(executable.digest);
+        deliver(&executable.digest).then_some((executable.program, matches, status.generation))
+    }
+
+    pub(crate) fn checkpoint_reply(
+        &self,
+        program: Option<Program>,
+    ) -> Option<(CheckpointReply<'_>, bool)> {
         if self.current != SHELL_TASK_INDEX {
             return None;
         }
         let record = self.checkpoint_disk.as_ref()?.record.as_ref()?;
+        let saved = record
+            .executable()
+            .map_or(Program::Hello, |executable| executable.program);
+        if program.is_some_and(|program| program != saved) {
+            return None;
+        }
         let guest_only = matches!(record, CheckpointRecord::Completed(saved) if saved.guest_only);
         Some((record.reply()?, guest_only))
     }

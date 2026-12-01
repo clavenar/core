@@ -1,18 +1,19 @@
 use clv_abi::agent::{
-    AGENT_STATUS_CHECKPOINT, EncodedDefinitionPin, LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT,
-    RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT, RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL,
-    RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION, RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT,
-    RUN_REPLY_LIMIT, RUN_STAGE_CREATION, RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR,
-    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
-    encode_granted_file_pair, encode_rename_pair,
+    AGENT_STATUS_CHECKPOINT, AGENT_STATUS_CHECKPOINT_EXECUTABLE, EncodedDefinitionPin,
+    LAUNCH_REQUEST_MAX_BYTES, RECV_CHECKPOINT, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
+    RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
+    RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_CREATION,
+    RUN_STAGE_DELETION, RUN_STAGE_GRANTED_FILE_PAIR, RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR,
+    RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES, encode_granted_file_pair,
+    encode_rename_pair,
 };
 pub use clv_abi::agent::{
-    AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointReply,
-    CheckpointResumeError, CheckpointState, CheckpointStatus, ControlResult, DefinitionId,
-    DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3, FIND_GREETING_V4,
-    FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8, FileDelegation,
-    FileToolInvocation, GrantedFileChange, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3,
-    ORGANIZE_FILE_V4, PlanIntent, ResumeReceipt,
+    AgentLaunch, AgentLaunchError, AgentStatus, CURRENT_AGENT, CheckpointExecutableStatus,
+    CheckpointReply, CheckpointResumeError, CheckpointState, CheckpointStatus, ControlResult,
+    DefinitionId, DefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3,
+    FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
+    FileDelegation, FileToolInvocation, GrantedFileChange, ORGANIZE_FILE_V1, ORGANIZE_FILE_V2,
+    ORGANIZE_FILE_V3, ORGANIZE_FILE_V4, PlanIntent, ResumeReceipt,
 };
 use clv_abi::goal::{
     PREVIEW_GRANTED_DELETION, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
@@ -452,6 +453,28 @@ pub fn checkpoint_status() -> Option<CheckpointStatus> {
     CheckpointStatus::from_registers(state, policy, writable, generation)
 }
 
+/// Reads the measured executable identity and boot match for an external checkpoint.
+pub fn checkpoint_executable() -> Option<CheckpointExecutableStatus> {
+    let mut digest = [0; SHA256_BYTES];
+    let (length, program, boot_image_matches, generation) = ecall(
+        SYS_AGENT_STATUS,
+        CURRENT_AGENT,
+        AGENT_STATUS_CHECKPOINT_EXECUTABLE,
+        digest.as_mut_ptr().expose_provenance(),
+        digest.len(),
+        0,
+    );
+    if length != digest.len() || boot_image_matches > 1 || generation == 0 {
+        return None;
+    }
+    Some(CheckpointExecutableStatus {
+        program: Program::from_raw(program)?,
+        digest,
+        boot_image_matches: boot_image_matches == 1,
+        generation: generation as u64,
+    })
+}
+
 /// Reads an agent's original launch state and its optional definition pin together.
 pub fn status_with_definition(
     agent: usize,
@@ -509,6 +532,23 @@ pub fn receive_checkpoint_reply(
     buffer: &mut [u8],
     show_protected: bool,
 ) -> Result<CheckpointReply<'_>, ReceiveError> {
+    read_checkpoint_reply(buffer, show_protected, None)
+}
+
+/// Inspects a completed checkpoint belonging to the selected program.
+pub fn receive_checkpoint_reply_for(
+    buffer: &mut [u8],
+    show_protected: bool,
+    program: Program,
+) -> Result<CheckpointReply<'_>, ReceiveError> {
+    read_checkpoint_reply(buffer, show_protected, Some(program))
+}
+
+fn read_checkpoint_reply(
+    buffer: &mut [u8],
+    show_protected: bool,
+    program: Option<Program>,
+) -> Result<CheckpointReply<'_>, ReceiveError> {
     let mode = RECV_CHECKPOINT
         | if show_protected {
             RECV_SHOW_PROTECTED
@@ -519,7 +559,7 @@ pub fn receive_checkpoint_reply(
         SYS_REPLY_RECV,
         buffer.as_mut_ptr().expose_provenance(),
         buffer.len(),
-        NO_CHILD_HANDLE,
+        program.map_or(NO_CHILD_HANDLE, |program| program as usize + 1),
         mode,
         0,
     );

@@ -57,7 +57,7 @@ entries! {
     },
     Recv {
         "recv [--show-protected] <program>" => "Collect a child reply",
-        "recv [--show-protected] --checkpoint hello" => "Read the completed checkpoint reply and charges",
+        "recv [--show-protected] --checkpoint <program>" => "Read that program's completed checkpoint reply",
         "  --show-protected" => "Explicitly display a guest-only reply",
     },
     Wait {

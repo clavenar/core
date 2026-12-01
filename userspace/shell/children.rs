@@ -680,7 +680,11 @@ impl Children {
         let (show_protected, arguments) = split_show_protected(arguments);
         let (name, rest) = split_word(arguments);
         match (name, rest) {
-            (b"--checkpoint", b"hello") => super::goal::recv_checkpoint(show_protected),
+            (b"--checkpoint", name) => match Program::named(name) {
+                Some(program) if program == Program::Hello || program.external_slot().is_some() =>
+                    super::goal::recv_checkpoint(program, show_protected),
+                _ => Entry::Recv.usage(),
+            },
             (name, b"") => match Program::named(name) {
                 Some(program) => print_reply(self.handles[program as usize], show_protected),
                 None => Entry::Recv.usage(),
