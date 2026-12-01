@@ -16,13 +16,15 @@ from uuid import uuid4
 
 from bridge_protocol import (
     BUDGET_EXHAUSTED, CHECKPOINT_LOOKUP, CHECKPOINT_SEARCH, COMBINED_PLAN, COMBINED_TOOL,
-    HostRequest, INVALID_REPLY, MCP_SEARCH, MOCK_GREETING, MODEL_GREETING, ORGANIZER_PLAN,
+    HostRequest, INVALID_REPLY, MCP_SEARCH, MOCK_GREETING, MODEL_GREETING, ORGANIZER_MCP_PLAN,
+    ORGANIZER_MCP_TOOL, ORGANIZER_PLAN,
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
 from mcp_backend import search_fixture
 from ollama_backend import (
-    COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MESSAGES, TokenUsage, choose_action,
+    COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
+    TokenUsage, choose_action,
 )
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
@@ -568,7 +570,11 @@ def main() -> int:
         if combined:
             call_budget = args.budget_calls
             budget_info += f" budget_calls={call_budget} mcp_port={args.mcp_port}"
-            services[COMBINED_TOOL] = Service(partial(run_mcp_search, args.mcp_port), 1)
+            search = Service(partial(run_mcp_search, args.mcp_port), 1)
+            services[COMBINED_TOOL] = search
+            services[ORGANIZER_MCP_TOOL] = search
+            organize = partial(run_ollama_plan, model, args.ollama_port, messages=ORGANIZER_MCP_MESSAGES)
+            services[ORGANIZER_MCP_PLAN] = Service(organize, MAX_TOKENS)
         else:
             organize = partial(run_ollama_plan, model, args.ollama_port, messages=ORGANIZER_MESSAGES)
             services[ORGANIZER_PLAN] = Service(organize, MAX_TOKENS)

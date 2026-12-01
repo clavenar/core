@@ -3371,6 +3371,42 @@ The kernel checks the collected decision during staging. A test worker
 that attempts to stage before collecting `search` receives
 `denied=plan-required` in the rename audit.
 
+#### Run the organizer with both MCP searches
+
+Start the Ollama and MCP fixtures and boot the broker with `--mode combined`.
+[Combined broker setup](#run-ollama-and-both-mcp-searches-in-one-goal) · [Revision 4 definition](../userspace/hello/definitions/organize-file-v4.toml)
+
+```text
+mkdir /work
+write /work/source.txt Hello from work
+goal create --children 2 --allow-tool text.search@1 --allow-tool host.text.search@1 --reply-bytes 1042 --read-under /work --read-bytes 64 --rename-under /work --preserve-file /work/source.txt --require-rename-review echo
+goal grant-file --stage-rename --destination final.txt --delegate-to grep --argument Hello /work/source.txt
+agent run --suspended hello --plan organize-file@4
+goal observe --on-publication echo
+agent resume --via echo
+wait hello
+goal audit
+goal audit --renames
+cat /work/source.txt
+goal diff --via echo
+goal commit
+goal observe --collect
+cat /work/final.txt
+goal close
+```
+
+The model sees the fixed `search` or `skip` task. A local `Hello` match
+allows the agent to invoke `host.text.search@1` against the approved
+fixture. The request sends `Hello` to that fixture. Both searches must
+return a match before the agent stages the granted name. The owner needs
+the supervisor's review to publish. The independent monitor reports
+`outcome=published`. In a fresh run, `goal discard` after review leaves
+the original name visible and the monitor reports `outcome=discarded`.
+A missing grant, skip, local miss or refused remote call leaves the
+workspace unchanged. SQLite attributes
+plan selector 9 and tool selector 10 to the same goal and launch and
+records token and call usage under distinct request IDs.
+
 #### Replay an organizer decision
 
 Select the session and goal IDs from a settled `organize-file@2` model

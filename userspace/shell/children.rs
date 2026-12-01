@@ -758,7 +758,7 @@ fn agent_run_args(
                 let live = matches!(
                     definition,
                     agent::FIND_GREETING_V6 | agent::FIND_GREETING_V7 | agent::FIND_GREETING_V8
-                        | agent::ORGANIZE_FILE_V2
+                        | agent::ORGANIZE_FILE_V2 | agent::ORGANIZE_FILE_V4
                 );
                 if matches!(option, GoalFlag::Plan) != live {
                     return None;

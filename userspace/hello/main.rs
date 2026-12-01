@@ -215,14 +215,20 @@ fn run_plan(kind: RequestKind, bytes: &[u8], file: usize, grant: usize) -> usize
                 include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v2.action")),
             )
         }
-        Some(agent::ORGANIZE_FILE_V3) => {
-            let Some(request) = agent::FileToolInvocation::decode(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/organize-file-v3.action"
-            ))) else {
+        Some(id @ (agent::ORGANIZE_FILE_V3 | agent::ORGANIZE_FILE_V4)) => {
+            let use_host = id == agent::ORGANIZE_FILE_V4;
+            let action: &[u8] = if use_host {
+                include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v4.action"))
+            } else {
+                include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v3.action"))
+            };
+            let Some(request) = agent::FileToolInvocation::decode(action) else {
                 return delegation_failed();
             };
-            organize_with_mcp(file, grant, &request)
+            if use_host && let Err(reason) = plan_search() {
+                return host_failure(ReplyKind::HostPlanFailed, reason);
+            }
+            organize_with_mcp(file, grant, &request, use_host)
         }
         _ => delegation_failed(),
     }
@@ -252,15 +258,30 @@ fn plan_search() -> Result<(), bridge::BridgeFailure> {
     }
 }
 
-fn organize_with_mcp(file: usize, grant: usize, invocation: &agent::FileToolInvocation<'_>) -> usize {
+fn organize_with_mcp(
+    file: usize,
+    grant: usize,
+    invocation: &agent::FileToolInvocation<'_>,
+    use_host: bool,
+) -> usize {
     if grant != GrantKind::File as usize {
         return delegation_failed();
     }
     let mut matches = [0; MESSAGE_MAX_BYTES];
     match mcp_client::search(invocation, &mut matches) {
-        Ok(length) => usize::from(length != 0 && !agent::stage_granted_rename(file)),
-        Err(kind) => report_mcp_failure(kind),
+        Ok(0) => return 0,
+        Ok(_) => {}
+        Err(kind) => return report_mcp_failure(kind),
     }
+    if use_host {
+        let mut frame = [0; bridge::MAX_FRAME_BYTES];
+        match bridge::tool_text(&mut frame) {
+            Ok([]) => return 0,
+            Ok(_) => {}
+            Err(reason) => return host_failure(ReplyKind::HostToolFailed, reason),
+        }
+    }
+    usize::from(!agent::stage_granted_rename(file))
 }
 
 fn run_mcp_search(invocation: &agent::FileToolInvocation<'_>, include_host: bool) -> usize {

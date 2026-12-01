@@ -4244,6 +4244,95 @@ class GuestOnlyShellTest(unittest.TestCase):
                 ])
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM requests").fetchone(), (3,))
 
+    def test_organizer_uses_model_and_both_mcp_searches_before_review(self):
+        source = "/work/source.txt"
+        contents = "Hello from a scoped workspace"
+        max_tokens = host_bridge.MAX_TOKENS
+        failures = {
+            "ungranted": b"plan tool grants required",
+            "wrong-argument": b"host bridge unavailable",
+            "skip": b"host plan skipped the search",
+            "remote-budget": b"host tool budget exhausted",
+        }
+        with (
+            TemporaryDirectory(prefix="clavenar-organizer-mcp-") as directory,
+            ollama_plan_fixture(("skip", "search", "search", "search")) as (ollama_port, prompts),
+            mcp_search_fixture() as (mcp_port, calls),
+        ):
+            journal = Path(directory) / "broker.sqlite3"
+            args = ("--mode", "combined", "--journal", journal, "--ollama-model", "clavenar-fixture",
+                    "--ollama-port", str(ollama_port), "--mcp-port", str(mcp_port),
+                    "--budget-tokens", str(max_tokens + 27), "--budget-calls", "1")
+            owners = {}
+            with self.boot_shell(broker_args=args):
+                self.shell.command("mkdir /work")
+                for case in ("ungranted", "wrong-argument", "skip", "local-miss", "publish", "remote-budget"):
+                    with self.subTest(case=case):
+                        local = "ordinary note" if case == "local-miss" else contents
+                        self.shell.command(f"write {source} {local}")
+                        length = len(local) + 2
+                        tool = "" if case == "ungranted" else " --allow-tool host.text.search@1"
+                        goal = self.create_goal(
+                            f"--children 2 --allow-tool text.search@1{tool} --reply-bytes 1042 "
+                            f"--read-under /work --read-bytes {length} --rename-under /work "
+                            f"--preserve-file {source} --require-rename-review echo"
+                        )
+                        literal = "Other" if case == "wrong-argument" else "Hello"
+                        self.expect_line(
+                            "goal grant-file --stage-rename --destination final.txt "
+                            f"--delegate-to grep --argument {literal} {source}",
+                            b"file granted",
+                        )
+                        child = self.launch_agent("--plan organize-file@4")
+                        owners[case] = (goal[2:].decode(), child[2:].decode())
+                        status = 2 if case in failures else 0
+                        self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                        if case in failures:
+                            self.expect_line("recv hello", failures[case])
+                        spent = length if case in ("local-miss", "publish", "remote-budget") else 0
+                        self.expect_line("goal budget", b"read_bytes=%d read_limit_bytes=%d read_remaining_bytes=%d"
+                                         % (spent, length, length - spent))
+                        self.expect_line(f"cat {source}", local.encode())
+                        self.expect_line("cat /work/final.txt", b"cannot open path")
+                        if case == "publish":
+                            audit = self.expect_transaction_audit(goal, "renames", 1)
+                            self.assertEqual(audit, [b'name="final.txt" staged caller=agent caller_child=' + child])
+                            self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+                            self.expect_line("goal diff --via echo", b"rename /work/source.txt -> final.txt")
+                            self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+                            self.expect_line("cat /work/final.txt", local.encode())
+                            self.expect_line("cat /work/source.txt", b"cannot open path")
+                            self.shell.command("rm /work/final.txt")
+                        else:
+                            self.expect_line("goal diff", b"no staged changes")
+                        self.expect_line("goal close", b"goal closed")
+
+            self.assertEqual(len(prompts), 4)
+            for prompt in prompts:
+                self.assertEqual(prompt["messages"], host_bridge.ORGANIZER_MCP_MESSAGES)
+                for private_input in (contents, source, "final.txt"):
+                    self.assertNotIn(private_input, json.dumps(prompt))
+            with closing(sqlite3.connect(journal)) as db:
+                rows = db.execute(
+                    "SELECT goal_id, launch_id, selector, state, max_units, used_units "
+                    "FROM requests JOIN request_owners USING (session_id, request_id) ORDER BY request_id"
+                ).fetchall()
+                self.assertEqual(rows, [
+                    (*owners["skip"], bridge.ORGANIZER_MCP_PLAN, "settled", max_tokens, 9),
+                    (*owners["local-miss"], bridge.ORGANIZER_MCP_PLAN, "settled", max_tokens, 9),
+                    (*owners["publish"], bridge.ORGANIZER_MCP_PLAN, "settled", max_tokens, 9),
+                    (*owners["publish"], bridge.ORGANIZER_MCP_TOOL, "settled", 1, 1),
+                    (*owners["remote-budget"], bridge.ORGANIZER_MCP_PLAN, "settled", max_tokens, 9),
+                    (*owners["remote-budget"], bridge.ORGANIZER_MCP_TOOL, "denied", 1, 0),
+                ])
+                session, request_id = db.execute(
+                    "SELECT session_id, request_id FROM requests WHERE selector = ? AND state = 'settled'",
+                    (bridge.ORGANIZER_MCP_TOOL,),
+                ).fetchone()
+                self.assertEqual(calls, [(f"{session}/{request_id}", {
+                    "name": "text.search", "arguments": {"pattern": "Hello"},
+                })])
+
     def test_replay_a_recorded_organizer_decision_in_a_fresh_guest(self):
         source_session = "4" * 32
         max_tokens = host_bridge.MAX_TOKENS

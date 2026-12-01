@@ -327,6 +327,24 @@ impl TaskFs {
             .ok_or(RenameDenial::DestinationRequired)
     }
 
+    pub(crate) fn permits_rename_and_helper(
+        &self,
+        fd: usize,
+        goal: usize,
+        helper: Program,
+        argument: &[u8],
+    ) -> bool {
+        self.handle(fd).is_some_and(|handle| {
+            matches!(
+                &handle.access,
+                Access::GoalFile {
+                    goal: owner,
+                    mode: FileGrantMode::StageRenameAndDelegate { recipient, argument: pinned, .. },
+                } if *owner == goal && *recipient == helper && pinned.as_bytes() == argument
+            )
+        })
+    }
+
     fn rename_grant(
         &self,
         fd: usize,

@@ -1,4 +1,4 @@
-use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V2};
+use clv_abi::agent::{DefinitionPin, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4};
 use clv_abi::audit::{
     PublicationObservation, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
 };
@@ -122,14 +122,18 @@ impl Goal {
         }
         if let LaunchParent::Agent(child) = caller
             && let Some(member) = self.live_member(child)
-            && member.host_step != HostStep::SearchApproved
             && let MemberRole::Agent(binding) = member.role
-            && binding
-                .definition
-                .and_then(DefinitionPin::decode)
-                .is_some_and(|pin| pin.id == ORGANIZE_FILE_V2)
+            && let Some(pin) = binding.definition.and_then(DefinitionPin::decode)
         {
-            return Err(RenameDenial::PlanRequired);
+            match pin.id {
+                ORGANIZE_FILE_V2 if member.host_step != HostStep::SearchApproved => {
+                    return Err(RenameDenial::PlanRequired);
+                }
+                ORGANIZE_FILE_V4 if member.host_step != HostStep::ToolConfirmed => {
+                    return Err(RenameDenial::HostToolRequired);
+                }
+                _ => {}
+            }
         }
         if self
             .rename

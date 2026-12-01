@@ -168,6 +168,7 @@ entries! {
         "  --mock organize-file@1" => "Stage a granted name when the file contains Hello",
         "  --plan organize-file@2" => "Ask the host model whether to run the local file check",
         "  --mock organize-file@3" => "Stage a granted name after a matching local MCP search",
+        "  --plan organize-file@4" => "Use the host model and both MCP searches before staging",
         "  --plan find-greeting@6" => "Use the host model to choose the pinned search",
         "  --plan find-greeting@7" => "Call host.text.search@1 with an explicit goal grant",
         "  --plan find-greeting@8" => "Use the host model and both granted MCP searches",

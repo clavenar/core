@@ -2,7 +2,7 @@ use clv_abi::RequestKind;
 use clv_abi::agent::{
     DefinitionId, EncodedDefinitionPin, FIND_GREETING_V1, FIND_GREETING_V2, FIND_GREETING_V3,
     FIND_GREETING_V4, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3,
+    ORGANIZE_FILE_V1, ORGANIZE_FILE_V2, ORGANIZE_FILE_V3, ORGANIZE_FILE_V4,
 };
 
 use crate::ipc::{Message, MessageKind};
@@ -11,6 +11,8 @@ pub(super) const FIND_GREETING_V2_PIN: &EncodedDefinitionPin =
     include_bytes!(concat!(env!("OUT_DIR"), "/find-greeting-v2.pin"));
 pub(super) const FIND_GREETING_V7_PIN: &EncodedDefinitionPin =
     include_bytes!(concat!(env!("OUT_DIR"), "/find-greeting-v7.pin"));
+pub(super) const ORGANIZE_FILE_V4_ACTION: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/organize-file-v4.action"));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct AgentBinding {
@@ -68,6 +70,10 @@ impl AgentBinding {
                 Some(ORGANIZE_FILE_V3) => Some(include_bytes!(concat!(
                     env!("OUT_DIR"),
                     "/organize-file-v3.pin"
+                ))),
+                Some(ORGANIZE_FILE_V4) => Some(include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/organize-file-v4.pin"
                 ))),
                 _ => None,
             };

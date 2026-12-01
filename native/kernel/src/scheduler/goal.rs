@@ -19,13 +19,13 @@ use self::rename::PendingRenames;
 use clv_abi::agent::{
     AgentStatus, CURRENT_AGENT, CheckpointResumeError, ControlResult, DefinitionPin,
     EncodedDefinitionPin, FIND_GREETING_V5, FIND_GREETING_V6, FIND_GREETING_V7, FIND_GREETING_V8,
-    ORGANIZE_FILE_V2, ResumeReceipt,
+    FileToolInvocation, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, ResumeReceipt,
 };
 use clv_abi::audit::{
     DenialDetail, DenialEvent, DenialReason, EgressOperation, PublicationObservation,
     PublicationOutcome, ReplyRecord,
 };
-use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action};
+use clv_abi::bridge::{BridgeFailure, HostRequest, SEARCH_GREETING, plan_action, tool_text};
 use clv_abi::budget::{
     CpuTimeBudget, GoalBudgetScope, HttpsRxBudget, HttpsTxBudget, ReadBudget, ReplyBudget,
 };
@@ -39,6 +39,7 @@ use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, GrantKind, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
 
+use super::definition::ORGANIZE_FILE_V4_ACTION;
 use super::{
     AgentBinding, AgentControlOutcome, LaunchGrant, SHELL_TASK_INDEX, Scheduler, TaskState,
 };
@@ -84,6 +85,7 @@ enum HostStep {
     AwaitingDecision,
     SearchApproved,
     ToolSubmitted,
+    ToolConfirmed,
 }
 
 impl Member {
@@ -675,8 +677,10 @@ impl Scheduler {
             .definition
             .and_then(DefinitionPin::decode)
             .ok_or(BridgeFailure::Unavailable)?;
-        let combined = pin.id == FIND_GREETING_V8;
-        let owned_request = combined || pin.id == ORGANIZE_FILE_V2;
+        let owned_request = matches!(
+            pin.id,
+            FIND_GREETING_V8 | ORGANIZE_FILE_V2 | ORGANIZE_FILE_V4
+        );
         let host_granted = goal.allowed_tools.contains(&Some(HOST_TEXT_SEARCH_V1));
         let (request, timeout_ns) = match (pin.id, tool) {
             (FIND_GREETING_V5, false) => (HostRequest::MockGreeting, 2_000_000_000),
@@ -704,7 +708,7 @@ impl Scheduler {
                 10_000_000_000,
             ),
             (FIND_GREETING_V7, _) => return Err(BridgeFailure::ToolNotAllowed),
-            (FIND_GREETING_V8, _) => {
+            (FIND_GREETING_V8 | ORGANIZE_FILE_V4, _) => {
                 if !host_granted || !goal.allowed_tools.contains(&Some(TEXT_SEARCH_V1.id)) {
                     return Err(BridgeFailure::ToolNotAllowed);
                 }
@@ -716,14 +720,38 @@ impl Scheduler {
                 if host_step != required_step {
                     return Err(BridgeFailure::Unavailable);
                 }
-                (
-                    HostRequest::Combined {
-                        goal: goal.handle as u64,
-                        launch: launch as u64,
+                let goal_id = goal.handle as u64;
+                let launch_id = launch as u64;
+                let request = if pin.id == ORGANIZE_FILE_V4 {
+                    let task_fs = &self.tasks[self.current].fs;
+                    let Some((file, GrantKind::File, _)) = task_fs.startup_grant() else {
+                        return Err(BridgeFailure::Unavailable);
+                    };
+                    let invocation = FileToolInvocation::decode(ORGANIZE_FILE_V4_ACTION)
+                        .ok_or(BridgeFailure::Unavailable)?;
+                    let (helper, _) = crate::programs::file_tool(invocation.tool)
+                        .ok_or(BridgeFailure::Unavailable)?;
+                    if !task_fs.permits_rename_and_helper(
+                        file,
+                        goal.handle,
+                        helper,
+                        invocation.argument,
+                    ) {
+                        return Err(BridgeFailure::Unavailable);
+                    }
+                    HostRequest::OrganizeWithMcp {
+                        goal: goal_id,
+                        launch: launch_id,
                         tool,
-                    },
-                    timeout,
-                )
+                    }
+                } else {
+                    HostRequest::Combined {
+                        goal: goal_id,
+                        launch: launch_id,
+                        tool,
+                    }
+                };
+                (request, timeout)
             }
             _ => return Err(BridgeFailure::Unavailable),
         };
@@ -767,20 +795,33 @@ impl Scheduler {
             .current_agent_member()
             .ok_or(BridgeFailure::Unavailable)?;
         let launch = member.handle;
-        let awaiting_decision = member.host_step == HostStep::AwaitingDecision;
-        let mut search_approved = false;
+        let step = member.host_step;
+        let mut next_step = None;
         let length = self
             .host_bridge
             .as_mut()
             .ok_or(BridgeFailure::Unavailable)?
             .poll(LaunchParent::Agent(launch), |id, bytes| {
                 let copied = copy(bytes);
-                search_approved =
-                    copied && awaiting_decision && plan_action(bytes, id) == Some(SEARCH_GREETING);
+                if copied {
+                    next_step = match step {
+                        HostStep::AwaitingDecision
+                            if plan_action(bytes, id) == Some(SEARCH_GREETING) =>
+                        {
+                            Some(HostStep::SearchApproved)
+                        }
+                        HostStep::ToolSubmitted
+                            if tool_text(bytes, id).is_ok_and(|text| !text.is_empty()) =>
+                        {
+                            Some(HostStep::ToolConfirmed)
+                        }
+                        _ => None,
+                    };
+                }
                 copied
             })?;
-        if search_approved {
-            *self.host_step_mut(launch) = HostStep::SearchApproved;
+        if let Some(next_step) = next_step {
+            *self.host_step_mut(launch) = next_step;
         }
         Ok(length)
     }

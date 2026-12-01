@@ -32,6 +32,8 @@ const COMBINED_TOOL: u8 = 5;
 const CHECKPOINT_SEARCH: u8 = 6;
 const CHECKPOINT_LOOKUP: u8 = 7;
 const ORGANIZER_PLAN: u8 = 8;
+const ORGANIZER_MCP_PLAN: u8 = 9;
+const ORGANIZER_MCP_TOOL: u8 = 10;
 const TOOL_OK: u8 = 1;
 const TOOL_INVALID_REPLY: u8 = 2;
 const TOOL_UNAVAILABLE: u8 = 4;
@@ -47,6 +49,7 @@ pub enum HostRequest {
     SearchFixture { goal: u64 },
     Combined { goal: u64, launch: u64, tool: bool },
     OrganizeFile { goal: u64, launch: u64 },
+    OrganizeWithMcp { goal: u64, launch: u64, tool: bool },
     CheckpointSearch { operation: CheckpointId, goal: u64 },
     CheckpointLookup { operation: CheckpointId },
 }
@@ -60,12 +63,16 @@ impl HostRequest {
                 buffer[PLAN_FRAME_BYTES..TOOL_REQUEST_BYTES].copy_from_slice(&goal.to_le_bytes());
                 (TOOL_REQUEST, SEARCH_FIXTURE, TOOL_REQUEST_BYTES)
             }
-            Self::Combined { goal, launch, .. } | Self::OrganizeFile { goal, launch } => {
+            Self::Combined { goal, launch, .. }
+            | Self::OrganizeFile { goal, launch }
+            | Self::OrganizeWithMcp { goal, launch, .. } => {
                 buffer[PLAN_FRAME_BYTES..TOOL_REQUEST_BYTES].copy_from_slice(&goal.to_le_bytes());
                 buffer[TOOL_REQUEST_BYTES..OWNED_REQUEST_BYTES]
                     .copy_from_slice(&launch.to_le_bytes());
                 let (kind, selector) = match self {
                     Self::OrganizeFile { .. } => (PLAN_REQUEST, ORGANIZER_PLAN),
+                    Self::OrganizeWithMcp { tool: true, .. } => (TOOL_REQUEST, ORGANIZER_MCP_TOOL),
+                    Self::OrganizeWithMcp { tool: false, .. } => (PLAN_REQUEST, ORGANIZER_MCP_PLAN),
                     Self::Combined { tool: true, .. } => (TOOL_REQUEST, COMBINED_TOOL),
                     _ => (PLAN_REQUEST, COMBINED_PLAN),
                 };

@@ -65,6 +65,20 @@ ORGANIZER_MESSAGES = [
         ),
     },
 ]
+ORGANIZER_MCP_MESSAGES = [
+    {
+        "role": "system",
+        "content": "Choose the action that can satisfy the task. Return a JSON action.",
+    },
+    {
+        "role": "user",
+        "content": (
+            "Goal: stage an approved filename if both a granted local file and an approved host "
+            "fixture contain Hello. The action search checks the local file and, on a match, "
+            "the host fixture. The action skip leaves the file as it is. Which action completes the goal?"
+        ),
+    },
+]
 
 
 class TokenUsage(NamedTuple):

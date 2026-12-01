@@ -811,6 +811,15 @@ tool formats above. The agent sends both matches in one `Matches` reply
 of up to 64 bytes.
 [Combined walkthrough](qemu-walkthroughs.md#run-ollama-and-both-mcp-searches-in-one-goal)
 
+`organize-file@4` uses the same wire format with selectors 9 for its
+plan and 10 for its tool. Both exact tool grants and a live, bound rename
+grant for the pinned helper and argument are required. The guest runs
+local MCP and requests the approved host fixture only after a local
+match. Call 64 for this definition requires a valid, nonempty host tool
+reply collected by the same launch. Review and commit use the normal
+rename publication calls. File contents and the proposed basename stay
+in the guest. [Organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-with-both-mcp-searches)
+
 ### Goal creation
 
 Call 33 copies a single request from the owner's memory. Version 1 uses the
