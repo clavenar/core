@@ -228,7 +228,7 @@ fn exchange(
     match probe.kind {
         HttpsRequest::Probe => {
             let mut buffer = [0; FRAME_BYTES];
-            let mut header = https.header(&mut buffer, "GET", "/probe")?;
+            let mut header = https.header(&mut buffer, "GET", endpoint.https_path)?;
             header.write_str("\r\n")?;
             https
                 .request(

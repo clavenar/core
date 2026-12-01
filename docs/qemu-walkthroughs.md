@@ -806,8 +806,10 @@ That peer also sets `mcp_catalog_pages = 1`. When its first catalog page
 carries a cursor, the call reports `MCP call catalog page limit reached`.
 A fresh goal succeeds when the same peer returns a complete first page.
 
-The fixture exercises calls to all four peers and a secondary HTTPS GET in one
-VM. A primary MCP call succeeds with a 32,768-byte transmit allowance. The
+The fixture exercises calls to all four peers and HTTPS GETs to the primary
+and secondary in one VM. The primary uses the default `/probe` and the
+secondary sends its GET to `/diagnostics/ready` from `https_path`.
+A primary MCP call succeeds with a 32,768-byte transmit allowance. The
 fixture compares the kernel's sent count with the Ethernet bytes it receives.
 With a warm gateway entry, a secondary goal with a 192-byte allowance sends
 its DNS query and TCP SYN, then reports `MCP call transmit budget exhausted`.

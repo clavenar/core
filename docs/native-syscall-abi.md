@@ -477,10 +477,10 @@ and the boot offset. Only `netd` can call it.
 ### Goal-authorized HTTPS
 
 On a `tls-probe` build, policy bits 8–11 independently grant one
-`GET /probe`, MCP initialization, MCP tool discovery, or MCP tool call,
-respectively. MCP uses the selected peer's configured path, with `/mcp`
-as the default. A goal selects one configured peer for all its HTTPS
-grants. Bits 12 and 16 of the [goal policy](#goal-creation) encode
+HTTPS GET probe, MCP initialization, MCP tool discovery, or MCP tool call,
+respectively. The GET and MCP use the selected peer's configured paths,
+which default to `/probe` and `/mcp`. A goal selects one configured peer
+for all its HTTPS grants. Bits 12 and 16 of the [goal policy](#goal-creation) encode
 the selection. The default profile configures the primary peer at
 `probe.clavenar.test:8443` with address `192.0.2.3`.
 [Network profile](../README.md#configure-a-native-network-profile)

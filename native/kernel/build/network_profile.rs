@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 // embedded-tls's rustpki verifier stores the hostname in a fixed-size buffer.
 const TLS_HOSTNAME_MAX_BYTES: usize = 64;
-const MCP_PATH_MAX_BYTES: usize = 128;
+const HTTPS_PATH_MAX_BYTES: usize = 128;
 const MCP_PATTERN_MAX_BYTES: usize = 64;
 
 struct PeerSection {
@@ -56,6 +56,7 @@ struct Peer {
     port: u16,
     ca_der: PathBuf,
     leaf_sha256: Option<LeafFingerprints>,
+    https_path: Option<String>,
     mcp_path: Option<String>,
     mcp_pattern: Option<String>,
     mcp_catalog_pages: Option<usize>,
@@ -164,17 +165,21 @@ impl Peer {
             self.port != 0,
             "network profile {field}.port must be nonzero"
         );
-        let path = self.mcp_path.as_deref().unwrap_or("/mcp");
-        assert!(
-            path.len() <= MCP_PATH_MAX_BYTES
-                && path.starts_with('/')
-                && !path.starts_with("//")
-                && path
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte))
-                && !path.split('/').any(|segment| matches!(segment, "." | "..")),
-            "network profile {field}.mcp_path must be an absolute path of up to {MCP_PATH_MAX_BYTES} bytes using letters, digits, /, -, ., _ or ~, with no dot segments"
-        );
+        for (name, path) in [
+            ("https_path", self.https_path.as_deref()),
+            ("mcp_path", self.mcp_path.as_deref()),
+        ] {
+            assert!(
+                path.is_none_or(|path| path.len() <= HTTPS_PATH_MAX_BYTES
+                    && path.starts_with('/')
+                    && !path.starts_with("//")
+                    && path
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte))
+                    && !path.split('/').any(|segment| matches!(segment, "." | ".."))),
+                "network profile {field}.{name} must be an absolute path of up to {HTTPS_PATH_MAX_BYTES} bytes using letters, digits, /, -, ., _ or ~, with no dot segments"
+            );
+        }
         if let Some(pattern) = &self.mcp_pattern {
             assert!(
                 (1..=MCP_PATTERN_MAX_BYTES).contains(&pattern.len())
@@ -191,7 +196,8 @@ impl Peer {
     }
 
     fn source(&self, field: &str, ca_env: &str) -> String {
-        let path = self.mcp_path.as_deref().unwrap_or("/mcp");
+        let https_path = self.https_path.as_deref().unwrap_or("/probe");
+        let mcp_path = self.mcp_path.as_deref().unwrap_or("/mcp");
         let pattern = self.mcp_pattern.as_deref();
         let pages = self.mcp_catalog_pages.unwrap_or(MAX_MCP_CATALOG_PAGES);
         let fingerprints = match &self.leaf_sha256 {
@@ -222,7 +228,7 @@ impl Peer {
             "network profile {field}.leaf_sha256 fingerprints must differ"
         );
         format!(
-            "https_endpoint!({:?}, {}, env!({ca_env:?}), {path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
+            "https_endpoint!({:?}, {}, env!({ca_env:?}), {https_path:?}, {mcp_path:?}, {pattern:?}, {pages}, {:?}, &{pins:?})",
             self.hostname, self.port, self.mcp_version,
         )
     }

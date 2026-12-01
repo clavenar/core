@@ -70,6 +70,7 @@ class HttpsFixture(NamedTuple):
     leaf_sha256: str | tuple[str, str] | None = None
     mcp_pattern: str = "Hello"
     mcp_catalog_pages: int | None = None
+    https_path: str = "/probe"
 
 
 default_https = HttpsFixture(guest_ip, host_ip, https_ip, "probe.clavenar.test", 8443)
@@ -80,6 +81,7 @@ routed_https = HttpsFixture(
 secondary_https = routed_https._replace(
     peer_ip=inet_aton("198.51.100.8"), hostname="mcp2.lab.clavenar.test",
     port=9444, selection="secondary", result_text="Hello from Lab", mcp_path="/api/v1/search-mcp/",
+    https_path="/diagnostics/ready",
 )
 modern_https = secondary_https._replace(mcp_version="2026-07-28")
 authenticated_https = modern_https._replace(mcp_bearer_required=True)
@@ -966,7 +968,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     else:
         body, marker, expected = termination
     expected_request = (
-        "GET /probe HTTP/1.1\r\n"
+        f"GET {profile.https_path} HTTP/1.1\r\n"
         f"Host: {profile.hostname}:{profile.port}\r\n"
         "Connection: close\r\n\r\n"
     ).encode("ascii")
@@ -2018,6 +2020,7 @@ def check_unconfigured_peer(host, guest, _log):
 
 
 def profile_endpoint(section, profile, ca):
+    https_path = "" if profile.https_path == "/probe" else f'https_path = "{profile.https_path}"\n'
     path = "" if profile.mcp_path == "/mcp" else f'mcp_path = "{profile.mcp_path}"\n'
     version = "" if profile.mcp_version == "2025-11-25" else f'mcp_version = "{profile.mcp_version}"\n'
     bearer = "mcp_bearer_required = true\n" if profile.mcp_bearer_required else ""
@@ -2026,7 +2029,7 @@ def profile_endpoint(section, profile, ca):
     pages = "" if profile.mcp_catalog_pages is None else f"mcp_catalog_pages = {profile.mcp_catalog_pages}\n"
     return (
         f'\n[{section}]\nhostname = "{profile.hostname}"\nipv4 = "{inet_ntoa(profile.peer_ip)}"\n'
-        f'port = {profile.port}\nca_der = "{ca.name}"\n{path}{version}{bearer}{pin}{pattern}{pages}'
+        f'port = {profile.port}\nca_der = "{ca.name}"\n{https_path}{path}{version}{bearer}{pin}{pattern}{pages}'
     )
 
 
@@ -2265,6 +2268,9 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                                tx_limit=tx_limit)
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="complete", cached=True)
+                check_tls_peer(host, guest, bytearray(), credentials=valid,
+                               profile=profile, case="complete", cached=True)
+                print("Host verified the primary and secondary GETs use their own HTTPS paths", flush=True)
                 for peer, credentials, _ in additional:
                     if peer.mcp_catalog_pages == 1:
                         check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,
