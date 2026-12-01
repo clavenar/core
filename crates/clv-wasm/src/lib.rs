@@ -1,18 +1,21 @@
 //! A bounded interpreter for import-free WebAssembly integer functions.
 //!
-//! The initial profile accepts a single exported `run` function of type
-//! `() -> i32` with an `i32.const` body. Binary encodings follow the
+//! The profile accepts a single exported `run` function of type
+//! `() -> i32` with constants and basic integer arithmetic. Binary encodings follow the
 //! [WebAssembly specification](https://webassembly.github.io/spec/core/binary/modules.html).
 
 #![no_std]
 
 pub const MAX_MODULE_BYTES: usize = 256;
+const MAX_INSTRUCTIONS: usize = 64;
+const MAX_OPERANDS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     ModuleTooLarge,
     InvalidModule,
     UnsupportedModule,
+    LimitExceeded,
 }
 
 /// Evaluates the validated module's `run` export.
@@ -59,15 +62,47 @@ pub fn eval_i32(bytes: &[u8]) -> Result<i32, Error> {
     }
     let mut body = Reader(code.vector()?);
     code.finish()?;
-    if body.leb32(false)? != 0 || body.byte()? != 0x41 {
+    if body.leb32(false)? != 0 {
         return Err(Error::UnsupportedModule);
     }
-    let value = body.leb32(true)? as i32;
-    if body.byte()? != 0x0b {
-        return Err(Error::UnsupportedModule);
+    eval_body(body)
+}
+
+fn eval_body(mut body: Reader<'_>) -> Result<i32, Error> {
+    let mut operands = [0i32; MAX_OPERANDS];
+    let mut depth = 0usize;
+    for executed in 0..=MAX_INSTRUCTIONS {
+        let opcode = body.byte()?;
+        if opcode == 0x0b {
+            body.finish()?;
+            return (depth == 1)
+                .then_some(operands[0])
+                .ok_or(Error::InvalidModule);
+        }
+        if executed == MAX_INSTRUCTIONS {
+            return Err(Error::LimitExceeded);
+        }
+        match opcode {
+            0x01 => {} // nop
+            0x41 => {
+                let next = operands.get_mut(depth).ok_or(Error::LimitExceeded)?;
+                *next = body.leb32(true)? as i32;
+                depth += 1;
+            }
+            0x6a..=0x6c => {
+                let left = depth.checked_sub(2).ok_or(Error::InvalidModule)?;
+                let (lhs, rhs) = (operands[left], operands[left + 1]);
+                operands[left] = match opcode {
+                    0x6a => lhs.wrapping_add(rhs),
+                    0x6b => lhs.wrapping_sub(rhs),
+                    _ => lhs.wrapping_mul(rhs),
+                };
+                depth -= 1;
+            }
+            _ => return Err(Error::UnsupportedModule),
+        }
     }
-    body.finish()?;
-    Ok(value)
+    Err(Error::LimitExceeded)
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -209,5 +244,29 @@ mod tests {
         assert_eq!(eval_i32(&bytes), Ok(42));
         bytes.extend([0, 1, 0x80]);
         assert_eq!(eval_i32(&bytes), Err(Error::InvalidModule));
+    }
+
+    #[test]
+    fn evaluates_wrapping_integer_arithmetic() {
+        let bytes = module(&[0x41, 40, 0x41, 2, 0x6a, 0x41, 3, 0x6b, 0x41, 2, 0x6c, 0x0b]);
+        assert_eq!(eval_i32(&bytes), Ok(78));
+        let bytes = module(&[0x41, 0xff, 0xff, 0xff, 0xff, 7, 0x41, 1, 0x6a, 0x0b]);
+        assert_eq!(eval_i32(&bytes), Ok(i32::MIN));
+    }
+
+    #[test]
+    fn bounds_stack_and_instruction_count() {
+        for invalid in [&[0x6a, 0x0b][..], &[0x41, 1, 0x41, 2, 0x0b]] {
+            assert_eq!(eval_i32(&module(invalid)), Err(Error::InvalidModule));
+        }
+        let mut overflow = [0x41, 0].repeat(MAX_OPERANDS + 1);
+        overflow.push(0x0b);
+        assert_eq!(eval_i32(&module(&overflow)), Err(Error::LimitExceeded));
+
+        let mut instructions = std::vec![0x01; MAX_INSTRUCTIONS - 1];
+        instructions.extend([0x41, 42, 0x0b]);
+        assert_eq!(eval_i32(&module(&instructions)), Ok(42));
+        instructions.insert(0, 0x01);
+        assert_eq!(eval_i32(&module(&instructions)), Err(Error::LimitExceeded));
     }
 }

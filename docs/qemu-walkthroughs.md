@@ -297,8 +297,10 @@ Use the Cargo command above with `--example wasm_const` and pass
 The exit status is `0x000000000000002a`, the module's result of 42.
 
 The example links the allocation-free `clv-wasm` library into the worker.
-Its first profile accepts an import-free module of up to 256 bytes with
-one `run` export of type `() -> i32` and an `i32.const` body.
+The profile accepts an import-free module of up to 256 bytes with one
+`run` export of type `() -> i32`. It supports constants, addition,
+subtraction, multiplication and `nop`. An evaluation can execute up to
+64 instructions and hold up to eight operands.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
 Run the same module with the built-in agent at `clsh>`.
