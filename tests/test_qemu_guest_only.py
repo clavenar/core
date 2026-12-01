@@ -88,8 +88,8 @@ def build_kernel(target_dir, *, feature=None, profile="release"):
 def build_external_probe(path, *, writable=False, read_file=False, source="tests/fixtures/external_probe.rs"):
     linker = "external.ld" if writable or read_file else "user.ld"
     args = [
-        "rustc", "--edition", "2024", "--target", TARGET, "-C", "panic=abort",
-        "-C", f"link-arg=-T{ROOT / 'userspace' / linker}",
+        "rustc", "--edition", "2024", "--target", TARGET, "-C", "panic=abort", "-C", "opt-level=s",
+        "-C", "relocation-model=static", "-C", f"link-arg=-T{ROOT / 'userspace' / linker}",
         "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
         "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
     ]
@@ -422,7 +422,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             build_external_probe(path)
             with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
                 self.assertIn(b" program=external", boot)
-                self.assertNotIn(b"external ELF", boot)
+                # A raw PC module is an explicit direct-boot workload.
+                if ARCH == "amd64":
+                    self.assertIn(b"external ELF", boot.splitlines())
+                else:
+                    self.assertNotIn(b"external ELF", boot)
                 self.assertIn(
                     b"User ELF measured program=external sha256=" + sha256(path.read_bytes()).hexdigest().encode(),
                     boot.splitlines(),
