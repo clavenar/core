@@ -129,7 +129,7 @@ pub(crate) fn dispatch(
             }
         }
         SYS_TIMER_FIRED => usize::from(scheduler.timer_fired()),
-        SYS_NET_FRAME => match network::dispatch(scheduler, nic.as_mut(), frame) {
+        SYS_NET_FRAME => match network::dispatch(scheduler, fs, nic.as_mut(), frame) {
             Ok(WaitResult::Blocked) => return Outcome::Wait,
             Ok(WaitResult::Ready(length)) => length,
             Ok(WaitResult::Unavailable) => SYSCALL_ERROR,

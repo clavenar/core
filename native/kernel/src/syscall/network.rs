@@ -12,11 +12,13 @@ use crate::arch::monotonic_nanos;
 use crate::arch::riscv64::trap::TrapFrame;
 use crate::drivers::uart;
 use crate::drivers::virtio::net::{BUFFER_BYTES, NetError, Nic};
+use crate::fs::ramfs::RamFs;
 use crate::memory::usercopy::UserMemory;
 use crate::scheduler::{Scheduler, WaitResult};
 
 pub(super) fn dispatch(
     scheduler: &mut Scheduler,
+    fs: &RamFs,
     interface: Option<&mut Nic>,
     frame: &mut TrapFrame,
 ) -> Result<WaitResult<usize>, NetError> {
@@ -26,7 +28,7 @@ pub(super) fn dispatch(
         SUBMIT_HTTPS_PROBE => {
             let result = HttpsRequest::from_raw(argument)
                 .ok_or(HttpsStatus::Unavailable)
-                .and_then(|kind| scheduler.submit_https(kind, interface.is_some()));
+                .and_then(|kind| scheduler.submit_https(fs, kind, interface.is_some()));
             return Ok(WaitResult::Ready(result.unwrap_or_else(|status| {
                 frame.registers[REG_A1] = status as usize;
                 SYSCALL_ERROR

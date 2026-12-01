@@ -124,6 +124,7 @@ struct WritableFile {
     length: usize,
     linked: bool,
     requires_guest_only: bool,
+    last_modified: Revision,
     // Handles, goal transactions and the journal binding retain this file's identity.
     references: usize,
 }
@@ -137,6 +138,7 @@ impl WritableFile {
             length: 0,
             linked: true,
             requires_guest_only,
+            last_modified: Revision(0),
             references: 0,
         })
     }
@@ -144,6 +146,12 @@ impl WritableFile {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Revision(u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RenameSourceVersion {
+    index: usize,
+    revision: Revision,
+}
 
 impl Revision {
     fn next(self) -> Option<Self> {
@@ -197,6 +205,14 @@ impl RamFs {
         Some((index, file))
     }
 
+    fn rename_source_version(&self, node: Node) -> Option<RenameSourceVersion> {
+        let (index, file) = self.rename_source(node)?;
+        Some(RenameSourceVersion {
+            index,
+            revision: file.last_modified,
+        })
+    }
+
     fn open(&mut self, base: PathBase, path: &[u8], mode: OpenMode) -> Option<Node> {
         let write_policy = match mode {
             OpenMode::Read => None,
@@ -220,6 +236,7 @@ impl RamFs {
                             return None;
                         }
                         self.revision.advance()?;
+                        file.last_modified = self.revision;
                         file.contents.fill(0);
                         file.length = 0;
                     }
@@ -234,8 +251,9 @@ impl RamFs {
 
         let guest_only = write_policy?;
         let index = self.writable.iter().position(Option::is_none)?;
-        let file = WritableFile::new(parent, name, guest_only)?;
+        let mut file = WritableFile::new(parent, name, guest_only)?;
         self.revision.advance()?;
+        file.last_modified = self.revision;
         self.writable[index] = Some(file);
         Some(Node::WritableFile(index))
     }
@@ -474,6 +492,7 @@ impl RamFs {
         let destination = file.contents.get_mut(offset..end)?;
         if file.linked {
             self.revision.advance()?;
+            file.last_modified = self.revision;
         }
         destination.copy_from_slice(bytes);
         file.length = file.length.max(end);

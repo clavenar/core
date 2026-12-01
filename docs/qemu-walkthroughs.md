@@ -3524,7 +3524,9 @@ successful native exchange adds an `operation=mcp-call` row for the organizer
 launch. The original path remains visible until commit. A local miss ends
 the run with an empty diff and sends zero Ethernet frames. A missing call
 grant or a tool error leaves the diff empty and gives an explanation in
-`recv hello`.
+`recv hello`. An edit to the source while the HTTPS request is in
+flight also leaves an empty diff. Its staging audit reports
+`denied=base-changed`.
 
 The [independent agent and reviewer example](#require-an-independent-reviewer)
 also runs this definition. Load both example ELFs in the boot archive.

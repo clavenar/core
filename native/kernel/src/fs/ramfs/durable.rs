@@ -63,7 +63,7 @@ impl SavedFile {
         Some(file)
     }
 
-    fn restore(&self) -> WritableFile {
+    fn restore(&self, revision: Revision) -> WritableFile {
         WritableFile {
             parent: self.parent,
             name: self.name.clone(),
@@ -71,6 +71,7 @@ impl SavedFile {
             length: self.length,
             linked: true,
             requires_guest_only: false,
+            last_modified: revision,
             references: 0,
         }
     }
@@ -374,7 +375,7 @@ impl RamFs {
         self.durable_publication = saved.publication;
         self.directories = saved.directories;
         for (index, file) in saved.files.into_iter().flatten().enumerate() {
-            self.writable[index] = Some(file.restore());
+            self.writable[index] = Some(file.restore(self.revision));
             self.set_durable_file(index, file);
         }
     }

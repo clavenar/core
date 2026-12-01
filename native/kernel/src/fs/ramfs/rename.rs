@@ -400,6 +400,7 @@ impl PreparedFileChanges {
                 .as_mut()
                 .expect("validated file source");
             file.name = name;
+            file.last_modified = self.revision;
             if let Some(replacement) = change.replacement {
                 file.contents = replacement.contents;
                 file.length = replacement.length;

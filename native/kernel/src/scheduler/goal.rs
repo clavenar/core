@@ -50,7 +50,7 @@ use super::{
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::{
     DirectoryId, DurableRename, FileCreationGrant, FileGrant, FileGrantMode, RamFs, RenamePolicy,
-    TaskFs,
+    RenameSourceVersion, TaskFs,
 };
 use crate::ipc::{Message, MessageKind};
 use crate::programs::GOAL_MONITOR_TASK_INDEX;
@@ -73,6 +73,7 @@ struct HelperBinding {
     parent: usize,
     mcp_tool: Option<ToolId>,
     issued_by_agent: bool,
+    search_source: Option<RenameSourceVersion>,
 }
 
 impl MemberRole {
@@ -87,7 +88,7 @@ struct Member {
     replies: ReplyReservation,
     completion: Option<TaskCompletion>,
     host_step: HostStep,
-    native_search_confirmed: bool,
+    native_search_source: Option<RenameSourceVersion>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,29 +251,24 @@ impl Goal {
         self.members().find(|member| member.is_live(child))
     }
 
-    fn has_local_search_match(&self, parent: usize) -> bool {
-        let binding = HelperBinding {
-            parent,
-            mcp_tool: Some(TEXT_SEARCH_V1.id),
-            issued_by_agent: true,
-        };
+    fn has_local_search_match(&self, parent: usize, source: Option<RenameSourceVersion>) -> bool {
         self.members().any(|member| {
-            member.role == MemberRole::Helper(binding)
+            matches!(member.role, MemberRole::Helper(binding)
+                if binding.parent == parent && binding.mcp_tool == Some(TEXT_SEARCH_V1.id)
+                    && binding.issued_by_agent && source.is_none_or(|source| binding.search_source == Some(source)))
                 && matches!(member.completion, Some(TaskCompletion::Exited(code)) if code == FileSearchExit::Matched as usize)
         })
     }
 
-    fn permits_organizer_input(&self, files: &TaskFs, action: &[u8]) -> bool {
+    fn organizer_input(&self, files: &TaskFs, action: &[u8]) -> Option<usize> {
         let Some((file, GrantKind::File, _)) = files.startup_grant() else {
-            return false;
+            return None;
         };
-        let Some(invocation) = FileToolInvocation::decode(action) else {
-            return false;
-        };
-        let Some((helper, _)) = crate::programs::file_tool(invocation.tool) else {
-            return false;
-        };
-        files.permits_rename_and_helper(file, self.handle, helper, invocation.argument)
+        let invocation = FileToolInvocation::decode(action)?;
+        let (helper, _) = crate::programs::file_tool(invocation.tool)?;
+        files
+            .permits_rename_and_helper(file, self.handle, helper, invocation.argument)
+            .then_some(file)
     }
 
     fn status(&self) -> GoalStatus {
@@ -411,7 +407,7 @@ impl Goal {
             replies,
             completion: None,
             host_step: HostStep::Ready,
-            native_search_confirmed: false,
+            native_search_source: None,
         });
         if slot + 1 == self.options.child_limit {
             // Launch slots are never reused. Issued handles keep their own file references.
@@ -830,13 +826,13 @@ impl Scheduler {
                 let goal_id = goal.handle as u64;
                 let launch_id = launch as u64;
                 let request = if pin.id == ORGANIZE_FILE_V4 {
-                    if tool && !goal.has_local_search_match(launch) {
+                    if tool && !goal.has_local_search_match(launch, None) {
                         return Err(BridgeFailure::Unavailable);
                     }
-                    if !goal.permits_organizer_input(
-                        &self.tasks[self.current].fs,
-                        ORGANIZE_FILE_V4_ACTION,
-                    ) {
+                    if goal
+                        .organizer_input(&self.tasks[self.current].fs, ORGANIZE_FILE_V4_ACTION)
+                        .is_none()
+                    {
                         return Err(BridgeFailure::Unavailable);
                     }
                     HostRequest::OrganizeWithMcp {

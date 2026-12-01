@@ -3,7 +3,7 @@ use clv_abi::audit::{
     DelegationDenial, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
     DelegationRequest, RequestedTool, UNRESOLVED_TOOL_PROGRAM,
 };
-use clv_abi::tool::ToolId;
+use clv_abi::tool::{TEXT_SEARCH_V1, ToolId};
 use clv_abi::{LaunchParent, Program, RequestKind};
 
 use super::{DelegationTarget, Goal, HelperBinding, MemberRole};
@@ -64,6 +64,7 @@ impl Scheduler {
                 parent,
                 mcp_tool,
                 issued_by_agent: owner == LaunchParent::Agent(parent),
+                search_source: None,
             };
             let child_fs = goal.admit_helper(
                 fs,
@@ -159,7 +160,7 @@ impl Goal {
         &mut self,
         fs: &mut RamFs,
         tasks: &[Task],
-        binding: HelperBinding,
+        mut binding: HelperBinding,
         launch: &PreparedLaunch,
         request: DelegationRequest,
         argument: Option<&[u8]>,
@@ -187,6 +188,9 @@ impl Goal {
             let grant = self.file_grants[0]
                 .as_ref()
                 .ok_or(DelegationDenial::NoDelegableFile)?;
+            if binding.issued_by_agent && binding.mcp_tool == Some(TEXT_SEARCH_V1.id) {
+                binding.search_source = grant.rename_source_version(fs);
+            }
             grant.delegate(fs, &task.fs, launch.program, argument)?
         } else {
             TaskFs::empty()

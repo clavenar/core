@@ -1720,7 +1720,9 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
         require(f"agent run {worker} --plan organize-file@5", b"cannot start agent")
         require("goal close", b"goal closed")
     guest_command(guest, "mkdir /work")
-    cases = ("complete",) if external_digests or early_attempts else ("local-miss", "missing-grant", "tool-error", "complete")
+    cases = ("complete",) if external_digests or early_attempts else (
+        "local-miss", "missing-grant", "tool-error", "source-changed", "complete",
+    )
     for case in cases:
         local = "ordinary note" if case == "local-miss" else "approved Hello from work"
         guest_command(guest, f"write /work/source.txt {local}")
@@ -1744,13 +1746,21 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             source = core_root / "userspace/hello/definitions/organize-file-v5.toml"
             definition_digest = sha256(source.read_bytes()).hexdigest()
             require("agent status", f"definition=organize-file@5 sha256={definition_digest}".encode())
-        status = 0 if case in ("local-miss", "complete") else 2
-        if case in ("tool-error", "complete"):
-            resolve_tls_peer(host, profile=profile, cached=case == "complete" and len(cases) > 1)
+        status = {"local-miss": 0, "source-changed": 1, "complete": 0}.get(case, 2)
+        if case not in ("local-miss", "missing-grant"):
+            resolve_tls_peer(host, profile=profile, cached=case in ("source-changed", "complete") and len(cases) > 1)
             context = tls_context(credentials, profile)
+
+            def respond(server, request, *, method):
+                if method == "tools/call" and case in ("source-changed", "complete"):
+                    path = "source" if case == "source-changed" else "unrelated"
+                    guest_command(guest, f"write /work/{path}.txt changed during the HTTPS exchange")
+                return relay_mcp(server, request, method=method,
+                                 case="tool-error" if case == "tool-error" else "complete", profile=profile)
+
             for method in ("initialize", "notifications/initialized", "tools/list", "tools/call"):
                 peer = TlsPeer(host, context, profile)
-                peer.exchange(guest, log, partial(relay_mcp, method=method, case=case, profile=profile))
+                peer.exchange(guest, log, partial(respond, method=method))
                 peer.require_shutdown()
         require(f"wait {worker}", f"{worker} exited 0x{status:016x}".encode())
         require("goal audit", b"caller_child=" + child + b" tool=text.search@1")
@@ -1763,6 +1773,9 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
             require("goal audit --https", b"operation=mcp-call", b"status=tool failed")
         else:
             require("goal audit --https", b"entries=1", b" child=" + child + b" operation=mcp-call", b"status=complete")
+        if case == "source-changed":
+            require("goal audit --renames", b"denied=base-changed caller=agent caller_child=" + child)
+            local = "changed during the HTTPS exchange"
         if case == "missing-grant":
             require(f"recv {worker}", b"MCP call grant required")
         require("cat /work/source.txt", local.encode())

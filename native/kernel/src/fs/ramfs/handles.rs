@@ -263,6 +263,10 @@ pub(crate) struct FileGrant {
 }
 
 impl FileGrant {
+    pub(crate) fn rename_source_version(&self, fs: &RamFs) -> Option<super::RenameSourceVersion> {
+        fs.rename_source_version(self.node)
+    }
+
     pub(crate) fn is_for_rename(&self) -> bool {
         self.mode.is_for_rename()
     }
@@ -590,6 +594,17 @@ impl TaskFs {
         destination
             .map(GrantArgument::as_bytes)
             .ok_or(RenameDenial::DestinationRequired)
+    }
+
+    pub(crate) fn rename_source_version(
+        &self,
+        fs: &RamFs,
+        fd: usize,
+        goal: usize,
+    ) -> Result<super::RenameSourceVersion, RenameDenial> {
+        let (handle, _) = self.rename_grant(fd, goal)?;
+        fs.rename_source_version(handle.node)
+            .ok_or(RenameDenial::InvalidSource)
     }
 
     pub(crate) fn permits_rename_and_helper(

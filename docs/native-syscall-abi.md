@@ -561,7 +561,7 @@ response body.
 
 An `organize-file@5` MCP call returns status 21 before consuming its grant
 if the same agent launch has yet to complete a matching local MCP search
-on its exact rename-and-helper grant.
+on the current version of its exact rename-and-helper source.
 
 An authenticated HTTP 429 response returns status 14 and ends the
 operation. A later request requires another grant.
@@ -831,8 +831,11 @@ native MCP call through [call 77](#goal-authorized-https). The approved peer rec
 search literal. The local file bytes and destination stay in RamFS. The
 kernel checks the bound local helper result before network admission.
 An authenticated, nonempty result collected by the same launch enables
-rename staging. A terminal tool error leaves staging disabled. The owner
-uses the standard review and commit calls to publish the proposed name.
+rename staging for that source version. A change to the source during
+the MCP exchange causes staging to return `base-changed`. Unrelated
+RamFS edits preserve the search evidence. A terminal tool error leaves
+staging disabled. The owner uses the standard review and commit calls to
+publish the proposed name.
 [Native organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-with-native-mcp)
 
 ### Goal creation

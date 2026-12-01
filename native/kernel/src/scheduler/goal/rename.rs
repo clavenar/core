@@ -196,8 +196,13 @@ impl Goal {
                 ORGANIZE_FILE_V4 if member.host_step != HostStep::ToolConfirmed => {
                     return Err(RenameDenial::HostToolRequired);
                 }
-                ORGANIZE_FILE_V5 if !member.native_search_confirmed => {
-                    return Err(RenameDenial::NativeToolRequired);
+                ORGANIZE_FILE_V5 => {
+                    let source = member
+                        .native_search_source
+                        .ok_or(RenameDenial::NativeToolRequired)?;
+                    if task_fs.rename_source_version(fs, fd, self.handle)? != source {
+                        return Err(RenameDenial::BaseChanged);
+                    }
                 }
                 _ => {}
             }

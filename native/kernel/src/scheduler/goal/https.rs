@@ -10,6 +10,7 @@ use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 use super::super::{Scheduler, Task, TaskState, TrapFrame, definition::ORGANIZE_FILE_V5_ACTION};
 use super::Goal;
 use crate::arch::monotonic_nanos;
+use crate::fs::ramfs::{RamFs, RenameSourceVersion};
 use crate::programs::{NETD_TASK_INDEX, SHELL_TASK_INDEX};
 
 type PeerSettings = ([u8; 4], bool, u64);
@@ -67,6 +68,7 @@ struct HttpsExchange {
     tx_start: usize,
     rx_start: usize,
     phase: Phase,
+    search_source: Option<RenameSourceVersion>,
     token: Option<McpToken>,
     result: [u8; MESSAGE_MAX_BYTES],
 }
@@ -115,6 +117,7 @@ impl HttpsExchange {
 impl Scheduler {
     pub(crate) fn submit_https(
         &mut self,
+        fs: &RamFs,
         kind: HttpsRequest,
         network_available: bool,
     ) -> Result<usize, HttpsStatus> {
@@ -137,14 +140,17 @@ impl Scheduler {
         if goal.https_grants & grant == 0 {
             return Err(HttpsStatus::Denied);
         }
-        if kind == HttpsRequest::McpCall
-            && native_organizer
-            && (!goal.has_local_search_match(launch)
-                || !goal
-                    .permits_organizer_input(&self.tasks[self.current].fs, ORGANIZE_FILE_V5_ACTION))
-        {
-            return Err(HttpsStatus::LocalSearchRequired);
-        }
+        let search_source = if kind == HttpsRequest::McpCall && native_organizer {
+            let files = &self.tasks[self.current].fs;
+            let source = goal
+                .organizer_input(files, ORGANIZE_FILE_V5_ACTION)
+                .and_then(|fd| files.rename_source_version(fs, fd, goal.handle).ok())
+                .filter(|&source| goal.has_local_search_match(launch, Some(source)))
+                .ok_or(HttpsStatus::LocalSearchRequired)?;
+            Some(source)
+        } else {
+            None
+        };
         if kind != HttpsRequest::Probe && bearer_required && goal.mcp_token.is_none() {
             return Err(HttpsStatus::AuthenticationRequired);
         }
@@ -182,6 +188,7 @@ impl Scheduler {
             tx_start: goal.https_tx.sent,
             rx_start: goal.https_rx.received,
             phase: Phase::Queued,
+            search_source,
             token: None,
             result: [0; MESSAGE_MAX_BYTES],
         });
@@ -228,14 +235,14 @@ impl Scheduler {
         } else {
             None
         };
-        if exchange.kind == HttpsRequest::McpCall
-            && copied.is_some_and(|length| length != 0)
+        if copied.is_some_and(|length| length != 0)
+            && let Some(source) = exchange.search_source
             && let Some(member) = self
                 .goal
                 .as_mut()
                 .and_then(|goal| goal.live_member_mut(exchange.launch))
         {
-            member.native_search_confirmed = true;
+            member.native_search_source = Some(source);
         }
         self.https.exchange = None;
         Some((status as usize, copied))
