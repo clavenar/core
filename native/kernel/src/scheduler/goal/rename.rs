@@ -1,4 +1,6 @@
-use clv_abi::agent::{DefinitionPin, GrantedFileChange, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4};
+use clv_abi::agent::{
+    DefinitionPin, GrantedFileChange, ORGANIZE_FILE_V2, ORGANIZE_FILE_V4, SHA256_BYTES,
+};
 use clv_abi::audit::{
     DenialDetail, DenialEvent, PublicationObservation, PublicationOutcome, PublicationReviewer,
     RenameDenial, RenameRecord, ReplacementRecord,
@@ -504,6 +506,15 @@ impl Scheduler {
             TimedRenameReview::Preview
         };
         Some((count, detail, result))
+    }
+
+    pub(crate) fn read_goal_batch_digest(
+        &self,
+        handle: usize,
+        deliver: impl FnOnce(&[u8; SHA256_BYTES]) -> bool,
+    ) -> Option<(usize, u64)> {
+        let changes = &self.shell_goal(handle)?.rename.as_ref()?.changes;
+        deliver(&changes.digest()).then(|| (changes.len(), changes.base_revision()))
     }
 
     pub(crate) fn review_granted_rename(

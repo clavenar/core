@@ -26,6 +26,10 @@ pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
 /// Maximum combined byte length of a canonical source path and a destination basename.
 pub const RENAME_DIFF_MAX_BYTES: usize = 512;
 pub const MAX_GOAL_RENAMES: usize = 2;
+/// Selects a read-only digest of the pending file transaction in call 74.
+pub const FILE_BATCH_DIGEST: usize = 2;
+/// First bytes of the SHA-256 input, followed by the base, entry count and encoded diff.
+pub const FILE_BATCH_DIGEST_DOMAIN: &[u8] = b"clavenar:file-batch:v1\0";
 /// Selects the basename stored in the agent's file grant for call 64.
 pub const STAGE_GRANTED_RENAME: usize = 1;
 /// Reads the calling agent's pending basename through its live file grant in call 64.

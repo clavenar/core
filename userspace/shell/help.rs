@@ -149,7 +149,8 @@ entries! {
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },
     StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
     GoalDiff {
-        "goal diff [--via echo]" => "Review a staged rename directly or through a supervisor",
+        "goal diff [--via echo]" => "Review staged file changes directly or through a supervisor",
+        "goal diff --digest" => "Show the SHA-256 digest and base revision of the staged batch",
     },
     GoalActions {
         "goal commit" => "Publish the rename before the review expires",

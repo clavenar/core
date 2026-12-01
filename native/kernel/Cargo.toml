@@ -1,6 +1,6 @@
 [package]
 name = "clavenar-kernel"
-version = "0.3.49"
+version = "0.3.50"
 edition = "2024"
 
 [features]
@@ -26,6 +26,7 @@ qemu-uart-input-test = []
 [dependencies]
 clv-abi = { path = "../../crates/clv-abi" }
 clavenar-kernel-portable = { path = "portable" }
+sha2 = { version = "0.10", default-features = false }
 
 [build-dependencies]
 clv-abi = { path = "../../crates/clv-abi" }

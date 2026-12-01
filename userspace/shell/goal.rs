@@ -82,6 +82,7 @@ pub(super) fn command(
         (Subcommand::GrantFile, arguments) => grant_file(handle, arguments),
         (Subcommand::StageRename, arguments) => stage_rename(handle, arguments),
         (Subcommand::StageWrite, arguments) => with_current(current, |goal| stage_replacement(goal, arguments)),
+        (Subcommand::Diff, b"--digest") => with_current(current, |goal| show_diff_digest(goal.handle)),
         (Subcommand::Diff, arguments) => {
             let reviewer = match split_word(arguments) {
                 (b"", b"") => None,
@@ -345,6 +346,20 @@ fn show_diff(goal: &mut CurrentGoal, reviewer: Option<&mut Children>) {
         _ => None,
     };
     print_review(review);
+}
+
+fn show_diff_digest(goal: usize) {
+    let Some(digest) = goal::file_batch_digest(goal) else {
+        return print(b"no staged changes\r\n");
+    };
+    print_line(&[
+        b"file batch base=",
+        decimal(digest.base_revision as usize, &mut [0; DIGITS]),
+        b" entries=",
+        decimal(digest.entries, &mut [0; DIGITS]),
+        b" sha256=",
+        &hex_digest(&digest.hash),
+    ]);
 }
 
 pub(super) fn print_reviewer(receipt: &RenameReviewReceipt) {

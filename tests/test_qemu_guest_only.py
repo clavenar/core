@@ -3697,6 +3697,46 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line(f"cat {final}", b"approved source")
             self.expect_line("goal close", b"goal closed")
 
+    def test_file_batch_digest_binds_order_base_and_payload(self):
+        with self.boot_shell():
+            self.shell.command("mkdir /work")
+            self.shell.command("write /work/source.txt original source")
+            self.shell.command("write /work/edit.txt original edit")
+            self.create_goal("--publish-under /work --publish-limit 2 --require-rename-review echo")
+            self.expect_line("goal diff --digest", b"no staged changes")
+
+            rename = ("goal stage-rename /work/source.txt final.txt", b"rename staged")
+            replace = ('goal stage-write /work/edit.txt "updated edit"', b"replacement staged")
+            rename_wire = pack("<HH", len(b"/work/source.txt"), len(b"final.txt")) + b"/work/source.txtfinal.txt"
+            replace_wire = pack("<HH", len(b"/work/edit.txt"), 0x8000 | len(b"updated edit")) + b"/work/edit.txtupdated edit"
+            pattern = rb"(?m)^file batch base=(\d+) entries=2 sha256=([0-9a-f]{64})\r?$"
+
+            for command, result in (rename, replace):
+                self.expect_line(command, result)
+            output = self.shell.command("goal diff --digest")
+            first = re.search(pattern, output)
+            self.assertIsNotNone(first, output)
+            base = int(first[1])
+            prefix = b"clavenar:file-batch:v1\0" + pack("<QQ", base, 2)
+            self.assertEqual(first[2], sha256(prefix + rename_wire + replace_wire).hexdigest().encode())
+
+            self.expect_line("goal discard", b"replacement discarded")
+            self.expect_line("goal diff --digest", b"no staged changes")
+            for command, result in (replace, rename):
+                self.expect_line(command, result)
+            second = sha256(prefix + replace_wire + rename_wire).hexdigest().encode()
+            self.assertNotEqual(first[2], second)
+            expected = b"file batch base=%d entries=2 sha256=%s" % (base, second)
+            self.expect_line("goal diff --digest", expected)
+            self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
+            self.expect_line("wait echo", b"echo exited 0x0000000000000000")
+            self.expect_line("goal commit", b"supervisor review required (use goal diff --via echo)")
+            review = self.shell.command("goal diff --via echo")
+            self.assertRegex(review, rb"(?m)^reviewed by supervisor=.* base=%d\r?$" % base)
+            self.expect_line("goal diff --digest", expected)
+            self.expect_line("goal commit", b"\x1b[32mfile changes committed\x1b[0m")
+            self.expect_line("goal diff --digest", b"no staged changes")
+
     def test_agent_stages_two_exact_file_grants_in_order(self):
         for pair in (("write", "rename"), ("rename", "write"), ("write", "write")):
             with self.subTest(pair=pair), self.boot_shell():

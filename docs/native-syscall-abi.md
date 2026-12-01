@@ -710,7 +710,7 @@ agent's reply-byte allowance.
 | 71 `goal_monitor` | `a2` operation. Arm (0) takes the goal in `a0` and trigger in `a1` (0 finish, 1 publication, 2 read-scope denial, 3 any read-budget denial, 4 goal read-budget denial, 5 helper read-budget denial, 6 reply-budget denial, 7 any guest-only egress denial, 8–15 [one egress operation](#egress-denial-watch), 16 [file staging denial](#file-staging-denial-watch)). Triggers 2–16 take the threshold in `a3` (0 for the default of 1). Arm takes the action in `a4` (0 notify, 1 revoke file grants, 2 preview revocation). Actions 1 and 2 require triggers 3–5 or 16. For a denial watch, bit 0 of `a5` allows one replacement and the upper bits encode its timeout in milliseconds (0 for no timeout). Other triggers take zero in `a5`. Operations 1–3 follow the [denial watch lifecycle](#denial-watch-lifecycle). Finish restart (4) takes the original goal in `a0`. Denial watch restart (5) takes the faulted launch in `a0`. Both restart operations take zeros in `a1` and `a3`. [Denial watch status (6)](#read-denial-watch-status) takes the monitor launch handle in `a0` and zeros in `a1` and `a3`. | Fresh shell-owned launch handle or the selected operation's result. Failure returns -1. |
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle | Fresh shell-owned `echo` launch handle bound to the pending rename, or -1 on rejection |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3). Set bit 2 in `a4` to include the original stager. | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
-| 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview or 1 for a review | Total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, deadline or verdict in `a3`. Failure returns -1 in `a0`. |
+| 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview, 1 for a review or 2 for the batch digest | Modes 0–1 return total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, and deadline or verdict in `a3`. Mode 2 returns 32 bytes in `a0`, entry count in `a1` and base revision in `a2`. Failure returns -1 in `a0`. |
 | 75 `goal_review_batch_granted` | `a0` reviewer's output address, `a1` capacity in bytes | Total bytes in `a0`, number of staged changes in `a1`, verdict (1–4) in `a2`. Failure to deliver returns -1 in `a0`. |
 | 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
@@ -1247,6 +1247,13 @@ payload is a destination basename. The result in `a1` gives the number of
 entries, and `FILE_CHANGE_BATCH_MAX_BYTES` covers the full buffer. An empty
 diff accepts zero capacity and returns zero lengths. A short buffer or an invalid
 destination range fails before copying any bytes.
+
+Mode 2 reads the SHA-256 digest of a nonempty staged batch. The input starts
+with the ASCII domain `clavenar:file-batch:v1` and one NUL byte. Two
+little-endian 64-bit words follow for the captured base revision and entry
+count. The remaining bytes are the complete preview diff in staging order.
+`goal diff --digest` prints the base, count and digest. Review and commit use
+the existing approval path.
 
 Set `a3` to 0 to preview the diff or to 1 to request review. For a goal
 that allows owner review, the kernel checks the whole diff once the goal

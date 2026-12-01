@@ -1,3 +1,4 @@
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationRecord, DelegationRecordWithCaller, DelegationRecordWithTool,
     DenialSnapshot, EgressOperation, EncodedDenialEvent, EncodedDenialSnapshot,
@@ -24,12 +25,12 @@ pub use clv_abi::goal::{
     ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::goal::{
-    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, GOAL_CANCEL_CHECKPOINT,
-    GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
-    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, RENAME_DELEGATION_MAX_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
-    decode_rename_batch,
+    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, EncodedGoalCreate, FILE_BATCH_DIGEST,
+    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
+    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
+    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR,
+    STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    decode_file_changes, decode_rename_batch,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer,
@@ -352,6 +353,30 @@ pub fn file_diff(
 ) -> Option<(FileChangeBatch<'_>, TimedRenameReview)> {
     let (bytes, entries, review) = read_file_diff(goal, review, buffer)?;
     Some((decode_file_changes(bytes, entries)?, review))
+}
+
+pub struct FileBatchDigest {
+    pub hash: [u8; SHA256_BYTES],
+    pub entries: usize,
+    pub base_revision: u64,
+}
+
+/// Identifies an ordered staged batch at its captured base revision.
+pub fn file_batch_digest(goal: usize) -> Option<FileBatchDigest> {
+    let mut hash = [0; SHA256_BYTES];
+    let (length, entries, base, _) = ecall(
+        SYS_GOAL_RENAME_DIFF,
+        goal,
+        hash.as_mut_ptr().expose_provenance(),
+        hash.len(),
+        FILE_BATCH_DIGEST,
+        0,
+    );
+    (length == hash.len()).then_some(FileBatchDigest {
+        hash,
+        entries,
+        base_revision: base as u64,
+    })
 }
 
 fn read_file_diff(

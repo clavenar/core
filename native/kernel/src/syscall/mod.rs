@@ -5,7 +5,7 @@ use clv_abi::agent::{
     NO_DEFINITION, RECV_CHECKPOINT, RECV_PROTECTED, RECV_SHOW_PROTECTED, RESUME_WAIT_FOR_RECEIPT,
     RUN_CHECKPOINT, RUN_HTTPS_PROBE, RUN_MCP_CALL, RUN_MCP_INIT, RUN_MCP_LIST, RUN_PLAN_DEFINITION,
     RUN_PLAN_INTENT, RUN_PROPOSE_REPLACEMENT, RUN_REPLY_LIMIT, RUN_STAGE_GRANTED_FILE_PAIR,
-    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED,
+    RUN_STAGE_RENAME, RUN_STAGE_RENAME_PAIR, RUN_STAGE_REPLACEMENT, RUN_SUSPENDED, SHA256_BYTES,
     decode_granted_file_pair, decode_rename_pair,
 };
 use clv_abi::audit::{
@@ -19,13 +19,14 @@ use clv_abi::budget::{
 };
 use clv_abi::goal::{
     CancelResult, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DenialAction, EncodedGoalCreate,
-    FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_GUEST_ONLY,
-    GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
-    GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT,
-    RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken, STAGE_FILE_REPLACEMENT,
-    STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
-    STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    FILE_BATCH_DIGEST, FileChange, FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
+    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_REPLACEMENT,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalMonitorKind, GoalMonitorOptions,
+    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, RENAME_DELEGATION_MAX_BYTES,
+    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
+    ReviewToken, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
+    STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -356,6 +357,13 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A1] = entries;
                 (frame.registers[REG_A2], frame.registers[REG_A3]) = review.registers();
                 count
+            }),
+        SYS_GOAL_RENAME_DIFF if a3 == FILE_BATCH_DIGEST => scheduler
+            .read_goal_batch_digest(a0, |digest| memory.copy_to_user(digest, a1, a2))
+            .map_or(SYSCALL_ERROR, |(entries, base)| {
+                frame.registers[REG_A1] = entries;
+                frame.registers[REG_A2] = base as usize;
+                SHA256_BYTES
             }),
         SYS_GOAL_COMMIT => match ReviewToken::new(a1).map_or(WaitResult::Unavailable, |token| {
             scheduler.commit_goal(a0, token, fs, frame)

@@ -1,12 +1,15 @@
 use clv_abi::LaunchParent;
+use clv_abi::agent::SHA256_BYTES;
 use clv_abi::audit::{
     EncodedPublicationRecordWithStager, PublicationOutcome, PublicationRecord, PublishedFileChange,
     RenameDenial,
 };
 use clv_abi::goal::{
-    FILE_CHANGE_DIFF_MAX_BYTES, FILE_REPLACEMENT_MAX_BYTES, FileChange, FileChangeDiff,
-    MAX_GOAL_RENAMES, PublicationError, RENAME_DIFF_MAX_BYTES, RenameOptions, RenameText,
+    FILE_BATCH_DIGEST_DOMAIN, FILE_CHANGE_DIFF_MAX_BYTES, FILE_REPLACEMENT_MAX_BYTES, FileChange,
+    FileChangeDiff, MAX_GOAL_RENAMES, PublicationError, RENAME_DIFF_MAX_BYTES, RenameOptions,
+    RenameText,
 };
+use sha2::{Digest, Sha256};
 
 use super::durable::{EncodedFiles, FileEntry, RenameJournalFormat};
 use super::{
@@ -326,6 +329,20 @@ impl StagedFileChanges {
 
     pub(crate) fn base_revision(&self) -> u64 {
         self.first.base_revision()
+    }
+
+    pub(crate) fn digest(&self) -> [u8; SHA256_BYTES] {
+        let mut digest = Sha256::new();
+        digest.update(FILE_BATCH_DIGEST_DOMAIN);
+        digest.update(self.base_revision().to_le_bytes());
+        digest.update((self.len() as u64).to_le_bytes());
+        for staged in self.iter() {
+            let diff = staged.diff();
+            digest.update(diff.header());
+            digest.update(diff.source);
+            digest.update(diff.payload());
+        }
+        digest.finalize().into()
     }
 
     pub(crate) fn append(
