@@ -5702,6 +5702,11 @@ slot. Each file stores an 8-bit parent tag, two little-endian 16-bit lengths,
 the basename and up to 256 content bytes. Parent tag zero means the root.
 Other tags are the one-based indices of occupied directory slots.
 
+Every occupied directory must be an ancestor of a saved file, and every
+parent chain must reach the root. The QEMU check supplies a newer slot with
+a valid checksum and an unrelated, missing or cyclic directory reference.
+Boot recovers the previous generation and reports the skipped slot.
+
 ```sh
 python3 -B -m unittest discover -s tests -v -k durable_tree
 ```

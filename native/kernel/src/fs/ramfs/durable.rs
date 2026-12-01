@@ -107,11 +107,7 @@ impl SavedFiles {
             let parent = if format == RenameJournalFormat::Tree {
                 let (&tag, remaining) = rest.split_first()?;
                 rest = remaining;
-                let parent = decode_parent(tag);
-                if let DirectoryId::Child(index) = parent {
-                    directories.get(index)?.as_ref()?;
-                }
-                parent
+                decode_parent(tag)
             } else {
                 DirectoryId::Root
             };
@@ -133,7 +129,21 @@ impl SavedFiles {
             files[index] = Some(SavedFile::decode(parent, name, contents, format)?);
             rest = remaining;
         }
-        rest.is_empty().then_some(Self { directories, files })
+        if !rest.is_empty() {
+            return None;
+        }
+        if format == RenameJournalFormat::Tree {
+            let parents = files.iter().flatten().map(|file| file.parent);
+            let used = referenced_directories(&directories, parents)?;
+            if directories
+                .iter()
+                .zip(used)
+                .any(|(slot, used)| slot.is_some() != used)
+            {
+                return None;
+            }
+        }
+        Some(Self { directories, files })
     }
 }
 
@@ -184,19 +194,29 @@ fn decode_directories(mut payload: &[u8]) -> Option<([Option<Directory>; DIRECTO
         }) {
             return None;
         }
-        // Every parent chain must reach the root before it can revisit a slot.
-        let mut parent = directory.parent;
+    }
+    Some((directories, payload))
+}
+
+fn referenced_directories(
+    directories: &[Option<Directory>; DIRECTORY_COUNT],
+    parents: impl Iterator<Item = DirectoryId>,
+) -> Option<[bool; DIRECTORY_COUNT]> {
+    let mut used = [false; DIRECTORY_COUNT];
+    for mut parent in parents {
+        // A chain that needs more steps has a cycle.
         for _ in 0..directories.len() {
             let DirectoryId::Child(index) = parent else {
                 break;
             };
             parent = directories.get(index)?.as_ref()?.parent;
+            used[index] = true;
         }
         if parent != DirectoryId::Root {
             return None;
         }
     }
-    Some((directories, payload))
+    Some(used)
 }
 
 fn decode_length(bytes: &[u8]) -> Option<(usize, &[u8])> {
@@ -270,20 +290,9 @@ fn encode_directories<'a>(
     files: impl Iterator<Item = FileEntry<'a>>,
     bytes: &mut [u8],
 ) -> usize {
-    let mut used = [false; DIRECTORY_COUNT];
-    for file in files {
-        let mut parent = file.parent;
-        while let DirectoryId::Child(index) = parent {
-            if used[index] {
-                break;
-            }
-            used[index] = true;
-            parent = fs.directories[index]
-                .as_ref()
-                .expect("saved directory is pinned")
-                .parent;
-        }
-    }
+    let parents = files.map(|file| file.parent);
+    let used = referenced_directories(&fs.directories, parents)
+        .expect("live and pinned directory chains reach root");
     let count = used
         .iter()
         .rposition(|&used| used)

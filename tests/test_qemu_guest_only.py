@@ -2624,6 +2624,38 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line(f"ls {path}", b"cannot open path")
             self.assertEqual(journal.read_bytes(), contents)
 
+    def test_durable_tree_recovers_previous_generation_after_invalid_directory(self):
+        sector_bytes = 512
+        slot_bytes = 4 * sector_bytes
+
+        def slot(generation, directory_parent, file_parent, contents):
+            payload = pack("<HBBB", 1, 1, directory_parent, 4) + b"work"
+            payload += pack("<BHH", file_parent, 9, len(contents)) + b"final.txt" + contents
+            body = (pack("<IIQ", 4, len(payload), generation) + payload).ljust(slot_bytes - 12, b"\0")
+            body += pack("<Q", generation)
+            return body + pack("<I", crc32(body))
+
+        with TemporaryDirectory(prefix="clavenar-durable-tree-invalid-") as directory:
+            journal = Path(directory) / "tree.img"
+            previous = b"CLVRNM04".ljust(sector_bytes, b"\0") + slot(1, 0, 1, b"keep")
+            for case, directory_parent, file_parent in (
+                ("unused directory", 0, 0),
+                ("missing parent", 0, 2),
+                ("parent cycle", 1, 1),
+            ):
+                with self.subTest(case=case):
+                    image = previous + slot(2, directory_parent, file_parent, b"replacement")
+                    journal.write_bytes(image)
+                    with self.boot_shell(journal, read_only=True) as boot:
+                        self.assertRegex(boot, rb"durable rename recovered generation=0x0+1 checksum=0x[0-9a-f]+")
+                        self.assertIn(
+                            b"durable rename journal ignored invalid slot sector=0x0000000000000005",
+                            boot.splitlines(),
+                        )
+                        self.expect_line("cat /work/final.txt", b"keep")
+                        self.expect_line("cat /final.txt", b"cannot open path")
+                    self.assertEqual(journal.read_bytes(), image)
+
     def test_durable_snapshot_preserves_committed_versions_across_goals(self):
         with TemporaryDirectory(prefix="clavenar-durable-snapshot-") as directory:
             journal = Path(directory) / "snapshot.img"
