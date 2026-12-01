@@ -11,7 +11,7 @@ use clv_abi::goal::{
 use super::durable::{EncodedFiles, FileEntry, RenameJournalFormat};
 use super::{
     CWD_PATH_CAPACITY, DirectoryId, NAME_LIMIT, Name, Node, RamFs, Revision, TaskFs,
-    WRITABLE_FILE_CAPACITY,
+    WRITABLE_FILE_CAPACITY, WritableFile,
 };
 
 const SOURCE_CAPACITY: usize = CWD_PATH_CAPACITY + 1 + NAME_LIMIT;
@@ -175,7 +175,7 @@ impl StagedFileChange {
         fs.release(Node::WritableFile(self.file_index));
     }
 
-    fn checked_contents<'a>(&self, fs: &'a RamFs) -> Result<&'a [u8], PublicationError> {
+    fn checked_file<'a>(&self, fs: &'a RamFs) -> Result<&'a WritableFile, PublicationError> {
         let old_name = self
             .diff()
             .source
@@ -186,10 +186,9 @@ impl StagedFileChange {
         if fs.revision != self.base || fs.lookup(self.parent, old_name) != Some(source) {
             return Err(PublicationError::Conflict);
         }
-        let (_, file) = fs
-            .rename_source(source)
-            .ok_or(PublicationError::PostconditionFailed)?;
-        Ok(&file.contents[..file.length])
+        fs.rename_source(source)
+            .map(|(_, file)| file)
+            .ok_or(PublicationError::PostconditionFailed)
     }
 
     pub(crate) fn destination(&self) -> Option<&[u8]> {
@@ -219,14 +218,40 @@ pub(crate) struct StagedFileChanges {
 }
 
 struct PreparedReplacement {
-    file_index: usize,
     contents: [u8; FILE_REPLACEMENT_MAX_BYTES],
     length: usize,
 }
 
+impl PreparedReplacement {
+    fn as_bytes(&self) -> &[u8] {
+        &self.contents[..self.length]
+    }
+}
+
+struct PreparedFile {
+    index: usize,
+    name: Name,
+    replacement: Option<PreparedReplacement>,
+}
+
+impl PreparedFile {
+    fn journal_entry<'a>(&'a self, fs: &'a RamFs) -> FileEntry<'a> {
+        let file = fs.writable[self.index]
+            .as_ref()
+            .expect("validated file source");
+        FileEntry {
+            parent: file.parent,
+            name: self.name.as_bytes(),
+            contents: self
+                .replacement
+                .as_ref()
+                .map_or(&file.contents[..file.length], PreparedReplacement::as_bytes),
+        }
+    }
+}
+
 pub(crate) struct PreparedFileChanges {
-    names: [Option<(usize, Name)>; MAX_GOAL_RENAMES],
-    replacements: [Option<PreparedReplacement>; MAX_GOAL_RENAMES],
+    files: [Option<PreparedFile>; MAX_GOAL_RENAMES],
     revision: Revision,
     durable_format: Option<RenameJournalFormat>,
 }
@@ -240,59 +265,41 @@ impl PreparedFileChanges {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, saved)| {
-                    let change = self
-                        .names
-                        .iter()
-                        .flatten()
-                        .find(|(changed, _)| *changed == index);
-                    if let Some((_, name)) = change {
-                        Some(renamed_entry(fs, index, name))
+                    let change = self.files.iter().flatten().find(|file| file.index == index);
+                    if let Some(file) = change {
+                        Some(file.journal_entry(fs))
                     } else {
-                        // Unrelated live writes and unlinks never become part of this commit.
+                        // Preserve the saved version of every file outside this batch.
                         saved.as_ref().map(|file| file.entry())
                     }
                 });
             return Some(EncodedFiles::new(fs, files, format));
         }
         let files = self
-            .names
+            .files
             .iter()
             .flatten()
-            .map(|(index, name)| renamed_entry(fs, *index, name));
+            .map(|file| file.journal_entry(fs));
         Some(EncodedFiles::new(fs, files, format))
     }
 
     pub(crate) fn publish(self, fs: &mut RamFs) {
         // The owner holds the RamFS revision stable from preparation through publication.
         debug_assert!(fs.revision.next() == Some(self.revision));
-        for (index, name) in self.names.into_iter().flatten() {
-            fs.writable[index]
+        for change in self.files.into_iter().flatten() {
+            let file = fs.writable[change.index]
                 .as_mut()
-                .expect("validated rename source")
-                .name = name;
+                .expect("validated file source");
+            file.name = change.name;
+            if let Some(replacement) = change.replacement {
+                file.contents = replacement.contents;
+                file.length = replacement.length;
+            }
             if self.durable_format.is_some() {
-                fs.capture_durable_file(index);
+                fs.capture_durable_file(change.index);
             }
         }
-        for replacement in self.replacements.into_iter().flatten() {
-            let file = fs.writable[replacement.file_index]
-                .as_mut()
-                .expect("validated replacement source");
-            file.contents = replacement.contents;
-            file.length = replacement.length;
-        }
         fs.revision = self.revision;
-    }
-}
-
-fn renamed_entry<'a>(fs: &'a RamFs, index: usize, name: &'a Name) -> FileEntry<'a> {
-    let file = fs.writable[index]
-        .as_ref()
-        .expect("validated rename source");
-    FileEntry {
-        parent: file.parent,
-        name: name.as_bytes(),
-        contents: &file.contents[..file.length],
     }
 }
 
@@ -365,33 +372,28 @@ impl StagedFileChanges {
         fs: &RamFs,
         policy: &RenamePolicy,
     ) -> Result<PreparedFileChanges, PublicationError> {
-        let mut names = [const { None }; MAX_GOAL_RENAMES];
-        let mut replacements = [const { None }; MAX_GOAL_RENAMES];
+        let mut files = [const { None }; MAX_GOAL_RENAMES];
         let mut unmatched_preserved_files = policy.preserved_files.iter().flatten().count();
 
-        for (slot, staged) in self.iter().enumerate() {
-            let original = staged.checked_contents(fs)?;
-            let published = match staged.diff().change {
+        for (slot, staged) in files.iter_mut().zip(self.iter()) {
+            let file = staged.checked_file(fs)?;
+            let original = &file.contents[..file.length];
+            let (name, replacement, published) = match staged.diff().change {
                 FileChange::Rename(name) => {
                     if fs.lookup(staged.parent, name).is_some() {
                         return Err(PublicationError::Conflict);
                     }
                     let name = Name::new(name).ok_or(PublicationError::Unavailable)?;
-                    names[slot] = Some((staged.file_index, name));
-                    original
+                    (name, None, original)
                 }
                 FileChange::Replace(contents) => {
-                    if policy.durable.is_some() {
-                        return Err(PublicationError::PostconditionFailed);
-                    }
                     let mut bytes = [0; FILE_REPLACEMENT_MAX_BYTES];
                     bytes[..contents.len()].copy_from_slice(contents);
-                    replacements[slot] = Some(PreparedReplacement {
-                        file_index: staged.file_index,
+                    let replacement = PreparedReplacement {
                         contents: bytes,
                         length: contents.len(),
-                    });
-                    contents
+                    };
+                    (file.name.clone(), Some(replacement), contents)
                 }
             };
             if !policy.allows(fs, staged.file_index, staged.parent) {
@@ -409,6 +411,11 @@ impl StagedFileChanges {
                 }
                 unmatched_preserved_files -= 1;
             }
+            *slot = Some(PreparedFile {
+                index: staged.file_index,
+                name,
+                replacement,
+            });
         }
         if unmatched_preserved_files != 0
             || policy
@@ -419,14 +426,15 @@ impl StagedFileChanges {
         }
         let durable_format = policy.durable.map(|durable| durable.format);
         if durable_format.is_some_and(RenameJournalFormat::retains_saved_files)
-            && fs.conflicts_with_saved_names(&names)
+            && fs.conflicts_with_saved_names(
+                files.iter().flatten().map(|file| (file.index, &file.name)),
+            )
         {
             return Err(PublicationError::Conflict);
         }
         let revision = fs.revision.next().ok_or(PublicationError::Unavailable)?;
         Ok(PreparedFileChanges {
-            names,
-            replacements,
+            files,
             revision,
             durable_format,
         })
@@ -469,7 +477,7 @@ impl RamFs {
                 (new_name, false)
             }
             FileChange::Replace(contents) => {
-                if policy.durable.is_some() || contents.len() > FILE_REPLACEMENT_MAX_BYTES {
+                if contents.len() > FILE_REPLACEMENT_MAX_BYTES {
                     return Err(RenameDenial::InvalidBuffer);
                 }
                 (contents, true)

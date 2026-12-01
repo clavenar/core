@@ -858,7 +858,7 @@ any helper permitted by its grants. A second tool requires bit 4 and two
 distinct registered IDs. A host tool always requires an exact grant. Each
 byte budget applies when its flag is set, and zero then means a zero-byte
 budget. Bit 5 requires supervisor review. Bit 6 allows two staged file changes.
-Bit 7 makes the rename batch durable and requires supervisor review.
+Bit 7 makes the file batch durable and requires supervisor review.
 A durable goal requires
 a writable journal with flush support. Use the single-file format
 (`CLVRNM01`) for bit 7 alone or the pair format (`CLVRNM02`) for bits 6 and 7.
@@ -1219,8 +1219,8 @@ staging attempt preserves the existing diff.
 
 Call 61 mode 1 stages a replacement under the goal's publication
 directory. It uses the owner's existing file descriptor and retains the
-same file identity and name on commit. A volatile goal can use its two
-slots for either kind of change. The replacement bytes stay private until
+same file identity and name on commit. The goal can use its staging slots
+for either kind of change. The replacement bytes stay private until
 publication. A zero length stages an empty file. The required text check
 applies to the proposed contents, and a preserved file must retain its
 captured bytes. [QEMU replacement walkthrough](qemu-walkthroughs.md#stage-a-reviewed-file-replacement)
@@ -1243,8 +1243,12 @@ preserved file with the bytes captured at goal creation. A
 conflict takes precedence over a failed postcondition.
 
 The configured journal format determines the file count and scope of a
-durable rename batch. The tree format supports nested directories. Formats
-that bind a fixed file set require later commits to include that set.
+durable batch. The tree format supports nested directories. Formats that
+bind a fixed file set require later commits to include that set. A commit
+writes the final names and contents of the staged files, using the saved
+version of each unaffected file in retaining formats. RamFS publishes the
+prepared batch after confirmed storage. Recovery validates the complete
+journal generation before restoring it.
 
 An approved owner review returns a nonzero, single-use token in `a2` and an
 absolute guest deadline in nanoseconds in `a3`. With a zero token, `a3`

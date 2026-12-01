@@ -2382,8 +2382,8 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.expect_transaction_audit(fresh, "publication", 0, last_closed=True)
         return receipt
 
-    def expect_durable_commit(self):
-        committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
+    def expect_durable_commit(self, message=b"rename committed"):
+        committed = self.expect_line("goal commit", b"\x1b[32m" + message + b"\x1b[0m")
         receipt = re.search(
             rb"(?m)^durable commit (generation=0x[0-9a-f]{16} checksum=0x[0-9a-f]{16})\r?$",
             committed,
@@ -2680,6 +2680,81 @@ class GuestOnlyShellTest(unittest.TestCase):
                 for path in ("/work/inbox/draft.txt", "/work/inbox/volatile.txt", "/other/draft.txt", "/extra"):
                     self.expect_line(f"ls {path}", b"cannot open path")
             self.assertEqual(journal.read_bytes(), contents)
+
+    def test_durable_mixed_batch_recovers_previous_generation_after_write_failure(self):
+        directory = "/work/inbox"
+        edit = f"{directory}/edit.txt"
+        draft = f"{directory}/draft.txt"
+        final = f"{directory}/final.txt"
+
+        def verify_previous():
+            self.expect_line(f"cat {edit}", b"original bytes")
+            self.expect_line(f"cat {draft}", b"retained draft")
+            self.expect_line(f"cat {final}", b"cannot open path")
+
+        def prepare_mixed_batch():
+            self.create_goal(f"--durable --publish-limit 2 --publish-under /work --preserve-file {draft}")
+            self.expect_line(f'goal stage-write {edit} "replacement bytes"', b"replacement staged")
+            self.expect_line(f"goal grant-file --stage-rename --destination final.txt {draft}", b"file granted")
+            self.launch_agent("--stage-rename")
+            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+            diff = self.shell.command("goal diff --via echo").splitlines()
+            self.assertIn(f'replace {edit} with "replacement bytes"'.encode(), diff)
+            self.assertIn(f"rename {draft} -> final.txt".encode(), diff)
+            self.assertTrue(any(line.startswith(b"ready to commit") for line in diff), diff)
+            verify_previous()
+
+        with TemporaryDirectory(prefix="clavenar-durable-mixed-") as temp:
+            journal = Path(temp) / "tree.img"
+            journal.write_bytes(b"CLVRNM04".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.shell.command("mkdir /work")
+                self.shell.command(f"mkdir {directory}")
+                self.shell.command(f"write {directory}/edit.start original bytes")
+                self.shell.command(f"write {directory}/draft.start retained draft")
+                self.create_goal("--durable --publish-limit 2 --publish-under /work")
+                for name in ("edit", "draft"):
+                    self.expect_line(
+                        f"goal grant-file --stage-rename --destination {name}.txt {directory}/{name}.start",
+                        b"file granted",
+                    )
+                self.launch_agent("--stage-rename edit.txt --stage-rename draft.txt")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("goal diff --via echo", f"rename {directory}/draft.start -> draft.txt".encode())
+                previous = self.expect_durable_commit()
+                self.expect_durable_receipt(b"tree", previous, writable=True)
+            original = journal.read_bytes()
+
+            config = journal.with_suffix(".blkdebug")
+            config.write_text('[inject-error]\nevent = "write_aio"\nsector = "8"\nerrno = "5"\n')
+            with self.boot_shell(f"blkdebug:{config}:{journal}"):
+                prepare_mixed_batch()
+                failed = self.shell.command("goal commit")
+                self.assertIn(b"virtio block write failed", failed.splitlines())
+                self.assertIn(b"durable commit outcome unknown", failed)
+                pending = re.search(
+                    rb"(?m)^durable commit (generation=0x0+2 checksum=0x[0-9a-f]{16})\r?$", failed,
+                )
+                self.assertIsNotNone(pending, failed)
+                self.expect_durable_receipt(b"tree", previous, writable=False)
+                verify_previous()
+            self.assertEqual(journal.read_bytes()[:5 * 512], original[:5 * 512])
+
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename recovered " + previous, boot.splitlines())
+                prepare_mixed_batch()
+                confirmed = self.expect_durable_commit(b"file changes committed")
+                self.assertEqual(confirmed, pending[1])
+                self.expect_line(f"cat {edit}", b"replacement bytes")
+                self.expect_line(f"cat {final}", b"retained draft")
+                self.expect_line(f"cat {draft}", b"cannot open path")
+
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + confirmed, boot.splitlines())
+                self.expect_durable_receipt(b"tree", confirmed, writable=False)
+                self.expect_line(f"cat {edit}", b"replacement bytes")
+                self.expect_line(f"cat {final}", b"retained draft")
+                self.expect_line(f"cat {draft}", b"cannot open path")
 
     def test_durable_tree_recovers_after_final_sector_write_fails(self):
         with TemporaryDirectory(prefix="clavenar-durable-tree-write-error-") as directory:

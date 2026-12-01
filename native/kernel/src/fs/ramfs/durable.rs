@@ -1,4 +1,3 @@
-use clv_abi::goal::MAX_GOAL_RENAMES;
 pub(crate) use clv_abi::goal::RenameJournalFormat;
 
 use super::{
@@ -355,17 +354,17 @@ impl RamFs {
         true
     }
 
-    pub(super) fn conflicts_with_saved_names(
+    pub(super) fn conflicts_with_saved_names<'a>(
         &self,
-        changes: &[Option<(usize, Name)>; MAX_GOAL_RENAMES],
+        changes: impl Iterator<Item = (usize, &'a Name)> + Clone,
     ) -> bool {
-        changes.iter().flatten().any(|(index, name)| {
-            let parent = self.writable[*index]
+        changes.clone().any(|(index, name)| {
+            let parent = self.writable[index]
                 .as_ref()
-                .expect("validated rename source")
+                .expect("validated file source")
                 .parent;
             self.saved_name_owner(parent, name.as_bytes())
-                .is_some_and(|owner| !changes.iter().flatten().any(|(index, _)| *index == owner))
+                .is_some_and(|owner| !changes.clone().any(|(index, _)| index == owner))
         })
     }
 
@@ -386,7 +385,7 @@ impl RamFs {
     pub(super) fn capture_durable_file(&mut self, index: usize) {
         let file = self.writable[index]
             .as_ref()
-            .expect("validated rename source");
+            .expect("validated file source");
         let saved = SavedFile {
             parent: file.parent,
             name: file.name.clone(),

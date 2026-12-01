@@ -6071,6 +6071,15 @@ monitor reports `renames=1 replacements=1`, and both audit rows record the
 same new revision. Repeat with `goal discard` to preserve both files. A
 write to either source after review makes the whole commit conflict.
 
+For durable publication, attach a [tree journal](#persist-a-reviewed-workspace-rename)
+and add `--durable` to the mixed goal. The successful commit reports a
+generation and checksum. Reboot with the same disk and check both the
+replacement contents and the renamed file. The automated test injects a
+failure on the final sector of a mixed write. Both original files stay
+visible, and reboot recovers the prior generation. Retrying the same
+proposal confirms the generation and checksum reported by the failed
+attempt.
+
 ### Observe a reviewed publication
 
 At a fresh `clsh>` prompt, give `hello` a two-file rename goal confined to
