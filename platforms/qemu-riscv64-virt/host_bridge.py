@@ -540,6 +540,7 @@ def main() -> int:
     lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
+    lease_options.add_argument("--retain-checkpoint", action="store_true", help="keep a verified paused search in the private machine directory")
     lease_options.add_argument("--scratch-checkpoint", action="store_true", help="attach a disposable local checkpoint journal")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
@@ -662,6 +663,8 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
+    if args.retain_checkpoint and (goal is None or goal.receipt["definition"] != "pause-search"):
+        parser.error("--retain-checkpoint requires the pause-search goal")
     if args.scratch_checkpoint and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
         parser.error("--scratch-checkpoint requires a standalone machine with its own checkpoint disk slot")
     if args.checkpoint_read_only and (not args.standalone or args.checkpoint_disk is None):
@@ -723,7 +726,8 @@ def main() -> int:
         try:
             return supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
-                             goal=goal, journal=journal, checkpoint=EMPTY_CHECKPOINT if args.scratch_checkpoint else None,
+                             goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
+                             checkpoint=EMPTY_CHECKPOINT if args.scratch_checkpoint else None,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
         finally:

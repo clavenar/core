@@ -12,7 +12,7 @@ from subprocess import PIPE, Popen, TimeoutExpired
 import time
 
 from machine_account import accounting
-from machine_checkpoint import EMPTY_CHECKPOINT
+from machine_checkpoint import retain_pause
 from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
@@ -74,7 +74,7 @@ def record_readiness(events, record):
 
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
-              cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None):
+              cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None, retain_checkpoint=False):
     deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
@@ -192,6 +192,14 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if result != "finished":
                     goal.receipt["state"] = result
                 record.data["goal"] = goal.receipt
+            if checkpoint is not None and record:
+                disposition = {"state": "discarded"}
+                if retain_checkpoint and result == "finished":
+                    try:
+                        disposition = retain_pause(checkpoint_disk, record.directory)
+                    except (OSError, ValueError):
+                        code, result = 1, "failed"
+                record.data["checkpoint"] = disposition
             if scratch and record:
                 artifact = None
                 storage = {"state": "discarded"}
@@ -209,10 +217,11 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     artifact.update(review_deadline(review_ms))
                 if artifact_path:
                     record.data["artifact"] = artifact or {"state": "unavailable", "guest_path": artifact_path}
+            if record and (scratch or checkpoint is not None):
                 # Commit the disposition while the scratch inode still identifies
                 # any interrupted candidate. The owner lock covers cleanup.
                 record.finish(result, code)
-        if record and not scratch:
+        if record and not scratch and checkpoint is None:
             record.finish(result, code)
         return code
     except (OSError, ValueError):

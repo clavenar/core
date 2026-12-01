@@ -1,7 +1,12 @@
 """Bounded local checkpoint images for standalone native machines."""
 
+from hashlib import sha256
 import os
 import stat
+from struct import unpack_from
+from zlib import crc32
+
+from machine_record import sync_directory
 
 
 SECTOR = 512
@@ -23,3 +28,26 @@ def checkpoint_image(path):
     if len(data) != info.st_size or data[:SECTOR] != HEADER:
         raise ValueError("invalid native local checkpoint image")
     return data
+
+
+def pause_receipt(data):
+    # The managed recipe starts with a fresh disk and pauses a built-in search once.
+    if len(data) != MIN_BYTES or data[:SECTOR] != HEADER or any(data[2 * SECTOR:]):
+        raise ValueError("expected an initial local checkpoint")
+    slot = data[SECTOR:2 * SECTOR]
+    version, length, generation = unpack_from("<IIQ", slot)
+    if (version != 1 or generation != 1 or length not in (93, 125, 133) or slot[16] != 0x81
+            or any(slot[16 + length:-4]) or crc32(slot[:-4]) != unpack_from("<I", slot, SECTOR - 4)[0]):
+        raise ValueError("expected a verified guest-only pause in generation one")
+    return {"state": "retained", "phase": "paused", "generation": generation,
+            "bytes": len(data), "sha256": sha256(data).hexdigest()}
+
+
+def retain_pause(path, directory):
+    receipt = pause_receipt(checkpoint_image(path))
+    with path.open("rb") as source:
+        os.fchmod(source.fileno(), 0o400)
+        os.fsync(source.fileno())
+    os.link(path, directory / "checkpoint.img")
+    sync_directory(directory)
+    return receipt
