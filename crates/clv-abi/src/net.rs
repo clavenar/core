@@ -10,6 +10,8 @@
 //! Bit 49 of a1 marks a service restart so boot-time probes run once.
 //! After initializing its interface and sockets, the service calls ACK_NETD_READY.
 
+use crate::ChildCancelReason;
+
 pub const ETHERNET_HEADER_BYTES: usize = 14;
 pub const MAX_FRAME_BYTES: usize = ETHERNET_HEADER_BYTES + 1500;
 pub const NO_RECEIVE_DEADLINE: u64 = 0;
@@ -211,12 +213,37 @@ impl HttpsStatus {
 
 pub type EncodedHttpsAuditRecord = [[u8; 8]; 5];
 
+const HTTPS_AUDIT_CANCELLED_BASE: u64 = 0x100;
+
+#[derive(Clone, Copy)]
+pub enum HttpsAuditOutcome {
+    Status(HttpsStatus),
+    Cancelled(ChildCancelReason),
+}
+
+impl HttpsAuditOutcome {
+    fn encode(self) -> u64 {
+        match self {
+            Self::Status(status) => status as u64,
+            Self::Cancelled(reason) => HTTPS_AUDIT_CANCELLED_BASE + reason as u64,
+        }
+    }
+
+    fn decode(value: u64) -> Option<Self> {
+        if let Some(reason) = value.checked_sub(HTTPS_AUDIT_CANCELLED_BASE) {
+            ChildCancelReason::from_raw(usize::try_from(reason).ok()?).map(Self::Cancelled)
+        } else {
+            HttpsStatus::from_raw(usize::try_from(value).ok()?).map(Self::Status)
+        }
+    }
+}
+
 pub struct HttpsAuditRecord {
     pub request: usize,
     pub child: usize,
     pub operation: HttpsRequest,
     pub peer: HttpsPeer,
-    pub status: HttpsStatus,
+    pub outcome: HttpsAuditOutcome,
 }
 
 impl HttpsAuditRecord {
@@ -226,13 +253,13 @@ impl HttpsAuditRecord {
             self.child as u64,
             self.operation as u64,
             self.peer as u64,
-            self.status as u64,
+            self.outcome.encode(),
         ]
         .map(u64::to_le_bytes)
     }
 
     pub fn decode(record: &EncodedHttpsAuditRecord) -> Option<Self> {
-        let [request, child, operation, peer, status] = record.map(u64::from_le_bytes);
+        let [request, child, operation, peer, outcome] = record.map(u64::from_le_bytes);
         if request == 0 || child == 0 {
             return None;
         }
@@ -241,7 +268,7 @@ impl HttpsAuditRecord {
             child: usize::try_from(child).ok()?,
             operation: HttpsRequest::from_raw(usize::try_from(operation).ok()?)?,
             peer: HttpsPeer::from_selector(peer)?,
-            status: HttpsStatus::from_raw(usize::try_from(status).ok()?)?,
+            outcome: HttpsAuditOutcome::decode(outcome)?,
         })
     }
 }

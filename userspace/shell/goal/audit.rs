@@ -1,4 +1,8 @@
-use crate::{ConsoleLine, children::https_status_label, help::Entry};
+use crate::{
+    ConsoleLine,
+    children::{child_cancel_detail, https_status_label},
+    help::Entry,
+};
 use clv::goal;
 use clv_abi::audit::{
     AUDIT_CAPACITY, DelegationDenial, DelegationRecordWithTool, DenialDetail, DenialReason,
@@ -7,7 +11,7 @@ use clv_abi::audit::{
     ReplyRecord,
 };
 use clv_abi::goal::DenialAction;
-use clv_abi::net::HttpsAuditRecord;
+use clv_abi::net::{HttpsAuditOutcome, HttpsAuditRecord};
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -191,6 +195,10 @@ fn print_egress(record: EgressRecord) {
 }
 
 fn print_https(record: HttpsAuditRecord) {
+    let (status, detail): (&[u8], &[u8]) = match record.outcome {
+        HttpsAuditOutcome::Status(status) => (https_status_label(status), b""),
+        HttpsAuditOutcome::Cancelled(reason) => (b"cancelled", child_cancel_detail(reason)),
+    };
     print_line(&[
         b"request=",
         &hex(record.request),
@@ -201,7 +209,8 @@ fn print_https(record: HttpsAuditRecord) {
         b" peer=",
         record.peer.name(),
         b" status=",
-        https_status_label(record.status),
+        status,
+        detail,
     ]);
 }
 

@@ -835,6 +835,8 @@ prints an unlimited balance and still counts sent bytes.
 The status view prints `https_peer=secondary grants=mcp-call` before
 admission and `https_peer=secondary grants=none` after the call.
 The audit shows the request ID, child handle, operation, peer and result.
+For an admitted request cancelled before it finishes, the row shows the
+child's cancellation reason.
 QEMU compares the row before and after closing the goal.
 
 Other boots check that the secondary requires the call grant. Separate

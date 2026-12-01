@@ -1714,12 +1714,14 @@ and caller when available.
 
 ### HTTPS exchange audit
 
-View 3 of call 50 records each admitted HTTPS exchange when it receives
-a terminal [HTTPS status](#goal-authorized-https). The boot shell can
-read up to four rows in completion order for the open or most recently
-closed goal. Each row has five little-endian RV64 words for the request
+View 3 of call 50 records an admitted exchange when it receives a terminal
+[HTTPS status](#goal-authorized-https) or its caller is cancelled. The
+boot shell can read up to four rows in termination order for the open
+or most recently closed goal. Each row has five little-endian RV64 words for the request
 ID, original child launch handle, operation selector, peer selector and
-terminal status. The selectors and status use the same codes as call 77.
+outcome. The selectors and HTTPS status use the same codes as call 77.
+For cancellation, the last word is `0x100 + reason` using the child reason
+from call 16 (`wait`).
 Use `goal audit --https` on the open goal or add `--last-closed` to read
 its final saved audit.
 

@@ -704,17 +704,20 @@ impl Children {
             ChildStatus::Exited(code) => (b" exited ", code),
             ChildStatus::Faulted(cause) => (b" fault scause=", cause),
             ChildStatus::Cancelled(reason) => {
-                let detail: &[u8] = match reason {
-                    ChildCancelReason::Unspecified => b"",
-                    ChildCancelReason::HelperCpuBudget => b" reason=helper-cpu-budget",
-                    ChildCancelReason::Requested => b" reason=requested",
-                    ChildCancelReason::Deadline => b" reason=deadline",
-                    ChildCancelReason::CpuBudget => b" reason=cpu-budget",
-                };
-                return print_line(&[name, b" cancelled", detail]);
+                return print_line(&[name, b" cancelled", child_cancel_detail(reason)]);
             }
         };
         print_line(&[name, status, &hex(value)]);
+    }
+}
+
+pub(super) fn child_cancel_detail(reason: ChildCancelReason) -> &'static [u8] {
+    match reason {
+        ChildCancelReason::Unspecified => b"",
+        ChildCancelReason::HelperCpuBudget => b" reason=helper-cpu-budget",
+        ChildCancelReason::Requested => b" reason=requested",
+        ChildCancelReason::Deadline => b" reason=deadline",
+        ChildCancelReason::CpuBudget => b" reason=cpu-budget",
     }
 }
 

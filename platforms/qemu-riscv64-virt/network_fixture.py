@@ -701,7 +701,7 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         operation, peer, result = https_outcome
         launches = re.findall(rb"(?m)^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", log)
         if not launches:
-            raise RuntimeError("Could not identify the caller of the completed HTTPS exchange")
+            raise RuntimeError("Could not identify the caller of the terminal HTTPS exchange")
         child = launches[-1]
         completed = https_audit_lines(guest)
         suffix = b" child=%s operation=%s peer=%s status=%s" % (
@@ -1035,20 +1035,26 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
         raise RuntimeError(f"Unexpected decrypted request bytes {peer.request!r}")
     if case == "complete":
         peer.require_shutdown()
+    audit = ("https-probe", profile.selection or "primary")
     if termination is not None:
         if marker not in log:
             raise RuntimeError(f"The service did not stop as expected for {case}")
         if on_stop is not None:
             on_stop(guest, log)
         if case == "netd-hung-expiry":
-            return finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline", log=log)
+            return finish_https_goal(
+                guest, b"no message", spent=0, cancel_reason="deadline",
+                https_outcome=(*audit, "cancelled reason=deadline"), log=log,
+            )
         result = "timed out" if case == "netd-hung" else "unavailable"
-        https_outcome = ("https-probe", profile.selection or "primary", result)
         return finish_https_goal(guest, b"HTTPS probe " + result.encode(),
-                                 https_outcome=https_outcome, log=log)
+                                 https_outcome=(*audit, result), log=log)
 
     if case == "cancelled":
-        finish_https_goal(guest, b"no message", spent=0, cancel_reason="requested")
+        finish_https_goal(
+            guest, b"no message", spent=0, cancel_reason="requested",
+            https_outcome=(*audit, "cancelled reason=requested"), log=log,
+        )
         # Deliver the old connection's result after its goal closes.
         peer.send_late_reply(b"".join(chunks))
         check_tls_peer(host, guest, bytearray(), credentials=credentials,
@@ -1065,7 +1071,7 @@ def check_tls_peer(host, guest, log, *, credentials, case, profile=default_https
     }.get(case, b"HTTPS probe invalid response")
     complete = case == "complete"
     result = {"complete": "complete", "redirect-denied": "redirect denied", "stalled": "timed out"}.get(case)
-    https_outcome = None if result is None else ("https-probe", profile.selection or "primary", result)
+    https_outcome = None if result is None else (*audit, result)
     budget = finish_https_goal(guest, reply, spent=24 if complete else 1, exit_status=0 if complete else 1,
                                https_outcome=https_outcome, log=log)
     if case == "redirect-denied" and select([host], [], [], 0.1)[0]:
@@ -1554,6 +1560,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
     if case in ("complete", "configured-pattern", "catalog-budget", "page-limit"):
         https_status = f"https_peer={profile.selection or 'primary'} grants=none".encode()
     result = {"complete": "complete", "tool-error": "tool failed",
+              "cancelled": "cancelled reason=requested", "late-response": "cancelled reason=requested",
               "catalog-budget": "catalog page limit reached"}.get(case)
     https_outcome = None if result is None else (operation, profile.selection or "primary", result)
     budget = finish_https_goal(guest, reply, spent=spent, allowance=allowance, exit_status=exit_status,
@@ -1746,6 +1753,7 @@ def check_netd_claim_timeout(host, guest, log, *, credentials):
 
     allowance = start_https_goal(guest, log, timeout_ms=600, **options)
     budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="deadline",
+                               https_outcome=("mcp-call", "primary", "cancelled reason=deadline"),
                                allowance=allowance, log=log)
     require_transmit_balance(budget, 0, tx_limit)
 
@@ -1754,6 +1762,7 @@ def check_netd_claim_timeout(host, guest, log, *, credentials):
         raise RuntimeError("An unclaimed HTTPS goal sent a frame")
     cancel_https_goal(guest, log)
     budget = finish_https_goal(guest, b"no message", spent=0, cancel_reason="requested",
+                               https_outcome=("mcp-call", "primary", "cancelled reason=requested"),
                                allowance=allowance, log=log)
     require_transmit_balance(budget, 0, tx_limit)
     if timed_out in log or b"netd restart pending\r\n" in log:
@@ -1766,7 +1775,8 @@ def check_netd_claim_timeout(host, guest, log, *, credentials):
     log.extend(wait_for_serial(guest, restarted, timeout=7))
     if log.count(timed_out) != 1:
         raise RuntimeError("Expected recovery after the unclaimed HTTPS request timed out")
-    budget = finish_https_goal(guest, b"MCP call timed out", allowance=allowance, log=log)
+    budget = finish_https_goal(guest, b"MCP call timed out", allowance=allowance,
+                               https_outcome=("mcp-call", "primary", "timed out"), log=log)
     require_transmit_balance(budget, 0, tx_limit)
     if select([host], [], [], 0.1)[0]:
         raise RuntimeError("The queued HTTPS request sent traffic during recovery")

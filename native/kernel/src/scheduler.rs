@@ -996,7 +996,7 @@ impl Scheduler {
         if index == NETD_TASK_INDEX {
             self.netd_state = NetdState::Stopped;
         }
-        self.stop_https_task(index);
+        self.stop_https_task(index, completion);
         if index == GOAL_MONITOR_TASK_INDEX {
             self.stop_goal_monitor(completion);
         }

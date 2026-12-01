@@ -1,10 +1,10 @@
-use clv_abi::MESSAGE_MAX_BYTES;
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HTTPS_PROBE_TIMEOUT_NS, HttpsAuditRecord, HttpsPeer, HttpsRequest, HttpsStatus, McpToken,
-    valid_mcp_token,
+    HTTPS_PROBE_TIMEOUT_NS, HttpsAuditOutcome, HttpsAuditRecord, HttpsPeer, HttpsRequest,
+    HttpsStatus, McpToken, valid_mcp_token,
 };
+use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 
 use super::super::{Scheduler, Task, TaskState, TrapFrame};
 use super::Goal;
@@ -75,18 +75,22 @@ impl HttpsExchange {
     ) {
         self.token = None;
         self.phase = Phase::Finished { status, length };
+        self.record_outcome(goal, HttpsAuditOutcome::Status(status));
+        if let Some(owner) = tasks.iter_mut().find(|task| task.has_launch(self.launch)) {
+            owner.state.wake_from(TaskState::WaitingForHttpsResult);
+        }
+    }
+
+    fn record_outcome(&self, goal: Option<&mut Goal>, outcome: HttpsAuditOutcome) {
         if let Some(goal) = goal.filter(|goal| goal.handle == self.goal) {
             let record = HttpsAuditRecord {
                 request: self.id,
                 child: self.launch,
                 operation: self.kind,
                 peer: goal.https_peer,
-                status,
+                outcome,
             };
             goal.https_audit.record(record.encode());
-        }
-        if let Some(owner) = tasks.iter_mut().find(|task| task.has_launch(self.launch)) {
-            owner.state.wake_from(TaskState::WaitingForHttpsResult);
         }
     }
 }
@@ -408,7 +412,11 @@ impl Scheduler {
         Some(status)
     }
 
-    pub(in crate::scheduler) fn stop_https_task(&mut self, index: usize) {
+    pub(in crate::scheduler) fn stop_https_task(
+        &mut self,
+        index: usize,
+        completion: TaskCompletion,
+    ) {
         if index == NETD_TASK_INDEX {
             self.https.cleanup = None;
             if let Some(exchange) = &mut self.https.exchange {
@@ -426,6 +434,11 @@ impl Scheduler {
         };
         if !self.tasks[index].has_launch(exchange.launch) {
             return;
+        }
+        if !matches!(exchange.phase, Phase::Finished { .. })
+            && let TaskCompletion::Cancelled(reason) = completion
+        {
+            exchange.record_outcome(self.goal.as_mut(), HttpsAuditOutcome::Cancelled(reason));
         }
         if matches!(
             exchange.phase,
