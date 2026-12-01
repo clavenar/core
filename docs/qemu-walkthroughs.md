@@ -377,6 +377,27 @@ descriptor as an argument can be launched with
 The reply budget covers the four-byte result and the captured bytes.
 `recv` escapes control bytes in the captured output and checks the
 same guest-only display policy as other replies.
+
+The RV64 bundle includes this `stdout.wasm` fixture. Print the guest
+write command from the bundle directory.
+
+```sh
+python3 -c "from pathlib import Path; print('write --hex /wasm/stdout.wasm', Path('stdout.wasm').read_bytes().hex())"
+```
+
+In the guest, run `mkdir /wasm`, paste the printed command and run the
+following. The launch reads the module under the goal's allowance.
+
+```text
+goal create --read-under /wasm --read-bytes 256 --reply-bytes 8
+goal grant-file --directory /wasm
+agent run hello --wasm-file stdout.wasm --wasi-stdout --fuel 64 1
+wait hello
+recv hello
+goal close
+```
+
+Expect `Wasm result 4` followed by `Wasm stdout "Hi\x1b\n"`.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)
 
 Run a constant module with the built-in agent at `clsh>`.

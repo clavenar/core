@@ -95,6 +95,7 @@ def bundle(image, directory, revision, network, rebuild_verified):
         "rust_toolchain": toolchain,
         "target": TARGET,
         "wasm_fixture": "lookup.wasm",
+        "wasi_stdout_fixture": "stdout.wasm",
     }
     if network is not None:
         metadata["kernel_features"] = ["tls-probe"]
@@ -107,12 +108,13 @@ def bundle(image, directory, revision, network, rebuild_verified):
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
-        module = build_wasm_fixture(output, "lookup")
+        modules = {name: build_wasm_fixture(output, name) for name in ("lookup", "stdout")}
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
-                second = build_wasm_fixture(Path(rebuild_dir), "lookup")
-                if module.read_bytes() != second.read_bytes():
-                    raise SystemExit("The lookup module differs from an independent release build.")
+                for fixture, module in modules.items():
+                    second = build_wasm_fixture(Path(rebuild_dir), fixture)
+                    if module.read_bytes() != second.read_bytes():
+                        raise SystemExit(f"{module.name} differs from an independent release build.")
         (output / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
         instructions = (
             "Run these commands from this directory on a host with QEMU and OpenSBI.\n\n"
@@ -125,13 +127,23 @@ def bundle(image, directory, revision, network, rebuild_verified):
             "python3 -c \"from pathlib import Path; print('write --hex /wasm/lookup.wasm', "
             "Path('lookup.wasm').read_bytes().hex())\"\n"
             "\nAt clsh>, run mkdir /wasm and paste the printed line. Then run these commands.\n"
-            f"goal create --read-under /wasm --read-bytes {module.stat().st_size} --reply-bytes 4\n"
+            f"goal create --read-under /wasm --read-bytes {modules['lookup'].stat().st_size} --reply-bytes 4\n"
             "goal grant-file --directory /wasm\n"
             "agent run hello --wasm-file lookup.wasm --fuel 16 0\n"
             "wait hello\n"
             "recv hello\n"
             "goal close\n"
             "\nExpect Wasm result 42.\n"
+            "\nFor the WASI stdout demo, print and paste its write command in the same way.\n"
+            "python3 -c \"from pathlib import Path; print('write --hex /wasm/stdout.wasm', "
+            "Path('stdout.wasm').read_bytes().hex())\"\n"
+            f"\ngoal create --read-under /wasm --read-bytes {modules['stdout'].stat().st_size} --reply-bytes 8\n"
+            "goal grant-file --directory /wasm\n"
+            "agent run hello --wasm-file stdout.wasm --wasi-stdout --fuel 64 1\n"
+            "wait hello\n"
+            "recv hello\n"
+            "goal close\n"
+            '\nExpect Wasm result 4 and Wasm stdout "Hi\\x1b\\n".\n'
         )
         if network is not None:
             instructions += (
