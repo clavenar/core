@@ -69,9 +69,19 @@ HOST_SEARCH = (
     ("goal close", b"goal closed"),
 )
 
-SEARCHES = {"private-search": PRIVATE_SEARCH, "host-search": HOST_SEARCH}
+MODEL_SEARCH = (
+    (None, b"host bridge ready"),
+    ("goal create --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 1042", CREATED),
+    ("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted"),
+    ("agent run hello --plan find-greeting@6", LAUNCHED),
+    ("wait hello", b"hello exited 0x0000000000000000"),
+    ("recv hello", rb"(?m)^(?:Hello from RamFS|host plan skipped the search)\r?$"),
+    ("goal close", b"goal closed"),
+)
+
+SEARCHES = {"private-search": PRIVATE_SEARCH, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 DEFINITIONS = ("publish-note", *SEARCHES)
-SERVICE_MODES = {"host-search": "mcp"}
+SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
 def default_goal(name):
