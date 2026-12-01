@@ -1,0 +1,32 @@
+name: RV64 acceptance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rv64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qemu:
+    runs-on: ubuntu-24.04
+    container: debian:13-slim
+    timeout-minutes: 20
+    steps:
+      - name: Install build and QEMU dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates gcc git libc6-dev python3 qemu-system-riscv rustup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup show
+      - name: Run the RV64 guest suite
+        run: python3 -B -m unittest discover -s tests -v
