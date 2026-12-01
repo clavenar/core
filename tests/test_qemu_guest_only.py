@@ -5101,6 +5101,24 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("ls /work", b"cannot open path")
             self.assertEqual(journal.read_bytes(), image)
 
+    def test_full_tree_rejects_detached_empty_directories(self):
+        with TemporaryDirectory() as directory:
+            journal = Path(directory) / "tree.img"
+            for parent in (1, 2):
+                with self.subTest(parent=parent):
+                    payload = bytes(32) + pack("<QHB", 2, 0, 1) + bytes([parent, 3]) + b"dir"
+                    slot = bytearray(2048)
+                    pack_into("<IIQ", slot, 0, 4, len(payload), 1)
+                    slot[16:16 + len(payload)] = payload
+                    pack_into("<Q", slot, 2036, 1)
+                    pack_into("<I", slot, 2044, crc32(slot[:-4]))
+                    image = b"CLVRNM07".ljust(512, b"\0") + slot + bytes(2048)
+                    journal.write_bytes(image)
+                    with self.boot_shell(journal) as boot:
+                        self.assertIn(b"durable rename journal invalid slots", boot.splitlines())
+                        self.expect_line("goal create --durable", b"cannot create durable goal")
+                    self.assertEqual(journal.read_bytes(), image)
+
     def test_full_tree_recovers_empty_committed_directories(self):
         def finish_publication(message):
             self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))

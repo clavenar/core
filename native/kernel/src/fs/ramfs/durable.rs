@@ -237,6 +237,12 @@ fn decode_directories(mut payload: &[u8]) -> Option<([Option<Directory>; DIRECTO
             return None;
         }
     }
+    // Full-tree journals can retain empty directories. Validate their ancestry
+    // even when no saved file refers to them.
+    referenced_directories(
+        &directories,
+        directories.iter().flatten().map(|dir| dir.parent),
+    )?;
     Some((directories, payload))
 }
 
