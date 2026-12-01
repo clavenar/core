@@ -23,7 +23,7 @@ use clv_abi::goal::{
     DISCARDED_CREATION, DISCARDED_REPLACEMENT, EncodedGoalCreate, FILE_BATCH_DIGEST,
     GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
     GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT,
-    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, PREVIEW_GRANTED_BATCH,
+    GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, PREVIEW_GRANTED_BATCH, REJECT_GRANTED_BATCH,
     RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_CREATION,
     STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
     decode_file_changes, decode_rename_batch,
@@ -476,15 +476,34 @@ pub fn preview_granted_file_changes(
 pub fn approve_granted_file_changes(
     digest: &[u8; SHA256_BYTES],
 ) -> Option<Result<(), PublicationError>> {
+    submit_granted_review(digest, APPROVE_GRANTED_BATCH)
+}
+
+/// Declines the previewed batch and queues the attributable rejection for the owner.
+pub fn reject_granted_file_changes(digest: &[u8; SHA256_BYTES]) -> bool {
+    matches!(
+        submit_granted_review(digest, REJECT_GRANTED_BATCH),
+        Some(Err(PublicationError::ReviewerRejected))
+    )
+}
+
+fn submit_granted_review(
+    digest: &[u8; SHA256_BYTES],
+    mode: usize,
+) -> Option<Result<(), PublicationError>> {
     let (result, _, status, _) = ecall(
         SYS_GOAL_REVIEW_BATCH_GRANTED,
         digest.as_ptr().expose_provenance(),
         digest.len(),
-        APPROVE_GRANTED_BATCH,
+        mode,
         0,
         0,
     );
-    (result == 0).then(|| review_verdict(status)).flatten()
+    if result == 0 {
+        review_verdict(status)
+    } else {
+        None
+    }
 }
 
 /// Delivers the whole batch and its verdict to the bound reviewer.

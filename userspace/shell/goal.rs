@@ -428,6 +428,7 @@ pub(super) fn print_review(review: TimedRenameReview, program: Program) {
             PublicationError::Conflict => b"conflict\r\n",
             PublicationError::PostconditionFailed => b"postcondition failed\r\n",
             PublicationError::Unavailable => b"review unavailable\r\n",
+            PublicationError::ReviewerRejected => b"review rejected by supervisor\r\n",
         }),
     }
 }

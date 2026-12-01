@@ -385,6 +385,7 @@ pub(super) fn publication_outcome_label(outcome: PublicationOutcome) -> &'static
         PublicationOutcome::DiscardedByCancel => b"discarded-by-cancel",
         PublicationOutcome::DiscardedByRevoke => b"discarded-by-revoke",
         PublicationOutcome::DiscardedByExpiry => b"discarded-by-expiry",
+        PublicationOutcome::ReviewerRejected => b"rejected-by-reviewer",
     }
 }
 

@@ -110,6 +110,8 @@ Successful `main` runs attach a bundle under **Artifacts** after QEMU boots
 its ELF and checks independently compiled programs for relaunch and typed
 file and directory grants. The check also commits a reviewed batch by digest
 and verifies the files and digest after reboot with the journal read-only.
+An independent reviewer accepts or rejects a separate agent's staged
+creation, and an isolated monitor observes publication or discard.
 [RV64 acceptance runs](https://github.com/clavenar/core/actions/workflows/riscv64.yml)
 
 ### Test the guest-only shell in QEMU

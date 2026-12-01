@@ -44,7 +44,7 @@ impl PublicationAuditView {
     }
 }
 
-/// The reviewer whose approval was consumed by a publication attempt.
+/// The reviewer responsible for a publication decision.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PublicationReviewer {
     Owner,
@@ -77,6 +77,7 @@ pub enum PublicationOutcome {
     DiscardedByCancel,
     DiscardedByRevoke,
     DiscardedByExpiry,
+    ReviewerRejected,
 }
 
 impl PublicationOutcome {
@@ -88,6 +89,7 @@ impl PublicationOutcome {
             Self::DiscardedByCancel => 6,
             Self::DiscardedByRevoke => 7,
             Self::DiscardedByExpiry => 8,
+            Self::ReviewerRejected => 12,
         }
     }
 
@@ -98,6 +100,7 @@ impl PublicationOutcome {
             6 => Self::DiscardedByCancel,
             7 => Self::DiscardedByRevoke,
             8 => Self::DiscardedByExpiry,
+            12 => Self::ReviewerRejected,
             _ => Self::Commit(CommitResult::from_register(code.try_into().ok()?)?),
         })
     }

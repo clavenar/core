@@ -706,24 +706,31 @@ impl Scheduler {
     pub(crate) fn review_granted_rename(
         &mut self,
         fs: &RamFs,
-        expected_digest: Option<&[u8; SHA256_BYTES]>,
+        decision: Option<(&[u8; SHA256_BYTES], bool)>,
         deliver: impl FnOnce(&StagedFileChanges) -> Option<(usize, usize)>,
     ) -> Option<(usize, usize, Result<(), PublicationError>)> {
         let reviewer = self.bound_rename_reviewer()?;
         let goal = self.goal.as_ref()?;
         let pending = goal.rename.as_ref()?;
-        match expected_digest {
-            Some(digest)
+        let approve = match decision {
+            Some((digest, approve))
                 if reviewer.preview_digest.as_ref() == Some(digest)
-                    && pending.changes.digest() == *digest => {}
-            None if self.current == ECHO_REPORT_TASK_INDEX => {}
+                    && pending.changes.digest() == *digest =>
+            {
+                approve
+            }
+            None if self.current == ECHO_REPORT_TASK_INDEX => true,
             _ => return None,
-        }
+        };
         let (count, detail) = deliver(&pending.changes)?;
 
         // Keep the current token and next handle intact if the receipt cannot be queued.
         let mut next_handle = self.next_handle;
-        let checked = pending.check_review(fs, &goal.rename_policy, &mut next_handle);
+        let checked = if approve {
+            pending.check_review(fs, &goal.rename_policy, &mut next_handle)
+        } else {
+            Err(PublicationError::ReviewerRejected)
+        };
         let receipt = RenameReviewReceipt {
             reviewer: reviewer.launch.get(),
             goal: goal.handle,
@@ -736,10 +743,20 @@ impl Scheduler {
             reply.copy_from_slice(bytes);
             true
         })?;
-        let pending = self.goal.as_mut()?.rename.as_mut()?;
+        let goal = self.goal.as_mut()?;
+        let pending = goal.rename.as_mut()?;
+        let attribution = PublicationReviewer::Supervisor(reviewer.launch);
+        if !approve {
+            goal.audit.publication.record(
+                fs,
+                &pending.changes,
+                PublicationOutcome::ReviewerRejected,
+                Some(attribution),
+            );
+        }
         pending.approval = checked.ok().map(|review| RenameApproval {
             review,
-            reviewer: PublicationReviewer::Supervisor(reviewer.launch),
+            reviewer: attribution,
         });
         pending.reviewer = None;
         self.next_handle = next_handle;
@@ -862,7 +879,7 @@ impl Scheduler {
                 Err(PublicationError::PostconditionFailed) => {
                     Some(CommitResult::PostconditionFailed)
                 }
-                Err(PublicationError::Unavailable) => None,
+                Err(PublicationError::Unavailable | PublicationError::ReviewerRejected) => None,
             }
         } else {
             Some(CommitResult::ReviewExpired)

@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
 
-use clv::goal::{approve_granted_file_changes, preview_granted_file_changes};
+use clv::goal::{
+    approve_granted_file_changes, preview_granted_file_changes, reject_granted_file_changes,
+};
 use clv::{LaunchRequest, receive_request};
 use clv_abi::agent::SHA256_BYTES;
 use clv_abi::goal::{FILE_CHANGE_BATCH_MAX_BYTES, FileChange, FileChangeDiff};
@@ -31,12 +33,12 @@ extern "C" fn _start() -> ! {
     let Some((changes, batch)) = preview_granted_file_changes(&mut buffer) else {
         clv::exit(1);
     };
-    if !changes.iter().flatten().all(allowed) {
-        clv::exit(2);
-    }
-    clv::exit(usize::from(
-        approve_granted_file_changes(&batch.hash).is_none(),
-    ));
+    let reported = if changes.iter().flatten().all(allowed) {
+        approve_granted_file_changes(&batch.hash).is_some()
+    } else {
+        reject_granted_file_changes(&batch.hash)
+    };
+    clv::exit(usize::from(!reported));
 }
 
 fn allowed(entry: &FileChangeDiff<'_>) -> bool {

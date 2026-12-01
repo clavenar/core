@@ -193,7 +193,8 @@ impl PublicationHistory {
                 PublicationOutcome::DiscardedByRevoke => self.with_revocations.record(row),
                 PublicationOutcome::Commit(_)
                 | PublicationOutcome::Unavailable
-                | PublicationOutcome::Discarded => {
+                | PublicationOutcome::Discarded
+                | PublicationOutcome::ReviewerRejected => {
                     self.explicit.record(row);
                     self.with_revocations.record(row);
                 }

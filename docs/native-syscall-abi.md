@@ -711,7 +711,7 @@ agent's reply-byte allowance.
 | 72 `goal_launch_rename_reviewer` | `a0` completed goal handle, `a1` reviewer program selector (zero selects `echo`) | Fresh shell-owned launch handle bound to the pending batch, or -1 if the reviewer differs from the goal's policy or cannot start |
 | 73 `goal_publication_decisions_with_reviewer` | `a0` goal handle, `a1` owner's writable destination, `a2` capacity in bytes, `a3` zero-based row index, `a4` [history view](#publication-audit) (0–3). Set bit 2 in `a4` to include the original stager or bit 3 to include the stager and batch digest. | Retained row count (0–4) in `a0`, overwritten count in `a1`, reviewer in `a2` and goal handle in `a3`, or -1 in `a0` on failure |
 | 74 `goal_rename_diff` | `a0` goal handle, `a1` owner's output address, `a2` capacity in bytes, `a3` = 0 for a preview, 1 for a review or 2 for the batch digest | Modes 0–1 return total bytes in `a0`, number of staged changes in `a1`, approval token or zero in `a2`, and deadline or verdict in `a3`. Mode 2 returns 32 bytes in `a0`, entry count in `a1` and base revision in `a2`. Failure returns -1 in `a0`. |
-| 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Mode 2 (approval) takes a SHA-256 digest address and length of 32 in `a0` and `a1`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. Mode 2 returns zero in `a0` and verdict (1–4) in `a2` after queuing the receipt. Mode 0 returns bytes copied, entry count and verdict. Invalid inputs or failed delivery return -1 in `a0`. |
+| 75 `goal_review_batch_granted` | `a2` review mode. Modes 0 (combined) and 1 (preview) take the reviewer's output address and capacity in `a0` and `a1`. Modes 2 (approval) and 3 (rejection) take a SHA-256 digest address and length of 32 in `a0` and `a1`. | Mode 1 returns bytes copied, entry count and base revision in `a0`–`a2`. After queuing a receipt, mode 2 returns zero in `a0` and verdict 1–4 in `a2`. Mode 3 returns zero in `a0` and rejection verdict 6 in `a2`. Mode 0 returns bytes copied, entry count and verdict. Invalid inputs or failed delivery return -1 in `a0`. |
 | 76 `host_bridge` | `a0` operations 0 submit plan, 1 collect reply, or 2 submit tool. Submit takes zeros in `a1` and `a2`. Collect takes a writable user address in `a1`, capacity 32 in `a2` and mode in `a3` (0 poll, 1 wait). | Submit returns the request ID. Collect returns the length copied. A pending poll returns zero. An error returns -1 in `a0` with a reason in `a1`. |
 
 ### Host bridge requests
@@ -1474,8 +1474,10 @@ under the reviewer's launch handle. Call 27 returns the reviewer's task ID
 
 The embedded `echo` reviewer uses modes 1 and 2. Mode 0 remains available
 to its reporting slot for callers that combine preview and approval.
-An external reviewer receives the preview through mode 1 and chooses
-whether to request approval through mode 2.
+An external reviewer receives the preview through mode 1 and submits an
+approval request through mode 2 or a rejection through mode 3. Rejection
+requires the same preview digest. It clears an earlier approval, keeps the
+private batch available and records `rejected-by-reviewer` for each entry.
 [External reviewer walkthrough](qemu-walkthroughs.md#require-an-independent-reviewer)
 
 | Word | Meaning |
@@ -1484,10 +1486,10 @@ whether to request approval through mode 2.
 | 1 | Goal handle |
 | 2 | RamFS base revision shared by the staged batch |
 | 3 | Owner's commit token on success, zero on a blocked review |
-| 4 | Absolute guest deadline in nanoseconds on success, or the reason the review was blocked (2–4 above) |
+| 4 | Absolute guest deadline in nanoseconds on success, the reason the review was blocked (2–4 above), or 6 for explicit rejection |
 
 If the destination is too small or invalid, or the reply mailbox is full,
-call 75 returns -1 and the reviewer can retry. Mode 2 also returns -1 for
+call 75 returns -1 and the reviewer can retry. Modes 2 and 3 also return -1 for
 a missing preview or mismatched digest and leaves any existing decision
 available. Delivering either verdict consumes the grant. A blocked review clears
 any earlier token. Removing the pending batch or ending the reviewer launch
@@ -2149,8 +2151,9 @@ denial. It leaves live watches, queued alerts and the file batch intact.
 ### Publication audit
 
 Call 73 reads an indexed publication row. Each view includes commit
-decisions made with a matching review token, explicit discards and
-discards at close. The selector in `a4` controls which other discards appear.
+decisions made with a matching review token, explicit reviewer rejections,
+explicit discards and discards at close. The selector in `a4` controls
+which other discards appear.
 
 | Selector | Additional discards |
 | --- | --- |
@@ -2200,16 +2203,18 @@ decision carries the digest of the complete staged batch. Use
 | 9 | `storage-failed` |
 | 10 | `storage-outcome-unknown` |
 | 11 | `digest-mismatch` |
+| 12 | `rejected-by-reviewer` |
 
 Register `a2` contains the supervisor's launch handle for a delegated
-approval, all ones for an owner's direct approval, or zero for a discard
+approval or explicit rejection, all ones for an owner's direct approval, or zero for a discard
 or an empty history.
-Register `a3` returns the goal handle on success. The identity comes from
-the approval the kernel checked at commit, including conflicts, expired
-reviews and unconfirmed storage outcomes. A passing review
+Register `a3` returns the goal handle on success. Commit rows identify the
+reviewer whose approval the kernel checked. Rejection rows identify the
+bound launch that declined the batch. A passing review
 replaces the stored reviewer even when it reuses a live token. Another launch
 in the same task slot leaves earlier attribution intact. The shell prints the
-goal handle and reviewer on commit rows, using `reviewer=owner` for a direct review.
+goal handle and reviewer on rows with an attributed review, using
+`reviewer=owner` for a direct review.
 
 The owner can reuse a single stack buffer to read indices zero through
 `count - 1`. For the open goal, the shell checks call 35 and uses selector 1

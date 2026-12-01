@@ -26,11 +26,11 @@ use clv_abi::goal::{
     GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
     GRANT_FILE_CREATION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
     GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_RENAME,
-    PREVIEW_GRANTED_REPLACEMENT, RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken,
-    STAGE_FILE_CREATION, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_CREATION, STAGE_GRANTED_FILE_PAIR,
-    STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
+    PREVIEW_GRANTED_REPLACEMENT, REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES,
+    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
+    ReviewToken, STAGE_FILE_CREATION, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_CREATION,
+    STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME, STAGE_GRANTED_REPLACEMENT,
+    STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE,
 };
 use clv_abi::tool::{FILE_TOOL_MCP, FILE_TOOL_STDIO, ToolId};
 use clv_abi::{
@@ -301,20 +301,26 @@ pub(crate) fn dispatch(
                 frame.registers[REG_A2] = base as usize;
                 count
             }),
-        SYS_GOAL_REVIEW_BATCH_GRANTED if matches!(a2, 0 | APPROVE_GRANTED_BATCH) => {
+        SYS_GOAL_REVIEW_BATCH_GRANTED
+            if matches!(a2, 0 | APPROVE_GRANTED_BATCH | REJECT_GRANTED_BATCH) =>
+        {
             let mut digest = [0; SHA256_BYTES];
-            let explicit = a2 == APPROVE_GRANTED_BATCH;
+            let explicit = a2 != 0;
             if explicit && (a1 != digest.len() || !memory.copy_from_user(a0, &mut digest)) {
                 SYSCALL_ERROR
             } else {
                 scheduler
-                    .review_granted_rename(fs, explicit.then_some(&digest), |changes| {
-                        if explicit {
-                            Some((0, 0))
-                        } else {
-                            copy_rename_diff(memory, a0, a1, Some(changes))
-                        }
-                    })
+                    .review_granted_rename(
+                        fs,
+                        explicit.then_some((&digest, a2 == APPROVE_GRANTED_BATCH)),
+                        |changes| {
+                            if explicit {
+                                Some((0, 0))
+                            } else {
+                                copy_rename_diff(memory, a0, a1, Some(changes))
+                            }
+                        },
+                    )
                     .map_or(SYSCALL_ERROR, |(count, entries, verdict)| {
                         frame.registers[REG_A1] = entries;
                         frame.registers[REG_A2] =

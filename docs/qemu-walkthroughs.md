@@ -6255,7 +6255,10 @@ goal close
 
 The example approves new `.txt` files under `/work` whose contents start
 with `approved `. Try `"draft result"` with an unused basename in a fresh
-goal to exercise its refusal.
+goal. The shell reports `review rejected by supervisor`, and
+`goal audit --publication-digest` records the rejection against the
+stager, reviewer and batch digest. Use `goal discard` to remove that
+pending file.
 The kernel requires a passing decision from that external launch before
 commit. The audit identifies the reviewer and the distinct agent launch
 that staged the file.

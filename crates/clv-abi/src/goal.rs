@@ -38,6 +38,8 @@ pub const COMMIT_EXPECTED_DIGEST: usize = 1;
 pub const PREVIEW_GRANTED_BATCH: usize = 1;
 /// Submits the supervisor's expected batch digest through call 75.
 pub const APPROVE_GRANTED_BATCH: usize = 2;
+/// Declines the previewed publication batch through call 75.
+pub const REJECT_GRANTED_BATCH: usize = 3;
 /// Selects the basename stored in the agent's file grant for call 64.
 pub const STAGE_GRANTED_RENAME: usize = 1;
 /// Reads the calling agent's pending basename through its live file grant in call 64.
@@ -252,6 +254,7 @@ pub enum PublicationError {
     Conflict = 2,
     PostconditionFailed = 3,
     Unavailable = 4,
+    ReviewerRejected = 6,
 }
 
 impl PublicationError {
@@ -260,6 +263,7 @@ impl PublicationError {
             2 => Some(Self::Conflict),
             3 => Some(Self::PostconditionFailed),
             4 => Some(Self::Unavailable),
+            6 => Some(Self::ReviewerRejected),
             _ => None,
         }
     }

@@ -293,6 +293,8 @@ def verify_external_review(kernel, program):
         for approved, contents in ((False, "draft result"), (True, "approved result")):
             created = guest.command("goal create --publish-under /work --require-rename-review external")
             assert b"goal created 0x" in created, created
+            observed = guest.command("goal observe --on-publication echo")
+            assert b"goal monitor=0x" in observed, observed
             grant = guest.command(f'goal grant-create report.txt "{contents}"').splitlines()
             assert b"creation granted" in grant, grant
             launch = guest.command("agent run hello --stage-create")
@@ -302,26 +304,40 @@ def verify_external_review(kernel, program):
             assert required in guest.command("goal diff").splitlines()
             assert b"cannot review rename via echo" in guest.command("goal diff --via echo").splitlines()
             assert required in guest.command("goal commit").splitlines()
+            staged = guest.command("goal diff --digest")
+            match = re.search(rb"(?m)^(file batch base=\d+ entries=1 sha256=([0-9a-f]{64}))\r?$", staged)
+            assert match, staged
+            digest = match[2]
             review = guest.command("goal diff --via external")
+            reviewer = re.search(rb"reviewed by supervisor=(0x[0-9a-f]{16}) ", review)
+            assert reviewer and reviewer[1] != child[1], review
+            assert b"cannot open path" in guest.command("cat /work/report.txt").splitlines()
             if approved:
-                reviewer = re.search(rb"reviewed by supervisor=(0x[0-9a-f]{16}) ", review)
-                assert reviewer and b"ready to commit" in review, review
-                assert b"cannot open path" in guest.command("cat /work/report.txt").splitlines()
-                committed = guest.command("goal commit")
+                assert b"ready to commit" in review, review
+                committed = guest.command(f"goal commit --digest {digest.decode()}")
                 assert b"creation committed" in committed, committed
                 assert contents.encode() in guest.command("cat /work/report.txt").splitlines()
-                audit = guest.command("goal audit --publication").splitlines()
-                assert any(
-                    b"outcome=published" in row and b" reviewer=" + reviewer[1] in row
-                    and row.endswith(b" staged_by=" + child[1])
-                    for row in audit
-                ), audit
+                decision = b"outcome=published"
+                report = b"outcome=published renames=0 creations=1 reviewer=" + reviewer[1]
             else:
-                assert b"cannot review rename via external" in review.splitlines(), review
+                assert b"review rejected by supervisor" in review.splitlines(), review
+                assert b"ready to commit" not in review, review
                 assert required in guest.command("goal commit").splitlines()
-                assert b"cannot open path" in guest.command("cat /work/report.txt").splitlines()
+                assert match[1] in guest.command("goal diff --digest").splitlines()
                 assert b"file changes discarded" in guest.command("goal discard").splitlines()
+                assert b"cannot open path" in guest.command("cat /work/report.txt").splitlines()
+                decision = b"outcome=rejected-by-reviewer"
+                report = b"outcome=discarded renames=0 creations=1 reviewer=none"
+            monitored = guest.command("goal observe --collect")
+            assert report in monitored, monitored
+            audit = guest.command("goal audit --publication-digest").splitlines()
+            rows = [
+                row for row in audit if decision in row and b" reviewer=" + reviewer[1] in row
+                and row.endswith(b" staged_by=" + child[1] + b" batch_sha256=" + digest)
+            ]
+            assert len(rows) == 1, audit
             assert b"goal closed" in guest.command("goal close").splitlines()
+            assert rows[0] in guest.command("goal audit --last-closed --publication-digest").splitlines()
 
 
 def main():
