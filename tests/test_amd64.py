@@ -21,11 +21,11 @@ BUILD = ROOT / "target"
 KERNEL = BUILD / TARGET / "release" / "clavenar-kernel"
 
 
-def boot_until(payload, marker, *, interactions=(), required=(), kernel=KERNEL):
+def boot_until(payload, marker, *, interactions=(), required=(), kernel=KERNEL, qemu_args=()):
     command = [
         "qemu-system-x86_64", "-machine", "pc", "-accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
         "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
-        "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", kernel,
+        "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", kernel, *qemu_args,
     ]
     if payload is not None:
         command.extend(["-initrd", payload])
@@ -143,6 +143,14 @@ class Amd64Boot(unittest.TestCase):
             (b"echo exited 0x0000000000000000", None), (b"clsh> ", b"recv echo\n"),
             (b"echo ready", None), (b"clsh> ", b"goal close\n"),
         ])
+
+    def test_virtio_pci_discovery(self):
+        for mode in ("on", "off"):
+            with self.subTest(disable_legacy=mode):
+                output = boot_until(None, b"clsh> ", qemu_args=[
+                    "-device", f"virtio-rng-pci,addr=06.0,disable-legacy={mode}",
+                ])
+                self.assertIn(b"PCI virtio 00:06.0 type=4\r\n", output)
 
     def test_native_abi(self):
         image = build_cargo_example(BUILD, "abi_probe", target=TARGET)

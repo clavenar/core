@@ -1,6 +1,7 @@
 mod images;
 mod io;
 pub(super) mod paging;
+mod pci;
 mod pvh;
 mod segments;
 pub(crate) mod serial;
@@ -28,6 +29,14 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let map = unsafe { pvh::BootInfo::from_loader(start_info) }.expect("invalid PVH memory map");
     let bytes = map.usable_bytes().expect("invalid PVH RAM size");
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
+    for (device, kind) in pci::virtio_functions() {
+        let _ = write!(
+            serial::Writer,
+            "PCI virtio 00:{:02x}.{} type={kind}\r\n",
+            device.slot,
+            device.function
+        );
+    }
     // SAFETY: Only this CPU enters here, before any tasks start.
     let mut frames = unsafe { paging::boot_allocator(&map) }.expect("unusable kernel frame pool");
     let payload = map.payload().ok().and_then(|bytes| match bytes {
