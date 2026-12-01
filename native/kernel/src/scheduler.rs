@@ -767,9 +767,9 @@ impl Scheduler {
         }
         #[cfg(feature = "qemu-supervisor-memory-test")]
         crate::arch::riscv64::trap::supervisor_memory_test::configure_probe(slot, &mut frame);
-        // SAFETY: This slot is stopped and its private stack frame is mapped
-        // writable in the shared supervisor identity map.
-        unsafe { task.address_space.clear_user_stack() };
+        // SAFETY: This slot is stopped and its stack, data and template frames
+        // are mapped in the supervisor identity map.
+        unsafe { task.address_space.reset_user_memory() };
         task.frame = frame;
         task.fs = task_fs;
         task.timer_fired = false;

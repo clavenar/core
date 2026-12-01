@@ -2,7 +2,7 @@ use core::arch::asm;
 use core::ptr::NonNull;
 
 use super::frame::{FRAME_SIZE, Frame, FrameAllocator};
-use super::user_image::{MAX_USER_IMAGE_PAGES, USER_TEXT_BASE};
+use super::user_image::{DataImage, MAX_USER_IMAGE_PAGES, USER_TEXT_BASE};
 use super::usercopy::UserStack;
 
 // Leave room for a one-page image and its guard below the first possible stack.
@@ -109,24 +109,32 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         frames: &mut FrameAllocator<'_>,
         program: usize,
         stack_pages: usize,
+        data_image: Option<&DataImage<'_>>,
     ) -> Option<AddressSpace> {
         let user_code = self.user_code.get(program)?;
-        let stack_base = user_code
-            .iter()
-            .rposition(Option::is_some)
-            // Leave an unmapped guard page immediately after the final code page.
-            .map_or(MIN_USER_STACK_BASE, |index| {
-                USER_TEXT_BASE + (index + 2) * FRAME_SIZE
-            });
+        // Leave an unmapped guard page immediately after the final image page.
+        let stack_base = if let Some(data) = data_image {
+            data.base + (data.frames.len() + 1) * FRAME_SIZE
+        } else {
+            user_code
+                .iter()
+                .rposition(Option::is_some)
+                .map_or(MIN_USER_STACK_BASE, |index| {
+                    USER_TEXT_BASE + (index + 2) * FRAME_SIZE
+                })
+        };
         let stack_bytes = stack_pages.checked_mul(FRAME_SIZE)?;
         if stack_bytes == 0 || stack_base.checked_add(stack_bytes)? > USER_LEAF_END {
             return None;
         }
 
-        let task_frames = frames.allocate_zeroed_frames(TASK_TABLE_COUNT + stack_pages)?;
-        let (tables, stack_frames) = task_frames
+        let data_pages = data_image.map_or(0, |data| data.frames.len());
+        let task_frames =
+            frames.allocate_zeroed_frames(TASK_TABLE_COUNT + stack_pages + data_pages)?;
+        let (tables, writable) = task_frames
             .split_first_chunk_mut::<TASK_TABLE_COUNT>()
             .expect("reserved task page tables");
+        let (stack_frames, data_frames) = writable.split_at_mut(stack_pages);
         let [root, low_middle, user_leaves] = tables;
 
         // The user image and stack have a private leaf table under the low root entry.
@@ -144,6 +152,18 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
                 VALID | ACCESSED | READ | WRITE | DIRTY | USER,
             );
         }
+        let data = data_image.map(|image| {
+            for (index, frame) in data_frames.iter().enumerate() {
+                entries[vpn_index(image.base + index * FRAME_SIZE, 0)] = pte(
+                    frame.address(),
+                    VALID | ACCESSED | READ | WRITE | DIRTY | USER,
+                );
+            }
+            UserData {
+                initial: NonNull::from(image.frames),
+                current: NonNull::from(data_frames),
+            }
+        });
 
         for &(index, leaves) in self.mmio_tables.iter().flatten() {
             low_middle.words_mut()[index] = pte(leaves, VALID);
@@ -158,6 +178,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
                 size: stack_bytes,
             },
             stack_frames: NonNull::from(stack_frames),
+            data,
         })
     }
 }
@@ -167,9 +188,36 @@ pub(crate) struct AddressSpace {
     root: usize,
     pub(crate) stack: UserStack,
     stack_frames: NonNull<[Frame]>,
+    data: Option<UserData>,
+}
+
+#[derive(Clone, Copy)]
+struct UserData {
+    initial: NonNull<[Frame]>,
+    current: NonNull<[Frame]>,
 }
 
 impl AddressSpace {
+    /// # Safety
+    /// The task must be stopped. Its data and stack frames and the data
+    /// template must be mapped in the supervisor identity map.
+    pub(crate) unsafe fn reset_user_memory(self) {
+        // SAFETY: The caller guarantees exclusive access to the stopped task's frames.
+        unsafe { self.clear_user_stack() };
+        if let Some(data) = self.data {
+            // SAFETY: Boot reserves an equally sized, non-overlapping data template.
+            unsafe {
+                data.current
+                    .cast::<Frame>()
+                    .as_ptr()
+                    .copy_from_nonoverlapping(
+                        data.initial.cast::<Frame>().as_ptr(),
+                        data.initial.len(),
+                    );
+            }
+        }
+    }
+
     pub(crate) fn root_address(self) -> usize {
         self.root
     }

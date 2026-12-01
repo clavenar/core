@@ -69,6 +69,19 @@ def build_kernel(target_dir, *, feature=None):
     return target_dir / TARGET / "release" / "clavenar-kernel"
 
 
+def build_external_probe(path, *, writable=False):
+    linker = "external.ld" if writable else "user.ld"
+    args = [
+        "rustc", "--edition", "2024", "--target", TARGET, "-C", "panic=abort",
+        "-C", f"link-arg=-T{ROOT / 'userspace' / linker}",
+        "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
+        "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
+    ]
+    if writable:
+        args.extend(("--cfg", "external_data"))
+    run([*args, "tests/fixtures/external_probe.rs", "-o", str(path)], cwd=ROOT, check=True)
+
+
 @contextmanager
 def mcp_search_fixture(*, drop_reply=False, before_tool_reply=None):
     calls = []
@@ -321,13 +334,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_boot_and_launch_external_elf(self):
         with TemporaryDirectory(prefix="clavenar-external-") as directory:
             path = Path(directory) / "external.elf"
-            run([
-                "rustc", "--edition", "2024", "--target", TARGET, "-C", "panic=abort",
-                "-C", f"link-arg=-T{ROOT / 'userspace/user.ld'}",
-                "-C", "link-arg=--defsym=USER_IMAGE_MAX_BYTES=65536",
-                "-C", "link-arg=--no-relax", "-C", "link-arg=--strip-all",
-                "tests/fixtures/external_probe.rs", "-o", str(path),
-            ], cwd=ROOT, check=True)
+            build_external_probe(path)
             with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
                 self.assertIn(b" program=external", boot)
                 self.assertNotIn(b"external ELF", boot)
@@ -340,6 +347,17 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"User ELF load failed for external", boot.splitlines())
                 self.expect_line("run external", b"external could not start")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+    def test_external_data_resets_between_launches(self):
+        with TemporaryDirectory(prefix="clavenar-external-data-") as directory:
+            path = Path(directory) / "external.elf"
+            build_external_probe(path, writable=True)
+            with self.boot_shell(qemu_args=("-initrd", str(path))) as boot:
+                self.assertIn(b" program=external", boot)
+                for _ in range(2):
+                    run_output = self.shell.command("run external")
+                    wait_output = self.expect_line("wait external", b"external exited 0x000000000000002a")
+                    self.assertIn(b"external ELF", run_output + wait_output)
 
     def test_timer_uses_firmware_timebase(self):
         with TemporaryDirectory(prefix="clavenar-timebase-") as directory:

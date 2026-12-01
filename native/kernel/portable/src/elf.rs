@@ -10,15 +10,22 @@ const PT_NULL: u32 = 0;
 const PT_LOAD: u32 = 1;
 const PT_RISCV_ATTRIBUTES: u32 = 0x7000_0003;
 const PF_READ_EXECUTE: u32 = 5;
+const PF_READ_WRITE: u32 = 6;
 
 pub struct Image<'a> {
     pub entry: usize,
+    pub text: Segment<'a>,
+    pub data: Option<Segment<'a>>,
+}
+
+pub struct Segment<'a> {
+    pub base: usize,
     pub bytes: &'a [u8],
     pub memory_size: usize,
 }
 
 /// Validates the static RV64 image before the loader reserves any frames.
-pub fn parse(image: &[u8], max_bytes: usize) -> Option<Image<'_>> {
+pub fn parse(image: &[u8], max_bytes: usize, allow_data: bool) -> Option<Image<'_>> {
     let header = image.get(..ELF_HEADER_SIZE)?;
     // Magic, ELF64 class, little-endian data, and the identification version.
     if !header.starts_with(b"\x7fELF\x02\x01\x01")
@@ -41,19 +48,37 @@ pub fn parse(image: &[u8], max_bytes: usize) -> Option<Image<'_>> {
     let (headers, _) = image
         .get(table_start..table_end)?
         .as_chunks::<PROGRAM_HEADER_SIZE>();
-    let mut segment = None;
+    let mut text = None;
+    let mut data = None;
+    let image_end = USER_TEXT_BASE.checked_add(max_bytes)?;
     for header in headers {
         match u32_at(header, 0) {
             PT_NULL | PT_RISCV_ATTRIBUTES => {}
-            PT_LOAD if segment.is_none() => {
-                segment = Some(parse_segment(image, header, max_bytes)?)
+            PT_LOAD => {
+                let segment = parse_segment(image, header, image_end)?;
+                match u32_at(header, 4) {
+                    PF_READ_EXECUTE
+                        if text.is_none()
+                            && segment.base == USER_TEXT_BASE
+                            && !segment.bytes.is_empty() =>
+                    {
+                        text = Some(segment);
+                    }
+                    PF_READ_WRITE if allow_data && data.is_none() => data = Some(segment),
+                    _ => return None,
+                }
             }
             _ => return None,
         }
     }
 
-    let (bytes, memory_size) = segment?;
-    let entry_bytes = bytes.get(entry.checked_sub(USER_TEXT_BASE)?..)?;
+    let text = text?;
+    let text_end =
+        USER_TEXT_BASE.checked_add(text.memory_size.checked_next_multiple_of(FRAME_SIZE)?)?;
+    if data.as_ref().is_some_and(|segment| segment.base < text_end) {
+        return None;
+    }
+    let entry_bytes = text.bytes.get(entry.checked_sub(USER_TEXT_BASE)?..)?;
     // RV64GC supports 16-bit compressed and 32-bit instruction encodings.
     let width = match *entry_bytes.first()? {
         bits if bits & 0b11 != 0b11 => 2,
@@ -63,33 +88,34 @@ pub fn parse(image: &[u8], max_bytes: usize) -> Option<Image<'_>> {
     if !entry.is_multiple_of(2) || entry_bytes.len() < width {
         return None;
     }
-    Some(Image {
-        entry,
-        bytes,
-        memory_size,
-    })
+    Some(Image { entry, text, data })
 }
 
 fn parse_segment<'a>(
     image: &'a [u8],
     header: &[u8; PROGRAM_HEADER_SIZE],
-    max_bytes: usize,
-) -> Option<(&'a [u8], usize)> {
+    image_end: usize,
+) -> Option<Segment<'a>> {
     let offset = usize_at(header, 8)?;
+    let base = usize_at(header, 16)?;
     let file_size = usize_at(header, 32)?;
     let memory_size = usize_at(header, 40)?;
-    if u32_at(header, 4) != PF_READ_EXECUTE
-        || usize_at(header, 16)? != USER_TEXT_BASE
+    if base < USER_TEXT_BASE
+        || !base.is_multiple_of(FRAME_SIZE)
         || usize_at(header, 48)? != FRAME_SIZE
         || !offset.is_multiple_of(FRAME_SIZE)
-        || file_size == 0
+        || memory_size == 0
         || file_size > memory_size
-        || memory_size > max_bytes
+        || base.checked_add(memory_size)? > image_end
     {
         return None;
     }
     let bytes = image.get(offset..offset.checked_add(file_size)?)?;
-    Some((bytes, memory_size))
+    Some(Segment {
+        base,
+        bytes,
+        memory_size,
+    })
 }
 
 // These helpers only read fixed offsets in a size-checked ELF or program header.
@@ -139,14 +165,14 @@ mod tests {
     #[test]
     fn validates_the_entry_and_segment() {
         let mut bytes = executable();
-        let image = parse(&bytes, 16).unwrap();
+        let image = parse(&bytes, 16, false).unwrap();
         assert_eq!(image.entry, USER_TEXT_BASE);
-        assert_eq!(image.bytes, &[0x13, 0, 0, 0]);
-        assert_eq!(image.memory_size, 16);
+        assert_eq!(image.text.bytes, &[0x13, 0, 0, 0]);
+        assert_eq!(image.text.memory_size, 16);
 
         bytes[24..32].copy_from_slice(&((USER_TEXT_BASE + 2) as u64).to_le_bytes());
         bytes[FRAME_SIZE + 2..].copy_from_slice(&[1, 0]); // compressed nop
-        assert_eq!(parse(&bytes, 16).unwrap().entry, USER_TEXT_BASE + 2);
+        assert_eq!(parse(&bytes, 16, false).unwrap().entry, USER_TEXT_BASE + 2);
     }
 
     #[test]
@@ -154,24 +180,44 @@ mod tests {
         for offset in [1, 4, 17] {
             let mut bytes = executable();
             bytes[24..32].copy_from_slice(&((USER_TEXT_BASE + offset) as u64).to_le_bytes());
-            assert!(parse(&bytes, 16).is_none());
+            assert!(parse(&bytes, 16, false).is_none());
         }
         let mut bytes = executable();
         bytes[24..32].copy_from_slice(&((USER_TEXT_BASE + 2) as u64).to_le_bytes());
         bytes[FRAME_SIZE + 2] = 0x13; // Truncated 32-bit instruction.
-        assert!(parse(&bytes, 16).is_none());
+        assert!(parse(&bytes, 16, false).is_none());
     }
 
     #[test]
     fn rejects_malformed_tables_and_unmappable_segments() {
         let mut bytes = executable();
-        assert!(parse(&bytes[..ELF_HEADER_SIZE], 16).is_none());
-        assert!(parse(&bytes[..bytes.len() - 1], 16).is_none());
-        assert!(parse(&bytes, 15).is_none());
+        assert!(parse(&bytes[..ELF_HEADER_SIZE], 16, false).is_none());
+        assert!(parse(&bytes[..bytes.len() - 1], 16, false).is_none());
+        assert!(parse(&bytes, 15, false).is_none());
         bytes[ELF_HEADER_SIZE + 4] |= 2; // The executable segment cannot also be writable.
-        assert!(parse(&bytes, 16).is_none());
+        assert!(parse(&bytes, 16, false).is_none());
         let mut bytes = executable();
         bytes[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
-        assert!(parse(&bytes, 16).is_none());
+        assert!(parse(&bytes, 16, false).is_none());
+    }
+
+    #[test]
+    fn allows_private_data_only_after_the_text_pages() {
+        let text = executable();
+        let mut bytes = [0; 2 * FRAME_SIZE + 4];
+        bytes[..text.len()].copy_from_slice(&text);
+        bytes[56..58].copy_from_slice(&2u16.to_le_bytes());
+        let start = ELF_HEADER_SIZE + PROGRAM_HEADER_SIZE;
+        bytes.copy_within(ELF_HEADER_SIZE..start, start);
+        let header = &mut bytes[start..start + PROGRAM_HEADER_SIZE];
+        header[4..8].copy_from_slice(&PF_READ_WRITE.to_le_bytes());
+        header[8..16].copy_from_slice(&(2 * FRAME_SIZE as u64).to_le_bytes());
+        header[16..24].copy_from_slice(&((USER_TEXT_BASE + FRAME_SIZE) as u64).to_le_bytes());
+        let loaded = parse(&bytes, 2 * FRAME_SIZE, true).unwrap();
+        assert_eq!(loaded.data.unwrap().base, USER_TEXT_BASE + FRAME_SIZE);
+        assert!(parse(&bytes, 2 * FRAME_SIZE, false).is_none());
+
+        bytes[start + 16..start + 24].copy_from_slice(&(USER_TEXT_BASE as u64).to_le_bytes());
+        assert!(parse(&bytes, 2 * FRAME_SIZE, true).is_none());
     }
 }

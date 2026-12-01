@@ -85,11 +85,17 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
         .expect("could not build supervisor mappings");
     let tasks = core::array::from_fn(|task| {
         let image = programs::task_image_index(task);
+        let loaded = images[image].as_ref();
         (
             mappings
-                .task_address_space(&mut frames, image, programs::task_stack_pages(task))
+                .task_address_space(
+                    &mut frames,
+                    image,
+                    programs::task_stack_pages(task),
+                    loaded.and_then(|image| image.data.as_ref()),
+                )
                 .expect("boot frame pool cannot hold user mappings"),
-            images[image].as_ref().map_or(0, |image| image.entry),
+            loaded.map_or(0, |image| image.entry),
         )
     });
     let after_paging = |scheduler: &mut Scheduler, fs: &mut RamFs| {
@@ -268,7 +274,7 @@ fn load_user_program<'a>(
 ) -> Option<user_image::LoadedImage<'a>> {
     let name = image.name.as_bytes();
     let bytes = image.elf.or(external)?;
-    let Some(loaded) = user_image::load(bytes, image.max_bytes, frames) else {
+    let Some(loaded) = user_image::load(bytes, image.max_bytes, image.elf.is_none(), frames) else {
         uart::write(b"User ELF load failed for ");
         uart::write(name);
         uart::write(b"\r\n");

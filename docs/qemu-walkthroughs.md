@@ -115,8 +115,9 @@ put its entry point in `userspace/<name>/main.rs` and append its name to the
 program registry. The build, shell and kernel use that registry for names
 and stable launch selectors. A versioned file tool maps an exact tool ID
 to one of those programs. [Program registry](../crates/clv-abi/src/program.rs) · [File tool registry](../crates/clv-abi/src/tool.rs)
-The loader accepts static, little-endian ELF64 executables with one
-read/execute segment at `0x00400000`. The first instruction at the entry
+The loader accepts static, little-endian ELF64 executables with a
+read/execute segment at `0x00400000`. An external ELF may also supply a
+separate read/write segment. The first instruction at the entry
 must be 16-bit aligned and entirely present in the file-backed segment.
 The kernel build allows 68 KiB for `clsh`, 208 KiB for `netd` with
 `tls-probe` and the standard 64 KiB from `clv-abi` for other images.
@@ -144,9 +145,9 @@ and the stack. The initial stack pointer is at the top of the mapped stack.
 Nonempty syscall buffers must fit within that mapped range. The kernel, UART,
 PLIC registers and attached VirtIO transports share supervisor-only mappings.
 The boot pool reserves five shared page-table frames, three private table
-frames per task, eight task stacks and space for up to six images at their
-configured limits. The standard build reserves 137 frames of 4 KiB each,
-`http-probe` alone reserves 139, and any build with `tls-probe` reserves 193.
+frames per task, eight task stacks, up to six images and private writable
+pages for the external task. The standard build reserves 153 frames of 4 KiB
+each, `http-probe` alone reserves 155, and any build with `tls-probe` reserves 209.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs) · [Bundled image limits](../native/kernel/src/image_limits.rs)
 
 The pool, kernel, 128 KiB supervisor stack and its 4 KiB guard
@@ -176,9 +177,9 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios default -nographic \
 ```
 
 QEMU passes the ELF as a raw boot payload. The kernel checks the payload
-range before reading it and accepts a file up to 128 KiB with a single
-read/execute segment up to 64 KiB. It maps the image in its own Sv39 task
-and waits for the boot shell to launch it.
+range before reading it and accepts a file up to 128 KiB. Its loadable
+segments fit within a 64 KiB user image. The kernel maps the image in its
+own Sv39 task and waits for the boot shell to launch it.
 
 ```text
 run external
@@ -189,6 +190,13 @@ cat /hello.txt
 Expect `external ELF`, `external exited 0x000000000000002a` and
 `Hello from RamFS`. A malformed ELF reports a load failure for
 `external` while the shell still starts. [Kernel quickstart](../README.md#build-and-run-the-rv64-kernel)
+
+To try private writable data, add `--cfg external_data` to the compile
+command and use `userspace/external.ld` as its linker script. Start QEMU with
+that ELF and run `run external` and `wait external` twice. The fixture
+modifies its initialized and zero-filled data before exiting. Both runs
+exit with status 42 because the kernel restores the initial data on every
+launch. Syscall buffers still use the task's stack.
 
 ### Wait for UART input at the shell
 
