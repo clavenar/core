@@ -2080,11 +2080,14 @@ Set `a4=3` to append the verified result length in word 8 and its SHA-256
 in words 9–12. A successful GET or tool invocation records the hash of the
 bytes accepted from `netd`. An exchange without result bytes uses all ones
 in word 8 and zeros in words 9–12. The history stores the fingerprint.
+Set `a4=4` to append word 13, which is 1 once the original caller collects
+the terminal status and any requested text. It starts at 0. A failed
+copy leaves the collection flag at 0 and the result available to retry.
 Use `goal audit --https` on the open goal or add `--last-closed` to read
 its final saved audit. Both commands show byte counts and `elapsed_ms`
 rounded down to a whole millisecond.
-Use `goal audit --https-results` to include the verified result size and
-SHA-256.
+Use `goal audit --https-results` to include collection status and the
+verified result size and SHA-256 when available.
 
 ### Reflex action audit
 

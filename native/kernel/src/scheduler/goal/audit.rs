@@ -5,12 +5,14 @@ use clv_abi::audit::{
     EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, EncodedRecordWithTool,
     EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord, EncodedReplyRecord,
     GOAL_AUDIT_DELETIONS, GOAL_AUDIT_FILE_STAGE_DENIALS, GOAL_AUDIT_REPLACEMENTS,
-    HTTPS_AUDIT_WITH_RESULT, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
-    PublicationAuditView, PublicationOutcome, PublicationReviewer, RenameDenial, RenameRecord,
-    ReplacementRecord, ReplyRecord, StagedDeletion,
+    HTTPS_AUDIT_WITH_COLLECTION, HTTPS_AUDIT_WITH_RESULT, HTTPS_AUDIT_WITH_TIMING,
+    HTTPS_AUDIT_WITH_TRAFFIC, PublicationAuditView, PublicationOutcome, PublicationReviewer,
+    RenameDenial, RenameRecord, ReplacementRecord, ReplyRecord, StagedDeletion,
 };
 use clv_abi::goal::{FileChange, MAX_GOAL_RENAMES};
-use clv_abi::net::{EncodedHttpsAuditWithResult, EncodedHttpsDenial, HttpsDenial, HttpsRequest};
+use clv_abi::net::{
+    EncodedHttpsAuditWithCollection, EncodedHttpsDenial, HttpsDenial, HttpsRequest,
+};
 
 use crate::fs::ramfs::{RamFs, StagedFileChange, StagedFileChanges};
 use crate::scheduler::Scheduler;
@@ -20,7 +22,7 @@ use crate::scheduler::Scheduler;
 pub(super) struct GoalAudit {
     pub(super) delegations: AuditHistory<EncodedRecordWithTool>,
     egress: EgressHistory,
-    pub(super) https: AuditHistory<EncodedHttpsAuditWithResult>,
+    pub(super) https: AuditHistory<EncodedHttpsAuditWithCollection>,
     pub(super) https_denials: HttpsDenialHistory,
     pub(super) reflexes: AuditHistory<EncodedReflexRecord>,
     pub(super) replies: ReplyHistory,
@@ -32,6 +34,15 @@ pub(super) struct GoalAudit {
 }
 
 impl GoalAudit {
+    pub(super) fn record_https_collection(&mut self, request: usize) {
+        // The outstanding exchange is exclusive, so its terminal row is the most recent row.
+        if let Some([row @ .., collected]) = self.https.entries[..self.https.len].last_mut()
+            && u64::from_le_bytes(row[0]) == request as u64
+        {
+            *collected = 1u64.to_le_bytes();
+        }
+    }
+
     pub(super) fn record_deletion(
         &mut self,
         caller: LaunchParent,
@@ -361,7 +372,8 @@ impl Scheduler {
             0 => history.read_prefix::<5>(copy),
             HTTPS_AUDIT_WITH_TRAFFIC => history.read_prefix::<7>(copy),
             HTTPS_AUDIT_WITH_TIMING => history.read_prefix::<8>(copy),
-            HTTPS_AUDIT_WITH_RESULT => history.read(copy),
+            HTTPS_AUDIT_WITH_RESULT => history.read_prefix::<13>(copy),
+            HTTPS_AUDIT_WITH_COLLECTION => history.read(copy),
             _ => None,
         }
     }

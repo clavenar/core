@@ -3530,8 +3530,9 @@ flight also leaves an empty diff. Its staging audit reports
 `denied=base-changed`. Use `goal revoke-file` to stop an in-flight search.
 The HTTPS audit records `status=file grant revoked` and keeps the bytes
 already charged to the exchange.
-`goal audit --https-results` shows the size and SHA-256 of verified text
-from the admitted exchange. It also works with `--last-closed`.
+`goal audit --https-results` shows whether the agent collected the
+terminal result and includes the size and SHA-256 of verified text.
+It also works with `--last-closed`.
 
 Arm `goal observe --on-https-denial echo` before launch to collect a
 bounded alert when the kernel refuses admission. Use

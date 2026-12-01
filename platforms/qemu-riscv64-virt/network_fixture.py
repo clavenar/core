@@ -757,6 +757,9 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
         raise RuntimeError("Closing the goal changed its HTTPS exchange audit")
     if https_outcome is not None and https_outcome[0] == "mcp-call":
         results = guest_command(guest, "goal audit --https-results --last-closed")
+        collection = b"collected=yes" if cancel_reason is None else b"collected=no"
+        if collection not in results:
+            raise RuntimeError(f"Unexpected caller collection status: {results!r}")
         if https_outcome[2] == "complete":
             fingerprint = f"result_bytes={len(expected)} result_sha256={sha256(expected).hexdigest()}".encode()
             if fingerprint not in results:

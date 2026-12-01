@@ -261,6 +261,7 @@ pub type EncodedHttpsAuditRecord = [[u8; 8]; 5];
 pub type EncodedHttpsAuditWithTraffic = [[u8; 8]; 7];
 pub type EncodedHttpsAuditWithTiming = [[u8; 8]; 8];
 pub type EncodedHttpsAuditWithResult = [[u8; 8]; 13];
+pub type EncodedHttpsAuditWithCollection = [[u8; 8]; 14];
 
 const HTTPS_AUDIT_CANCELLED_BASE: u64 = 0x100;
 
@@ -426,6 +427,41 @@ impl HttpsAuditWithResult {
             _ => return None,
         };
         Some(Self { timing, result })
+    }
+}
+
+pub struct HttpsAuditWithCollection {
+    pub exchange: HttpsAuditWithResult,
+    pub collected: bool,
+}
+
+impl HttpsAuditWithCollection {
+    pub fn encode(self) -> EncodedHttpsAuditWithCollection {
+        let mut words = [[0; 8]; 14];
+        let [exchange @ .., collected] = &mut words;
+        *exchange = self.exchange.encode();
+        *collected = u64::from(self.collected).to_le_bytes();
+        words
+    }
+
+    pub fn decode(words: &EncodedHttpsAuditWithCollection) -> Option<Self> {
+        let [exchange @ .., collected] = words;
+        let exchange = HttpsAuditWithResult::decode(exchange)?;
+        let collected = match u64::from_le_bytes(*collected) {
+            0 => false,
+            1 if matches!(
+                exchange.timing.traffic.exchange.outcome,
+                HttpsAuditOutcome::Status(_)
+            ) =>
+            {
+                true
+            }
+            _ => return None,
+        };
+        Some(Self {
+            exchange,
+            collected,
+        })
     }
 }
 

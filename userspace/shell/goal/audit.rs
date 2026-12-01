@@ -12,7 +12,7 @@ use clv_abi::audit::{
     ReplacementRecord, ReplyRecord,
 };
 use clv_abi::goal::{DenialAction, FileChangeKind};
-use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithResult, HttpsAuditWithTiming, HttpsDenial, HttpsResultDigest};
+use clv_abi::net::{HttpsAuditOutcome, HttpsAuditWithCollection, HttpsAuditWithTiming, HttpsDenial, HttpsResultDigest};
 use clv_abi::tool::FILE_TOOLS;
 use clv_abi::{LaunchParent, Program};
 
@@ -167,9 +167,9 @@ fn show_rows(handle: usize, view: View, last_closed: bool) -> Option<()> {
         }
         View::HttpsResults => {
             let mut records = [Default::default(); AUDIT_CAPACITY];
-            let (rows, overwritten) = goal::https_audit_with_result(handle, &mut records)?;
-            print_snapshot(handle, overwritten, rows.iter().map(HttpsAuditWithResult::decode), |record| {
-                print_https(record.timing, record.result);
+            let (rows, overwritten) = goal::https_audit_with_collection(handle, &mut records)?;
+            print_snapshot(handle, overwritten, rows.iter().map(HttpsAuditWithCollection::decode), |record| {
+                print_https(record.exchange.timing, Some((record.collected, record.exchange.result)));
             })
         }
         View::HttpsDenials => {
@@ -234,7 +234,7 @@ fn print_egress(record: EgressRecord) {
     line.finish(&[]);
 }
 
-fn print_https(timing: HttpsAuditWithTiming, result: Option<HttpsResultDigest>) {
+fn print_https(timing: HttpsAuditWithTiming, metadata: Option<(bool, Option<HttpsResultDigest>)>) {
     let traffic = timing.traffic;
     let record = traffic.exchange;
     let (status, detail): (&[u8], &[u8]) = match record.outcome {
@@ -263,16 +263,16 @@ fn print_https(timing: HttpsAuditWithTiming, result: Option<HttpsResultDigest>) 
     ] {
         line.write(part);
     }
-    if let Some(result) = result {
-        line.finish(&[
-            b" result_bytes=",
-            decimal(result.length, &mut [0; DIGITS]),
-            b" result_sha256=",
-            &hex_digest(&result.sha256),
-        ]);
-    } else {
-        line.finish(&[]);
+    if let Some((collected, result)) = metadata {
+        line.write(if collected { b" collected=yes" } else { b" collected=no" });
+        if let Some(result) = result {
+            line.write(b" result_bytes=");
+            line.write(decimal(result.length, &mut [0; DIGITS]));
+            line.write(b" result_sha256=");
+            line.write(&hex_digest(&result.sha256));
+        }
     }
+    line.finish(&[]);
 }
 
 fn write_https_denial(line: &mut ConsoleLine, denial: HttpsDenial) {

@@ -8,10 +8,10 @@ use clv_abi::audit::{
     EncodedRecordWithTool, EncodedReflexRecord, EncodedRenameRecord, EncodedReplacementRecord,
     EncodedReplyRecord, GOAL_AUDIT_DELETIONS, GOAL_AUDIT_EGRESS, GOAL_AUDIT_FILE_STAGE_DENIALS,
     GOAL_AUDIT_HTTPS, GOAL_AUDIT_HTTPS_DENIALS, GOAL_AUDIT_REFLEXES, GOAL_AUDIT_REPLACEMENTS,
-    HTTPS_AUDIT_WITH_RESULT, HTTPS_AUDIT_WITH_TIMING, HTTPS_AUDIT_WITH_TRAFFIC,
-    PUBLICATION_AUDIT_WITH_DIGEST, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView,
-    PublicationObservation, PublicationReviewer, ReadAuditView, ReadLimitScope, ReadRecord,
-    ReadRecordWithLimit, ReplyRecord,
+    HTTPS_AUDIT_WITH_COLLECTION, HTTPS_AUDIT_WITH_RESULT, HTTPS_AUDIT_WITH_TIMING,
+    HTTPS_AUDIT_WITH_TRAFFIC, PUBLICATION_AUDIT_WITH_DIGEST, PUBLICATION_AUDIT_WITH_STAGER,
+    PublicationAuditView, PublicationObservation, PublicationReviewer, ReadAuditView,
+    ReadLimitScope, ReadRecord, ReadRecordWithLimit, ReplyRecord,
 };
 use clv_abi::budget::{
     CPU_TIME_USAGE, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET, READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
@@ -41,8 +41,8 @@ pub use clv_abi::goal::{
     RenameText, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::net::{
-    EncodedHttpsAuditRecord, EncodedHttpsAuditWithResult, EncodedHttpsAuditWithTiming,
-    EncodedHttpsAuditWithTraffic, HttpsPeer, HttpsRequest,
+    EncodedHttpsAuditRecord, EncodedHttpsAuditWithCollection, EncodedHttpsAuditWithResult,
+    EncodedHttpsAuditWithTiming, EncodedHttpsAuditWithTraffic, HttpsPeer, HttpsRequest,
 };
 use clv_abi::tool::ToolId;
 use clv_abi::{
@@ -802,6 +802,21 @@ pub fn https_audit_with_result(
         goal,
         GOAL_AUDIT_HTTPS,
         HTTPS_AUDIT_WITH_RESULT,
+        records,
+    )?;
+    Some((rows, overwritten))
+}
+
+/// Reads fingerprints and whether the originating agent collected the terminal result.
+pub fn https_audit_with_collection(
+    goal: usize,
+    records: &mut [EncodedHttpsAuditWithCollection; AUDIT_CAPACITY],
+) -> Option<(&[EncodedHttpsAuditWithCollection], usize)> {
+    let (rows, overwritten, _, _) = audit_rows_with_selector(
+        SYS_GOAL_AUDIT,
+        goal,
+        GOAL_AUDIT_HTTPS,
+        HTTPS_AUDIT_WITH_COLLECTION,
         records,
     )?;
     Some((rows, overwritten))

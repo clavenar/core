@@ -3,9 +3,9 @@ use clv_abi::audit::{DenialDetail, DenialEvent};
 use clv_abi::budget::{HttpsRxBudget, HttpsTxBudget};
 use clv_abi::goal::{GoalDeadline, GoalStatus};
 use clv_abi::net::{
-    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithResult, HttpsAuditWithTiming,
-    HttpsAuditWithTraffic, HttpsDenial, HttpsPeer, HttpsRequest, HttpsResultDigest, HttpsStatus,
-    McpToken, valid_mcp_token,
+    HttpsAuditOutcome, HttpsAuditRecord, HttpsAuditWithCollection, HttpsAuditWithResult,
+    HttpsAuditWithTiming, HttpsAuditWithTraffic, HttpsDenial, HttpsPeer, HttpsRequest,
+    HttpsResultDigest, HttpsStatus, McpToken, valid_mcp_token,
 };
 use clv_abi::{MESSAGE_MAX_BYTES, TaskCompletion};
 use sha2::{Digest, Sha256};
@@ -122,9 +122,13 @@ impl HttpsExchange {
                 }
                 _ => None,
             };
-            goal.audit
-                .https
-                .record(HttpsAuditWithResult { timing, result }.encode());
+            goal.audit.https.record(
+                HttpsAuditWithCollection {
+                    exchange: HttpsAuditWithResult { timing, result },
+                    collected: false,
+                }
+                .encode(),
+            );
         }
     }
 }
@@ -278,14 +282,14 @@ impl Scheduler {
         } else {
             None
         };
-        if copied.is_some_and(|length| length != 0)
-            && let Some(source) = exchange.search_source
-            && let Some(member) = self
-                .goal
-                .as_mut()
-                .and_then(|goal| goal.live_member_mut(exchange.launch))
-        {
-            member.native_search_source = Some(source);
+        if let Some(goal) = self.goal.as_mut() {
+            goal.audit.record_https_collection(request);
+            if copied.is_some_and(|length| length != 0)
+                && let Some(source) = exchange.search_source
+                && let Some(member) = goal.live_member_mut(exchange.launch)
+            {
+                member.native_search_source = Some(source);
+            }
         }
         self.https.exchange = None;
         Some((status as usize, copied))

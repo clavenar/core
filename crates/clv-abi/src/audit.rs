@@ -574,6 +574,8 @@ pub const HTTPS_AUDIT_WITH_TRAFFIC: usize = 1;
 pub const HTTPS_AUDIT_WITH_TIMING: usize = 2;
 /// Selects HTTPS rows with the verified result length and digest in a4 for view 3.
 pub const HTTPS_AUDIT_WITH_RESULT: usize = 3;
+/// Selects HTTPS rows with the caller's terminal result collection flag.
+pub const HTTPS_AUDIT_WITH_COLLECTION: usize = 4;
 /// Selects HTTPS admission denials in a3 of SYS_GOAL_AUDIT.
 pub const GOAL_AUDIT_HTTPS_DENIALS: usize = 4;
 pub type EncodedReflexRecord = [[u8; 8]; 8];
