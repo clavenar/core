@@ -5,11 +5,35 @@ const PIT_DIVISOR: u16 = 11932;
 
 pub(super) fn initialize() {
     super::pic::initialize();
-    // PIT channel zero, periodic rate generator, low then high counter byte.
-    write_u8(0x43, 0x34);
-    for byte in PIT_DIVISOR.to_le_bytes() {
-        write_u8(0x40, byte);
+}
+
+const QUANTUM_NS: u64 = 2_500_000;
+static LOCAL_HZ: AtomicU64 = AtomicU64::new(0);
+
+/// Round up so an interval never expires early because of the hardware divisor.
+fn counter(interval_ns: u64, hz: u64, max: u32) -> u32 {
+    (u128::from(interval_ns) * u128::from(hz))
+        .div_ceil(1_000_000_000)
+        .clamp(1, u128::from(max)) as u32
+}
+
+fn arm_after(interval_ns: u64) {
+    let local_hz = LOCAL_HZ.load(Ordering::Relaxed);
+    if local_hz != 0 {
+        super::apic::LocalApic::mapped()
+            .unwrap()
+            .count_down(counter(interval_ns, local_hz, u32::MAX));
+    } else {
+        write_u8(0x43, 0x30); // PIT channel zero, mode zero, one interrupt on terminal count.
+        for byte in (counter(interval_ns, PIT_HZ, u16::MAX.into()) as u16).to_le_bytes() {
+            write_u8(0x40, byte);
+        }
+        super::pic::set_pit_enabled(true);
     }
+}
+
+pub(super) fn arm_quantum() {
+    arm_after(QUANTUM_NS);
 }
 
 const PIT_HZ: u64 = 1_193_182;
@@ -52,6 +76,10 @@ pub(super) fn calibrate() -> Option<(u64, u64)> {
     TSC_HZ.store(hz, Ordering::Relaxed);
     ORIGIN.store(start, Ordering::Relaxed);
     let local_hz = u64::from(local_count) * PIT_HZ / u64::from(PIT_DIVISOR);
+    if let Some(apic) = apic.filter(|_| local_hz != 0) {
+        apic.enable_timer();
+        LOCAL_HZ.store(local_hz, Ordering::Relaxed);
+    }
     Some((hz, local_hz))
 }
 

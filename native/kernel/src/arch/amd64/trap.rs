@@ -44,7 +44,7 @@ static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
 /// Installs CPU exception gates before interrupts or user workloads can run.
 pub(super) unsafe fn install() {
     unsafe extern "C" {
-        static exception_entries: [usize; 48];
+        static exception_entries: [usize; 49];
         fn amd64_spurious();
     }
     let table = &raw mut IDT;
@@ -144,13 +144,19 @@ impl TrapFrame {
 // SAFETY: The assembly stubs normalize the CPU error word and save all GPRs.
 #[unsafe(no_mangle)]
 extern "C" fn amd64_trap(frame: &mut TrapFrame, user_ticks: u64) {
-    if (32..48).contains(&frame.vector) {
+    let local_timer = frame.vector == super::apic::TIMER_VECTOR;
+    if local_timer {
+        super::apic::LocalApic::mapped().unwrap().acknowledge();
+    } else if (32..48).contains(&frame.vector) {
         super::pic::acknowledge((frame.vector - 32) as u8);
+    }
+    if local_timer || frame.vector == 32 {
+        super::timer::arm_quantum();
     }
     if frame.cs & 3 == 3 {
         return super::task::handle(frame, user_ticks);
     }
-    if (32..48).contains(&frame.vector) {
+    if local_timer || (32..48).contains(&frame.vector) {
         return;
     }
     if frame.vector == 3 {

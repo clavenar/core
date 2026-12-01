@@ -4,6 +4,12 @@ use clavenar_kernel_portable::frame::FRAME_SIZE;
 use core::arch::{asm, x86_64::__cpuid};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+pub(super) const TIMER_VECTOR: usize = 48;
+const EOI: usize = 0xb0;
+const TIMER_LVT: usize = 0x320;
+const INITIAL_COUNT: usize = 0x380;
+const CURRENT_COUNT: usize = 0x390;
+
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
 /// Reserve the CPU's MMIO page before constructing any task address space.
@@ -43,8 +49,12 @@ pub(super) fn page() -> Option<usize> {
 pub(super) struct LocalApic(usize);
 
 impl LocalApic {
+    pub(super) fn mapped() -> Option<Self> {
+        page().map(Self)
+    }
+
     pub(super) fn get() -> Option<Self> {
-        let apic = Self(page()?);
+        let apic = Self::mapped()?;
         (0x10..=0xfe).contains(&apic.version()).then_some(apic)
     }
 
@@ -65,14 +75,26 @@ impl LocalApic {
         // Keep the 8259 in virtual-wire mode while the local timer is masked.
         self.write(0xf0, (self.read(0xf0) & !0xff) | 0x1ff);
         self.write(0x350, 7 << 8); // LINT0 forwards external PIC interrupts.
-        self.write(0x320, 1 << 16);
+        self.write(TIMER_LVT, 1 << 16);
         self.write(0x3e0, 3); // Divide the APIC bus clock by 16.
-        self.write(0x380, u32::MAX);
+        self.write(INITIAL_COUNT, u32::MAX);
+    }
+
+    pub(super) fn enable_timer(self) {
+        self.write(TIMER_LVT, TIMER_VECTOR as u32);
+    }
+
+    pub(super) fn count_down(self, count: u32) {
+        self.write(INITIAL_COUNT, count);
+    }
+
+    pub(super) fn acknowledge(self) {
+        self.write(EOI, 0);
     }
 
     pub(super) fn finish_measurement(self) -> u32 {
-        let elapsed = u32::MAX - self.read(0x390);
-        self.write(0x380, 0);
+        let elapsed = u32::MAX - self.read(CURRENT_COUNT);
+        self.write(INITIAL_COUNT, 0);
         elapsed
     }
 }

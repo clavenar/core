@@ -69,10 +69,13 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
         timer::monotonic_nanos()
     );
     if local_hz != 0 {
+        serial::write(b"AMD64 scheduler timer=local APIC one-shot\r\n");
         let _ = write!(
             serial::Writer,
             "AMD64 APIC timer frequency={local_hz} Hz\r\n"
         );
+    } else {
+        serial::write(b"AMD64 scheduler timer=PIT one-shot\r\n");
     }
     let root = space.root_address();
     let _ = write!(

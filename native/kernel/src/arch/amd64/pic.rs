@@ -18,7 +18,15 @@ pub(super) fn initialize() {
         write_u8(port, byte);
     }
     write_u8(0xa1, 0xff);
-    write_u8(0x21, 0xee); // PIT and COM1
+    write_u8(0x21, 0xef); // COM1; the kernel selects its timer after calibration.
+}
+
+pub(super) fn set_pit_enabled(enabled: bool) {
+    let mask = read_u8(0x21);
+    let next = if enabled { mask & !1 } else { mask | 1 };
+    if next != mask {
+        write_u8(0x21, next);
+    }
 }
 
 pub(crate) fn pci_line(line: u8, pin: u8) -> Option<u8> {

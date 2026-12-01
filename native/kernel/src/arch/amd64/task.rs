@@ -66,6 +66,7 @@ pub(super) fn start(
     scheduler.set_external_elf_digests(digests);
     let frame = *scheduler.current_frame();
     assert!(scheduler.address_space().activate());
+    timer::arm_quantum();
     frame.enter()
 }
 
@@ -131,7 +132,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
         resume(scheduler, fs, network, frame);
     } else {
         match frame.vector {
-            32 => {
+            32 | super::apic::TIMER_VECTOR => {
                 scheduler.preempt(frame);
             }
             33..=47 => {}
