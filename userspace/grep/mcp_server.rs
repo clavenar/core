@@ -1,4 +1,5 @@
 use clv::mcp::{self, FRAME_BYTES, Request, RpcError, Stdio, Value};
+use clv_abi::tool::FileSearchExit;
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 use core::fmt::Write;
 
@@ -14,16 +15,16 @@ struct Session<'a> {
     file: usize,
     approved: &'a [u8],
     phase: Phase,
-    searched: bool,
+    search_exit: Option<FileSearchExit>,
 }
 
-pub(super) fn serve(io: usize, file: usize, approved: &[u8]) -> Option<()> {
+pub(super) fn serve(io: usize, file: usize, approved: &[u8]) -> Option<FileSearchExit> {
     let mut session = Session {
         stream: Stdio::new(io),
         file,
         approved,
         phase: Phase::AwaitInitialize,
-        searched: false,
+        search_exit: None,
     };
     let mut input = [0; FRAME_BYTES];
     let mut output = [0; FRAME_BYTES];
@@ -33,7 +34,7 @@ pub(super) fn serve(io: usize, file: usize, approved: &[u8]) -> Option<()> {
             Err((id, error)) => session.stream.send_error(&mut output, id, error)?,
         }
     }
-    (session.phase == Phase::Ready).then_some(())
+    (session.phase == Phase::Ready).then(|| session.search_exit.unwrap_or(FileSearchExit::NoMatch))
 }
 
 impl Session<'_> {
@@ -147,7 +148,7 @@ impl Session<'_> {
                 true,
             );
         }
-        if self.searched {
+        if self.search_exit.is_some() {
             return self.tool_result(
                 output,
                 id,
@@ -156,11 +157,15 @@ impl Session<'_> {
             );
         }
         // A launch holds one file cursor. Compare decoded bytes before touching it.
-        self.searched = true;
+        self.search_exit = Some(FileSearchExit::Failed);
         let mut matches = [0; MESSAGE_MAX_BYTES];
         match super::search(self.file, self.approved, &mut matches) {
             Ok(length) => match core::str::from_utf8(&matches[..length]) {
-                Ok(text) => self.tool_result(output, id, text, false),
+                Ok(text) => {
+                    self.tool_result(output, id, text, false)?;
+                    self.search_exit = Some(FileSearchExit::from_result_len(length));
+                    Some(())
+                }
                 Err(_) => self.tool_result(output, id, "match is not UTF-8", true),
             },
             Err(ReplyKind::ResultTooLarge) => {

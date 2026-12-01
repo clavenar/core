@@ -3290,6 +3290,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("recv hello", b"cannot delegate child")
                     elif case == "budget":
                         self.expect_line("recv hello", b"cannot read requested file")
+                    elif case == "no-match":
+                        self.expect_line("goal status", b"Completed child=" + child + b" exit=0x0000000000000000")
                     self.expect_line(
                         "goal budget",
                         f"read_bytes={spent} read_limit_bytes={limit} read_remaining_bytes={limit - spent}".encode(),
@@ -4177,6 +4179,53 @@ class GuestOnlyShellTest(unittest.TestCase):
                             self.expect_line("cat /final.txt", b"keep")
                         else:
                             self.expect_line("goal diff", b"no staged changes")
+                        self.expect_line("goal close", b"goal closed")
+
+    def test_organizer_requires_an_authenticated_local_mcp_match(self):
+        feature = "qemu-organizer-policy-test"
+        kernel = build_kernel(TARGET_DIR / feature, feature=feature)
+        with TemporaryDirectory(prefix="clavenar-organizer-match-") as directory:
+            with self.boot_controlled_bridge(directory, kernel=kernel) as (peer, wire):
+                for local, remote in (("ordinary note", None), ("Hello local", b""),
+                                      ("Hello local", HOST_SEARCH_TEXT)):
+                    with self.subTest(local=local, remote=remote):
+                        self.shell.command(f"write /source.txt {local}")
+                        goal = self.create_goal(
+                            "--children 2 --allow-tool text.search@1 --allow-tool host.text.search@1 "
+                            "--reply-bytes 1042 --read-bytes 32 --require-rename-review echo "
+                            "--preserve-file /source.txt"
+                        )
+                        self.expect_line(
+                            "goal grant-file --stage-rename --destination final.txt "
+                            "--delegate-to grep --argument Hello /source.txt", b"file granted",
+                        )
+                        child = self.launch_agent("--plan organize-file@4")
+                        plan = self.read_bridge_request(wire, bridge.ORGANIZER_MCP_PLAN)
+                        owner = (int(goal, 16), int(child, 16))
+                        self.assertEqual((plan.goal_id, plan.launch_id), owner)
+                        prefix = b'name="final.txt"'
+                        caller = b" caller=agent caller_child=" + child
+                        denied = prefix + b" denied=host-tool-required" + caller
+                        self.assertEqual(self.expect_transaction_audit(goal, "renames", 1), [denied])
+                        peer.sendall(bridge.encode_reply(plan, bridge.Reply(bridge.SEARCH_GREETING)))
+                        if remote is not None:
+                            tool = self.read_bridge_request(wire, bridge.ORGANIZER_MCP_TOOL)
+                            self.assertEqual((tool.goal_id, tool.launch_id), owner)
+                            self.assertGreater(tool.request_id, plan.request_id)
+                            peer.sendall(bridge.encode_reply(tool, bridge.Reply(bridge.TOOL_OK, remote)))
+                        status = 0 if remote else 1
+                        self.expect_line("wait hello", f"hello exited 0x{status:016x}".encode())
+                        self.assertFalse(select([peer], [], [], 0)[0], "Unexpected broker request")
+                        staged = prefix + b" staged" + caller
+                        self.assertEqual(self.expect_transaction_audit(goal, "renames", 2),
+                                         [denied, staged if remote else denied])
+                        if remote:
+                            self.expect_line("goal diff --via echo", b"rename /source.txt -> final.txt")
+                            self.expect_line("goal discard", b"rename discarded")
+                        else:
+                            self.expect_line("goal diff", b"no staged changes")
+                        self.expect_line("cat /source.txt", local.encode())
+                        self.expect_line("cat /final.txt", b"cannot open path")
                         self.expect_line("goal close", b"goal closed")
 
     def test_host_model_can_choose_the_scoped_file_organizer(self):

@@ -1,5 +1,6 @@
 use clv::mcp::{self, FRAME_BYTES, Frame, Stdio, Value};
 use clv::{ChildStatus, agent, pipe};
+use clv_abi::tool::FileSearchExit;
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 use core::fmt::{self, Write};
 
@@ -20,7 +21,9 @@ pub(super) fn search(
         stdin_closed && length.is_some() && matches!(stream.receive(&mut frame), Some(None));
     pipe::close(helper);
     let status = clv::wait(helper);
-    if let (Some(length), true, Some(ChildStatus::Exited(0))) = (length, clean_eof, status) {
+    if let (Some(length), true, Some(ChildStatus::Exited(code))) = (length, clean_eof, status)
+        && code == FileSearchExit::from_result_len(length) as usize
+    {
         Ok(length)
     } else {
         Err(ReplyKind::ReadFailed)

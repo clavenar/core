@@ -5,6 +5,24 @@ pub const FILE_TOOL_STDIO: usize = 1;
 /// Selects an MCP session over the tool's stdio pipes.
 pub const FILE_TOOL_MCP: usize = 2;
 
+/// Exit status of the pinned local `text.search@1` helper.
+#[repr(usize)]
+pub enum FileSearchExit {
+    Matched = 0,
+    NoMatch = 1,
+    Failed = 2,
+}
+
+impl FileSearchExit {
+    pub const fn from_result_len(length: usize) -> Self {
+        if length == 0 {
+            Self::NoMatch
+        } else {
+            Self::Matched
+        }
+    }
+}
+
 /// RV64 wire identity. The high 32 bits identify the tool and the low 32 its revision.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ToolId(pub u64);

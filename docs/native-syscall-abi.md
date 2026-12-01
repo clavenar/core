@@ -813,9 +813,9 @@ of up to 64 bytes.
 
 `organize-file@4` uses the same wire format with selectors 9 for its
 plan and 10 for its tool. Both exact tool grants and a live, bound rename
-grant for the pinned helper and argument are required. The guest runs
-local MCP and requests the approved host fixture only after a local
-match. Call 64 for this definition requires a valid, nonempty host tool
+grant for the pinned helper and argument are required. Before dispatching
+the host tool, the kernel checks that a local MCP helper started by the
+same agent launch exited with a match. Call 64 requires a valid, nonempty host tool
 reply collected by the same launch. Review and commit use the normal
 rename publication calls. File contents and the proposed basename stay
 in the guest. [Organizer walkthrough](qemu-walkthroughs.md#run-the-organizer-with-both-mcp-searches)
@@ -1487,8 +1487,11 @@ both pipes. `grep` serves the local MCP session in user space. It exposes
 `text.search` for the registered `text.search@1` and compares the decoded
 pattern with the launch literal before reading from the granted descriptor.
 Each stdout byte, including JSON syntax and newline delimiters, consumes
-the helper's reply allowance through call 30. Call 60 rejects unrecognized
-modes. [Run the MCP session in QEMU](qemu-walkthroughs.md#invoke-a-registered-file-tool-over-mcp)
+the helper's reply allowance through call 30. Waiting on the helper reports
+exit status 0 for a match, 1 for a clean session without a match and 2 for
+a failed search or stream. The kernel counts a clean no-match exit as a
+completed member when calculating the goal result. Call 60 rejects
+unrecognized modes. [Run the MCP session in QEMU](qemu-walkthroughs.md#invoke-a-registered-file-tool-over-mcp)
 
 Calls 47, 49, 54 and 60 check the goal's delegation rule before checking
 the program slot or reserving resources. A program rule requires the helper

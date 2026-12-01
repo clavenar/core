@@ -4,7 +4,7 @@
 mod mcp_server;
 
 use clv::{LaunchRequest, fs, pipe};
-use clv_abi::tool::TEXT_SEARCH_V1;
+use clv_abi::tool::{FileSearchExit, TEXT_SEARCH_V1};
 use clv_abi::{GrantKind, MESSAGE_MAX_BYTES, NO_CHILD_HANDLE, ReplyKind, RequestKind};
 use core::panic::PanicInfo;
 
@@ -21,11 +21,7 @@ extern "C" fn _start(_task: usize, file: usize, grant: usize, io: usize) -> ! {
         fail(ReplyKind::ReadFailed);
     }
     if kind == RequestKind::FileToolMcp && io != NO_CHILD_HANDLE {
-        clv::exit(if mcp_server::serve(io, file, bytes).is_some() {
-            0
-        } else {
-            2
-        });
+        clv::exit(mcp_server::serve(io, file, bytes).unwrap_or(FileSearchExit::Failed) as usize);
     }
     let stdout = match kind {
         RequestKind::Argument => None,

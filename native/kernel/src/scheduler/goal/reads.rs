@@ -6,7 +6,6 @@ use clv_abi::audit::{
 use clv_abi::budget::ReadBudget;
 use clv_abi::goal::{GoalMonitorKind, ReadLimits};
 
-use super::MemberRole;
 use super::audit::AuditHistory;
 use crate::fs::ramfs::{DirectoryId, RamFs};
 use crate::scheduler::Scheduler;
@@ -196,7 +195,7 @@ impl Scheduler {
                     && let Some(goal) = &mut self.goal
                     && let Some(member) = goal.live_member_mut(launch.handle)
                 {
-                    let is_helper = matches!(member.role, MemberRole::Helper { .. });
+                    let is_helper = member.role.is_helper();
                     if requires_guest_only && !goal.guest_only {
                         return Err(FileReadError::Unavailable);
                     }

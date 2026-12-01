@@ -35,7 +35,7 @@ use clv_abi::goal::{
     MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
 use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
-use clv_abi::tool::{HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
+use clv_abi::tool::{FileSearchExit, HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
 use clv_abi::{ChildCancelReason, GrantKind, LaunchParent, ReplyKind, RequestKind, TaskCompletion};
 use core::task::Poll;
 
@@ -59,15 +59,20 @@ pub(crate) enum DelegationTarget {
 enum MemberRole {
     Child,
     Agent(AgentBinding),
+    Helper(HelperBinding),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HelperBinding {
     /// The original launch handle of the agent funding this helper.
-    Helper {
-        parent: usize,
-    },
+    parent: usize,
+    mcp_tool: Option<ToolId>,
+    issued_by_agent: bool,
 }
 
 impl MemberRole {
     fn is_helper(self) -> bool {
-        matches!(self, Self::Helper { .. })
+        matches!(self, Self::Helper(_))
     }
 }
 
@@ -93,11 +98,19 @@ impl Member {
         self.handle == handle && self.completion.is_none()
     }
 
+    fn completed_with(&self, code: usize) -> bool {
+        code == 0
+            || (code == FileSearchExit::NoMatch as usize
+                && matches!(self.role, MemberRole::Helper(binding) if binding.mcp_tool == Some(TEXT_SEARCH_V1.id)))
+    }
+
     fn status(&self, guest_only: bool, cancel_reason: GoalCancelReason) -> GoalStatus {
         let child = self.handle;
         match self.completion {
             None => GoalStatus::Running { child },
-            Some(TaskCompletion::Exited(0)) => GoalStatus::Completed { child },
+            Some(TaskCompletion::Exited(code)) if self.completed_with(code) => {
+                GoalStatus::Completed { child }
+            }
             Some(TaskCompletion::Cancelled(_)) => GoalStatus::Cancelled {
                 child: Some(child),
                 reason: cancel_reason,
@@ -226,12 +239,24 @@ impl Goal {
         self.members().find(|member| member.is_live(child))
     }
 
+    fn has_local_search_match(&self, parent: usize) -> bool {
+        let binding = HelperBinding {
+            parent,
+            mcp_tool: Some(TEXT_SEARCH_V1.id),
+            issued_by_agent: true,
+        };
+        self.members().any(|member| {
+            member.role == MemberRole::Helper(binding)
+                && matches!(member.completion, Some(TaskCompletion::Exited(code)) if code == FileSearchExit::Matched as usize)
+        })
+    }
+
     fn status(&self) -> GoalStatus {
         // Ties report the first matching member in launch order.
         let representative = self.members().min_by_key(|member| match member.completion {
             None => 0,
             Some(TaskCompletion::Cancelled(_)) => 1,
-            Some(TaskCompletion::Exited(0)) => 3,
+            Some(TaskCompletion::Exited(code)) if member.completed_with(code) => 3,
             Some(_) => 2,
         });
         match representative {
@@ -391,9 +416,9 @@ impl Goal {
         };
         let unused = member.replies.release();
         member.completion = Some(completion);
-        if let MemberRole::Helper { parent } = member.role
+        if let MemberRole::Helper(binding) = member.role
             && let Some(bytes) = unused
-            && let Some(parent) = self.live_member_mut(parent)
+            && let Some(parent) = self.live_member_mut(binding.parent)
         {
             parent.replies.refund(bytes);
         }
@@ -658,12 +683,11 @@ impl Scheduler {
     }
 
     pub(crate) fn submit_host_request(&mut self, tool: bool) -> Result<usize, BridgeFailure> {
-        let (_, member, binding) = self
+        let (goal, member, binding) = self
             .current_agent_member()
             .ok_or(BridgeFailure::Unavailable)?;
         let launch = member.handle;
         let host_step = member.host_step;
-        let goal = self.goal.as_mut().ok_or(BridgeFailure::Unavailable)?;
         if goal.guest_only {
             let operation = if tool {
                 EgressOperation::HostTool
@@ -723,6 +747,9 @@ impl Scheduler {
                 let goal_id = goal.handle as u64;
                 let launch_id = launch as u64;
                 let request = if pin.id == ORGANIZE_FILE_V4 {
+                    if tool && !goal.has_local_search_match(launch) {
+                        return Err(BridgeFailure::Unavailable);
+                    }
                     let task_fs = &self.tasks[self.current].fs;
                     let Some((file, GrantKind::File, _)) = task_fs.startup_grant() else {
                         return Err(BridgeFailure::Unavailable);
@@ -1114,9 +1141,11 @@ impl Scheduler {
     }
 
     pub(super) fn cancel_delegated_helpers(&mut self, parent: usize, fs: &mut RamFs) {
-        let _ = self.cancel_running_children(fs, ChildCancelReason::Unspecified, |role| {
-            role == MemberRole::Helper { parent }
-        });
+        let _ = self.cancel_running_children(
+            fs,
+            ChildCancelReason::Unspecified,
+            |role| matches!(role, MemberRole::Helper(binding) if binding.parent == parent),
+        );
     }
 
     fn cancel_running_children(

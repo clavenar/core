@@ -6,7 +6,7 @@ use clv_abi::audit::{
 use clv_abi::tool::ToolId;
 use clv_abi::{LaunchParent, Program, RequestKind};
 
-use super::{DelegationTarget, Goal, MemberRole};
+use super::{DelegationTarget, Goal, HelperBinding, MemberRole};
 use crate::fs::ramfs::{RamFs, TaskFs};
 use crate::ipc::{Message, MessageKind};
 use crate::scheduler::{LaunchPipes, PreparedLaunch, Scheduler, Task, TaskState};
@@ -52,10 +52,23 @@ impl Scheduler {
             if with_pipes && goal.guest_only && owner == LaunchParent::Shell {
                 return Err(DelegationDenial::GuestOnlyStream);
             }
+            let mcp_tool = tool.as_ref().and_then(|tool| {
+                argument
+                    .as_ref()
+                    .is_some_and(|message| {
+                        message.kind == MessageKind::Request(RequestKind::FileToolMcp)
+                    })
+                    .then_some(tool.id)
+            });
+            let binding = HelperBinding {
+                parent,
+                mcp_tool,
+                issued_by_agent: owner == LaunchParent::Agent(parent),
+            };
             let child_fs = goal.admit_helper(
                 fs,
                 self.tasks,
-                parent,
+                binding,
                 &launch,
                 request,
                 argument.as_ref().map(|message| message.bytes(false)),
@@ -146,11 +159,12 @@ impl Goal {
         &mut self,
         fs: &mut RamFs,
         tasks: &[Task],
-        parent: usize,
+        binding: HelperBinding,
         launch: &PreparedLaunch,
         request: DelegationRequest,
         argument: Option<&[u8]>,
     ) -> Result<TaskFs, DelegationDenial> {
+        let parent = binding.parent;
         if self.helper_cpu.remaining_ns() == Some(0) {
             return Err(DelegationDenial::HelperCpuBudget);
         }
@@ -181,7 +195,7 @@ impl Goal {
         self.admit(
             slot,
             launch.handle,
-            MemberRole::Helper { parent },
+            MemberRole::Helper(binding),
             delegated,
             fs,
         );
