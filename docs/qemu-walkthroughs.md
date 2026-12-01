@@ -321,6 +321,10 @@ branch carries the target's result and discards its other operands.
 For an enclosing `loop`, the branch goes back to the loop entry with
 no arguments. Every evaluation allows 1,024 dispatched instructions.
 Exhaustion returns `Wasm execution limit reached` with a zero-byte reply.
+`unreachable` returns the trap reply when executed. Validation still checks
+instructions after the trap and allows missing operands in the unreachable
+part of its control construct.
+[WebAssembly validation](https://webassembly.github.io/spec/core/appendix/algorithm.html)
 `clv-wasm` validates the complete function and its operand depths before
 execution. SDK callers can reuse the validated `Module` for another run.
 [WebAssembly binary format](https://webassembly.github.io/spec/core/binary/modules.html)

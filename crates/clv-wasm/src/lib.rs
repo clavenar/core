@@ -45,6 +45,7 @@ pub struct Module {
 #[derive(Clone, Copy)]
 enum Instruction {
     Nop,
+    Trap,
     Drop,
     Select,
     If(u8),
@@ -118,10 +119,7 @@ impl Module {
         };
         let mut labels = [Label::new(0, false); MAX_NESTING + 1];
         labels[0] = Label::new(0, true);
-        let end = parse_sequence(&mut body, &mut decoded, locals, &mut labels, 0)?;
-        if end != (Terminator::End, 1) {
-            return Err(Error::InvalidModule);
-        }
+        parse_sequence(&mut body, &mut decoded, locals, &mut labels, 0, true)?.expect_end()?;
         labels[0].resolve(&mut decoded);
         body.finish()?;
         Ok(decoded)
@@ -158,6 +156,7 @@ impl Module {
             pc += 1;
             match instruction {
                 Instruction::Nop => {}
+                Instruction::Trap => return Err(Error::Trap),
                 Instruction::Drop => depth -= 1,
                 Instruction::Select => {
                     let first = depth - 3;
@@ -244,6 +243,59 @@ enum Terminator {
     Else,
 }
 
+impl Terminator {
+    fn expect_end(self) -> Result<(), Error> {
+        (self == Self::End)
+            .then_some(())
+            .ok_or(Error::InvalidModule)
+    }
+}
+
+struct Operands {
+    base: usize,
+    depth: usize,
+    unreachable: bool,
+}
+
+impl Operands {
+    fn new(base: usize) -> Self {
+        Self {
+            base,
+            depth: base,
+            unreachable: false,
+        }
+    }
+
+    fn pop(&mut self, count: usize) -> Result<(), Error> {
+        let available = self.depth - self.base;
+        if count > available && !self.unreachable {
+            return Err(Error::InvalidModule);
+        }
+        self.depth = self.base + available.saturating_sub(count);
+        Ok(())
+    }
+
+    fn push(&mut self, count: usize) -> Result<(), Error> {
+        self.depth += count;
+        if self.depth > MAX_OPERANDS {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(())
+    }
+
+    fn mark_unreachable(&mut self) {
+        self.unreachable = true;
+        self.depth = self.base;
+    }
+
+    fn finish(mut self, result: bool) -> Result<(), Error> {
+        self.pop(usize::from(result))?;
+        (self.depth == self.base)
+            .then_some(())
+            .ok_or(Error::InvalidModule)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Label {
     base: u8,
@@ -296,22 +348,32 @@ fn parse_sequence(
     locals: usize,
     labels: &mut [Label; MAX_NESTING + 1],
     nesting: usize,
-) -> Result<(Terminator, usize), Error> {
-    let floor = usize::from(labels[nesting].base);
-    let mut depth = floor;
+    result: bool,
+) -> Result<Terminator, Error> {
+    let mut stack = Operands::new(usize::from(labels[nesting].base));
     loop {
         let opcode = body.byte()?;
         match opcode {
-            0x0b => return Ok((Terminator::End, depth)),
-            0x05 => return Ok((Terminator::Else, depth)),
+            0x00 => {
+                module.push_instruction(Instruction::Trap)?;
+                stack.mark_unreachable();
+                continue;
+            }
+            0x0b | 0x05 => {
+                stack.finish(result)?;
+                return Ok(if opcode == 0x0b {
+                    Terminator::End
+                } else {
+                    Terminator::Else
+                });
+            }
             0x0d => {
                 let relative = body.leb32(false)? as usize;
                 let label = nesting.checked_sub(relative).ok_or(Error::InvalidModule)?;
                 let label = &mut labels[label];
-                if depth - floor <= usize::from(label.result) {
-                    return Err(Error::InvalidModule);
-                }
-                depth -= 1;
+                let carried = usize::from(label.result);
+                stack.pop(1 + carried)?;
+                stack.push(carried)?;
                 label.branch(module)?;
                 continue;
             }
@@ -328,30 +390,19 @@ fn parse_sequence(
                 if opcode != 0x04 {
                     // This profile has no block parameters. A loop branch goes
                     // to the entry and therefore has no carried operands.
-                    labels[inner] = Label::new(depth, opcode == 0x02 && results);
+                    labels[inner] = Label::new(stack.depth, opcode == 0x02 && results);
                     if opcode == 0x03 {
                         labels[inner].continue_at = Some(module.length as u8);
                     }
-                    let end = parse_sequence(body, module, locals, labels, inner)?;
-                    depth += usize::from(results);
-                    if end != (Terminator::End, depth) {
-                        return Err(Error::InvalidModule);
-                    }
+                    parse_sequence(body, module, locals, labels, inner, results)?.expect_end()?;
+                    stack.push(usize::from(results))?;
                     labels[inner].resolve(module);
                     continue;
                 }
-                let base = depth
-                    .checked_sub(1)
-                    .filter(|&depth| depth >= floor)
-                    .ok_or(Error::InvalidModule)?;
+                stack.pop(1)?;
                 let condition = module.push_instruction(Instruction::If(0))?;
-                labels[inner] = Label::new(base, results);
-                let (terminator, consequent_depth) =
-                    parse_sequence(body, module, locals, labels, inner)?;
-                let expected_depth = base + usize::from(results);
-                if consequent_depth != expected_depth {
-                    return Err(Error::InvalidModule);
-                }
+                labels[inner] = Label::new(stack.depth, results);
+                let terminator = parse_sequence(body, module, locals, labels, inner, results)?;
                 match terminator {
                     Terminator::End if !results => {
                         module.instructions[condition] = Instruction::If(module.length as u8);
@@ -359,16 +410,14 @@ fn parse_sequence(
                     Terminator::Else => {
                         let jump = module.push_instruction(Instruction::Jump(0))?;
                         module.instructions[condition] = Instruction::If(module.length as u8);
-                        let alternative = parse_sequence(body, module, locals, labels, inner)?;
-                        if alternative != (Terminator::End, expected_depth) {
-                            return Err(Error::InvalidModule);
-                        }
+                        parse_sequence(body, module, locals, labels, inner, results)?
+                            .expect_end()?;
                         module.instructions[jump] = Instruction::Jump(module.length as u8);
                     }
                     Terminator::End => return Err(Error::InvalidModule),
                 }
                 labels[inner].resolve(module);
-                depth = expected_depth;
+                stack.push(usize::from(results))?;
                 continue;
             }
             _ => {}
@@ -399,14 +448,8 @@ fn parse_sequence(
             0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), 2, 1),
             _ => return Err(Error::UnsupportedModule),
         };
-        depth = depth
-            .checked_sub(inputs)
-            .filter(|&depth| depth >= floor)
-            .ok_or(Error::InvalidModule)?
-            + outputs;
-        if depth > MAX_OPERANDS {
-            return Err(Error::LimitExceeded);
-        }
+        stack.pop(inputs)?;
+        stack.push(outputs)?;
         module.push_instruction(instruction)?;
     }
 }
@@ -879,6 +922,27 @@ mod tests {
             0x03, 0x40, 0x02, 0x40, 0x41, 11, 0x41, 1, 0x0d, 1, 0x1a, 0x0b, 0x0b, 0x41, 42, 0x0b,
         ]);
         assert_eq!(eval_i32(&bytes), Err(Error::FuelExhausted));
+    }
+
+    #[test]
+    fn validates_unreachable_tails_and_traps_only_on_execution() {
+        assert_eq!(eval_i32(&module(&[0x00, 0x0b])), Err(Error::Trap));
+        assert_eq!(eval_i32(&module(&[0x00, 0x6a, 0x0b])), Err(Error::Trap));
+        let omitted = module(&[0x41, 0, 0x04, 0x7f, 0x00, 0x05, 0x41, 42, 0x0b, 0x0b]);
+        assert_eq!(eval_i32(&omitted), Ok(42));
+
+        assert_eq!(
+            eval_i32(&module(&[0x00, 0x6a, 0x41, 7, 0x0b])),
+            Err(Error::InvalidModule)
+        );
+        assert_eq!(
+            eval_i32(&module(&[0x00, 0x02, 0x40, 0x1a, 0x0b, 0x0b])),
+            Err(Error::InvalidModule)
+        );
+        assert_eq!(
+            eval_i32(&module(&[0x00, 0x20, 0, 0x0b])),
+            Err(Error::InvalidModule)
+        );
     }
 
     #[test]
