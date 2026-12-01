@@ -22,12 +22,16 @@ def build_cargo_example(target_dir, example, *, target=TARGET):
 
 
 def build_wasm_fixture(directory, name):
+    return build_wasm_module(directory, name, f"tests/fixtures/wasm_{name}.rs")
+
+
+def build_wasm_module(directory, name, source):
     module = directory / f"{name}.wasm"
     run([
         "rustc", "--edition", "2024", "--target", "wasm32-unknown-unknown", "--crate-type", "cdylib",
         "-C", "panic=abort", "-C", "opt-level=s", "-Clink-arg=-z", "-Clink-arg=stack-size=1024",
         "-Clink-arg=--max-memory=65536", "-Clink-arg=--strip-all", "-Clink-arg=--compress-relocations",
-        f"tests/fixtures/wasm_{name}.rs", "-o", str(module),
+        source, "-o", str(module),
     ], cwd=ROOT, check=True)
     return module
 
