@@ -1,0 +1,36 @@
+.section .text,"ax"
+.macro exception number
+exception_\number:
+.if !(\number == 8 || \number == 10 || \number == 11 || \number == 12 || \number == 13 || \number == 14 || \number == 17 || \number == 21 || \number == 29 || \number == 30)
+    push 0
+.endif
+    push \number
+    jmp exception_common
+.endm
+.irp vector,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    exception \vector
+.endr
+
+exception_common:
+    cld
+.irp register,rax,rbx,rcx,rdx,rsi,rdi,rbp,r8,r9,r10,r11,r12,r13,r14,r15
+    push \register
+.endr
+    mov r12, rsp
+    mov rdi, rsp
+    and rsp, -16
+    call amd64_trap
+    mov rsp, r12
+.irp register,r15,r14,r13,r12,r11,r10,r9,r8,rbp,rdi,rsi,rdx,rcx,rbx,rax
+    pop \register
+.endr
+    add rsp, 16
+    iretq
+
+.section .rodata,"a"
+.balign 8
+.global exception_entries
+exception_entries:
+.irp vector,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    .quad exception_\vector
+.endr
