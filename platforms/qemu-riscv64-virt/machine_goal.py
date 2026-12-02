@@ -730,11 +730,14 @@ class MachineGoal:
 
     def enforce_local_egress(self):
         for index, (command, result) in enumerate(self.steps):
-            if command is None or not command.startswith("goal create "):
+            if command == "agent resume" and self.receipt["definition"] == "resume-search":
+                policy = "guest-only"
+            elif command is not None and command.startswith("goal create "):
+                policy = "guest-only" if " --egress guest-only" in command else "offline"
+                if policy == "offline":
+                    command = command.replace("goal create ", "goal create --egress offline ", 1)
+            else:
                 continue
-            policy = "guest-only" if " --egress guest-only" in command else "offline"
-            if policy == "offline":
-                command = command.replace("goal create ", "goal create --egress offline ", 1)
             if len(command) > 511:
                 raise ValueError("the offline goal exceeds the shell command limit")
             confirmed = rb"(?m)^egress=(?P<egress_policy>" + policy.encode("ascii") + rb")\r?$"
