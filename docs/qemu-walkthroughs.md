@@ -7942,3 +7942,27 @@ To check delegation, repeat the two-caller example above with
 `goal revoke-file`, then run `agent resume`, `wait hello` and `goal audit`.
 The audit shows `denied=no-delegable-file caller=agent`. If `grep` already
 holds a handle when the shell revokes the grant, its next read fails as well.
+
+
+## Verify native network fixture receipts
+
+Run the private QEMU link fixtures from a clean checkout. Each receipt records
+the Core revision, shared ABI, architecture, accelerator and SHA-256 of every
+kernel the fixture booted. The host records cases after its assertions finish.
+A fixture may build instrumented kernels and use temporary certificates.
+
+```sh
+CLV_TEST_ARCH=rv64 python3 -B tests/verify_native_network.py tls-smoke \
+  --receipt target/network/tls-smoke-rv64-tcg.json
+CLV_TEST_ARCH=amd64 CLV_AMD64_ACCEL=tcg python3 -B tests/verify_native_network.py tls-smoke \
+  --receipt target/network/tls-smoke-amd64-tcg.json
+sha256sum target/network/tls-smoke-*.json
+```
+
+Pass each approved receipt and its digest to
+`tests/verify_deployment_release.py --native-network-receipt FILE SHA256`.
+Use the modes listed in [the network roster](../tests/native_network_cases.txt)
+on both TCG targets. Add the AMD64 KVM receipts and `--require-network-kvm`
+to check all three profiles. The verifier checks the receipt pins, coverage
+and shared release identity. The deployment's packaged TLS acceptance uses
+the separately pinned release bundles.
