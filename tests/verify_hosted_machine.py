@@ -118,6 +118,7 @@ def verify(bundle, hosted_bundle=None):
             assert receipt["machine_id"] == proof["machine_id"], receipt
             assert receipt["kernel_sha256"] == proof["kernel_sha256"], receipt
             assert receipt["initrd_sha256"] == proof["initrd_sha256"], receipt
+            assert receipt.get("launcher_manifest_sha256") == backend.get("launcher_manifest_sha256"), receipt
             assert receipt["guest_cpu_ns"] == proof["goal"]["cpu_ns"], receipt
             assert receipt["output_sha256"] == proof["goal"]["result_sha256"], receipt
             limited = create(runtime, "CPU-limited machine", cpu_ms=1)
@@ -139,6 +140,7 @@ def verify(bundle, hosted_bundle=None):
         exported.write_bytes(envelope)
         verified = run([daemon, "verify-audit", exported, "--sha256", audit["sha256"]],
                        capture_output=True, check=True, timeout=3)
+        assert audit["record"]["goal"]["machine"].get("launcher_manifest_sha256") == config.get("launcher_manifest_sha256")
         assert json.loads(verified.stdout)["goal"] == goal
         tampered = json.loads(envelope)
         packet = tampered["result"]["packet"]

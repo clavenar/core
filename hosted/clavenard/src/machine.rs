@@ -233,6 +233,8 @@ pub struct MachineReceipt {
     pub kernel_sha256: String,
     pub initrd_sha256: String,
     pub spec_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_manifest_sha256: Option<String>,
     pub guest_cpu_ns: u64,
     pub output_sha256: String,
 }
@@ -249,6 +251,10 @@ impl MachineReceipt {
             ]
             .into_iter()
             .all(|sha256| digest_valid(sha256))
+            && self
+                .launcher_manifest_sha256
+                .as_deref()
+                .is_none_or(digest_valid)
             && self.guest_cpu_ns > 0
             && output_bytes == 4
             && self.output_sha256 == output_sha256
@@ -378,6 +384,7 @@ impl Machine {
             kernel_sha256: record.kernel_sha256,
             initrd_sha256: record.initrd_sha256,
             spec_sha256: goal.spec_sha256,
+            launcher_manifest_sha256: self.info.launcher_manifest_sha256.clone(),
             guest_cpu_ns: goal.cpu_ns,
             output_sha256: goal.result_sha256,
         })
