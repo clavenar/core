@@ -514,6 +514,36 @@ mod tests {
     }
 
     #[test]
+    fn descriptor_results_never_partially_write_on_fault_or_exhaustion() {
+        let mut memory = Memory::new(Some(MemoryLimits {
+            initial: 1,
+            maximum: 1,
+        }));
+        let mut short_fuel = Fuel::new(7).unwrap();
+        let position = 64u64.to_le_bytes();
+        assert_eq!(
+            write_descriptor_result(65532, &position, &mut memory, &mut short_fuel),
+            Ok(FAULT)
+        );
+        assert_eq!(short_fuel.remaining(), 7);
+        assert_eq!(
+            write_descriptor_result(16, &position, &mut memory, &mut short_fuel),
+            Err(Error::FuelExhausted)
+        );
+        let mut result = [255; 8];
+        memory.read(16, 0, &mut result).unwrap();
+        assert_eq!(result, [0; 8]);
+        let mut exact_fuel = Fuel::new(8).unwrap();
+        assert_eq!(
+            write_descriptor_result(16, &position, &mut memory, &mut exact_fuel),
+            Ok(SUCCESS)
+        );
+        memory.read(16, 0, &mut result).unwrap();
+        assert_eq!(result, position);
+        assert_eq!(exact_fuel.remaining(), 0);
+    }
+
+    #[test]
     fn closing_a_stream_preserves_prior_output_and_other_streams() {
         let mut memory = Memory::new(Some(MemoryLimits {
             initial: 1,
