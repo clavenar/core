@@ -257,7 +257,7 @@ def native_steps(spec, release):
     fields = set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"}
     organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
     if organizer:
-        fields.discard("destination")
+        fields -= {"destination", "text"}
     required = {"schema", "definition", "peer"}
     failure = spec.get("expected_failure")
     if fields == required | {"expected_failure"} and spec["definition"] == NATIVE_CHECKPOINT_GOAL:
@@ -318,8 +318,11 @@ def native_steps(spec, release):
         if (not isinstance(destination, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", destination)
                 or destination == "source.txt"):
             raise ValueError("the organizer needs a distinct filename under /work")
+        source_text = spec.get("text", ORGANIZER_SOURCE)
+        if not isinstance(source_text, str) or not re.fullmatch(r"[ -~]{1,62}", source_text):
+            raise ValueError("expected 1 to 62 printable ASCII characters for the organizer source")
         expectation["publication_path"] = "/work/" + destination
-        return native_organizer_steps(network, peer_status, audit, destination), expectation
+        return native_organizer_steps(network, peer_status, audit, destination, source_text), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
@@ -336,14 +339,15 @@ def native_steps(spec, release):
     return steps, expectation
 
 
-def native_organizer_steps(network, peer_status, audit, destination):
+def native_organizer_steps(network, peer_status, audit, destination, source_text):
     source = "/work/source.txt"
-    write = f"write {source} {ORGANIZER_SOURCE}"
+    contents = source_text.encode("ascii") + b"\r\n"
+    write = f"write --hex {source} {contents.hex()}"
     return (
         (None, b"durable rename journal ready"),
         ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
         (write, rb"(?m)^" + re.escape(write.encode("ascii")) + rb"\r?$"),
-        (f"cat {source}", rb"(?m)^" + ORGANIZER_SOURCE.encode("ascii") + rb"\r?$"),
+        (f"cat {source}", rb"(?m)^" + re.escape(source_text.encode("ascii")) + rb"\r?$"),
         ("goal create --durable --children 2 --allow-tool text.search@1 --reply-bytes 1042 "
          f"--read-under /work --read-bytes 64 --rename-under /work --preserve-file {source} "
          f"--require-rename-review echo {network}", CREATED),
@@ -543,7 +547,7 @@ class MachineGoal:
             self.steps, network_expectation = native_steps(spec, release)
             if spec["definition"] == NATIVE_ORGANIZER_GOAL:
                 self.output_path = network_expectation["publication_path"]
-                self.output_data = ORGANIZER_SOURCE.encode("ascii") + b"\r\n"
+                self.output_data = spec.get("text", ORGANIZER_SOURCE).encode("ascii") + b"\r\n"
                 self.output_sha256 = sha256(self.output_data).hexdigest()
         elif spec["definition"] == "reflex-revoke":
             self.steps = reflex_steps(spec)
