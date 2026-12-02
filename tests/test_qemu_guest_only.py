@@ -5132,6 +5132,35 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal create --durable", b"cannot create durable goal")
             self.assertEqual(journal.read_bytes(), image)
 
+    def test_full_tree_exhausted_revision_is_read_only(self):
+        with TemporaryDirectory(prefix="clavenar-durable-revision-limit-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                self.expect_durable_commit()
+            image = bytearray(journal.read_bytes())
+            slot = memoryview(image)[512:2560]
+            pack_into("<Q", slot, 16 + 32, 2**64 - 2)
+            pack_into("<I", slot, 2044, crc32(slot[:-4]))
+            journal.write_bytes(image)
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.review_durable_pair(("/final-a.txt", "/final-b.txt"), ("next-a.txt", "next-b.txt"))
+                receipt = self.expect_durable_commit()
+                status = self.shell.command("goal status --durable")
+                self.assertIn(b"durable_format=full-tree journal_writes=unavailable " + receipt, status)
+                self.assertIn(b" revision=18446744073709551615", status)
+                self.expect_line("goal close", b"goal closed")
+                self.expect_line("goal create --durable", b"cannot create durable goal")
+            final = journal.read_bytes()
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
+                self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
+                self.expect_line("cat /next-a.txt", b"alpha")
+                self.expect_line("goal create --durable", b"cannot create durable goal")
+            self.assertEqual(journal.read_bytes(), final)
+
     def test_full_tree_rejects_detached_empty_directories(self):
         with TemporaryDirectory() as directory:
             journal = Path(directory) / "tree.img"

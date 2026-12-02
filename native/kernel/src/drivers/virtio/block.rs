@@ -267,6 +267,7 @@ impl JournalDevice {
                 journal,
                 append: None,
                 failed: false,
+                revision_exhausted: false,
             },
             recovered,
             previous,
@@ -280,6 +281,7 @@ pub(crate) struct JournalDisk {
     journal: Journal,
     append: Option<Append>,
     failed: bool,
+    revision_exhausted: bool,
 }
 
 pub(crate) enum JournalSaveError {
@@ -296,7 +298,14 @@ impl JournalDisk {
     }
 
     pub(crate) fn is_writable(&self) -> bool {
-        !self.failed && self.block.write_restriction().is_none() && self.journal.can_append()
+        !self.failed
+            && !self.revision_exhausted
+            && self.block.write_restriction().is_none()
+            && self.journal.can_append()
+    }
+
+    pub(crate) fn exhaust_revision(&mut self) {
+        self.revision_exhausted = true;
     }
 
     pub(crate) fn had_read_error(&self) -> bool {

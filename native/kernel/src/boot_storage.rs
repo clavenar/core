@@ -34,7 +34,7 @@ impl Storage {
 fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<block::JournalDisk> {
     use block::JournalLoadError;
     let format = disk.rename_format()?;
-    let (journal, saved, previous) = match disk
+    let (mut journal, saved, previous) = match disk
         .open_journal(|payload| SavedFiles::decode(payload, format))
     {
         Ok(recovered) => recovered,
@@ -71,6 +71,12 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
         return None;
     }
     if let Some(files) = saved {
+        if files
+            .revision()
+            .is_some_and(|revision| revision.get() == u64::MAX)
+        {
+            journal.exhaust_revision();
+        }
         fs.restore_durable_files(files, format);
         let record = journal
             .latest_record()

@@ -913,6 +913,14 @@ impl Scheduler {
             let (result, record) = match commit.saved.expect("commit has a storage result") {
                 Ok(record) => {
                     commit.prepared.publish(fs);
+                    if fs.durable_batch().is_some_and(|(_, revision)| {
+                        revision.is_some_and(|value| value.get() == u64::MAX)
+                    }) {
+                        self.durable_disk
+                            .as_mut()
+                            .expect("committed journal")
+                            .exhaust_revision();
+                    }
                     (CommitResult::Committed, Some(record))
                 }
                 Err(JournalSaveError::OutcomeUnknown { attempt, cause }) => {
