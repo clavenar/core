@@ -3,3 +3,4 @@ tls dns_failure_nxdomain
 tls dns_failure_outside_grant
 tls dns_failure_silent
 tls dns_failure_unusable
+tls guest_only_https_probe_zero_frames
