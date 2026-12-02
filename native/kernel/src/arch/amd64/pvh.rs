@@ -1,4 +1,5 @@
 //! QEMU passes Xen's hvm_start_info and E820-style memory map in low memory.
+use clavenar_kernel_portable::memory_map::{MemoryMap, REGION_BYTES};
 use core::{mem, slice};
 
 const BOOT_MAPPING_END: usize = 1 << 30;
@@ -15,14 +16,6 @@ struct StartInfo {
     rsdp: u64,
     memory_map: u64,
     memory_count: u32,
-    reserved: u32,
-}
-
-#[repr(C)]
-pub(super) struct Region {
-    start: u64,
-    length: u64,
-    kind: u32,
     reserved: u32,
 }
 
@@ -47,7 +40,7 @@ struct Module {
 
 pub(super) struct BootInfo {
     start: &'static StartInfo,
-    regions: &'static [Region],
+    regions: MemoryMap<'static>,
 }
 
 impl BootInfo {
@@ -57,10 +50,12 @@ impl BootInfo {
         if start.magic != START_MAGIC || start.version < 1 || start.memory_count == 0 {
             return None;
         }
-        let regions = unsafe { records::<Region>(start.memory_map, start.memory_count as usize)? };
-        for region in regions {
-            region.start.checked_add(region.length)?;
+        let bytes = (start.memory_count as usize).checked_mul(REGION_BYTES)?;
+        if !start.memory_map.is_multiple_of(8) {
+            return None;
         }
+        let entries = unsafe { records::<u8>(start.memory_map, bytes)? };
+        let regions = MemoryMap::new(entries, REGION_BYTES)?;
         Some(Self { start, regions })
     }
 
@@ -90,30 +85,14 @@ impl BootInfo {
     }
 
     pub(super) fn overlaps_ram(&self, start: usize, end: usize) -> bool {
-        self.regions.iter().any(|r| {
-            r.kind == 1
-                && r.length != 0
-                && r.start < end as u64
-                && (start as u64) < r.start + r.length
-        })
+        self.regions.overlaps_ram(start as u64, end as u64)
     }
 
     pub(super) fn contains_ram(&self, start: usize, end: usize) -> bool {
-        let (start, end) = (start as u64, end as u64);
-        start < end
-            && self
-                .regions
-                .iter()
-                .any(|r| r.kind == 1 && r.start <= start && end <= r.start + r.length)
-            && !self.regions.iter().any(|r| {
-                r.kind != 1 && r.length != 0 && r.start < end && start < r.start + r.length
-            })
+        self.regions.contains_ram(start as u64, end as u64)
     }
 
     pub(super) fn usable_bytes(&self) -> Option<u64> {
-        self.regions
-            .iter()
-            .filter(|r| r.kind == 1)
-            .try_fold(0u64, |sum, r| sum.checked_add(r.length))
+        self.regions.usable_bytes()
     }
 }
