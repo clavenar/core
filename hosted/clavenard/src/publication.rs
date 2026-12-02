@@ -238,6 +238,26 @@ impl PublicationRoot {
         Ok(receipt)
     }
 
+    pub fn snapshot(&self, receipt: &Publication) -> io::Result<Vec<u8>> {
+        if receipt.state != PublicationState::Published || !self.matches(&receipt.scope) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a published result in this directory",
+            ));
+        }
+        let path = self.target_handle(&receipt.scope.target)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "published result is missing")
+        })?;
+        read_reviewed_file(receipt, &path)?
+            .map(|(_, output)| output)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "published file differs from its approval",
+                )
+            })
+    }
+
     fn target_handle(&self, target: &str) -> io::Result<Option<File>> {
         let name = CString::new(target).map_err(io::Error::other)?;
         // SAFETY: The basename is terminated and the opened directory pins the lookup.

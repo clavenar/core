@@ -1652,6 +1652,47 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(published["receipt"]["state"], "published")
         self.assertEqual(sha256((exports / "note.bin").read_bytes()).hexdigest(), stage["scope"]["output_sha256"])
 
+    def test_backup_copies_only_published_bytes_at_their_reviewed_identity(self):
+        exports = self.runtime / "exports"
+        state = self.runtime / "state"
+        backup = self.runtime / "backup"
+        restored = self.runtime / "restored"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        with serve(self.runtime, "--state", state, "--publish-dir", exports, "--sandbox", profile):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=goal)
+            self.assertEqual(await_outcome(self.runtime, goal)["state"], "succeeded")
+            receipt = require(self.runtime, "publication-stage", "publication", id=goal, target="note.bin")["receipt"]
+            digest = receipt["review_sha256"]
+            require(self.runtime, "publication-approve", "publication", id=goal, review_sha256=digest)
+            require(self.runtime, "publication-commit", "publication", id=goal, review_sha256=digest)
+            (exports / "untracked.bin").write_bytes(b"untracked")
+            denied = run([DAEMON, "backup", state, backup, "--publish-dir", exports],
+                         capture_output=True, timeout=3)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertFalse(backup.exists())
+        captured = run([DAEMON, "backup", state, backup, "--publish-dir", exports],
+                       capture_output=True, timeout=4, check=True)
+        measured = json.loads(captured.stdout)
+        self.assertEqual(measured["backup"]["version"], 2)
+        self.assertEqual(measured["backup"]["publications"], [{
+            "goal_id": goal, "target": "note.bin", "review_sha256": digest,
+            "output_sha256": receipt["scope"]["output_sha256"], "bytes": 3,
+        }])
+        name = f"publication-{goal}.bin"
+        self.assertEqual({p.name for p in backup.iterdir()}, {"backup.json", "goals.sqlite3", name})
+        self.assertEqual((backup / name).read_bytes(), b"\0\xff\n")
+        self.assertEqual(stat.S_IMODE((backup / name).stat().st_mode), 0o600)
+        pin = measured["manifest_sha256"]
+        result = run([DAEMON, "verify-backup", backup, "--sha256", pin], capture_output=True, timeout=4, check=True)
+        self.assertEqual(json.loads(result.stdout), measured)
+        run([DAEMON, "restore", backup, restored, "--sha256", pin], capture_output=True, timeout=4, check=True)
+        self.assertEqual((restored / name).read_bytes(), (exports / "note.bin").read_bytes())
+
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
         exports = self.runtime / "exports"
         agents = self.runtime / "agents.json"

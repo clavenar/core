@@ -1,6 +1,8 @@
 //! A private offline snapshot of the Hosted goal ledger.
 
+use crate::goals::{GoalId, MAX_GOALS};
 use crate::local::{lock_directory, verify_runtime};
+use crate::publication::{self, Publication, PublicationRoot, PublicationState};
 use crate::sandbox::read_regular;
 use crate::store::{APPLICATION_ID, SCHEMA_VERSION};
 use rusqlite::{Connection, OpenFlags};
@@ -16,6 +18,7 @@ use std::path::Path;
 
 const DATABASE: &str = "goals.sqlite3";
 const MANIFEST: &str = "backup.json";
+const MAX_MANIFEST_BYTES: u64 = 32768;
 const MAX_DATABASE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -25,6 +28,45 @@ pub struct Backup {
     pub schema: u32,
     pub bytes: usize,
     pub database_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    publications: Vec<ArchivedPublication>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ArchivedPublication {
+    goal_id: GoalId,
+    target: String,
+    review_sha256: String,
+    output_sha256: String,
+    bytes: u16,
+}
+
+impl ArchivedPublication {
+    fn from_record(record: &Publication) -> Self {
+        Self {
+            goal_id: record.scope.id.clone(),
+            target: record.scope.target.clone(),
+            review_sha256: record.review_sha256.clone(),
+            output_sha256: record.scope.output_sha256.clone(),
+            bytes: record.scope.bytes,
+        }
+    }
+
+    fn filename(&self) -> String {
+        format!("publication-{}.bin", self.goal_id.as_str())
+    }
+}
+
+struct Payload {
+    filename: String,
+    contents: Vec<u8>,
+}
+
+struct VerifiedBackup {
+    receipt: Receipt,
+    database: Vec<u8>,
+    publications: Vec<Payload>,
 }
 
 #[derive(Serialize)]
@@ -33,54 +75,157 @@ pub struct Receipt {
     backup: Backup,
 }
 
-pub fn capture(state: &Path, destination: &Path) -> io::Result<Receipt> {
+pub fn capture(
+    state: &Path,
+    destination: &Path,
+    published_root: Option<&Path>,
+) -> io::Result<Receipt> {
     verify_runtime(state)?;
     let _lock = lock_directory(state, "state.lock")?;
-    let database = state.join(DATABASE);
-    let bytes = read_regular(&database, MAX_DATABASE_BYTES)?;
-    let backup = describe(&database, &bytes)?;
+    let path = state.join(DATABASE);
+    let bytes = read_regular(&path, MAX_DATABASE_BYTES)?;
+    let (mut backup, database) = describe(&path, &bytes)?;
+    let mut payloads = Vec::new();
+    if let Some(directory) = published_root {
+        verify_runtime(directory)?;
+        let root = PublicationRoot::open(directory)?;
+        let ids = published_ids(&database)?;
+        for id in ids {
+            let Some(receipt) = publication::get(&database, &id)? else {
+                continue;
+            };
+            if receipt.state == PublicationState::Published && root.matches(&receipt.scope) {
+                let metadata = ArchivedPublication::from_record(&receipt);
+                payloads.push(Payload {
+                    filename: metadata.filename(),
+                    contents: root.snapshot(&receipt)?,
+                });
+                backup.publications.push(metadata);
+            }
+        }
+        if !backup.publications.is_empty() {
+            backup.version = 2;
+        }
+    }
     let manifest = serde_json::to_vec(&backup)?;
-    write_directory(destination, &[(DATABASE, &bytes), (MANIFEST, &manifest)])?;
+    let mut files = vec![
+        (DATABASE, bytes.as_slice()),
+        (MANIFEST, manifest.as_slice()),
+    ];
+    files.extend(
+        payloads
+            .iter()
+            .map(|file| (file.filename.as_str(), file.contents.as_slice())),
+    );
+    write_directory(destination, &files)?;
     Ok(Receipt {
         manifest_sha256: digest(&manifest),
         backup,
     })
 }
 
+fn published_ids(database: &Connection) -> io::Result<Vec<GoalId>> {
+    let present: bool = database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='publications' AND type='table')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    if !present {
+        return Ok(Vec::new());
+    }
+    let mut query = database
+        .prepare("SELECT goal_id FROM publications ORDER BY goal_id LIMIT ?1")
+        .map_err(io::Error::other)?;
+    let mut rows = query
+        .query([(MAX_GOALS + 1) as i64])
+        .map_err(io::Error::other)?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let id = row.get::<_, String>(0).map_err(io::Error::other)?;
+        if ids.len() == MAX_GOALS {
+            return Err(invalid("too many publication rows in the Hosted snapshot"));
+        }
+        ids.push(GoalId::try_from(id).map_err(invalid)?);
+    }
+    Ok(ids)
+}
+
 pub fn verify(source: &Path, expected: &str) -> io::Result<Receipt> {
-    let (receipt, _) = read_verified(source, expected)?;
-    Ok(receipt)
+    Ok(read_verified(source, expected)?.receipt)
 }
 
 pub fn restore(source: &Path, destination: &Path, expected: &str) -> io::Result<Receipt> {
-    let (receipt, bytes) = read_verified(source, expected)?;
-    write_directory(destination, &[(DATABASE, &bytes)])?;
-    Ok(receipt)
+    let checked = read_verified(source, expected)?;
+    let mut files = vec![(DATABASE, checked.database.as_slice())];
+    files.extend(
+        checked
+            .publications
+            .iter()
+            .map(|asset| (asset.filename.as_str(), asset.contents.as_slice())),
+    );
+    write_directory(destination, &files)?;
+    Ok(checked.receipt)
 }
 
-fn read_verified(source: &Path, expected: &str) -> io::Result<(Receipt, Vec<u8>)> {
+fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {
     verify_runtime(source)?;
-    let manifest = read_regular(&source.join(MANIFEST), 4096)?;
+    let manifest = read_regular(&source.join(MANIFEST), MAX_MANIFEST_BYTES)?;
     let manifest_sha256 = digest(&manifest);
     if manifest_sha256 != expected {
         return Err(invalid("Hosted backup manifest SHA-256 differs"));
     }
     let backup: Backup = serde_json::from_slice(&manifest)?;
-    let database = source.join(DATABASE);
-    let bytes = read_regular(&database, MAX_DATABASE_BYTES)?;
-    if backup != describe(&database, &bytes)? {
+    let path = source.join(DATABASE);
+    let bytes = read_regular(&path, MAX_DATABASE_BYTES)?;
+    let (measured, database) = describe(&path, &bytes)?;
+    let version = if backup.publications.is_empty() { 1 } else { 2 };
+    if backup.version != version
+        || backup.schema != measured.schema
+        || backup.bytes != measured.bytes
+        || backup.database_sha256 != measured.database_sha256
+    {
         return Err(invalid("Hosted backup database differs from its manifest"));
     }
-    Ok((
-        Receipt {
+    if backup.publications.len() > MAX_GOALS
+        || backup
+            .publications
+            .windows(2)
+            .any(|entries| entries[0].goal_id >= entries[1].goal_id)
+    {
+        return Err(invalid(
+            "Hosted publication manifest has inconsistent goal IDs",
+        ));
+    }
+    let mut publications = Vec::new();
+    for archived in &backup.publications {
+        let record = publication::get(&database, &archived.goal_id)?
+            .filter(|receipt| {
+                receipt.state == PublicationState::Published
+                    && ArchivedPublication::from_record(receipt) == *archived
+            })
+            .ok_or_else(|| invalid("archived publication differs from its recorded approval"))?;
+        let filename = archived.filename();
+        let contents = read_regular(&source.join(&filename), u64::from(archived.bytes))?;
+        if !record.scope.matches_output(&contents) {
+            return Err(invalid(
+                "archived publication bytes differ from the approved output",
+            ));
+        }
+        publications.push(Payload { filename, contents });
+    }
+    Ok(VerifiedBackup {
+        receipt: Receipt {
             manifest_sha256,
             backup,
         },
-        bytes,
-    ))
+        database: bytes,
+        publications,
+    })
 }
 
-fn describe(path: &Path, bytes: &[u8]) -> io::Result<Backup> {
+fn describe(path: &Path, bytes: &[u8]) -> io::Result<(Backup, Connection)> {
     if ["-journal", "-wal", "-shm"].into_iter().any(|suffix| {
         path.with_file_name(format!("{DATABASE}{suffix}"))
             .symlink_metadata()
@@ -112,12 +257,16 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<Backup> {
     if violations.next().map_err(io::Error::other)?.is_some() {
         return Err(invalid("the Hosted ledger has orphaned records"));
     }
-    Ok(Backup {
+    drop(violations);
+    drop(statement);
+    let measurement = Backup {
         version: 1,
         schema,
         bytes: bytes.len(),
         database_sha256: digest(bytes),
-    })
+        publications: Vec::new(),
+    };
+    Ok((measurement, database))
 }
 
 fn write_directory(directory: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {
