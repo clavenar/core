@@ -13,9 +13,6 @@ from tempfile import TemporaryDirectory
 from test_amd64 import boot_until, pci_disk
 from boot_bundle import boot_bundle, verify_release_files
 
-ISO_NAME = "clavenar-amd64-uefi.iso"
-
-
 def firmware_args(code, variables):
     code = str(code.resolve()).replace(",", ",,")
     variables = str(variables.resolve()).replace(",", ",,")
@@ -92,16 +89,17 @@ def verify_journal(image, code, initial_variables, directory, banner, template, 
 
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False):
-    manifest, sums = verify_release_files(directory, manifest_sha256)
+    manifest, _ = verify_release_files(directory, manifest_sha256)
     target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
     if target != "amd64" or (revision and identity["revision"] != revision):
         raise ValueError("the UEFI bundle differs from its expected target or revision")
-    image = directory / ISO_NAME
-    digest = sums.get(ISO_NAME)
-    if digest is None or metadata.get("boot_media") != {"file": ISO_NAME, "firmware": "uefi", "sha256": digest}:
-        raise ValueError("the UEFI image differs from its measured release metadata")
-    if require_reproducible and metadata.get("boot_media_rebuild_verified") is not True:
+    media = identity.get("boot_media")
+    if media is None:
+        raise ValueError("the AMD64 release does not provide packaged UEFI media")
+    image = directory / media["file"]
+    digest = media["sha256"]
+    if require_reproducible and not media["rebuild_verified"]:
         raise ValueError("the UEFI image requires a verified independent media build")
     banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
     with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
