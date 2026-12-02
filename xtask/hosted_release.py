@@ -15,6 +15,18 @@ from native_release import ROOT, package_version, source_revision
 
 
 TARGET = "x86_64-unknown-linux-gnu"
+BROKER_FILES = (
+    "hosted/broker_effect.py",
+    "platforms/qemu-riscv64-virt/bridge_protocol.py",
+    "platforms/qemu-riscv64-virt/host_json.py",
+    "platforms/qemu-riscv64-virt/mcp_backend.py",
+    "platforms/qemu-riscv64-virt/ollama_backend.py",
+)
+NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in (
+    "boot_bundle", "boot_images", "host_bridge", "machine_account",
+    "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
+    "machine_resources", "qemu_native", "replay_backend",
+))
 BINARIES = {
     "clavenard": [],
     "clavenar-wasm-worker": ["-C", "target-feature=+crt-static"],
@@ -42,6 +54,14 @@ def build(target):
             cwd=ROOT, env=env, check=True)
         binaries[name] = target / TARGET / "release" / name
     return binaries
+
+
+def package_sources(directory, paths):
+    for relative in paths:
+        destination = directory / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(ROOT / relative, destination)
+        destination.chmod(0o644)
 
 
 def write_manifest(directory):
@@ -73,6 +93,7 @@ def assemble(parent, revision, binaries):
         for binary, source in binaries.items():
             copyfile(source, bindir / binary)
             (bindir / binary).chmod(0o755)
+        package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES))
         (directory / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         write_manifest(directory)
         directory.rename(destination)
