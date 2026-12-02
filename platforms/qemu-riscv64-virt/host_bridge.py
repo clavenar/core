@@ -28,6 +28,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_se
 from machine_artifact import (
     added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file, tree_inventory,
 )
+from machine_tree_backup import backup_tree
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
@@ -605,6 +606,7 @@ def main() -> int:
     actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
     actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
     actions.add_argument("--tree-inventory", type=Path, help="list paths and hashes in a retained tree")
+    actions.add_argument("--backup-tree", type=Path, help="save an approved tree and commit receipt as one backup")
     actions.add_argument("--export-tree", type=Path, help="copy an approved RamFS journal")
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
     actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
@@ -653,6 +655,14 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         return 0
+    if args.backup_tree is not None:
+        if args.tree_sha256 is None or args.output is None:
+            parser.error("tree backup requires --tree-sha256 and --output")
+        try:
+            print(json.dumps(backup_tree(args.backup_tree, args.tree_sha256, args.output), sort_keys=True))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
     if args.export_tree is not None:
         if args.tree_sha256 is None or args.output is None:
             parser.error("tree export requires --tree-sha256 and --output")
@@ -678,7 +688,7 @@ def main() -> int:
         print(json.dumps(export_artifact(args.export_artifact, args.artifact_sha256, args.output), sort_keys=True))
         return 0
     if args.output is not None:
-        parser.error("--output requires --export-artifact or --export-tree")
+        parser.error("--output requires an artifact export, tree export or tree backup")
     review = args.approve_artifact or args.reject_artifact
     if review is not None:
         if args.artifact_sha256 is None:
