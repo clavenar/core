@@ -405,8 +405,6 @@ def main():
     ) if path is not None}
     try:
         plan_sha256, trials, declared, selected = read_plan(options.plan)
-        if selected is not None and options.merge_report:
-            raise ValueError("verify individual file experiment reports before merging")
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a version 2 file plan")
         source = admit_file(options.tree_from_machine, selected) if selected is not None and options.output else None
@@ -414,6 +412,8 @@ def main():
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
             root = {"plan_sha256": plan_sha256, "module_sha256": declared}
+            if selected is not None:
+                root["input"] = selected
             merged = merge_reports(options.merge_report, root, trials)
             if options.merge_output:
                 directory = options.merge_output.absolute()
