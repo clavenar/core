@@ -113,6 +113,29 @@ def replace_input(spec, provenance):
     return steps, path, text.encode("ascii")
 
 
+def delete_input(spec, provenance):
+    if set(spec) != {"schema", "definition", "source", "input_sha256"} or not provenance:
+        raise ValueError("delete-input requires a pinned approved file")
+    path = spec["source"]
+    if path != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]:
+        raise ValueError("deletion source differs from the declared file")
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", part) for part in path.split("/")[1:]):
+        raise ValueError("deletion requires shell-safe path components")
+    directory = path.rsplit("/", 1)[0] or "/"
+    create = f"goal create --durable --publish-under {directory} --require-rename-review echo"
+    return (
+        (None, b"durable rename journal ready"),
+        (create, CREATED),
+        (f"goal grant-file --stage-delete {path}", b"file granted"),
+        ("agent run hello --stage-delete", LAUNCHED),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("goal diff --digest", BATCH),
+        ("goal diff --via echo", REVIEW),
+        ("goal commit --digest {batch_sha256}", b"deletion committed"),
+        ("goal close", b"goal closed"),
+    )
+
+
 PRIVATE_SEARCH = (
     (None, b"host bridge ready"),
     ("goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36", CREATED),
@@ -178,7 +201,7 @@ CANCEL_SEARCH = (
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-DEFINITIONS = ("publish-note", "rename-input", "replace-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES)
+DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
@@ -298,6 +321,8 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], destination="final.txt")
     elif name == "replace-input" and provenance:
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], text="updated")
+    elif name == "delete-input" and provenance:
+        spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
     return MachineGoal(spec, provenance=provenance, release=release, tree=tree)
@@ -319,6 +344,8 @@ class MachineGoal:
         elif spec["definition"] == "replace-input":
             self.steps, self.output_path, self.output_data = replace_input(spec, provenance)
             self.output_sha256 = sha256(self.output_data).hexdigest()
+        elif spec["definition"] == "delete-input":
+            self.steps = delete_input(spec, provenance)
         elif spec["definition"] == "inspect-tree":
             self.steps = inspect_tree(spec, tree)
         elif spec["definition"] == "local-rank":

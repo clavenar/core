@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, reconcile_checkpoint
 from machine_artifact import (
-    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
+    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
 from machine_tree_backup import backup_tree, restore_tree_backup, upgrade_tree, verify_tree_backup
 from machine_record import MachineRecord
@@ -840,6 +840,8 @@ def main() -> int:
                 goal.expected_tree_files = renamed_files(base, provenance["guest_path"], goal.output_path)
             if definition == "replace-input" and args.tree_file:
                 goal.expected_tree_files = replaced_file(base, goal.output_path, goal.output_data)
+            if definition == "delete-input" and args.tree_file:
+                goal.expected_tree_files = deleted_file(base, provenance["guest_path"])
             if args.add_to_tree and definition == "publish-note":
                 goal.expected_tree_files = added_file(base, goal.output_path, goal.output_data)
         except ValueError as error:
@@ -855,10 +857,10 @@ def main() -> int:
     tree_read_only = tree_source is not None and not (args.tree_file or args.add_to_tree)
     if tree_read_only and goal and goal.output_path:
         parser.error("approved tree handoff is read-only")
-    if args.tree_file and definition not in ("rename-input", "replace-input"):
-        parser.error("--tree-file requires rename-input or replace-input")
-    if definition == "replace-input" and not args.tree_file:
-        parser.error("replace-input requires --tree-file")
+    if args.tree_file and definition not in ("rename-input", "replace-input", "delete-input"):
+        parser.error("--tree-file requires a rename-input, replace-input or delete-input goal")
+    if definition in ("replace-input", "delete-input") and not args.tree_file:
+        parser.error(f"{definition} requires --tree-file")
     if args.rank_result and (definition != "local-rank" or goal.receipt["private"]
                              or any((args.scratch_tree, args.scratch_checkpoint, args.checkpoint_disk,
                                      args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):
@@ -872,7 +874,7 @@ def main() -> int:
         base = tree_base(EMPTY_EXTENDED_TREE)
     if base and base.format == EXTENDED_TREE and release is not None and not release.get("extended_tree_template"):
         parser.error("this native bundle does not provide the extended tree format")
-    if args.retain_tree and (goal is None or goal.output_path is None):
+    if args.retain_tree and (goal is None or goal.output_path is None and goal.expected_tree_files is None):
         parser.error("--retain-tree requires a managed guest publication")
     if args.retain_checkpoint and definition != "pause-search":
         parser.error("--retain-checkpoint requires the pause-search goal")

@@ -231,6 +231,12 @@ def renamed_files(base, source, destination):
     return files
 
 
+def deleted_file(base, source):
+    files = base.files.copy()
+    del files[source.encode("utf-8")]
+    return files
+
+
 def replaced_file(base, source, data):
     path = source.encode("utf-8")
     if base.files[path] == data:
