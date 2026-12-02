@@ -744,6 +744,11 @@ def export_tree_file(directory, digest, path, destination, expected=None):
     publication = organizer_publication(image, machine)
     if publication is not None and publication["path"] == path:
         receipt["publication"] = publication
+        native_tree = {"source_machine_id": publication["machine_id"], "approved_machine_id": machine["machine_id"],
+                       "tree_sha256": digest, "guest_path": path, "file_sha256": receipt["sha256"]}
+        if "restored_from" in machine:
+            native_tree["backup_sha256"] = machine["restored_from"]["backup_sha256"]
+        receipt["native_tree"] = native_tree
     data = base.files[path.encode("utf-8")]
     install_verified(destination, data, lambda file: verified_bytes(file, receipt), 0o600)
     return receipt
