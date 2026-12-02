@@ -34,3 +34,4 @@ tls https_response_wrong_body
 tls https_rx_drops_frame_and_recovers
 tls https_service_timeout_cleanup
 tls idle_https_cpu_accounting
+tls tls_alpn_http1
