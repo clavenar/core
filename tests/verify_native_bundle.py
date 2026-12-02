@@ -19,6 +19,7 @@ from test_qemu_guest_only import (
     build_external_probe, host_bridge,
     mcp_search_fixture, ollama_plan_fixture, shell_instruction_clock,
 )
+from boot_bundle import verify_release_files
 from qemu_artifacts import newc_archive
 
 
@@ -136,7 +137,7 @@ def verify_revoked_machine(pins, directory, host):
 
 
 def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None):
-    run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=bundle, check=True)
+    verify_release_files(bundle)
     metadata = json.loads((bundle / "build.json").read_text())
     if metadata["target"] != TARGET or (revision and metadata["git_revision"] != revision):
         raise SystemExit("The bundle target or Git revision differs from the requested build.")

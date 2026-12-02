@@ -1,6 +1,6 @@
 """Resolve native boot inputs from a release checksum manifest."""
 
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import os
 import re
 import stat
@@ -38,7 +38,7 @@ def verified_network_profile(metadata, kernel_name):
     return profile
 
 
-def boot_bundle(directory, expected=None):
+def release_measurements(directory, expected=None):
     raw = read_limited(directory / "SHA256SUMS", 16384)
     manifest = sha256(raw).hexdigest()
     if expected is not None and manifest != expected:
@@ -49,9 +49,28 @@ def boot_bundle(directory, expected=None):
         if not match:
             raise ValueError("invalid release checksum entry")
         name = match[2].decode("ascii")
-        if name in sums or name in (".", ".."):
+        if name in sums or name in (".", "..", "SHA256SUMS"):
             raise ValueError("ambiguous release checksum entry")
         sums[name] = match[1].decode("ascii")
+    return manifest, sums
+
+
+def verify_release_files(directory, expected=None):
+    manifest, sums = release_measurements(directory, expected)
+    for name, pin in sums.items():
+        path = directory / name
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
+                raise ValueError(f"{name} must be a bounded regular release file")
+            if file_digest(source, "sha256").hexdigest() != pin:
+                raise ValueError(f"release SHA-256 differs for {name}")
+    return manifest, sums
+
+
+def boot_bundle(directory, expected=None):
+    manifest, sums = release_measurements(directory, expected)
     raw = read_limited(directory / "build.json", 65536)
     if sha256(raw).hexdigest() != sums.get("build.json"):
         raise ValueError("release metadata SHA-256 mismatch")
