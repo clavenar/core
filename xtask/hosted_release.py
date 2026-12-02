@@ -44,6 +44,7 @@ NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in
     "replay_backend", "uefi_media",
 ))
 PORTABLE_ASSETS = {
+    "stream": "portable_stream_sha256",
     "text_rank": "portable_classifier_sha256",
     "text_bytes": "portable_file_counter_sha256",
     "text_words": "portable_word_counter_sha256",

@@ -316,8 +316,12 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
         launch(stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True, stdin=b"A" * 65)
         hosted = {"module_sha256": sha256(module).hexdigest(), "result": 9}
-        if hosted_bundle is None:
-            stream = build_wasm_fixture(runtime, "stream").read_bytes()
+        if hosted_bundle is None or "portable_stream_sha256" in metadata:
+            stream_source = (hosted_bundle / "assets/stream.wasm" if hosted_bundle else
+                             build_wasm_fixture(runtime, "stream"))
+            stream = stream_source.read_bytes()
+            if hosted_bundle and sha256(stream).hexdigest() != metadata["portable_stream_sha256"]:
+                raise ValueError("the Hosted stream fixture changed after bundle admission")
             payload = b"AB\n"
             output = b"\0" * 4 + payload
             mode = ["--module", "run-stdio"]
