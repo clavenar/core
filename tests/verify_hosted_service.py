@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from subprocess import run
+from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -87,6 +87,16 @@ def stop_service(unit):
     run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=10)
 
 
+def measured_service(unit, prefix, expected):
+    value = check_output(["systemctl", "--user", "show", unit, "--property=MainPID", "--value"],
+                         text=True).strip()
+    if not value.isdecimal() or int(value) <= 1:
+        raise AssertionError("the Hosted service does not have a live main process")
+    executable = (Path("/proc") / value / "exe").readlink()
+    assert executable == prefix / "releases" / expected / "bin/clavenard", executable
+    return executable.parent.parent.name
+
+
 def verify_switch(bundle, pin, previous, previous_pin):
     if pin == previous_pin:
         raise ValueError("use two distinct Hosted release manifests")
@@ -96,6 +106,7 @@ def verify_switch(bundle, pin, previous, previous_pin):
         install(previous, prefix, previous_pin)
         unit = start_service(prefix, runtime, state)
         try:
+            measured_service(unit, prefix, previous_pin)
             goal = create(runtime, "Preserve state across a release switch")
             require(runtime, "goal-close", "goal", id=goal)
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
@@ -104,6 +115,7 @@ def verify_switch(bundle, pin, previous, previous_pin):
         install(bundle, prefix, pin)
         unit = start_service(prefix, runtime, state)
         try:
+            upgraded = measured_service(unit, prefix, pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
         finally:
             stop_service(unit)
@@ -113,10 +125,11 @@ def verify_switch(bundle, pin, previous, previous_pin):
         assert json.loads(rolled_back.stdout)["current"]["manifest_sha256"] == previous_pin
         unit = start_service(prefix, runtime, state)
         try:
+            restored = measured_service(unit, prefix, previous_pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
         finally:
             stop_service(unit)
-        return {"upgraded_manifest_sha256": pin, "restored_manifest_sha256": previous_pin,
+        return {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
                 "audit_sha256": audit["sha256"]}
 
 
