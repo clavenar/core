@@ -103,7 +103,9 @@ def previous_native_identity(report, inputs):
         identities.add((identity["revision"], identity["version"], identity.get("abi_version"),
                         identity.get("abi_source_sha256")))
         paired[architecture] = {"manifest_sha256": identity["manifest_sha256"],
-                                "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
+                                "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256,
+                                "offline_goal_policy": identity.get("offline_goal_policy"),
+                                "extended_tree": bool(bundle.metadata.get("extended_tree_template"))}
     if paired.keys() != report["native"].keys() or len(identities) != 1:
         raise ValueError("the previous native bundles must come from one paired release")
     (revision, version, abi, abi_source), = identities
@@ -305,6 +307,11 @@ def verify_native_upgrade(report, options):
                     "managed-checkpoint", "interrupted-checkpoint"}
         if report["offline_goal_policy"] == 1:
             required.add("offline-rollback")
+            rollback = "read-only" if previous["native"][source]["offline_goal_policy"] == 1 else "unsupported"
+            receipt = observed["offline_rollback_evidence"]
+            if (observed["offline_rollback"] != rollback or receipt["inspection"] != rollback
+                    or receipt["paused_sha256"] == receipt["completed_sha256"]):
+                raise ValueError("the native rollback observation differs from the previous release capabilities")
         if not required <= set(observed["checks"]):
             raise ValueError("native upgrade evidence is missing required recovery checks")
         results.append(observed)

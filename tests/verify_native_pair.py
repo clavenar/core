@@ -202,10 +202,13 @@ def verify_offline_rollback(previous, candidate, directory):
         require(guest, "wait hello", b"hello exited 0x0000000000000000")
         require(guest, "recv hello", b"Hello from RamFS")
         require(guest, "goal close", b"goal closed")
+    completed = disk.read_bytes()
     with candidate.boot(disk, read_only=True) as guest:
         guest.read_prompt("offline completed checkpoint after reboot")
         require(guest, "agent status", b"checkpoint=completed egress=offline")
-    return mode
+    assert completed == disk.read_bytes() and completed != saved
+    return {"inspection": mode, "paused_sha256": sha256(saved).hexdigest(),
+            "completed_sha256": sha256(completed).hexdigest()}
 
 
 def verify_executable_pin(source, target, directory):
@@ -534,7 +537,9 @@ def verify_upgrade(previous, candidate, revision=None):
             verify_reviewed_tree_updates(previous, candidate, directory)
             checks.append("reviewed-updates")
         if candidate.metadata.get("offline_goal_policy") == 1:
-            report["offline_rollback"] = verify_offline_rollback(previous, candidate, directory)
+            offline = verify_offline_rollback(previous, candidate, directory)
+            report["offline_rollback"] = offline["inspection"]
+            report["offline_rollback_evidence"] = offline
             checks.append("offline-rollback")
         report["managed_publication"] = verify_managed_tree(previous, candidate, directory)
         checks.append("managed-publication")
