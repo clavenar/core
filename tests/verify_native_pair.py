@@ -451,6 +451,8 @@ def verify_pruned_tree(source, target, root):
                         "--tree-sha256", tree["sha256"], "--add-to-tree", "--retain-tree")
     assert succeeded["tree"]["generation"] == 3 and succeeded["tree"]["files"] == 1
     assert (compact / "tree.img").read_bytes() == slim
+    return {"original_sha256": deleted_pin, "pruned_sha256": tree["sha256"],
+            "backup_sha256": backup["backup_sha256"], "next_generation": succeeded["tree"]["generation"]}
 
 
 def verify_upgraded_tree(source, target, root):
@@ -474,6 +476,10 @@ def verify_upgraded_tree(source, target, root):
     final = managed(target, root / "upgraded-inspected", "inspect-tree", *options)
     assert final["input_tree"]["source_machine_id"] == initial["machine_id"]
     assert final["input_tree"]["format"] == "extended-tree" and final["storage"]["state"] == "unchanged"
+    assert sha256((output / "tree.img").read_bytes()).hexdigest() == tree["sha256"]
+    assert sha256((producer / "tree.img").read_bytes()).hexdigest() == legacy
+    return {"legacy_sha256": legacy, "converted_sha256": tree["sha256"],
+            "batch_sha256": tree["batch_sha256"], "generation": tree["generation"]}
 
 
 def verify_interrupted_checkpoint(source, target, root):
@@ -530,9 +536,9 @@ def verify_upgrade(previous, candidate, revision=None):
         if previous.metadata.get("extended_tree_template"):
             report["extended_tree"] = verify_extended_tree(previous, candidate, directory)
             checks.append("extended-tree")
-            verify_upgraded_tree(previous, candidate, directory)
+            report["converted_tree"] = verify_upgraded_tree(previous, candidate, directory)
             checks.append("extended-conversion")
-            verify_pruned_tree(previous, candidate, directory)
+            report["pruned_tree"] = verify_pruned_tree(previous, candidate, directory)
             checks.append("pruned-tree")
             verify_reviewed_tree_updates(previous, candidate, directory)
             checks.append("reviewed-updates")
