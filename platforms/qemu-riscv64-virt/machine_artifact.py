@@ -119,6 +119,15 @@ def upgraded_tree_image(image):
     return bytes(converted)
 
 
+def pruned_tree_image(image):
+    format = parse_tree_format(image)
+    slots = tree_slots(image, format)
+    if len(slots) != 2:
+        raise ValueError("the snapshot has no previous committed generation to prune")
+    start = SECTOR_BYTES + format.slot_size * ((slots[0].generation - 1) % 2)
+    return image[:start] + bytes(format.slot_size) + image[start + format.slot_size:]
+
+
 def tree_image(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
