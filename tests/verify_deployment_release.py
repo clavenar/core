@@ -175,7 +175,9 @@ def verify_firmware(report, result_sha256, options):
                     or trial["result_sha256"] != measured["result_sha256"]
                     or options.experiment_resources and trial["host_usage"] is None):
                 raise ValueError("the file experiment trial differs from its measured release or input")
-        if (platforms != required or len(experiment["trials"]) != len(required)
+        measured_mode = experiment.get("measured_resources") is True
+        samples = 2 if measured_mode else 1
+        if (platforms != required or len(experiment["trials"]) != samples * len(required)
                 or experiment["module_sha256"] != report["word_counter_sha256"]):
             raise ValueError("the file experiment differs from the paired native release matrix")
     return observed

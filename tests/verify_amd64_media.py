@@ -215,11 +215,12 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     plan = {"version": 3 if measured else 2, "module_sha256": measurements["module_sha256"],
             "input": {"guest_path": "/work/note.txt", "tree_sha256": tree["tree_sha256"],
                       "sha256": measurements["input_sha256"], "backup_sha256": tree["backup_sha256"]},
-            "trials": [{"name": f"{bundle.arch}-{accel}", "arch": bundle.arch, "accel": accel,
-                        "bundle_sha256": bundle.manifest_sha256} for bundle, accel in platforms]}
+            "trials": [{"name": f"{bundle.arch}-{accel}" + (f"-{sample + 1}" if measured else ""),
+                        "arch": bundle.arch, "accel": accel, "bundle_sha256": bundle.manifest_sha256}
+                       for sample in range(2 if measured else 1) for bundle, accel in platforms]}
     if measured:
         plan["resources"] = True
-        for trial, (bundle, _) in zip(plan["trials"], platforms, strict=True):
+        for trial, (bundle, _) in zip(plan["trials"], platforms * 2, strict=True):
             trial["boot"] = {"kernel_sha256": sha256(bundle.kernel.read_bytes()).hexdigest(),
                              "initrd_sha256": bundle.metadata["portable_initrd_sha256"]}
     plan_path = scratch / "file-experiment.json"
@@ -241,7 +242,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     else:
         limits = ("--resources",) if resources else ()
         report = json.loads(check_output([*launch, "--output", output, *limits], timeout=50))
-    if (len(report["trials"]) != len(platforms)
+    if (len(report["trials"]) != len(plan["trials"])
             or any(trial["result_sha256"] != measurements["result_sha256"] for trial in report["trials"])):
         raise ValueError("the word-count experiment differs from the restored firmware measurement")
     saved = output / "report.json"
