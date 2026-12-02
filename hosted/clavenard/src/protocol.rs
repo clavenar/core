@@ -20,6 +20,7 @@ pub struct Request {
 pub enum Operation {
     Features {},
     GoalCreate { name: String },
+    GoalForget { id: GoalId },
     GoalList {},
     GoalStatus { id: GoalId },
     GoalClose { id: GoalId },
@@ -37,6 +38,7 @@ pub struct Response {
 pub enum Reply {
     Features { backend: String },
     Goal { goal: GoalSummary },
+    GoalForgotten { id: GoalId },
     GoalList { goals: Vec<GoalSummary> },
     Error { code: ErrorCode, message: String },
 }
@@ -46,6 +48,7 @@ pub enum Reply {
 pub enum ErrorCode {
     InvalidRequest,
     UnsupportedVersion,
+    InvalidState,
     NotFound,
     Limit,
     Unavailable,

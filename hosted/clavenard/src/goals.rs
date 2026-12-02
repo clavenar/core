@@ -74,6 +74,7 @@ impl Goals {
             },
             Operation::GoalCreate { name } => self.create(owner, name),
             Operation::GoalClose { id } => self.close(owner, &id),
+            Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
         }
@@ -124,6 +125,24 @@ impl Goals {
             }
             None => Reply::error(ErrorCode::NotFound, "goal does not exist"),
         }
+    }
+
+    fn forget(&mut self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let std::collections::btree_map::Entry::Occupied(slot) = self.goals.entry(id.clone())
+        else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if slot.get().owner != owner {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        if slot.get().summary.state != GoalState::Closed {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "close the goal before forgetting it",
+            );
+        }
+        slot.remove();
+        Reply::GoalForgotten { id }
     }
 
     fn list(&self, owner: libc::uid_t) -> Reply {

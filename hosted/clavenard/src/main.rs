@@ -13,28 +13,26 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard <serve|features> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
-fn goal_operation(mut args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
-    let action = args.next();
-    let value = args.next().and_then(|value| value.into_string().ok());
-    if action.as_deref() == Some("list".as_ref()) && value.is_none() && args.next().is_none() {
-        return Ok(Operation::GoalList {});
-    }
-    let Some(value) = value.filter(|_| args.next().is_none()) else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
-    };
-    match action.as_deref().and_then(|value| value.to_str()) {
-        Some("create") => Ok(Operation::GoalCreate { name: value }),
-        Some("status" | "close") => {
-            let id = GoalId::try_from(value)
+fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
+    let arguments = args
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "goal arguments must be UTF-8"))?;
+    match arguments.as_slice() {
+        [action] if action == "list" => Ok(Operation::GoalList {}),
+        [action, name] if action == "create" => Ok(Operation::GoalCreate { name: name.clone() }),
+        [action, value] => {
+            let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-            Ok(if action.as_deref() == Some("close".as_ref()) {
-                Operation::GoalClose { id }
-            } else {
-                Operation::GoalStatus { id }
-            })
+            match action.as_str() {
+                "status" => Ok(Operation::GoalStatus { id }),
+                "close" => Ok(Operation::GoalClose { id }),
+                "forget" => Ok(Operation::GoalForget { id }),
+                _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+            }
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     }
