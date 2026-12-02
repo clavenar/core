@@ -992,6 +992,9 @@ impl CreatePolicy {
     }
 
     pub fn registers(&self) -> Option<[usize; 6]> {
+        if self.durable && self.egress.is_guest_only() {
+            return None;
+        }
         if let [first, Some(second)] = self.allowed_tools
             && (first.is_none() || first == Some(second) || second.0 == 0)
         {
@@ -1074,6 +1077,9 @@ impl CreatePolicy {
             Self::OFFLINE => EgressPolicy::Offline,
             _ => return None,
         };
+        if durable && egress.is_guest_only() {
+            return None;
+        }
         let peer_low = u64::from(words[1] & Self::HTTPS_PEER_LOW != 0);
         let peer_high = u64::from(words[1] & Self::HTTPS_PEER_HIGH != 0);
         let https_peer = HttpsPeer::from_selector(peer_low | (peer_high << 1))?;

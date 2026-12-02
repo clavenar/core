@@ -484,3 +484,14 @@ fn goal_timeout_encoding_rejects_duration_overflow() {
     assert!(allowed.encode(&mut output).is_none());
     assert!(decode_goal_fields(7, 17, &[(10, largest + 1)]).is_none());
 }
+
+#[test]
+fn durable_goal_accepts_offline_policy_without_accepting_guest_only() {
+    let mut output = [[0; 8]; 35];
+    let flags = (1 << 7) | (1 << 20);
+    let mut allowed = decode_goal_fields(7, 17, &[(2, flags)]).unwrap();
+    assert!(allowed.encode(&mut output).is_some());
+    allowed.policy.egress = EgressPolicy::GuestOnly;
+    assert!(allowed.encode(&mut output).is_none());
+    assert!(decode_goal_fields(7, 17, &[(2, (1 << 7) | (1 << 14))]).is_none());
+}
