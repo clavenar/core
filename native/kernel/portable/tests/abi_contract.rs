@@ -12,4 +12,5 @@ syscall_numbers! {
     SYS_PROBE = 0,
     SYS_EXIT = 1,
     SYS_WRITE_CONSOLE = 2,
+    SYS_TIMER_FIRED = 3,
 }
