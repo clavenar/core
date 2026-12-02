@@ -2,7 +2,8 @@
 
 use crate::cgroup::{Delegation, Domain, DomainIdentity, ResourceLimits};
 use crate::machine::{Machine, MachineInfo};
-use crate::sandbox::{InputGrant, Run, Sandbox, SandboxInfo};
+use crate::process::Run;
+use crate::sandbox::{InputGrant, Sandbox, SandboxInfo};
 use serde::{Deserialize, Serialize};
 use std::io;
 

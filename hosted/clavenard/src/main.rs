@@ -12,6 +12,7 @@ mod linux_elf;
 mod local;
 mod machine;
 mod notify;
+mod process;
 mod protocol;
 
 mod publication;

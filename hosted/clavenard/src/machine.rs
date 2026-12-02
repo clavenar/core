@@ -4,7 +4,8 @@ mod launcher;
 
 use self::launcher::{LauncherFiles, LauncherSnapshot};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
-use crate::sandbox::{Run, read_regular};
+use crate::process::Run;
+use crate::sandbox::read_regular;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

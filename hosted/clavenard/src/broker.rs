@@ -2,7 +2,8 @@
 
 use crate::definitions::{ModelResult, OLLAMA_GENERATION_TOKENS, OLLAMA_PROMPT_TOKENS, Workflow};
 use crate::goals::GoalId;
-use crate::sandbox::{Completion, Run, WorkerWait, read_regular};
+use crate::process::{Completion, Run, WorkerWait};
+use crate::sandbox::read_regular;
 use crate::tool_ledger::ToolResult;
 use serde::Deserialize;
 use std::io;

@@ -4,20 +4,19 @@ mod checkpoint_api;
 mod effects;
 mod publication_api;
 mod reflex_api;
+mod worker;
 
 use crate::backend::Backend;
 use crate::broker::{ActiveEffect, Broker};
-use crate::cgroup::{Domain, MAX_CPU_MS, ResourceUsage};
+use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions};
 use crate::events::{self, EventQuery};
 use crate::ledger;
 use crate::machine::MachineReceipt;
+use crate::process::{Run, WorkerWait};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::publication::PublicationRoot;
-use crate::sandbox::{
-    Completion, InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES, MAX_WALL_MS,
-    Run, WorkerWait,
-};
+use crate::sandbox::{InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -26,6 +25,7 @@ use std::io;
 pub const MAX_GOALS: usize = 64;
 pub const MAX_WORKER_SLOTS: u16 = 4;
 const MAX_NAME_BYTES: usize = 48;
+const MAX_WALL_MS: u32 = 3000;
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "String")]
@@ -136,32 +136,6 @@ impl Goal {
             input.discard_unstarted();
         }
     }
-
-    fn finish(&mut self, state: GoalState, exit_code: Option<i32>, output: Option<Vec<u8>>) {
-        self.discard_unstarted_input();
-        if let Some(run) = self.run.take() {
-            self.usage = match run.usage() {
-                Ok(usage) => usage,
-                Err(error) => {
-                    eprintln!("clavenard worker resource accounting: {error}");
-                    None
-                }
-            };
-        }
-        if matches!(state, GoalState::Succeeded | GoalState::Failed)
-            && self.usage.is_some_and(|usage| usage.oom_kills > 0)
-        {
-            self.summary.state = GoalState::MemoryLimit;
-            self.summary.outcome = Some(GoalState::MemoryLimit);
-            self.summary.exit_code = None;
-            self.output = None;
-            return;
-        }
-        self.summary.state = state;
-        self.summary.outcome = Some(state);
-        self.summary.exit_code = exit_code;
-        self.output = output;
-    }
 }
 
 pub struct Goals {
@@ -259,13 +233,6 @@ impl Goals {
         })
     }
 
-    fn active_workers(&self) -> usize {
-        self.goals
-            .values()
-            .filter(|goal| goal.run.is_some())
-            .count()
-    }
-
     pub fn wait_targets(&self) -> impl Iterator<Item = WorkerWait<'_>> {
         self.goals
             .values()
@@ -274,81 +241,14 @@ impl Goals {
     }
 
     pub fn shutdown(&mut self) -> io::Result<()> {
+        self.reap();
         let workers = self.shutdown_workers();
         let effect = self.shutdown_effect();
         workers.and(effect)
     }
 
-    fn shutdown_workers(&mut self) -> io::Result<()> {
-        self.reap();
-        let mut outcome = Ok(());
-        for goal in self.goals.values_mut() {
-            let Some(run) = goal.run.as_mut() else {
-                continue;
-            };
-            let stopped = match self.sandbox {
-                Some(Backend::Kvm(_)) => run.stop_supervisor(),
-                _ => run.terminate(),
-            };
-            let saved = stopped.and_then(|()| {
-                goal.finish(GoalState::Interrupted, None, None);
-                persist_outcome(self.store.as_ref(), goal)
-            });
-            if let Err(error) = saved {
-                eprintln!("clavenard worker shutdown: {error}");
-                if outcome.is_ok() {
-                    outcome = Err(error);
-                }
-            }
-        }
-        outcome
-    }
-
     pub fn reap(&mut self) {
-        for goal in self.goals.values_mut() {
-            let Some(run) = goal.run.as_mut() else {
-                continue;
-            };
-            let (mut state, mut exit_code, mut output) = match run.poll() {
-                Ok(None) => continue,
-                Ok(Some(Completion::Exit { code, stdout })) => (
-                    if code == Some(0) {
-                        GoalState::Succeeded
-                    } else {
-                        GoalState::Failed
-                    },
-                    code,
-                    Some(stdout),
-                ),
-                Ok(Some(Completion::Deadline)) => (GoalState::TimedOut, None, None),
-                Ok(Some(Completion::CpuLimit)) => (GoalState::CpuLimit, None, None),
-                Ok(Some(Completion::OutputLimit)) => (GoalState::OutputLimit, None, None),
-                Err(error) => {
-                    eprintln!("clavenard worker supervision: {error}");
-                    (GoalState::Failed, None, None)
-                }
-            };
-            if state == GoalState::Succeeded
-                && let Some(Backend::Kvm(machine)) = &self.sandbox
-            {
-                match machine.confirm(
-                    goal.summary.id.as_str(),
-                    output.as_deref().unwrap_or_default(),
-                ) {
-                    Ok(receipt) => goal.summary.machine = Some(receipt),
-                    Err(error) => {
-                        eprintln!("clavenard machine receipt: {error}");
-                        state = GoalState::Failed;
-                        exit_code = None;
-                        output = None;
-                    }
-                }
-            }
-            goal.finish(state, exit_code, output);
-            if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
-                let _ = persistence_error(error);
-            }
-        }
+        self.reap_workers();
         self.reap_effect();
     }
 
@@ -842,199 +742,6 @@ impl Goals {
         }
     }
 
-    fn start(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
-        if self
-            .active_effect
-            .as_ref()
-            .is_some_and(|active| &active.goal == id)
-        {
-            return Reply::error(
-                ErrorCode::InvalidState,
-                "the goal has an in-flight provider operation",
-            );
-        }
-        let running = self.active_workers();
-        let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        };
-        if goal.summary.state != GoalState::Ready {
-            return Reply::error(ErrorCode::InvalidState, "only a ready goal can start");
-        }
-        if goal
-            .input_receipt()
-            .is_some_and(|receipt| receipt.state == InputState::Discarded)
-        {
-            return Reply::error(
-                ErrorCode::InvalidState,
-                "issue the input grant again after recovery",
-            );
-        }
-        if running >= usize::from(self.worker_slots) {
-            return Reply::error(ErrorCode::Limit, "all configured worker slots are in use");
-        }
-        if goal
-            .summary
-            .definition
-            .as_ref()
-            .is_some_and(|pin| self.definitions.lookup(pin).is_none())
-        {
-            return Reply::error(
-                ErrorCode::Unavailable,
-                "the goal definition digest is unavailable",
-            );
-        }
-        let Some(sandbox) = &self.sandbox else {
-            return Reply::error(
-                ErrorCode::Unavailable,
-                "this daemon has no configured sandbox",
-            );
-        };
-        if goal
-            .summary
-            .sandbox_sha256
-            .as_deref()
-            .is_some_and(|requested| requested != sandbox.policy_sha256())
-        {
-            return Reply::error(
-                ErrorCode::Conflict,
-                "the admitted execution profile differs",
-            );
-        }
-        if !sandbox.accepts_input() && goal.input.is_some() {
-            return Reply::error(
-                ErrorCode::Forbidden,
-                "the offline machine does not accept a retained input",
-            );
-        }
-        if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
-            let checkpoint = match store.checkpoint(id) {
-                Ok(checkpoint) => checkpoint,
-                Err(error) => return persistence_error(error),
-            };
-            if let Some(current) = checkpoint.as_ref().filter(|checkpoint| {
-                checkpoint.manifest.goal.checkpoint_generation == Some(generation)
-            }) {
-                if current
-                    .manifest
-                    .sandbox_sha256
-                    .as_deref()
-                    .is_some_and(|policy| policy != sandbox.policy_sha256())
-                {
-                    return Reply::error(
-                        ErrorCode::Unavailable,
-                        "the checkpoint sandbox policy digest is unavailable",
-                    );
-                }
-                if let Some(input) = current.manifest.required_input()
-                    && goal.input_receipt().is_none_or(|current| {
-                        current.state != InputState::Issued
-                            || !input.permits_reissued_snapshot(current)
-                    })
-                {
-                    return Reply::error(
-                        ErrorCode::InvalidState,
-                        "restore the checkpoint input before starting",
-                    );
-                }
-            }
-        }
-        let mut admitted = goal.summary.clone();
-        admitted.state = GoalState::Running;
-        admitted.worker_sha256 = Some(sandbox.worker_sha256().into());
-        admitted.sandbox_sha256 = Some(sandbox.policy_sha256().into());
-        admitted.module_sha256 = sandbox.module_sha256().map(str::to_owned);
-        let mut dispatched = goal.input_receipt().cloned();
-        if let Some(receipt) = &mut dispatched
-            && receipt.state == InputState::Issued
-        {
-            receipt.state = InputState::Dispatched;
-        }
-        let domain = match sandbox.prepare_domain(id.as_str()) {
-            Ok(domain) => domain,
-            Err(error) => {
-                eprintln!("clavenard worker resource domain: {error}");
-                return Reply::error(
-                    ErrorCode::Unavailable,
-                    "could not prepare the worker domain",
-                );
-            }
-        };
-        if let Some(store) = &self.store {
-            let identity = match domain.as_ref().map(Domain::identity).transpose() {
-                Ok(identity) => identity,
-                Err(error) => return persistence_error(error),
-            };
-            if let Err(error) =
-                store.admit(owner, &admitted, dispatched.as_ref(), identity.as_ref())
-            {
-                return persistence_error(error);
-            }
-        }
-        match sandbox.spawn(
-            id.as_str(),
-            domain,
-            goal.summary.timeout_ms,
-            goal.summary.cpu_ms,
-            goal.input.as_ref(),
-        ) {
-            Ok(run) => {
-                goal.run = Some(run);
-                if let Some(input) = goal.input.as_mut() {
-                    input.dispatch();
-                }
-                goal.summary = admitted;
-                Reply::Goal {
-                    goal: goal.summary.clone(),
-                }
-            }
-            Err(error) => {
-                eprintln!("clavenard worker launch: {error}");
-                if let Err(error) = persist_summary(
-                    self.store.as_ref(),
-                    owner,
-                    &goal.summary,
-                    goal.input_receipt(),
-                ) {
-                    admitted.state = GoalState::Interrupted;
-                    admitted.outcome = Some(GoalState::Interrupted);
-                    goal.summary = admitted;
-                    return persistence_error(error);
-                }
-                Reply::error(ErrorCode::Unavailable, "the sandbox could not start")
-            }
-        }
-    }
-
-    fn cancel(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
-        let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        };
-        match goal.summary.state {
-            GoalState::Running => {
-                let run = goal.run.as_mut().expect("running goal has a worker");
-                let stopped = match self.sandbox {
-                    Some(Backend::Kvm(_)) => run.stop_supervisor(),
-                    _ => run.terminate(),
-                };
-                if let Err(error) = stopped {
-                    eprintln!("clavenard worker cancellation: {error}");
-                    return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
-                }
-            }
-            GoalState::Ready | GoalState::Paused | GoalState::Cancelled => {}
-            _ => return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome"),
-        }
-        goal.finish(GoalState::Cancelled, None, None);
-        if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
-            return persistence_error(error);
-        }
-        let reply = Reply::Goal {
-            goal: goal.summary.clone(),
-        };
-        self.stop_effect(id, None);
-        reply
-    }
-
     fn close(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
         match self.goals.get_mut(id).filter(|goal| goal.owner == owner) {
             Some(goal) => {
@@ -1130,28 +837,6 @@ impl Goals {
             .map(|goal| goal.summary.clone())
             .collect();
         Reply::GoalList { goals }
-    }
-
-    fn usage(&self, owner: libc::uid_t, id: GoalId) -> Reply {
-        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        };
-        let (usage, complete) = match &goal.run {
-            Some(run) => (run.usage(), false),
-            None => (Ok(goal.usage), true),
-        };
-        match usage {
-            Ok(Some(usage)) => Reply::GoalUsage {
-                id,
-                complete,
-                usage,
-            },
-            Ok(None) => Reply::error(ErrorCode::Unavailable, "this goal has no cgroup usage"),
-            Err(error) => {
-                eprintln!("clavenard worker resource accounting: {error}");
-                Reply::error(ErrorCode::Unavailable, "could not read cgroup usage")
-            }
-        }
     }
 
     fn result(&self, owner: libc::uid_t, id: GoalId) -> Reply {

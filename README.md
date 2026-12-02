@@ -579,6 +579,16 @@ python3 -B tests/test_clavenard.py
 CLV_HOSTED_BWRAP="$(command -v bwrap)" python3 -B tests/test_clavenard.py
 ```
 
+Run the suite in a delegated user service to include cgroup admission,
+usage accounting and worker recovery checks.
+
+```sh
+systemd-run --user --wait --pipe --collect \
+  -p Delegate=yes -p DelegateSubgroup=manager \
+  --setenv=CLV_HOSTED_DELEGATED=1 --setenv=CLV_HOSTED_BWRAP="$(command -v bwrap)" \
+  /usr/bin/python3 -B "$PWD/tests/test_clavenard.py"
+```
+
 ### Verify the Hosted organizer
 
 Use the same AMD64 Linux prerequisites. Run Ollama on loopback with cloud

@@ -1,6 +1,6 @@
 //! Wait for control traffic, worker activity and shutdown signals.
 
-use crate::sandbox::WorkerWait;
+use crate::process::WorkerWait;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
