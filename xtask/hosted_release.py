@@ -1,6 +1,7 @@
 """Build a versioned Hosted Linux bundle from a clean Core checkout."""
 
 import argparse
+from fcntl import LOCK_EX, LOCK_NB, flock
 from gzip import GzipFile
 from hashlib import file_digest
 import json
@@ -9,13 +10,14 @@ from pathlib import Path
 import platform
 import re
 import stat
-from shutil import copyfile
+from shutil import copyfile, copytree
 from subprocess import check_output, run
 import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
 from native_release import ROOT, package_version, source_revision
+from machine_record import sync_directory
 
 
 TARGET = "x86_64-unknown-linux-gnu"
@@ -182,16 +184,61 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     return destination
 
 
+def install_bundle(bundle, prefix, expected):
+    bundle = bundle.resolve()
+    prefix = prefix.absolute()
+    if prefix.resolve().is_relative_to(bundle):
+        raise ValueError("the installation prefix must be outside the input bundle")
+    release = verify_bundle(bundle, expected)
+    prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
+    releases = prefix / "releases"
+    releases.mkdir(mode=0o700, exist_ok=True)
+    for path in (prefix, releases):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("the Hosted prefix must be controlled by the installing user")
+    lock = os.open(prefix / "install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    destination = releases / release["manifest_sha256"]
+    with os.fdopen(lock, "rb") as owner:
+        if not stat.S_ISREG(os.fstat(owner.fileno()).st_mode):
+            raise ValueError("expected a regular Hosted installation lock")
+        flock(owner, LOCK_EX | LOCK_NB)
+        if destination.exists():
+            if destination.is_symlink():
+                raise ValueError("the installed release path is a symbolic link")
+            verify_bundle(destination, expected)
+        else:
+            with TemporaryDirectory(prefix=".hosted-install-", dir=releases) as directory:
+                copied = Path(directory) / "bundle"
+                copytree(bundle, copied)
+                verify_bundle(copied, expected)
+                copied.rename(destination)
+                sync_directory(releases)
+    return release | {"installed": str(destination)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/hosted-release")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--bundle-dir", type=Path)
     action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
+    action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
+    parser.add_argument("--prefix", type=Path)
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     args = parser.parse_args()
+    if args.install is not None:
+        if args.prefix is None or args.manifest_sha256 is None:
+            parser.error("--install requires --prefix and --manifest-sha256")
+        try:
+            print(json.dumps(install_bundle(args.install, args.prefix, args.manifest_sha256), sort_keys=True))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
+    if args.prefix is not None:
+        parser.error("--prefix requires --install")
     if args.verify is not None:
         try:
             print(json.dumps(verify_bundle(args.verify, args.manifest_sha256), sort_keys=True))
