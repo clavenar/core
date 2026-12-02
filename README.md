@@ -186,6 +186,30 @@ separately built AMD64 native release. After selecting a release with
 python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest_digest"
 ```
 
+#### Run the packaged Wasm classifier
+
+Generate a measured worker profile using the approved bundle and your
+Bubblewrap executable. Start a test daemon in a private runtime directory.
+
+```sh
+wasm_run=$(mktemp -d)
+python3 -B xtask/hosted_release.py --wasm-profile "$bundle" \
+  --manifest-sha256 "$manifest_digest" --launcher "$(command -v bwrap)" \
+  > "$wasm_run/worker.json"
+"$prefix/current/bin/clavenard" serve "$wasm_run" --sandbox "$wasm_run/worker.json"
+```
+
+From another terminal, pass the same runtime directory to the
+`clavenard goal` commands to create, start and inspect a goal. The
+result for the sample counts is `09000000`, a four-byte little-endian 9.
+Use the acceptance script to exercise the packaged worker and approved
+module together.
+
+```sh
+python3 -B tests/verify_hosted_wasm.py --bubblewrap "$(command -v bwrap)" \
+  --hosted-bundle "$bundle" --manifest-sha256 "$manifest_digest"
+```
+
 ### Back up Hosted state
 
 Stop the daemon before copying its SQLite ledger. For the packaged
