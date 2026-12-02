@@ -33,6 +33,8 @@ BROKER_FILES = (
     "platforms/qemu-riscv64-virt/mcp_backend.py",
     "platforms/qemu-riscv64-virt/ollama_backend.py",
 )
+LAUNCHER_DIRECTORY = "platforms/qemu-riscv64-virt"
+LAUNCHER_MANIFEST = f"{LAUNCHER_DIRECTORY}/LAUNCHER-SHA256SUMS"
 NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in (
     "boot_bundle", "boot_images", "host_bridge", "machine_account",
     "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
@@ -62,6 +64,12 @@ def package_files(directory):
             raise ValueError(f"invalid Hosted package entry {relative}")
         entries[relative] = path
     return entries
+
+
+def launcher_measurements(checksums):
+    return "".join(f"{pin}  {Path(name).name}\n"
+                   for name, pin in sorted(checksums.items())
+                   if str(Path(name).parent) == LAUNCHER_DIRECTORY and name.endswith(".py")).encode("ascii")
 
 
 def verify_bundle(directory, expected=None):
@@ -113,6 +121,13 @@ def verify_bundle(directory, expected=None):
                                                or metadata["publication_input"] != 1
                                                or metadata.get("publication_backup") not in (2, 3)):
         raise ValueError("unrecognized Hosted publication input capability")
+    launcher_pin = metadata.get("launcher_manifest_sha256")
+    if launcher_pin is not None:
+        entry = files.get(LAUNCHER_MANIFEST)
+        if (entry is None or admitted[LAUNCHER_MANIFEST] != launcher_pin
+                or f"{LAUNCHER_DIRECTORY}/host_bridge.py" not in admitted
+                or read_limited(entry, 16384) != launcher_measurements(admitted)):
+            raise ValueError("the packaged Goal Machine launcher differs from its manifest")
     if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
                                         or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
         raise ValueError("invalid Hosted ledger schema capability")
@@ -206,6 +221,11 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
             (bindir / binary).chmod(0o755)
         package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES,
                                     "hosted/systemd/clavenard.service", "hosted/systemd/service.json"))
+        launcher_files = package_files(directory)
+        launcher_catalogue = launcher_measurements({name: digest(path) for name, path in launcher_files.items()
+                                                  if name.startswith(LAUNCHER_DIRECTORY + "/")})
+        (directory / LAUNCHER_MANIFEST).write_bytes(launcher_catalogue)
+        metadata["launcher_manifest_sha256"] = sha256(launcher_catalogue).hexdigest()
         bridge = directory / "platforms/qemu-riscv64-virt/host_bridge.py"
         run([sys.executable, "-EB", bridge, "--help"], cwd=directory, check=True, stdout=DEVNULL)
         assets = directory / "assets"
