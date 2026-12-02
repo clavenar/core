@@ -151,6 +151,12 @@ def verify_switch(bundle, pin, previous, previous_pin):
         unit = start_service(prefix, runtime, state)
         try:
             measured_service(unit, prefix, previous_pin)
+            if next_schema is not None:
+                staged = installation_command("--install", bundle, "--prefix", prefix, "--manifest-sha256", pin)
+                staged.check_returncode()
+                receipt = json.loads(staged.stdout)
+                assert receipt["manifest_sha256"] == pin and receipt["activated"] is False
+                measured_service(unit, prefix, previous_pin)
             goal = create(runtime, "Preserve state across a release switch")
             require(runtime, "goal-close", "goal", id=goal)
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
@@ -168,9 +174,6 @@ def verify_switch(bundle, pin, previous, previous_pin):
         if next_schema is None:
             install(bundle, prefix, pin)
         else:
-            staged = installation_command("--install", bundle, "--prefix", prefix,
-                                          "--manifest-sha256", pin)
-            staged.check_returncode()
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
                                             "--state", state)
