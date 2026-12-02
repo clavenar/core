@@ -21,6 +21,23 @@ def read_limited(path, limit):
     return data
 
 
+def verified_network_profile(metadata, kernel_name):
+    profile = metadata.get("network_profile")
+    if profile is None and not kernel_name.endswith("-tls.elf"):
+        return None
+    if (not kernel_name.endswith("-tls.elf") or metadata.get("kernel_features") != ["tls-probe"]
+            or not isinstance(profile, dict) or set(profile) != {"profile_sha256", "trust_anchor_sha256"}):
+        raise ValueError("inconsistent native TLS build metadata")
+    purposes = {"https", "https_secondary", "https_tertiary", "https_quaternary"}
+    anchors = profile["trust_anchor_sha256"]
+    if not isinstance(anchors, dict) or "https" not in anchors or anchors.keys() - purposes:
+        raise ValueError("native TLS bundle is missing its configured trust anchors")
+    for value in (profile["profile_sha256"], *anchors.values()):
+        if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):
+            raise ValueError("invalid native TLS profile measurement")
+    return profile
+
+
 def boot_bundle(directory, expected=None):
     raw = read_limited(directory / "SHA256SUMS", 16384)
     manifest = sha256(raw).hexdigest()
@@ -53,6 +70,9 @@ def boot_bundle(directory, expected=None):
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
+    network = verified_network_profile(metadata, images[0])
+    if network is not None:
+        release["native_network"] = network
     version = tuple(map(int, metadata["kernel_version"].split(".")))
     if "local_checkpoint_template" in metadata or version >= (0, 4, 198):
         name = "local-checkpoint.img"
