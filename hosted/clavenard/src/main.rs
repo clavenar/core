@@ -10,6 +10,7 @@ mod ledger;
 mod linux_elf;
 mod local;
 mod machine;
+mod notify;
 mod protocol;
 
 mod publication;

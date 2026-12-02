@@ -103,6 +103,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
         effective_uid(),
     )?;
     let endpoint = Endpoint::bind(runtime)?;
+    crate::notify::ready()?;
     let mut clients: Vec<Client> = Vec::new();
 
     loop {
