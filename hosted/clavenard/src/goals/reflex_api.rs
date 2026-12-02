@@ -1,6 +1,6 @@
 use super::{Goal, GoalId, GoalState, Goals, InputState, persistence_error};
 use crate::protocol::{ErrorCode, Reply};
-use crate::reflex::{GrantObservation, Mode, Rule, WatchChange};
+use crate::reflex::{ActionState, GrantObservation, Mode, Rule, Watch, WatchChange};
 use std::io;
 
 impl Goals {
@@ -23,11 +23,11 @@ impl Goals {
                 "a denial watch needs a tracked reason and threshold from 1 to 16",
             );
         }
-        let grant_id = if rule.mode == Mode::Preview {
+        let grant_id = if rule.mode != Mode::Observe {
             let Some(grant) = goal.grant_observation() else {
                 return Reply::error(
                     ErrorCode::InvalidState,
-                    "a revocation preview needs a current input grant",
+                    "a revocation rule needs a current input grant",
                 );
             };
             Some(grant.id.to_owned())
@@ -44,6 +44,30 @@ impl Goals {
             }
             Err(error) => persistence_error(error),
         }
+    }
+
+    pub(super) fn apply_reflex(
+        &mut self,
+        owner: libc::uid_t,
+        id: GoalId,
+        watch: Watch,
+    ) -> io::Result<()> {
+        let grant = watch
+            .grant_id
+            .as_deref()
+            .expect("revocation target was bound at arm time");
+        let action = match self.revoke_input(owner, id.clone(), Some(grant)) {
+            Reply::GoalInput { input, .. } if input.state == InputState::Revoked => {
+                ActionState::Applied
+            }
+            Reply::Error {
+                code: ErrorCode::Conflict | ErrorCode::InvalidState | ErrorCode::NotFound,
+                ..
+            } => ActionState::Expired,
+            _ => ActionState::Failed,
+        };
+        let store = self.store.as_ref().expect("a pending reflex was persisted");
+        store.settle_reflex(&id, watch.generation, action)
     }
 
     pub(super) fn change_reflex(

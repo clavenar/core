@@ -44,7 +44,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET [--mcp-evidence REQUEST]
        clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
-       clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD [--mode observe|preview]
+       clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD [--mode observe|preview|revoke-input]
        clavenard reflex ABSOLUTE_RUNTIME_DIR <collect|disarm> GOAL GENERATION
        clavenard reflex ABSOLUTE_RUNTIME_DIR status GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";

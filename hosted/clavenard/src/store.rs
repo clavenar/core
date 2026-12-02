@@ -8,7 +8,7 @@ use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::protocol::ErrorCode;
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
-use crate::reflex::{self, GrantObservation, Rule, Watch, WatchChange};
+use crate::reflex::{self, ActionState, GrantObservation, Rule, Watch, WatchChange};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
@@ -337,7 +337,7 @@ impl Store {
         category: EventCategory,
         reason: ErrorCode,
         grant: Option<GrantObservation<'_>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<Watch>> {
         events::record(&self.connection, id, category, reason, grant)
     }
 
@@ -352,6 +352,15 @@ impl Store {
         grant_id: Option<String>,
     ) -> io::Result<Watch> {
         reflex::arm(&self.connection, id, rule, grant_id)
+    }
+
+    pub fn settle_reflex(
+        &self,
+        id: &GoalId,
+        generation: u32,
+        action: ActionState,
+    ) -> io::Result<()> {
+        reflex::settle(&self.connection, id, generation, action)
     }
 
     pub fn change_reflex(

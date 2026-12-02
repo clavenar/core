@@ -18,6 +18,7 @@ pub enum Mode {
     #[default]
     Observe,
     Preview,
+    RevokeInput,
 }
 
 impl Mode {
@@ -69,6 +70,15 @@ pub struct GrantObservation<'a> {
     pub running: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActionState {
+    Pending,
+    Applied,
+    Expired,
+    Failed,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Watch {
@@ -84,6 +94,8 @@ pub struct Watch {
     pub grant_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prediction: Option<Prediction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionState>,
 }
 
 fn first_generation() -> u32 {
@@ -92,10 +104,11 @@ fn first_generation() -> u32 {
 
 impl Watch {
     fn valid(&self) -> bool {
-        let preview = self.rule.mode == Mode::Preview;
+        let scoped = self.rule.mode != Mode::Observe;
         let triggered = matches!(self.state, WatchState::Triggered | WatchState::Collected);
-        if preview != self.grant_id.is_some()
-            || (preview && triggered) != self.prediction.is_some()
+        if scoped != self.grant_id.is_some()
+            || (scoped && triggered) != self.prediction.is_some()
+            || (self.rule.mode == Mode::RevokeInput && triggered) != self.action.is_some()
             || self
                 .grant_id
                 .as_deref()
@@ -161,6 +174,7 @@ pub fn arm(
         trigger: None,
         grant_id,
         prediction: None,
+        action: None,
     };
     write(&tx, goal, &watch)?;
     tx.commit().map_err(io::Error::other)?;
@@ -191,15 +205,15 @@ pub fn observe(
     goal: &GoalId,
     event: DenialEvent,
     grant: Option<GrantObservation<'_>>,
-) -> io::Result<()> {
+) -> io::Result<Option<Watch>> {
     let Some(mut watch) = get(database, goal)? else {
-        return Ok(());
+        return Ok(None);
     };
     if watch.state != WatchState::Armed
         || event.sequence <= watch.after_sequence
         || !watch.rule.accepts(&event)
     {
-        return Ok(());
+        return Ok(None);
     }
     watch.matches += 1;
     if watch.matches == watch.rule.threshold {
@@ -214,13 +228,54 @@ pub fn observe(
             });
         }
     }
-    write(database, goal, &watch)
+    if watch.state == WatchState::Triggered && watch.rule.mode == Mode::RevokeInput {
+        watch.action = Some(
+            if watch
+                .prediction
+                .as_ref()
+                .is_some_and(|prediction| prediction.would_revoke)
+            {
+                ActionState::Pending
+            } else {
+                ActionState::Expired
+            },
+        );
+    }
+    write(database, goal, &watch)?;
+    Ok((watch.action == Some(ActionState::Pending)).then_some(watch))
 }
 
 #[derive(Clone, Copy)]
 pub enum WatchChange {
     Disarm,
     Collect,
+}
+
+pub fn settle(
+    database: &Connection,
+    goal: &GoalId,
+    generation: u32,
+    action: ActionState,
+) -> io::Result<()> {
+    let tx = database.unchecked_transaction().map_err(io::Error::other)?;
+    let Some(mut watch) = get(&tx, goal)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "pending reflex no longer exists",
+        ));
+    };
+    if watch.generation != generation
+        || watch.action != Some(ActionState::Pending)
+        || action == ActionState::Pending
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the current reflex does not accept that action result",
+        ));
+    }
+    watch.action = Some(action);
+    write(&tx, goal, &watch)?;
+    tx.commit().map_err(io::Error::other)
 }
 
 pub fn change(
@@ -237,6 +292,12 @@ pub fn change(
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "watch generation has changed",
+        ));
+    }
+    if watch.action == Some(ActionState::Pending) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "wait for the reflex action to settle",
         ));
     }
     watch.state = match (watch.state, action) {

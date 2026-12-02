@@ -2,7 +2,7 @@
 
 use crate::goals::GoalId;
 use crate::protocol::{ErrorCode, Operation, Reply};
-use crate::reflex::GrantObservation;
+use crate::reflex::{GrantObservation, Watch};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -125,12 +125,12 @@ pub fn record(
     category: EventCategory,
     reason: ErrorCode,
     grant: Option<GrantObservation<'_>>,
-) -> io::Result<()> {
+) -> io::Result<Option<Watch>> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
     let sequence = latest(&tx, goal)?.checked_add(1).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "goal event sequence exhausted")
     })?;
-    crate::reflex::observe(
+    let pending = crate::reflex::observe(
         &tx,
         goal,
         DenialEvent {
@@ -158,7 +158,8 @@ pub fn record(
         params![goal.as_str(), sequence.saturating_sub(RETAINED_EVENTS)],
     )
     .map_err(io::Error::other)?;
-    tx.commit().map_err(io::Error::other)
+    tx.commit().map_err(io::Error::other)?;
+    Ok(pending)
 }
 
 pub fn log(database: &Connection, goal: &GoalId, query: &EventQuery) -> io::Result<EventLog> {

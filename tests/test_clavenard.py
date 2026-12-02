@@ -538,6 +538,20 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(stale["prediction"], predicted | {"would_revoke": False})
             self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal), replacement)
 
+    def test_denial_threshold_revokes_only_the_armed_grant(self):
+        with serve(self.runtime, "--state", self.runtime / "state"):
+            goal = create(self.runtime)
+            rule = {"category": "input-grant", "reason": "invalid-state", "threshold": 2, "mode": "revoke-input"}
+            original = require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")
+            require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="bb")
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal), original)
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="bb")
+            fired = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual(fired["action"], "applied")
+            receipt = require(self.runtime, "goal-input-status", "goal-input", id=goal)["input"]
+            self.assertEqual(receipt, original["input"] | {"state": "revoked"})
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
