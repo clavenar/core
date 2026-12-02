@@ -136,6 +136,7 @@ pub enum RenameJournalFormat {
     TreeWithDigest = 5,
     TreeWithRevision = 6,
     FullTree = 7,
+    ExtendedTree = 8,
 }
 
 impl RenameJournalFormat {
@@ -154,23 +155,30 @@ impl RenameJournalFormat {
     pub const fn supports_directories(self) -> bool {
         matches!(
             self,
-            Self::Tree | Self::TreeWithDigest | Self::TreeWithRevision | Self::FullTree
+            Self::Tree
+                | Self::TreeWithDigest
+                | Self::TreeWithRevision
+                | Self::FullTree
+                | Self::ExtendedTree
         )
     }
 
     pub const fn records_batch_digest(self) -> bool {
         matches!(
             self,
-            Self::TreeWithDigest | Self::TreeWithRevision | Self::FullTree
+            Self::TreeWithDigest | Self::TreeWithRevision | Self::FullTree | Self::ExtendedTree
         )
     }
 
     pub const fn records_revision(self) -> bool {
-        matches!(self, Self::TreeWithRevision | Self::FullTree)
+        matches!(
+            self,
+            Self::TreeWithRevision | Self::FullTree | Self::ExtendedTree
+        )
     }
 
     pub const fn saves_empty_directories(self) -> bool {
-        matches!(self, Self::FullTree)
+        matches!(self, Self::FullTree | Self::ExtendedTree)
     }
 }
 
@@ -278,6 +286,7 @@ impl RenameJournalStatus {
             5 => RenameJournalFormat::TreeWithDigest,
             6 => RenameJournalFormat::TreeWithRevision,
             7 => RenameJournalFormat::FullTree,
+            8 => RenameJournalFormat::ExtendedTree,
             _ => return None,
         };
         let writable = match writable {

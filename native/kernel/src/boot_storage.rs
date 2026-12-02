@@ -41,6 +41,9 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
         Err(error) => {
             uart::write(match error {
                 JournalLoadError::TooSmall => match format {
+                    RenameJournalFormat::ExtendedTree => {
+                        b"durable rename journal needs seventeen sectors\r\n"
+                    }
                     RenameJournalFormat::Single => {
                         b"durable rename journal needs three sectors\r\n"
                     }
@@ -70,6 +73,7 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
         journal.reject_recovery();
         return None;
     }
+    fs.set_durable_format(format);
     if let Some(files) = saved {
         if files
             .revision()

@@ -19,6 +19,13 @@ const PAYLOAD_CAPACITY: usize = SHA256_BYTES
     + WRITABLE_FILE_COUNT * (1 + ENTRY_HEADER_BYTES + NAME_LIMIT + WRITABLE_FILE_CAPACITY);
 const _: () = assert!(DIRECTORY_COUNT <= u8::MAX as usize && NAME_LIMIT <= u8::MAX as usize);
 
+const fn file_limit(format: RenameJournalFormat) -> usize {
+    match format {
+        RenameJournalFormat::ExtendedTree => WRITABLE_FILE_COUNT,
+        _ => LEGACY_FILE_COUNT,
+    }
+}
+
 pub(super) struct SavedFile {
     parent: DirectoryId,
     name: Name,
@@ -136,9 +143,10 @@ impl SavedFiles {
             | RenameJournalFormat::Tree
             | RenameJournalFormat::TreeWithDigest
             | RenameJournalFormat::TreeWithRevision
-            | RenameJournalFormat::FullTree => decode_length(payload)?,
+            | RenameJournalFormat::FullTree
+            | RenameJournalFormat::ExtendedTree => decode_length(payload)?,
         };
-        if count > LEGACY_FILE_COUNT || (count == 0 && !format.records_batch_digest()) {
+        if count > file_limit(format) || (count == 0 && !format.records_batch_digest()) {
             return None;
         }
         if format.supports_directories() {
@@ -387,6 +395,10 @@ fn encode_directories<'a>(
 }
 
 impl RamFs {
+    pub(crate) fn set_durable_format(&mut self, format: RenameJournalFormat) {
+        self.writable_file_limit = file_limit(format);
+    }
+
     /// Called on the fresh filesystem before the first user task runs.
     pub(crate) fn restore_durable_files(&mut self, saved: SavedFiles, format: RenameJournalFormat) {
         if let Some(revision) = saved.publication.as_ref().and_then(|saved| saved.revision) {

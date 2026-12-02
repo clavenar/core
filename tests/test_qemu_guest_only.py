@@ -5175,6 +5175,33 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal create --durable", b"cannot create durable goal")
             self.assertEqual(journal.read_bytes(), final)
 
+    def test_extended_tree_recovers_eight_reviewed_files(self):
+        with TemporaryDirectory(prefix="clavenar-extended-tree-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM08".ljust(17 * 512, b"\0"))
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal ready", boot.splitlines())
+                self.shell.command("mkdir /work")
+                for index in range(8):
+                    self.create_goal("--durable --publish-under /work")
+                    self.expect_line(f"goal stage-create note{index}.txt content{index}", b"creation staged")
+                    self.assertIn(b"goal child=0x", self.shell.command("goal run hello"))
+                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                    self.assertIn(b"ready to commit", self.shell.command("goal diff --via echo"))
+                    receipt = self.expect_durable_commit(b"creation committed")
+                    self.expect_line("goal close", b"goal closed")
+                self.assertIn(b"generation=0x0000000000000008", receipt)
+                self.create_goal("--durable --publish-under /work")
+                self.expect_line("goal stage-create extra.txt excess", b"cannot stage creation")
+            image = journal.read_bytes()
+            with self.boot_shell(journal, read_only=True) as boot:
+                self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
+                self.assertIn(b"durable_format=extended-tree journal_writes=unavailable",
+                              self.shell.command("goal status --durable"))
+                for index in range(8):
+                    self.expect_line(f"cat /work/note{index}.txt", f"content{index}".encode())
+            self.assertEqual(journal.read_bytes(), image)
+
     def test_full_tree_rejects_detached_empty_directories(self):
         with TemporaryDirectory() as directory:
             journal = Path(directory) / "tree.img"
