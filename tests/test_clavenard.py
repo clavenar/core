@@ -652,6 +652,30 @@ class McpTest(unittest.TestCase):
                 self.assertEqual((budget["held_calls"], budget["available_calls"]), (0, 1))
             self.assertEqual(calls, [])
 
+    def test_mcp_dispatch_is_recovered_without_repeating_the_call(self):
+        called, release = Event(), Event()
+
+        def hold_tool_reply():
+            called.set()
+            release.wait(timeout=3)
+
+        with mcp_search_fixture(drop_reply=True, before_tool_reply=hold_tool_reply) as (port, calls):
+            try:
+                args = self.arguments(port)
+                with serve(self.runtime, *args) as daemon:
+                    goal = self.begin()
+                    self.assertTrue(called.wait(timeout=3))
+                    daemon.kill()
+                    daemon.wait(timeout=3)
+                with serve(self.runtime, *args):
+                    receipt = self.settle(goal)
+                    self.assertEqual(receipt["operation"]["state"], "unknown")
+                    self.assertEqual(require(self.runtime, "tool-dispatch", "tool-operation", id=goal,
+                                             request_id=self.request_id), receipt)
+                self.assertEqual(len(calls), 1)
+            finally:
+                release.set()
+
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
 class SandboxTest(unittest.TestCase):
