@@ -1222,6 +1222,23 @@ class McpTest(unittest.TestCase):
             self.assertLess(monotonic(), deadline)
             sleep(0.02)
 
+    def test_hosted_reopen_refuses_offline_goals_with_stored_provider_effects(self):
+        with mcp_search_fixture() as (port, calls):
+            args = self.arguments(port)
+            with serve(self.runtime, *args):
+                definition, = require(self.runtime, "definitions", "definitions")["agents"]
+                goal = create(self.runtime, definition=definition["pin"])
+                require(self.runtime, "model-reserve", "model-operation", id=goal, request_id=self.plan, tokens=12)
+            with sqlite3.connect(self.runtime / "state/goals.sqlite3") as ledger:
+                stored, = ledger.execute("SELECT summary FROM goals WHERE id=?", (goal,)).fetchone()
+                summary = json.loads(stored)
+                summary["egress"] = "offline"
+                ledger.execute("UPDATE goals SET summary=? WHERE id=?", (json.dumps(summary), goal))
+            refused = run([DAEMON, "serve", self.runtime, *args], capture_output=True, timeout=3)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b"offline goal contains stored provider effects", refused.stderr)
+            self.assertEqual(calls, [])
+
     def test_offline_audit_rejects_an_inconsistent_provider_receipt(self):
         with mcp_search_fixture() as (port, _), serve(self.runtime, *self.arguments(port)):
             definition, = require(self.runtime, "definitions", "definitions")["agents"]

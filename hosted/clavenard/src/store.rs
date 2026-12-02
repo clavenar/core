@@ -99,6 +99,23 @@ impl Store {
                     "invalid owner or goal record in Hosted state",
                 ));
             }
+            if !summary.egress.permits_providers() {
+                let effects: bool = self
+                    .connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM model_operations WHERE goal_id=?1)
+                         OR EXISTS(SELECT 1 FROM tool_operations WHERE goal_id=?1)",
+                        [&id],
+                        |row| row.get(0),
+                    )
+                    .map_err(io::Error::other)?;
+                if effects {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "offline goal contains stored provider effects",
+                    ));
+                }
+            }
             let output: Option<Vec<u8>> = row.get(3).map_err(io::Error::other)?;
             let usage_json: Option<String> = row.get(4).map_err(io::Error::other)?;
             let usage = usage_json
