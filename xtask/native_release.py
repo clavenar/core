@@ -67,7 +67,7 @@ def package_version(manifest):
 
 
 def portable_module(directory, name):
-    if name in ("text_rank", "text_bytes"):
+    if name in ("text_rank", "text_bytes", "text_words"):
         return build_wasm_module(directory, name, ROOT / "userspace/portable" / f"{name}.rs")
     return build_wasm_fixture(directory, name)
 
@@ -155,6 +155,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             ("wasi_stdout_fixture", "stdout"),
             ("wasi_stream_fixture", "stream"),
             ("wasi_command_fixture", "command"), ("local_rank_model", "text_rank"),
+            ("text_words_module", "text_words"),
         ):
             module = portable_module(output, fixture)
             modules[fixture] = module
