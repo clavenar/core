@@ -825,7 +825,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 for bindings, fd, rights in (
                     ("--wasi-stdout", 1, 64),
                     ("--wasi-stdout", 0, -8),
-                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 2),
+                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 34),
                     ("--wasi-stdin empty.bin", 1, -8),
                 ):
                     self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")

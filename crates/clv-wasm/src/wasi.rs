@@ -9,6 +9,7 @@ const MAX_IOVECS: usize = 4;
 const IOVEC_BYTES: usize = 8;
 const FDSTAT_BYTES: usize = 24;
 const FD_READ: u64 = 1 << 1;
+const FD_TELL: u64 = 1 << 5;
 const FD_WRITE: u64 = 1 << 6;
 
 const SUCCESS: i32 = 0;
@@ -29,6 +30,7 @@ pub(crate) enum Import {
     Write,
     Close,
     Stat,
+    Tell,
     ArgSizes,
     Args,
     EnvSizes,
@@ -43,6 +45,7 @@ impl Import {
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
             b"fd_fdstat_get" => Self::Stat,
+            b"fd_tell" => Self::Tell,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -56,7 +59,9 @@ impl Import {
         match self {
             Self::Read | Self::Write => (4, true),
             Self::Close => (1, true),
-            Self::Stat | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env => (2, true),
+            Self::Stat | Self::Tell | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env => {
+                (2, true)
+            }
             Self::Exit => (1, false),
         }
     }
@@ -71,12 +76,12 @@ impl Import {
         bindings: WasiBindings,
         required: &mut WasiBindings,
     ) -> Result<(), Error> {
-        // Read and write imports require a buffer on every run. Close and stat
-        // can report BADF for a descriptor that the caller did not bind.
+        // Read and write imports require a buffer on every run. Descriptor
+        // management can report BADF for a stream the caller did not bind.
         match self {
             Self::Read if bindings.stdin => required.stdin = true,
             Self::Write if bindings.stdout => required.stdout = true,
-            Self::Close | Self::Stat
+            Self::Close | Self::Stat | Self::Tell
                 if bindings.stdin || bindings.stdout || entry == EntryKind::Command => {}
             Self::Exit | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env
                 if entry == EntryKind::Command => {}
@@ -122,6 +127,15 @@ impl Import {
                 memory,
                 fuel,
             )?,
+            Self::Tell => match stdin.as_ref() {
+                Some(input) if arguments[0] == 0 && !input.closed => write_descriptor_result(
+                    arguments[1],
+                    &(input.position as u64).to_le_bytes(),
+                    memory,
+                    fuel,
+                )?,
+                _ => BADF,
+            },
             Self::ArgSizes | Self::EnvSizes => {
                 let sizes = if self == Self::ArgSizes {
                     command_arguments.sizes()
@@ -240,19 +254,28 @@ fn fdstat(
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
     let rights = match fd {
-        0 if stdin.is_some_and(|input| !input.closed) => FD_READ,
+        0 if stdin.is_some_and(|input| !input.closed) => FD_READ | FD_TELL,
         1 if stdout.is_some_and(|output| !output.closed) => FD_WRITE,
         _ => return Ok(BADF),
     };
-    let result = result as u32;
-    if memory.check_range(result, FDSTAT_BYTES).is_err() {
-        return Ok(FAULT);
-    }
     // Unknown file type, zero flags and no inheriting rights for in-memory streams.
     let mut stat = [0; FDSTAT_BYTES];
     stat[8..16].copy_from_slice(&rights.to_le_bytes());
-    fuel.charge(stat.len())?;
-    memory.write(result, 0, &stat)?;
+    write_descriptor_result(result, &stat, memory, fuel)
+}
+
+fn write_descriptor_result(
+    address: i32,
+    bytes: &[u8],
+    memory: &mut Memory,
+    fuel: &mut Fuel,
+) -> Result<i32, Error> {
+    let address = address as u32;
+    if memory.check_range(address, bytes.len()).is_err() {
+        return Ok(FAULT);
+    }
+    fuel.charge(bytes.len())?;
+    memory.write(address, 0, bytes)?;
     Ok(SUCCESS)
 }
 
@@ -481,7 +504,7 @@ mod tests {
         let mut observed = [255; FDSTAT_BYTES];
         memory.read(8, 0, &mut observed).unwrap();
         let mut expected = [0; FDSTAT_BYTES];
-        expected[8..16].copy_from_slice(&FD_READ.to_le_bytes());
+        expected[8..16].copy_from_slice(&(FD_READ | FD_TELL).to_le_bytes());
         assert_eq!(observed, expected);
         assert_eq!(close(0, Some(&mut input), None), SUCCESS);
         assert_eq!(
