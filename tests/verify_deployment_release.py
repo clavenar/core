@@ -235,6 +235,36 @@ def verify_native_recovery(report, options):
     return evidence
 
 
+def verify_native_upgrade(report, options):
+    previous = report["previous_native"]
+    roots = {arch: (Path(directory).resolve(), pin) for arch, directory, pin in options.previous_native}
+    candidates = {"rv64": options.rv64_bundle, "amd64": options.amd64_bundle}
+    accelerator = "kvm" if options.kvm else "tcg"
+    environment = os.environ | {"CLV_AMD64_ACCEL": accelerator}
+    results = []
+    for arch in candidates:
+        old, old_pin = roots[arch]
+        current = report["native"][arch]
+        command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", old, candidates[arch],
+                   "--first-sha256", old_pin, "--second-sha256", current["manifest_sha256"],
+                   "--revision", report["revision"], "--upgrade", "--json"]
+        result = run(command, capture_output=True, timeout=160, env=environment)
+        if result.returncode:
+            raise ValueError(f"native upgrade acceptance failed {result.stderr.decode(errors='replace').strip()}")
+        observed = json.loads(result.stdout)
+        for name, release in (("previous", previous), ("candidate", report)):
+            identity = observed[name]
+            boot = release["native"][arch]
+            if (identity["architecture"] != arch or identity["revision"] != release["revision"]
+                    or identity["core_version"] != release["core_version"]
+                    or any(identity[key] != boot[key] for key in ("manifest_sha256", "kernel_sha256", "initrd_sha256"))):
+                raise ValueError("native upgrade evidence differs from its pinned boot images")
+        if observed["amd64_accelerator"] != accelerator:
+            raise ValueError("native upgrade evidence has a different accelerator")
+        results.append(observed)
+    return results
+
+
 def check_standalone_inputs(report):
     rv64, amd64 = (report["native"][arch] for arch in ("rv64", "amd64"))
     if (not rv64.get("network") or rv64["network"] != amd64.get("network")
@@ -330,6 +360,8 @@ def run_acceptance(report, options):
         )
     if options.native_recovery:
         acceptance["native_recovery"] = verify_native_recovery(report, options)
+    if options.previous_native:
+        acceptance["native_upgrade"] = verify_native_upgrade(report, options)
     if options.hosted_kvm:
         from verify_hosted_machine import verify as verify_machine
         machine = verify_machine(options.amd64_bundle.resolve(), hosted,
