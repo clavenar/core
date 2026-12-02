@@ -181,6 +181,11 @@ def verify_switch(bundle, pin, previous, previous_pin):
         unit = start_service(prefix, runtime, state)
         try:
             upgraded = measured_service(unit, prefix, pin)
+            if next_schema is not None:
+                refused = installation_command("--rollback", "--prefix", prefix, "--manifest-sha256", previous_pin,
+                                               "--current-sha256", pin, "--state", state)
+                assert refused.returncode != 0 and b"Hosted goal ledger is locked" in refused.stderr
+                measured_service(unit, prefix, pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
             options = {"egress": "offline"} if offline_goal else {}
             later = create(runtime, "Commit a goal after the release upgrade", **options)
