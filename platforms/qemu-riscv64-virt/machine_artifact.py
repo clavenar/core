@@ -143,7 +143,14 @@ def published_files(payload):
     return revision, digest, files
 
 
-def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None, expected_batch=None):
+def renamed_files(base, source, destination):
+    files = base.files.copy()
+    files[destination.encode("utf-8")] = files.pop(source.encode("utf-8"))
+    return files
+
+
+def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None, expected_batch=None,
+                    expected_files=None):
     image = tree_image(path)
     latest = latest_tree(image)
     if latest is None:
@@ -157,6 +164,8 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
         if image != initial.image:
             raise ValueError("scratch journal rolled back or changed its base generation")
         return {**receipt, "state": "unchanged"}, None
+    if expected_files is not None and files != expected_files:
+        raise ValueError("the journal changed files outside the declared update")
     if requested is None or requested.encode() not in files:
         return receipt, None
     data = files[requested.encode()]

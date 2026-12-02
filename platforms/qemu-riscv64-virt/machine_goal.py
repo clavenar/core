@@ -276,6 +276,7 @@ class MachineGoal:
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.output_path = self.output_sha256 = None
+        self.expected_tree_files = None
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_sha256 = publication(spec)
         elif spec["definition"] == "rename-input":

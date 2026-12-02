@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
 from machine_artifact import (
-    approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, select_tree_file,
+    approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file,
 )
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -763,6 +763,8 @@ def main() -> int:
             parser.error("goal specification SHA-256 mismatch")
         if args.artifact_path and args.artifact_path != goal.output_path:
             parser.error("artifact path differs from the declared goal output")
+        if definition == "rename-input":
+            goal.expected_tree_files = renamed_files(base, provenance["guest_path"], goal.output_path)
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     if tree_source and (not args.standalone or args.machine_dir is None):

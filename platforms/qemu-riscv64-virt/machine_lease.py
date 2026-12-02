@@ -220,7 +220,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     try:
                         storage, artifact = inspect_scratch(disk, record.directory, artifact_path,
                                                             goal.output_sha256 if goal else None, base,
-                                                            goal.receipt.get("batch_sha256") if goal else None)
+                                                            goal.receipt.get("batch_sha256") if goal else None,
+                                                            expected_files=goal.expected_tree_files if goal else None)
                     except ValueError:
                         storage = {"state": "unconfirmed"}
                     if artifact_path and artifact is None:
