@@ -19,6 +19,33 @@ def install(bundle, prefix, pin):
     return prefix / "current"
 
 
+def installation_command(*arguments):
+    return run(["python3", "-B", ROOT / "xtask/hosted_release.py", *arguments],
+               capture_output=True, timeout=15)
+
+
+def verify_rollback_from_unusable_release(bundle, pin, previous, previous_pin):
+    with TemporaryDirectory(prefix="clv-hosted-rollback-") as directory:
+        root = Path(directory)
+        prefix = root / "prefix"
+        current = install(previous, prefix, previous_pin)
+        install(bundle, prefix, pin)
+        # A replaced executable must not prevent selection of the intact prior package.
+        (current / "bin/clavenard").write_bytes(b"damaged release")
+        damaged = installation_command("--status", "--prefix", prefix)
+        assert damaged.returncode != 0 and b"checkout" not in damaged.stderr, damaged.stderr
+        rolled_back = installation_command("--rollback", "--prefix", prefix,
+                                           "--manifest-sha256", previous_pin, "--current-sha256", pin)
+        rolled_back.check_returncode()
+        assert json.loads(rolled_back.stdout)["current"]["manifest_sha256"] == previous_pin
+        with serve(root / "run", "--state", root / "state", daemon=current / "bin/clavenard"):
+            require(root / "run", "features", "features")
+        refused = installation_command("--rollback", "--prefix", prefix,
+                                        "--manifest-sha256", pin, "--current-sha256", previous_pin)
+        assert refused.returncode != 0 and b"checksum differs" in refused.stderr, refused.stderr
+        return {"active_manifest_sha256": previous_pin, "refused_manifest_sha256": pin}
+
+
 def verify_direct(bundle, pin):
     with TemporaryDirectory(prefix="clv-hosted-package-") as directory:
         root = Path(directory)
