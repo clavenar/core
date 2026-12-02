@@ -65,7 +65,7 @@ def build_cargo_example(target_dir, example):
 
 
 def shell_instruction_clock(shift):
-    if ARCH == "amd64" and os.getenv("CLV_AMD64_ACCEL") == "kvm":
+    if ACCEL == "kvm":
         return ()  # KVM uses a hardware timer and does not support -icount.
     # Pace idle time while the guest waits for host input. With sleep=off, QEMU
     # can jump to the far-future machine timer when the prompt parks.
@@ -1726,9 +1726,11 @@ class GuestOnlyShellTest(unittest.TestCase):
         self.assertIsNotNone(goal, output)
         return goal[1]
 
-    def read_goal_cpu_time(self):
-        output = self.shell.command("goal budget")
-        match = re.search(rb"(?m)^cpu_ms=([0-9]+)\r?$", output)
+    def read_goal_cpu_time(self, *, nanoseconds=False):
+        command = "goal budget --cpu-ns" if nanoseconds else "goal budget"
+        pattern = rb"(?m)^cpu_ns=([0-9]+) " if nanoseconds else rb"(?m)^cpu_ms=([0-9]+)\r?$"
+        output = self.shell.command(command)
+        match = re.search(pattern, output)
         self.assertIsNotNone(match, output)
         return int(match[1])
 
@@ -1769,32 +1771,32 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.boot_shell(kernel=kernel):
             self.create_goal("--children 3 --allow-helper echo")
             self.agent_child_handle(self.shell.command("agent run --suspended hello"))
-            self.assertEqual(self.read_goal_cpu_time(), 0)
+            self.assertEqual(self.read_goal_cpu_time(nanoseconds=True), 0)
 
             self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
-            child_time = self.read_goal_cpu_time()
+            child_time = self.read_goal_cpu_time(nanoseconds=True)
             self.assertGreater(child_time, 0)
 
             self.assertIn(b"delegated child=0x", self.shell.command("agent delegate --reply-bytes 0 echo"))
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
-            member_time = self.read_goal_cpu_time()
+            member_time = self.read_goal_cpu_time(nanoseconds=True)
             self.assertGreater(member_time, child_time)
 
             self.shell.command("run echo")
             self.expect_line("wait echo", b"echo exited 0x0000000000000000")
             sleep(0.1)
-            self.assertEqual(self.read_goal_cpu_time(), member_time)
+            self.assertEqual(self.read_goal_cpu_time(nanoseconds=True), member_time)
             self.expect_line("goal cancel", b"goal cancelled")
             self.expect_line("goal close", b"goal closed")
             self.create_goal("")
-            self.assertEqual(self.read_goal_cpu_time(), 0)
+            self.assertEqual(self.read_goal_cpu_time(nanoseconds=True), 0)
 
             self.block_cpu_probe_on_stdin()
-            blocked_time = self.read_goal_cpu_time()
+            blocked_time = self.read_goal_cpu_time(nanoseconds=True)
             self.assertGreater(blocked_time, 0)
             sleep(0.1)
-            self.assertEqual(self.read_goal_cpu_time(), blocked_time)
+            self.assertEqual(self.read_goal_cpu_time(nanoseconds=True), blocked_time)
             self.expect_line("goal cancel", b"goal cancelled")
             self.expect_line("wait grep", b"grep cancelled reason=requested")
             self.expect_line("goal close", b"goal closed")
