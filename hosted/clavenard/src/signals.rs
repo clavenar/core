@@ -3,15 +3,21 @@
 use crate::sandbox::WorkerWait;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 
 use std::time::Instant;
 
 pub enum Wake {
     Connection,
+    Client(usize),
     WorkerChanged,
     Shutdown,
+}
+
+pub struct ClientWait<'a> {
+    pub socket: BorrowedFd<'a>,
+    pub deadline: Instant,
 }
 
 pub struct Shutdown(OwnedFd);
@@ -44,8 +50,9 @@ impl Shutdown {
         &self,
         listener: &UnixListener,
         worker: Option<WorkerWait<'_>>,
+        clients: &[ClientWait<'_>],
     ) -> io::Result<Wake> {
-        let mut descriptors = [
+        let mut descriptors = vec![
             readable(self.0.as_raw_fd()),
             readable(listener.as_raw_fd()),
             readable(
@@ -60,16 +67,26 @@ impl Shutdown {
                     .map_or(-1, |fd| fd.as_raw_fd()),
             ),
         ];
+        descriptors.extend(
+            clients
+                .iter()
+                .map(|client| readable(client.socket.as_raw_fd())),
+        );
+        let earliest = clients
+            .iter()
+            .map(|client| client.deadline)
+            .chain(worker.as_ref().map(|watch| watch.deadline))
+            .min();
         loop {
-            let timeout = worker.as_ref().map_or(-1, |watch| {
-                let remaining = watch.deadline.saturating_duration_since(Instant::now());
+            let timeout = earliest.map_or(-1, |deadline| {
+                let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     0
                 } else {
                     (remaining.as_millis() + 1).min(i32::MAX as u128) as i32
                 }
             });
-            // SAFETY: descriptors contains four initialized pollfd entries. A negative fd is ignored.
+            // SAFETY: descriptors contains initialized pollfd entries. A negative fd is ignored.
             let ready = unsafe {
                 libc::poll(
                     descriptors.as_mut_ptr(),
@@ -77,9 +94,6 @@ impl Shutdown {
                     timeout,
                 )
             };
-            if ready == 0 {
-                return Ok(Wake::WorkerChanged);
-            }
             if ready < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
@@ -90,11 +104,22 @@ impl Shutdown {
             if descriptors[0].revents & libc::POLLIN != 0 {
                 return Ok(Wake::Shutdown);
             }
-            if descriptors[2..].iter().any(|fd| fd.revents != 0) {
+            let now = Instant::now();
+            let worker_ready = descriptors[2..4].iter().any(|fd| fd.revents != 0)
+                || worker.as_ref().is_some_and(|watch| now >= watch.deadline);
+            if worker_ready {
                 return Ok(Wake::WorkerChanged);
+            }
+            for (index, (client, fd)) in clients.iter().zip(&descriptors[4..]).enumerate() {
+                if fd.revents != 0 || now >= client.deadline {
+                    return Ok(Wake::Client(index));
+                }
             }
             if descriptors[1].revents & libc::POLLIN != 0 {
                 return Ok(Wake::Connection);
+            }
+            if ready == 0 {
+                continue;
             }
             return Err(io::Error::other(
                 "control listener or shutdown descriptor became unavailable",

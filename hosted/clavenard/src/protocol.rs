@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read, Write};
 
 pub const VERSION: u16 = 1;
-const MAX_REQUEST: usize = 8 * 1024;
+pub const MAX_REQUEST: usize = 8 * 1024;
 const MAX_RESPONSE: usize = 16 * 1024;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -93,8 +93,8 @@ impl From<Reply> for Response {
     }
 }
 
-pub fn read_request(input: &mut impl BufRead) -> io::Result<Request> {
-    read_frame(input, MAX_REQUEST)
+pub fn decode_request(frame: &[u8]) -> serde_json::Result<Request> {
+    serde_json::from_slice(frame)
 }
 
 pub fn read_response(input: &mut impl BufRead) -> io::Result<Response> {

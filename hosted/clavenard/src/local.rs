@@ -1,18 +1,19 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
 use crate::goals::Goals;
-use crate::protocol::{self, Operation, Reply, Request, Response, VERSION};
+use crate::protocol::{self, ErrorCode, Operation, Reply, Request, Response, VERSION};
 use crate::sandbox::Sandbox;
-use crate::signals::{Shutdown, Wake};
+use crate::signals::{ClientWait, Shutdown, Wake};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, BufReader, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const SOCKET_NAME: &str = "clavenard.sock";
+const MAX_CONNECTIONS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn serve(runtime: &Path, profile: Option<&Path>) -> io::Result<()> {
@@ -32,21 +33,76 @@ pub fn serve(runtime: &Path, profile: Option<&Path>) -> io::Result<()> {
     let sandbox = profile.map(Sandbox::load).transpose()?;
     let endpoint = Endpoint::bind(runtime)?;
     let mut goals = Goals::new(sandbox);
+    let mut clients: Vec<Client> = Vec::new();
 
     loop {
         goals.reap();
-        match shutdown.wait(&endpoint.listener, goals.wait_targets())? {
+        let watchers: Vec<_> = clients.iter().map(Client::wait_target).collect();
+        match shutdown.wait(&endpoint.listener, goals.wait_targets(), &watchers)? {
             Wake::Shutdown => break,
             Wake::WorkerChanged => {}
             Wake::Connection => {
-                let (connection, _) = endpoint.listener.accept()?;
-                if let Err(error) = serve_connection(connection, &mut goals) {
+                let (stream, _) = endpoint.listener.accept()?;
+                if let Err(error) = accept_client(stream, &mut clients) {
                     eprintln!("clavenard control connection: {error}");
                 }
             }
+            Wake::Client(index) => match clients[index].read_request() {
+                Ok(Inbound::Pending) => {}
+                Ok(Inbound::Closed) => {
+                    clients.swap_remove(index);
+                }
+                Ok(inbound) => {
+                    let client = clients.swap_remove(index);
+                    let result = match inbound {
+                        Inbound::Request(request) if request.version == VERSION => {
+                            goals.handle(client.owner, request.request)
+                        }
+                        Inbound::Request(_) => Reply::error(
+                            ErrorCode::UnsupportedVersion,
+                            "expected control protocol version 1",
+                        ),
+                        _ => Reply::error(
+                            ErrorCode::InvalidRequest,
+                            "expected a supported request within the frame deadline and limit",
+                        ),
+                    };
+                    if let Err(error) = send_reply(&client.stream, result) {
+                        eprintln!("clavenard control reply: {error}");
+                    }
+                }
+                Err(error) => {
+                    clients.swap_remove(index);
+                    eprintln!("clavenard control connection: {error}");
+                }
+            },
         }
     }
     Ok(())
+}
+
+fn accept_client(stream: UnixStream, clients: &mut Vec<Client>) -> io::Result<()> {
+    let owner = verify_peer(&stream)?;
+    if clients.len() == MAX_CONNECTIONS {
+        return send_reply(
+            &stream,
+            Reply::error(ErrorCode::Limit, "too many active control connections"),
+        );
+    }
+    stream.set_nonblocking(true)?;
+    clients.push(Client {
+        stream,
+        owner,
+        deadline: Instant::now() + TIMEOUT,
+        input: Vec::new(),
+    });
+    Ok(())
+}
+
+fn send_reply(stream: &UnixStream, reply: Reply) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_write_timeout(Some(Duration::from_millis(100)))?;
+    protocol::write_response(stream, &reply.into())
 }
 
 struct Endpoint {
@@ -154,26 +210,57 @@ pub fn call(runtime: &Path, operation: Operation) -> io::Result<Response> {
     Ok(response)
 }
 
-fn serve_connection(mut stream: UnixStream, goals: &mut Goals) -> io::Result<()> {
-    use protocol::ErrorCode;
+struct Client {
+    stream: UnixStream,
+    owner: libc::uid_t,
+    deadline: Instant,
+    input: Vec<u8>,
+}
 
-    let owner = verify_peer(&stream)?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    let result = match protocol::read_request(&mut frame_reader(&stream)) {
-        Err(_) => Reply::error(
-            ErrorCode::InvalidRequest,
-            "expected a supported request within the frame limit",
-        ),
-        Ok(request) if request.version != VERSION => Reply::error(
-            ErrorCode::UnsupportedVersion,
-            "expected control protocol version 1",
-        ),
-        Ok(request) => {
-            goals.reap();
-            goals.handle(owner, request.request)
+enum Inbound {
+    Pending,
+    Closed,
+    Malformed,
+    Request(Request),
+}
+
+impl Client {
+    fn wait_target(&self) -> ClientWait<'_> {
+        ClientWait {
+            socket: self.stream.as_fd(),
+            deadline: self.deadline,
         }
-    };
-    protocol::write_response(&mut stream, &result.into())
+    }
+
+    fn read_request(&mut self) -> io::Result<Inbound> {
+        if Instant::now() >= self.deadline {
+            return Ok(Inbound::Malformed);
+        }
+        let mut bytes = [0; 1024];
+        while self.input.len() < protocol::MAX_REQUEST {
+            let count = bytes.len().min(protocol::MAX_REQUEST - self.input.len());
+            match self.stream.read(&mut bytes[..count]) {
+                Ok(0) if self.input.is_empty() => return Ok(Inbound::Closed),
+                Ok(0) => return Ok(Inbound::Malformed),
+                Ok(read) => {
+                    if let Some(end) = bytes[..read].iter().position(|byte| *byte == b'\n') {
+                        self.input.extend_from_slice(&bytes[..end]);
+                        return Ok(match protocol::decode_request(&self.input) {
+                            Ok(request) => Inbound::Request(request),
+                            Err(_) => Inbound::Malformed,
+                        });
+                    }
+                    self.input.extend_from_slice(&bytes[..read]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(Inbound::Pending);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Inbound::Malformed)
+    }
 }
 
 struct TimedRead<'a> {
