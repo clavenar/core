@@ -312,6 +312,11 @@ def compare_native_stream(runtime, bundle, architecture, accelerator, manifest, 
         assert b"queued=yes collected=yes completion=exited" in audit, audit
         assert f"result_sha256={expected['result_sha256']}".encode() in audit, audit
         assert f"verified_stdin_bytes={stdin['bytes']}".encode() in audit, audit
+        assert f"verified_module_bytes={stream['bytes']}".encode() in audit, audit
+        reads = guest.command("goal audit --last-closed --reads").splitlines()
+        assert f"read_bytes={read_bytes}".encode() in reads, reads
+        budget = guest.command("goal budget --last-closed").splitlines()
+        assert f"available=0 reserved=0 spent={reply_bytes}".encode() in budget, budget
         cpu = guest.command("goal budget --last-closed --cpu-ns")
         measured = re.search(rb"(?m)^cpu_ns=([1-9][0-9]*) ", cpu)
         assert measured, cpu
