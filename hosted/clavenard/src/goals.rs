@@ -3,6 +3,7 @@
 mod checkpoint_api;
 mod reflex_api;
 
+use crate::backend::Backend;
 use crate::broker::{ActiveEffect, Broker, EffectKind, ProviderOutcome};
 use crate::cgroup::{Domain, MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
@@ -14,7 +15,7 @@ use crate::publication::{
 };
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
-use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
+use crate::sandbox::{Completion, MAX_WALL_MS, Run, WorkerWait};
 use crate::sandbox::{InputGrant, MAX_INPUT_BYTES};
 use crate::store::Store;
 use crate::tool_ledger::ToolEvidence;
@@ -146,7 +147,7 @@ impl Goal {
 
 pub struct Goals {
     goals: BTreeMap<GoalId, Goal>,
-    sandbox: Option<Sandbox>,
+    sandbox: Option<Backend>,
     store: Option<Store>,
     definitions: Definitions,
     broker: Option<Broker>,
@@ -156,7 +157,7 @@ pub struct Goals {
 
 impl Goals {
     pub fn new(
-        sandbox: Option<Sandbox>,
+        sandbox: Option<Backend>,
         store: Option<Store>,
         definitions: Definitions,
         broker: Option<Broker>,
@@ -356,10 +357,10 @@ impl Goals {
     fn handle_operation(&mut self, owner: libc::uid_t, operation: Operation) -> Reply {
         match operation {
             Operation::Features {} => Reply::Features {
-                backend: "linux".into(),
+                backend: self.sandbox.as_ref().map_or("linux", Backend::name).into(),
                 persistent_goals: self.store.is_some(),
                 publication: self.publication.is_some(),
-                sandbox: self.sandbox.as_ref().map(Sandbox::info),
+                sandbox: self.sandbox.as_ref().map(Backend::info),
             },
             Operation::GoalResume {
                 id,
@@ -1329,7 +1330,7 @@ impl Goals {
                 "wall time must be between 1 and 3000 milliseconds",
             );
         }
-        let profile = self.sandbox.as_ref().and_then(Sandbox::limits);
+        let profile = self.sandbox.as_ref().and_then(Backend::limits);
         let cpu_ms = match (cpu_ms, profile) {
             (Some(cpu), Some(profile))
                 if (1..=profile.cpu_ms.unwrap_or(MAX_CPU_MS)).contains(&cpu) =>
@@ -1496,6 +1497,16 @@ impl Goals {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        if self
+            .sandbox
+            .as_ref()
+            .is_some_and(|profile| !profile.accepts_input())
+        {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "the offline machine has no external input grant",
+            );
+        }
         if goal.summary.state != GoalState::Ready {
             return Reply::error(
                 ErrorCode::InvalidState,
@@ -1604,6 +1615,12 @@ impl Goals {
                 "this daemon has no configured sandbox",
             );
         };
+        if !sandbox.accepts_input() && goal.input.is_some() {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "the offline machine does not accept a retained input",
+            );
+        }
         if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
             let checkpoint = match store.checkpoint(id) {
                 Ok(checkpoint) => checkpoint,
@@ -1668,6 +1685,7 @@ impl Goals {
             }
         }
         match sandbox.spawn(
+            id.as_str(),
             domain,
             goal.summary.timeout_ms,
             goal.summary.cpu_ms,

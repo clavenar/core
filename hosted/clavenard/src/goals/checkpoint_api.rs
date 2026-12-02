@@ -1,7 +1,7 @@
 use super::{GoalId, GoalState, Goals, persistence_error};
+use crate::backend::Backend;
 use crate::checkpoint::ClaimState;
 use crate::protocol::{ErrorCode, Reply};
-use crate::sandbox::Sandbox;
 
 impl Goals {
     pub(super) fn inspect_checkpoint(&self, owner: libc::uid_t, id: GoalId) -> Reply {
@@ -250,7 +250,7 @@ impl Goals {
         let mut next = goal.summary.clone();
         next.state = GoalState::Paused;
         next.checkpoint_generation = Some(generation);
-        let policy = self.sandbox.as_ref().map(Sandbox::policy_sha256);
+        let policy = self.sandbox.as_ref().map(Backend::policy_sha256);
         if let Err(error) = store.checkpoint_pause(owner, &next, goal.input_receipt(), policy) {
             return persistence_error(error);
         }

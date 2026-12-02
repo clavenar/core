@@ -1,11 +1,15 @@
 //! Operator admission for the offline native Goal Machine profile.
 
-use crate::cgroup::ResourceLimits;
-use crate::sandbox::read_regular;
+use crate::cgroup::{Delegation, Domain, ResourceLimits};
+use crate::sandbox::{Run, read_regular};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fs::OpenOptions;
 use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
@@ -100,6 +104,94 @@ impl MachinePlan {
             worker_sha256: build.portable_worker_sha256,
             module_sha256: build.local_rank_model_sha256,
         })
+    }
+}
+
+pub struct Machine {
+    plan: MachinePlan,
+    pub info: MachineInfo,
+    pub delegation: Delegation,
+    records: PathBuf,
+}
+
+impl Machine {
+    pub fn load(path: &Path, state: &Path) -> io::Result<Self> {
+        if cfg!(not(target_arch = "x86_64")) {
+            return Err(invalid(
+                "the Goal Machine profile requires an AMD64 Linux host",
+            ));
+        }
+        let plan = MachinePlan::read(path)?;
+        let info = plan.check()?;
+        OpenOptions::new().read(true).write(true).open("/dev/kvm")?;
+        let delegation = Delegation::discover(info.limits)?;
+        let records = state.join("machines");
+        crate::local::ensure_private_directory(&records)?;
+        Ok(Self {
+            plan,
+            info,
+            delegation,
+            records,
+        })
+    }
+
+    pub fn spawn(
+        &self,
+        id: &str,
+        domain: Option<Domain>,
+        timeout_ms: u32,
+        cpu_ms: Option<u32>,
+    ) -> io::Result<Run> {
+        let procs = domain
+            .as_ref()
+            .ok_or_else(|| invalid("a Goal Machine requires a delegated domain"))?
+            .procs()?;
+        let procs_fd = procs.as_raw_fd();
+        // SAFETY: getpid has no arguments.
+        let parent = unsafe { libc::getpid() };
+        let mut command = Command::new("/usr/bin/python3");
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .args(["-E", "-B"])
+            .arg(&self.plan.bridge)
+            .args([
+                "--arch",
+                "amd64",
+                "--accel",
+                "kvm",
+                "--standalone",
+                "--rank-result",
+                "--run-goal",
+                "local-rank",
+                "--bundle",
+            ])
+            .arg(&self.plan.bundle)
+            .arg("--bundle-sha256")
+            .arg(&self.plan.bundle_sha256)
+            .arg("--lease-ms")
+            .arg(timeout_ms.to_string())
+            .arg("--machine-dir")
+            .arg(self.records.join(id))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+
+        // SAFETY: The pre-exec closure only calls libc with the live admission fd and parent PID.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                if libc::write(procs_fd, b"0".as_ptr().cast(), 1) != 1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Run::spawn(&mut command, domain, timeout_ms, cpu_ms)
     }
 }
 

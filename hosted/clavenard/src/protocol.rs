@@ -1,6 +1,7 @@
 //! Versioned requests and replies on the local control socket.
 
 use crate::audit::Packet;
+use crate::backend::BackendInfo;
 use crate::cgroup::ResourceUsage;
 use crate::checkpoint::Checkpoint;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
@@ -9,7 +10,7 @@ use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::publication::Publication;
 use crate::reflex::{Metrics, Rule, Watch};
-use crate::sandbox::{InputReceipt, SandboxInfo};
+use crate::sandbox::InputReceipt;
 use crate::tool_ledger::{ToolBudget, ToolReceipt};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -205,7 +206,7 @@ pub enum Reply {
         #[serde(default)]
         publication: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sandbox: Option<SandboxInfo>,
+        sandbox: Option<BackendInfo>,
     },
     Definitions {
         agents: Vec<DefinitionInfo>,

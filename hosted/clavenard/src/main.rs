@@ -1,4 +1,5 @@
 mod audit;
+mod backend;
 mod broker;
 mod cgroup;
 mod checkpoint;
@@ -30,7 +31,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
+const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
@@ -455,6 +456,7 @@ fn run() -> io::Result<ExitCode> {
         Some("verify-audit") => return verify_audit(runtime, args),
         Some("serve") => {
             let mut profile = None;
+            let mut machine = None;
             let mut state = None;
             let mut agents = None;
             let mut broker = None;
@@ -465,6 +467,7 @@ fn run() -> io::Result<ExitCode> {
                 };
                 match flag.to_str() {
                     Some("--sandbox") if profile.is_none() => profile = Some(path),
+                    Some("--machine") if machine.is_none() => machine = Some(path),
                     Some("--state") if state.is_none() => state = Some(path),
                     Some("--agents") if agents.is_none() => agents = Some(path),
                     Some("--broker") if broker.is_none() => broker = Some(path),
@@ -475,6 +478,7 @@ fn run() -> io::Result<ExitCode> {
             local::serve(
                 &runtime,
                 profile.as_deref(),
+                machine.as_deref(),
                 state.as_deref(),
                 agents.as_deref(),
                 broker.as_deref(),

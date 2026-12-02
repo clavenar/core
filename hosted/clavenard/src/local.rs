@@ -1,5 +1,6 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
+use crate::backend::Backend;
 use crate::broker::Broker;
 use crate::definitions::Definitions;
 use crate::goals::Goals;
@@ -23,6 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 pub fn serve(
     runtime: &Path,
     profile: Option<&Path>,
+    machine: Option<&Path>,
     state: Option<&Path>,
     agents: Option<&Path>,
     broker: Option<&Path>,
@@ -30,8 +32,26 @@ pub fn serve(
 ) -> io::Result<()> {
     ensure_private_directory(runtime)?;
     let shutdown = Shutdown::register()?;
-    let sandbox = profile.map(Sandbox::load).transpose()?;
     let store = state.map(Store::open).transpose()?;
+    let sandbox = match (profile, machine) {
+        (Some(path), None) => Some(Backend::Linux(Sandbox::load(path)?)),
+        (None, Some(path)) if agents.is_none() && broker.is_none() => {
+            let state = state.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a Goal Machine requires durable state",
+                )
+            })?;
+            Some(Backend::Kvm(crate::machine::Machine::load(path, state)?))
+        }
+        (None, None) => None,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "select one sandbox or an offline Goal Machine profile",
+            ));
+        }
+    };
     let definitions = agents
         .map(Definitions::load)
         .transpose()?

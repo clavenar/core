@@ -455,6 +455,7 @@ class ControlPlaneTest(unittest.TestCase):
             database.execute("DROP TABLE goal_event_counts")
             database.execute("DROP TABLE goal_checkpoints")
             database.execute("DROP TABLE goal_reflexes")
+            database.execute("DROP TABLE worker_domains")
             database.execute("PRAGMA user_version=9")
         with serve(self.runtime, "--state", state):
             before = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]

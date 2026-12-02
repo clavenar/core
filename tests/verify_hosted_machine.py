@@ -1,0 +1,68 @@
+"""Verify the offline Hosted Goal Machine with a pinned AMD64 native release."""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from test_clavenard import ROOT, await_outcome, build_daemon, create, require, serve
+
+
+BRIDGE = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
+
+
+def configuration(bundle):
+    return {
+        "version": 1,
+        "bridge": str(BRIDGE),
+        "bridge_sha256": sha256(BRIDGE.read_bytes()).hexdigest(),
+        "bundle": str(bundle),
+        "bundle_sha256": sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest(),
+        "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75},
+    }
+
+
+def verify(bundle):
+    build_daemon()
+    config = configuration(bundle)
+    with TemporaryDirectory(prefix="clv-hosted-machine-") as directory:
+        runtime = Path(directory)
+        state, profile = runtime / "state", runtime / "machine.json"
+        profile.write_text(json.dumps(config))
+        with serve(runtime, "--state", state, "--machine", profile):
+            features = require(runtime, "features", "features")
+            backend = features["sandbox"]
+            assert features["backend"] == "kvm" and backend["accelerator"] == "kvm", features
+            assert backend["bundle_sha256"] == config["bundle_sha256"], backend
+            goal = create(runtime, "Rank inside an AMD64 Goal Machine", timeout_ms=3000)
+            refused = require(runtime, "goal-grant-input", "error", id=goal, data_hex="4142")
+            assert refused["code"] == "forbidden", refused
+            require(runtime, "goal-start", "goal", id=goal)
+            outcome = await_outcome(runtime, goal)
+            assert outcome["state"] == "succeeded", outcome
+            assert outcome["module_sha256"] == backend["module_sha256"], outcome
+            assert outcome["worker_sha256"] == backend["worker_sha256"], outcome
+            assert outcome["sandbox_sha256"] == backend["policy_sha256"], outcome
+            result = require(runtime, "goal-result", "goal-result", id=goal)
+            assert result["stdout_hex"] == "09000000", result
+            usage = require(runtime, "goal-usage", "goal-usage", id=goal)
+            assert usage["complete"] and usage["usage"]["cpu_usec"] > 0, usage
+            proof = json.loads((state / "machines" / goal / "machine.json").read_bytes())
+            assert proof["state"] == "finished" and proof["transport"] == "standalone", proof
+            assert proof["release"]["manifest_sha256"] == config["bundle_sha256"], proof
+            assert proof["goal"]["result_sha256"] == sha256(bytes.fromhex(result["stdout_hex"])).hexdigest()
+            require(runtime, "goal-close", "goal", id=goal)
+            audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+        with serve(runtime, "--state", state):
+            assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+        return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
+                "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
+                "audit_sha256": audit["sha256"]}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bundle", type=Path, required=True)
+    args = parser.parse_args()
+    print(json.dumps(verify(args.bundle.resolve())))
