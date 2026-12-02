@@ -2089,6 +2089,9 @@ A native bundle that includes `text_bytes.wasm` can run
 recipe verifies the pinned module and recovered stdin, then records
 the four-byte result and its audit. It writes the module into the
 guest's temporary RamFS and attaches the approved journal read-only.
+Add `--input-metric words` to count runs of bytes above ASCII space.
+This profile accepts up to 40 input bytes and retains the same four-byte
+result format. The byte-count profile accepts up to 64 bytes.
 With a matching Hosted package, the paired verifier also accepts
 `--hosted-bundle`, `--hosted-sha256`, and `--bubblewrap`. Add
 `--json` to record the matched measurements.

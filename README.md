@@ -266,6 +266,12 @@ python3 -B tests/verify_hosted_wasm.py --bubblewrap "$(command -v bwrap)" \
   --hosted-bundle "$bundle" --manifest-sha256 "$manifest_digest"
 ```
 
+For a sealed file input, generate the profile with `--file-counter`
+or `--file-words` and issue the input grant before starting the goal.
+Both profiles return one unsigned 32-bit little-endian count. The word
+profile accepts at most 40 bytes and treats bytes up to ASCII space as
+separators. [Approve a recovered native file](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
+
 #### Run a packaged AMD64 Goal Machine
 
 Build or obtain a measured AMD64 native bundle and set `amd64_bundle`
