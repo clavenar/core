@@ -230,6 +230,15 @@ def run_acceptance(report, options):
         if (transition["upgraded_manifest_sha256"] != report["hosted_manifest_sha256"]
                 or transition["restored_manifest_sha256"] != options.previous_hosted_sha256):
             raise ValueError("the Hosted service upgrade or rollback selected a different package")
+        migrated = transition["upgraded_ledger_schema"] > transition["previous_ledger_schema"]
+        if migrated:
+            if (transition["rollback_state"] != "pre-upgrade-backup"
+                    or not transition.get("pre_upgrade_backup_sha256")
+                    or not transition.get("post_upgrade_audit_sha256")
+                    or transition.get("preserved_upgrade_manifest_sha256") != report["hosted_manifest_sha256"]):
+                raise ValueError("Hosted migration lacks the pinned pre-upgrade restore and preserved new ledger")
+        elif transition["rollback_state"] != "in-place":
+            raise ValueError("Hosted rollback used a different ledger schema")
         acceptance["hosted_upgrade"] = transition
     if options.uefi_code is not None:
         acceptance["amd64_uefi"] = verify_firmware(report, result_sha256, options)
