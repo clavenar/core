@@ -970,8 +970,9 @@ def check_https_parent_wait(host, guest, log, *, command, expected):
 
 
 class TlsPeer:
-    def __init__(self, host, context, profile=default_https):
+    def __init__(self, host, context, profile=default_https, *, segment_bytes=512):
         self.host = host
+        self.segment_bytes = segment_bytes
         self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         self.server = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
         self.port, (sequence, _, flags, data) = read_tcp_segment(
@@ -1040,7 +1041,7 @@ class TlsPeer:
                             raise RuntimeError("Expected the guest's final TCP ACK")
                     return
                 if self.pending and acknowledged == self.server_next:
-                    chunk, self.pending = self.pending[:512], self.pending[512:]
+                    chunk, self.pending = self.pending[:self.segment_bytes], self.pending[self.segment_bytes:]
                     self.send(self.server_next, self.guest_next, tcp_ack, chunk)
                     self.server_next += len(chunk)
             if guest.stdout in ready:
@@ -1944,7 +1945,9 @@ def check_native_organizer(host, guest, log, *, credentials, profile, external_d
                                  profile=profile, hold_reply=revoke if case == "grant-revoked" else None)
 
             for method in ("initialize", "notifications/initialized", "tools/list", "tools/call"):
-                peer = TlsPeer(host, context, profile)
+                # The organizer makes several connections within one service deadline.
+                # Its checks concern authorization and publication, so use full network frames.
+                peer = TlsPeer(host, context, profile, segment_bytes=1460)
                 terminal = b"netd HTTPS file grant revoked" if case == "grant-revoked" else None
                 peer.exchange(guest, log, partial(respond, method=method), terminal=terminal)
                 if case == "grant-revoked":
