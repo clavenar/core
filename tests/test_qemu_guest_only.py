@@ -1204,6 +1204,40 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"timer timebase=0x0000000000989680 Hz", boot.splitlines())
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
+    def test_initramfs_stays_within_reported_unreserved_ram(self):
+        with TemporaryDirectory(prefix="clavenar-initrd-memory-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            run([
+                "qemu-system-riscv64", "-machine", f"virt,dumpdtb={dtb}", "-smp", "1",
+                "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
+            ], check=True, capture_output=True, timeout=5)
+            original = dtb.read_bytes()
+            total, structure, strings, reservations = unpack_from(">IIII", original, 4)
+            archive = Path(directory) / "input.cpio"
+            archive.write_bytes(newc_archive(((b"wasm/input.bin", b"firmware input"),)))
+            args = ("-dtb", str(dtb), "-initrd", str(archive))
+            with self.boot_shell(qemu_args=args):
+                self.expect_line("cat /initrd/input.bin", b"firmware input")
+
+            capped = bytearray(original)
+            bank = original.index(pack(">QQ", 0x80000000, 128 << 20), structure, strings)
+            pack_into(">Q", capped, bank + 8, 32 << 20)
+            dtb.write_bytes(capped)
+            with self.boot_shell(qemu_args=args):
+                self.expect_line("cat /initrd/input.bin", b"cannot open path")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+            reserved = bytearray(original)
+            entry = pack(">QQ", 0x82000000, 80 << 20)
+            reserved[reservations:reservations] = entry
+            for position, offset in ((4, total), (8, structure), (12, strings)):
+                pack_into(">I", reserved, position, offset + len(entry))
+            dtb.write_bytes(reserved)
+            with self.boot_shell(qemu_args=args):
+                self.expect_line("cat /initrd/input.bin", b"cannot open path")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"
         output = self.shell.command(command)

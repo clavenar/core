@@ -47,7 +47,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     let bridge = unsafe { Console::discover() };
     // SAFETY: The single boot hart claims the frame pool here once.
     let mut frames = unsafe { boot_pool() };
-    // SAFETY: QEMU places the supplied payload and DTB in contiguous RAM.
+    // SAFETY: OpenSBI passes a readable DTB and QEMU loads the admitted payload in RAM.
     let (external, assets) = unsafe { boot_payload(dtb, MAX_BOOT_PAYLOAD_BYTES) }.map_or_else(
         boot_files::empty,
         |bytes| {

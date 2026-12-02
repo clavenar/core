@@ -2,6 +2,7 @@
 
 pub mod cpio;
 pub mod elf;
+pub mod fdt;
 pub mod frame;
 pub mod memory_map;
 pub mod multiboot2;

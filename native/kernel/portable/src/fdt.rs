@@ -1,0 +1,232 @@
+//! Read boot properties and physical memory ranges from a flattened devicetree.
+
+pub const HEADER_BYTES: usize = 40;
+const MAGIC: u32 = 0xd00d_feed;
+const BEGIN_NODE: u32 = 1;
+const END_NODE: u32 = 2;
+const PROPERTY: u32 = 3;
+const NOP: u32 = 4;
+const END: u32 = 9;
+
+pub fn declared_size(header: &[u8]) -> Option<usize> {
+    let header = header.get(..HEADER_BYTES)?;
+    if word_at(header, 0)? != MAGIC || word_at(header, 20)? < 17 || word_at(header, 24)? > 17 {
+        return None;
+    }
+    let size = word_at(header, 4)? as usize;
+    (size >= HEADER_BYTES).then_some(size)
+}
+
+pub struct DeviceTree<'a> {
+    structure: &'a [u8],
+    strings: &'a [u8],
+    reservations: &'a [u8],
+}
+
+enum Event<'a> {
+    Begin(&'a [u8]),
+    Property(&'a [u8], &'a [u8]),
+    End,
+}
+
+#[derive(Default)]
+struct MemoryNode<'a> {
+    device_type: Option<&'a [u8]>,
+    status: Option<&'a [u8]>,
+    reg: Option<&'a [u8]>,
+}
+
+impl<'a> DeviceTree<'a> {
+    pub fn new(bytes: &'a [u8]) -> Option<Self> {
+        let bytes = bytes.get(..declared_size(bytes)?)?;
+        let structure_start = word_at(bytes, 8)? as usize;
+        let strings_start = word_at(bytes, 12)? as usize;
+        let reservation_start = word_at(bytes, 16)? as usize;
+        if reservation_start < HEADER_BYTES
+            || !reservation_start.is_multiple_of(8)
+            || !structure_start.is_multiple_of(4)
+        {
+            return None;
+        }
+        let structure_end = structure_start.checked_add(word_at(bytes, 36)? as usize)?;
+        let strings_end = strings_start.checked_add(word_at(bytes, 32)? as usize)?;
+        Some(Self {
+            structure: bytes
+                .get(..strings_start)?
+                .get(structure_start..structure_end)?,
+            strings: bytes.get(strings_start..strings_end)?,
+            reservations: bytes.get(reservation_start..structure_start)?,
+        })
+    }
+
+    pub fn property(&self, node: &[u8], key: &[u8]) -> Option<&'a [u8]> {
+        self.find_property(node, key)?
+    }
+
+    fn find_property(&self, node: &[u8], key: &[u8]) -> Option<Option<&'a [u8]>> {
+        let target_depth = if node.is_empty() { 1 } else { 2 };
+        let mut selected = false;
+        let mut seen = false;
+        let mut value = None;
+        self.walk(|depth, event| {
+            if depth == target_depth {
+                match event {
+                    Event::Begin(name) => {
+                        selected = name == node;
+                        if selected && core::mem::replace(&mut seen, true) {
+                            return None;
+                        }
+                    }
+                    Event::Property(name, data) if selected && name == key => {
+                        if value.replace(data).is_some() {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(())
+        })?;
+        Some(value)
+    }
+
+    fn walk(&self, mut visit: impl FnMut(usize, Event<'a>) -> Option<()>) -> Option<()> {
+        let mut structure = self.structure;
+        let mut depth = 0_usize;
+        let mut saw_root = false;
+        loop {
+            match take_word(&mut structure)? {
+                BEGIN_NODE => {
+                    let name = string_at(structure, 0)?;
+                    structure = structure.get((name.len() + 1).checked_next_multiple_of(4)?..)?;
+                    if depth == 0 {
+                        if saw_root || !name.is_empty() {
+                            return None;
+                        }
+                        saw_root = true;
+                    }
+                    depth += 1;
+                    visit(depth, Event::Begin(name))?;
+                }
+                END_NODE if depth != 0 => {
+                    visit(depth, Event::End)?;
+                    depth -= 1;
+                }
+                PROPERTY if depth != 0 => {
+                    let length = take_word(&mut structure)? as usize;
+                    let name = take_word(&mut structure)? as usize;
+                    let value = structure.get(..length)?;
+                    structure = structure.get(length.checked_next_multiple_of(4)?..)?;
+                    visit(
+                        depth,
+                        Event::Property(string_at(self.strings, name)?, value),
+                    )?;
+                }
+                NOP => {}
+                END if saw_root && depth == 0 && structure.is_empty() => return Some(()),
+                _ => return None,
+            }
+        }
+    }
+
+    /// Check that one advertised memory bank contains the entire requested range.
+    pub fn contains_ram(&self, start: u64, end: u64) -> bool {
+        start < end
+            && self.memory_contains(start, end) == Some(true)
+            && self.reservation_overlaps(start, end) == Some(false)
+    }
+
+    fn root_cells(&self, property: &[u8], default: u32) -> Option<u32> {
+        let cells = match self.find_property(b"", property)? {
+            Some(value) => u32::from_be_bytes(value.try_into().ok()?),
+            None => default,
+        };
+        matches!(cells, 1 | 2).then_some(cells)
+    }
+
+    fn memory_contains(&self, start: u64, end: u64) -> Option<bool> {
+        let address_cells = self.root_cells(b"#address-cells", 2)?;
+        let size_cells = self.root_cells(b"#size-cells", 1)?;
+        let mut node = None::<MemoryNode<'a>>;
+        let mut covered = false;
+        self.walk(|depth, event| {
+            if depth != 2 {
+                return Some(());
+            }
+            match event {
+                Event::Begin(name) => {
+                    if name == b"memory" || name.starts_with(b"memory@") {
+                        node = Some(MemoryNode::default());
+                    }
+                }
+                Event::Property(name, value) => {
+                    if let Some(node) = node.as_mut() {
+                        let field = match name {
+                            b"device_type" => &mut node.device_type,
+                            b"status" => &mut node.status,
+                            b"reg" => &mut node.reg,
+                            _ => return Some(()),
+                        };
+                        if field.replace(value).is_some() {
+                            return None;
+                        }
+                    }
+                }
+                Event::End => {
+                    if let Some(memory) = node.take()
+                        && memory.device_type == Some(b"memory\0")
+                        && memory.status.is_none_or(|status| status == b"okay\0")
+                    {
+                        let mut reg = memory.reg?;
+                        while !reg.is_empty() {
+                            let base = take_cells(&mut reg, address_cells)?;
+                            let size = take_cells(&mut reg, size_cells)?;
+                            let limit = base.checked_add(size)?;
+                            covered |= base <= start && end <= limit;
+                        }
+                    }
+                }
+            }
+            Some(())
+        })?;
+        Some(covered)
+    }
+
+    fn reservation_overlaps(&self, start: u64, end: u64) -> Option<bool> {
+        let mut entries = self.reservations;
+        let mut overlaps = false;
+        loop {
+            let base = take_cells(&mut entries, 2)?;
+            let size = take_cells(&mut entries, 2)?;
+            if base == 0 && size == 0 {
+                return Some(overlaps);
+            }
+            let limit = base.checked_add(size)?;
+            overlaps |= size != 0 && base < end && start < limit;
+        }
+    }
+}
+
+fn string_at(bytes: &[u8], offset: usize) -> Option<&[u8]> {
+    let string = bytes.get(offset..)?;
+    string.get(..string.iter().position(|&byte| byte == 0)?)
+}
+
+fn word_at(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(*bytes.get(offset..)?.first_chunk()?))
+}
+
+fn take_word(bytes: &mut &[u8]) -> Option<u32> {
+    let (word, rest) = bytes.split_first_chunk()?;
+    *bytes = rest;
+    Some(u32::from_be_bytes(*word))
+}
+
+fn take_cells(bytes: &mut &[u8], cells: u32) -> Option<u64> {
+    let first = u64::from(take_word(bytes)?);
+    match cells {
+        1 => Some(first),
+        2 => Some((first << 32) | u64::from(take_word(bytes)?)),
+        _ => None,
+    }
+}
