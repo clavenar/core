@@ -154,3 +154,14 @@ fn rejects_unadvertised_goal_creation_layouts() {
         assert!(!GoalCreateSupport::CURRENT.supports_version(version));
     }
 }
+
+#[test]
+fn goal_creation_capability_registers_stay_stable() {
+    let registers = [0x434c_5647, 0x7ff, 0x7, 280];
+    assert_eq!(GoalCreateSupport::CURRENT.registers(), registers);
+    assert_eq!(
+        GoalCreateSupport::from_registers(registers),
+        Some(GoalCreateSupport::CURRENT)
+    );
+    assert_eq!(GoalCreateSupport::from_registers([42, 0, 0, 0]), None);
+}
