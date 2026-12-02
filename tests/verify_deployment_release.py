@@ -66,6 +66,9 @@ def verify_firmware(report, result_sha256, options):
                "--firmware-code", options.uefi_code, "--firmware-vars", options.uefi_vars,
                "--revision", report["revision"], "--manifest-sha256", amd64["manifest_sha256"],
                "--require-reproducible", "--check-contents", "--usb", "--json"]
+    if options.managed_uefi:
+        command.extend(["--managed", "--rv64-bundle", options.rv64_bundle,
+                        "--rv64-sha256", report["native"]["rv64"]["manifest_sha256"]])
     environment = os.environ | {"CLV_AMD64_ACCEL": "kvm" if options.kvm else "tcg"}
     executed = run(command, capture_output=True, timeout=160, env=environment)
     if executed.returncode:
@@ -77,6 +80,15 @@ def verify_firmware(report, result_sha256, options):
             or observed["kernel_sha256"] != amd64["kernel_sha256"]
             or sha256(score).hexdigest() != result_sha256):
         raise ValueError("the UEFI deployment differs from the measured AMD64 release and portable result")
+    if options.managed_uefi:
+        ranks = observed["managed_rank"]
+        tree = observed["managed_tree"]
+        recovered = tree["rv64"]
+        if (set(ranks) != {"optical", "usb"}
+                or any(result["result_sha256"] != result_sha256 for result in ranks.values())
+                or recovered["kernel_sha256"] != report["native"]["rv64"]["kernel_sha256"]
+                or recovered["tree_sha256"] != tree["tree_sha256"]):
+            raise ValueError("managed UEFI goal or journal recovery differs from the paired deployment")
     return observed
 
 
@@ -167,6 +179,7 @@ def main():
     parser.add_argument("--previous-hosted-sha256", help="pin the previous Hosted checksum manifest")
     parser.add_argument("--uefi-code", type=Path, help="check the AMD64 ISO with this OVMF code image")
     parser.add_argument("--uefi-vars", type=Path, help="initial OVMF variable store")
+    parser.add_argument("--managed-uefi", action="store_true", help="qualify the managed UEFI goals and RV64 journal recovery")
     options = parser.parse_args()
     if (options.previous_hosted_bundle is None) != (options.previous_hosted_sha256 is None):
         parser.error("--previous-hosted-bundle and --previous-hosted-sha256 are used together")
@@ -176,6 +189,8 @@ def main():
         parser.error("--uefi-code and --uefi-vars are used together")
     if options.uefi_code is not None and options.bubblewrap is None:
         parser.error("UEFI acceptance requires deployment execution with --bubblewrap")
+    if options.managed_uefi and options.uefi_code is None:
+        parser.error("--managed-uefi requires the OVMF code and variable files")
     if options.native_tap is not None and options.bubblewrap is None:
         parser.error("native organizer acceptance requires deployment execution with --bubblewrap")
     if options.hosted_kvm and options.bubblewrap is None:
