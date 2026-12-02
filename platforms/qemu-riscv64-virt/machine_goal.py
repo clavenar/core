@@ -363,9 +363,11 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
         ("goal observe --on-publication echo", rb"(?m)^goal monitor=(?P<monitor_id>" + HANDLE + rb")\r?$"),
         (f"goal grant-file --stage-rename --destination {destination} --delegate-to grep --argument Hello {source}",
          b"file granted"),
-        ("agent run hello --plan organize-file@5", LAUNCHED),
+        ("agent run --suspended hello --plan organize-file@5", LAUNCHED),
         ("agent status",
-         rb"(?m)^definition=organize-file@5 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?$"),
+         rb"(?m)^definition=organize-file@5 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?\n"
+         rb"Suspended child=(?P<suspended_organizer>" + HANDLE + rb")\r?$"),
+        ("agent resume", rb"(?m)^agent resumed\r?$"),
         ("wait hello", rb"(?m)^hello exited 0x0000000000000000\r?$"),
         ("goal audit",
          rb"(?m)^agent=" + HANDLE + rb" program=grep bytes=1024 file=yes accepted child=(?P<search_helper>"
@@ -649,6 +651,8 @@ class MachineGoal:
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
             raise ValueError("guest review did not come from a separate launch in this goal")
+        if "suspended_organizer" in fields and fields.pop("suspended_organizer") != self.receipt["child_id"]:
+            raise ValueError("the admitted organizer launch was not suspended")
         expected_definition = self.receipt.get("expected_definition_sha256")
         if ("definition_sha256" in fields and expected_definition
                 and fields["definition_sha256"] != expected_definition):
