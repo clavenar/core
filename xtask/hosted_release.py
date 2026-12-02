@@ -259,9 +259,44 @@ def read_selection(prefix):
         raise ValueError("the current release pointer must be an owner-controlled symbolic link")
     target = os.readlink(current)
     direct = re.fullmatch(r"releases/([a-f0-9]{64})", target)
-    if not direct:
+    if direct:
+        return direct[1], None
+    pair = re.fullmatch(r"selections/([a-f0-9]{64})-([a-f0-9]{64})", target)
+    if not pair or pair[1] == pair[2]:
         raise ValueError("unexpected Hosted release pointer destination")
-    return direct[1], None
+    selected = prefix / target
+    owner_directory(selected.parent)
+    info = selected.lstat()
+    if (not stat.S_ISLNK(info.st_mode) or info.st_uid != os.geteuid()
+            or os.readlink(selected) != f"../releases/{pair[1]}"):
+        raise ValueError("the Hosted selection link differs from its release identity")
+    return pair[1], pair[2]
+
+
+def write_selection(prefix, chosen, previous):
+    if chosen == previous:
+        return
+    target = Path("releases") / chosen
+    if previous is not None:
+        selections = prefix / "selections"
+        selections.mkdir(mode=0o700, exist_ok=True)
+        owner_directory(selections)
+        target = Path("selections") / f"{chosen}-{previous}"
+        selection = prefix / target
+        expected = f"../releases/{chosen}"
+        try:
+            selection.symlink_to(expected, target_is_directory=True)
+        except FileExistsError:
+            info = selection.lstat()
+            if (not stat.S_ISLNK(info.st_mode) or info.st_uid != os.geteuid()
+                    or os.readlink(selection) != expected):
+                raise ValueError("the pending Hosted selection differs from the verified release")
+        sync_directory(selections)
+    with TemporaryDirectory(prefix=".hosted-activate-", dir=prefix) as directory:
+        pointer = Path(directory) / "current"
+        pointer.symlink_to(target, target_is_directory=True)
+        os.replace(pointer, prefix / "current")
+        sync_directory(prefix)
 
 
 def durable_release(directory):
@@ -304,13 +339,11 @@ def install_bundle(bundle, prefix, expected, *, activate=False):
                 copied.rename(destination)
                 sync_directory(releases)
         if activate:
-            current = prefix / "current"
-            read_selection(prefix)
-            with TemporaryDirectory(prefix=".hosted-activate-", dir=prefix) as directory:
-                pointer = Path(directory) / "current"
-                pointer.symlink_to(destination.relative_to(prefix), target_is_directory=True)
-                os.replace(pointer, current)
-                sync_directory(prefix)
+            chosen, previous = read_selection(prefix)
+            if chosen != release["manifest_sha256"]:
+                write_selection(prefix, release["manifest_sha256"], chosen)
+                previous = chosen
+            release["previous_manifest_sha256"] = previous
     return release | {"installed": str(destination), "activated": activate}
 
 
