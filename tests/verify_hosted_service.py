@@ -190,6 +190,13 @@ def verify_switch(bundle, pin, previous, previous_pin):
                                             "--state", state)
             selected.check_returncode()
             assert sha256(ledger.read_bytes()).digest() == frozen
+            repeated = installation_command("--select-installed", "--prefix", prefix,
+                                            "--manifest-sha256", pin, "--current-sha256", pin, "--state", state)
+            repeated.check_returncode()
+            selected = json.loads(repeated.stdout)
+            assert selected["current"]["manifest_sha256"] == pin
+            assert selected["previous_manifest_sha256"] == previous_pin
+            assert sha256(ledger.read_bytes()).digest() == frozen
         unit = start_service(prefix, runtime, state)
         try:
             upgraded = measured_service(unit, prefix, pin)
