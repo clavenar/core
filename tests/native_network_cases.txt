@@ -141,3 +141,4 @@ mcp-modern mcp_modern_mcp_init_rpc_error_discover
 mcp-modern mcp_modern_mcp_init_unsupported_version
 mcp-modern mcp_modern_mcp_list_paginated
 mcp-modern mcp_modern_mcp_list_unexpected_session
+mcp-modern mcp_secondary_rejects_primary_address
