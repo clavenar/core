@@ -327,7 +327,7 @@ def check_ledger(state, maximum) -> Iterator[None]:
     if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
             or parent.st_mode & 0o077):
         raise ValueError("expected a private owner-controlled Hosted state directory")
-    lock = os.open(state / "state.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    lock = os.open(state / "state.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(lock, "rb") as owner:
         check_owner_file(os.fstat(owner.fileno()), "expected a private regular Hosted state lock")
         flock(owner, LOCK_EX | LOCK_NB)
