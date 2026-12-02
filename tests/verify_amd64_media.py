@@ -4,11 +4,12 @@ import argparse
 from hashlib import file_digest
 import json
 from pathlib import Path
+import re
 from shutil import copyfile
 from subprocess import run
 from tempfile import TemporaryDirectory
 
-from test_amd64 import boot_until
+from test_amd64 import boot_until, pci_disk
 
 ISO_NAME = "clavenar-amd64-uefi.iso"
 
@@ -18,6 +19,46 @@ def firmware_args(code, variables):
     variables = str(variables.resolve()).replace(",", ",,")
     return ("-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
             "-drive", f"if=pflash,unit=1,format=raw,file={variables}")
+
+
+def boot_media(image, code, initial_variables, directory, banner, *, commands, disk=()):
+    variables = directory / "vars.fd"
+    copyfile(initial_variables, variables)
+    args = (*firmware_args(code, variables), "-boot", "order=d", "-cdrom", image, *disk)
+    interactions = []
+    for command, marker in commands:
+        interactions.append((b"clsh> ", command.encode("ascii") + b"\n"))
+        if marker is not None:
+            interactions.append((marker, None))
+    return boot_until(None, b"clsh> ", kernel=None, qemu_args=args, timeout=40, interactions=interactions,
+                      required=[banner, b"Multiboot2 usable RAM=", b"W^X enabled"])
+
+
+def verify_journal(image, code, initial_variables, directory, banner, template):
+    journal = directory / "uefi-tree.img"
+    copyfile(template, journal)
+    output = boot_media(image, code, initial_variables, directory, banner, disk=pci_disk(journal), commands=(
+        ("mkdir /work", None),
+        ("goal create --durable --publish-under /work", b"goal created"),
+        ("goal stage-create firmware.txt durable-via-uefi", b"creation staged"),
+        ("goal run hello", b"child=0x"),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("goal diff --via echo", b"ready to commit"),
+        ("goal commit", b"creation committed"),
+        ("goal close", b"goal closed"),
+        ("goal status --durable", b"writes=available"),
+    ))
+    receipt = re.search(rb"durable_format=[^\r\n]+", output)
+    assert receipt and b"generation=0x0000000000000001" in receipt[0], output
+    assert b"batch_sha256=" in receipt[0], output
+    frozen = journal.read_bytes()
+    recovered = boot_media(image, code, initial_variables, directory, banner,
+                           disk=pci_disk(journal, readonly=True), commands=(
+        ("goal status --durable", receipt[0].replace(b"writes=available", b"writes=unavailable")),
+        ("cat /work/firmware.txt", b"durable-via-uefi"),
+    ))
+    assert b"durable rename recovered generation=0x0000000000000001" in recovered, recovered
+    assert journal.read_bytes() == frozen, "read-only recovery changed the journal"
 
 
 def verify_media(directory, code, initial_variables, revision=None):
@@ -31,10 +72,8 @@ def verify_media(directory, code, initial_variables, revision=None):
     if metadata.get("boot_media") != {"file": ISO_NAME, "firmware": "uefi", "sha256": digest}:
         raise ValueError("the UEFI image differs from its measured release metadata")
     banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
-    with TemporaryDirectory(prefix="clavenar-uefi-") as directory:
-        variables = Path(directory) / "vars.fd"
-        copyfile(initial_variables, variables)
-        args = (*firmware_args(code, variables), "-boot", "order=d", "-cdrom", image)
+    with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
+        scratch = Path(scratch)
         model_size = (image.parent / "text_rank.wasm").stat().st_size
         launch = (
             f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
@@ -51,11 +90,8 @@ def verify_media(directory, code, initial_variables, revision=None):
             ("recv external", b"Wasm result 9"),
             ("goal close", b"goal closed"),
         )
-        interactions = []
-        for command, marker in commands:
-            interactions.extend([(b"clsh> ", command.encode("ascii") + b"\n"), (marker, None)])
-        boot_until(None, b"clsh> ", kernel=None, qemu_args=args, timeout=40, interactions=interactions,
-                   required=[banner, b"Multiboot2 usable RAM=", b"W^X enabled"])
+        boot_media(image, code, initial_variables, scratch, banner, commands=commands)
+        verify_journal(image, code, initial_variables, scratch, banner, directory / metadata["ramfs_journal_template"])
     print("Verified AMD64 UEFI boot for kernel", metadata["kernel_version"])
 
 
