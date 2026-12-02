@@ -138,3 +138,4 @@ mcp-modern mcp_modern_mcp_call_token_in_result
 mcp-modern mcp_modern_mcp_call_tool_error
 mcp-modern mcp_modern_mcp_init_complete
 mcp-modern mcp_modern_mcp_init_rpc_error_discover
+mcp-modern mcp_modern_mcp_init_unsupported_version
