@@ -6,6 +6,7 @@ QEMU. Start each independent example with a fresh boot unless it explicitly
 continues the previous one. Goal handles and ordinary RamFS changes live for one boot.
 [Build and boot the kernel](../README.md#build-and-run-the-rv64-kernel)
 
+- [Verify a bounded userspace reflex](#verify-a-bounded-userspace-reflex)
 - [Run inference entirely inside a native guest](#run-inference-entirely-inside-a-native-guest)
 - [Inspect a native checkpoint without a broker](#inspect-a-native-checkpoint-without-a-broker)
 - [Hand a paused search to another native machine](#hand-a-paused-search-to-another-native-machine)
@@ -105,6 +106,37 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Observe a reviewed publication](#observe-a-reviewed-publication)
   - [Run the organizer with native MCP](#run-the-organizer-with-native-mcp)
 - [Helper accounting and revocation](#helper-accounting-and-revocation)
+
+## Verify a bounded userspace reflex
+
+Use either native bundle from kernel 0.5.9 or later. From the Core root,
+set `bundle` to the extracted release directory and run the standalone recipe.
+
+```sh
+out=$(mktemp -d)
+host=platforms/qemu-riscv64-virt/host_bridge.py
+python3 "$host" --bundle "$bundle" --standalone --lease-ms 15000 \
+  --machine-dir "$out/reflex" --run-goal reflex-revoke
+python3 "$host" --machine-status "$out/reflex"
+```
+
+The guest rejects four file changes outside the authorized directory.
+The monitor wakes at the threshold, receives one authenticated snapshot,
+and requests revocation. When the original worker resumes, its grant is
+already gone and the source file still contains `original`. The receipt
+reports `threshold=4`, `suppressed=3`, one wakeup and one delivered sample.
+
+To preview the same rule, use `--goal-spec` with the following fields and a
+new machine directory. The preview reports the action it would take and
+leaves the staging grant available for the test worker.
+
+```json
+{"schema":1,"definition":"reflex-revoke","threshold":16,"preview":true}
+```
+
+At the guest prompt, an armed watch exposes its live counters through
+`goal observe --metrics`. Use `goal observe --collect --metrics` to
+include the final counters alongside the alert.
 
 ## Run inference entirely inside a native guest
 

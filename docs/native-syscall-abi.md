@@ -1227,6 +1227,12 @@ shell, [egress operation code](#egress-denial-audit) and reason code 4.
 For file staging, the event holds the goal handle, caller's child launch
 handle or zero for the shell, [staging denial code](#rename-staging-audit)
 and event code 5 for a rename or 6 for a replacement.
+Call 71 operation 7 inspects the owner's watch by launch handle in `a0`
+with `a1` and `a3` set to zero. It reports actual monitor wakeups in
+`a0` and successfully delivered snapshots in `a1`. A read does not
+consume the watch. The counters cover the original launch and its one
+allowed replacement. An unavailable watch returns -1 in `a0`.
+
 The snapshot can cover several denials. An authorized replacement monitor
 receives its own snapshot.
 

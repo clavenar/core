@@ -44,6 +44,11 @@ queued native HTTPS exchange reaches the same cutoff on either architecture.
 A later independent service timeout can still restart the network service.
 [Managed checkpoint handoff](docs/qemu-walkthroughs.md#hand-a-paused-search-to-another-native-machine) · [Service recovery](docs/qemu-walkthroughs.md#restart-netd-after-a-fault)
 
+The v0.5 userspace reflex verifier drives both revocation and preview in
+standalone RV64 and AMD64 guests. At threshold 16 each packaged run records
+one monitor wakeup, one delivered snapshot and 15 coalesced denials.
+[Verify the bounded userspace reflex](docs/qemu-walkthroughs.md#verify-a-bounded-userspace-reflex)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
