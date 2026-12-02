@@ -54,6 +54,8 @@ pub struct GoalSummary {
     pub name: String,
     pub state: GoalState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<GoalState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
 }
 
@@ -95,11 +97,13 @@ impl Goal {
             && self.usage.is_some_and(|usage| usage.oom_kills > 0)
         {
             self.summary.state = GoalState::MemoryLimit;
+            self.summary.outcome = Some(GoalState::MemoryLimit);
             self.summary.exit_code = None;
             self.output = None;
             return;
         }
         self.summary.state = state;
+        self.summary.outcome = Some(state);
         self.summary.exit_code = exit_code;
         self.output = output;
     }
@@ -197,6 +201,7 @@ impl Goals {
             id,
             name,
             state: GoalState::Ready,
+            outcome: None,
             exit_code: None,
         };
         slot.insert(Goal {
