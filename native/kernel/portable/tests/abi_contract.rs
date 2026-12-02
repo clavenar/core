@@ -41,4 +41,5 @@ syscall_numbers! {
     SYS_PIPE_READ = 29,
     SYS_PIPE_WRITE = 30,
     SYS_PIPE_CLOSE = 31,
+    SYS_EVENT_WAIT = 32,
 }
