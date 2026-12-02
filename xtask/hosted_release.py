@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import sqlite3
 import stat
 from shutil import copyfile, copytree
 from subprocess import DEVNULL, check_output, run
@@ -254,6 +255,40 @@ def installation(prefix, *, create=False):
         yield prefix, releases
 
 
+@contextmanager
+def check_ledger(state, maximum):
+    if state is None:
+        yield
+        return
+    if maximum is None:
+        raise ValueError("the selected Hosted package does not declare ledger compatibility")
+    state = state.absolute()
+    parent = state.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
+            or parent.st_mode & 0o077):
+        raise ValueError("expected a private owner-controlled Hosted state directory")
+    lock = os.open(state / "state.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(lock, "rb") as owner:
+        info = os.fstat(owner.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("expected a private regular Hosted state lock")
+        flock(owner, LOCK_EX | LOCK_NB)
+        ledger = state / "goals.sqlite3"
+        info = ledger.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 16 * 1024 * 1024):
+            raise ValueError("expected a bounded private Hosted goal ledger")
+        if any(os.path.lexists(state / (ledger.name + suffix)) for suffix in ("-wal", "-shm", "-journal")):
+            raise ValueError("recover the Hosted state before switching its release")
+        with sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True) as database:
+            application, = database.execute("PRAGMA application_id").fetchone()
+            version, = database.execute("PRAGMA user_version").fetchone()
+        if application != int.from_bytes(b"CLV1", "big") or not 1 <= version <= maximum:
+            raise ValueError(f"the selected Hosted release cannot open ledger schema {version}")
+        yield
+
+
 def read_selection(prefix):
     current = prefix / "current"
     try:
@@ -331,25 +366,27 @@ def verify_selection(current, expected):
         raise ValueError("the current Hosted release differs from the expected manifest")
 
 
-def select_installed(prefix, expected, *, expected_current=None):
+def select_installed(prefix, expected, *, expected_current=None, state=None):
     with installation(prefix) as (prefix, releases):
         release = installed_release(releases, expected)
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
-        if current == expected:
-            return selection_report(release, previous)
-        write_selection(prefix, expected, current)
+        with check_ledger(state, release["build"].get("ledger_schema")):
+            if current == expected:
+                return selection_report(release, previous)
+            write_selection(prefix, expected, current)
         return selection_report(release, current)
 
 
-def rollback_installation(prefix, expected, expected_current):
+def rollback_installation(prefix, expected, expected_current, *, state=None):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
         if previous is None or previous != expected:
             raise ValueError("the previous Hosted release differs from the requested rollback manifest")
         release = installed_release(releases, expected)
-        write_selection(prefix, expected, current)
+        with check_ledger(state, release["build"].get("ledger_schema")):
+            write_selection(prefix, expected, current)
         return selection_report(release, current)
 
 
@@ -372,7 +409,7 @@ def durable_release(directory):
         sync_directory(folder)
 
 
-def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None):
+def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None, state=None):
     bundle = bundle.resolve()
     if prefix.resolve().is_relative_to(bundle):
         raise ValueError("the installation prefix must be outside the input bundle")
@@ -396,10 +433,11 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
                 copied.rename(destination)
                 sync_directory(releases)
         if activate:
-            if current != release["manifest_sha256"]:
-                write_selection(prefix, release["manifest_sha256"], current)
-                previous = current
-            release["previous_manifest_sha256"] = previous
+            with check_ledger(state, release["build"].get("ledger_schema")):
+                if current != release["manifest_sha256"]:
+                    write_selection(prefix, release["manifest_sha256"], current)
+                    previous = current
+                release["previous_manifest_sha256"] = previous
     return release | {"installed": str(destination), "activated": activate}
 
 
@@ -432,18 +470,21 @@ def main():
     action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
     parser.add_argument("--launcher", type=Path)
     parser.add_argument("--prefix", type=Path)
+    parser.add_argument("--state", type=Path, help="verify the stopped goal ledger before selecting a package")
     parser.add_argument("--current-sha256", help="pin the installed release being replaced")
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     parser.add_argument("--activate", action="store_true", help="select the verified installation as current")
     args = parser.parse_args()
+    if args.state is not None and not (args.rollback or args.select_installed or args.install is not None and args.activate):
+        parser.error("--state requires a release selection")
     if args.wasm_profile is not None:
         if args.launcher is None or args.manifest_sha256 is None:
             parser.error("--wasm-profile requires --launcher and --manifest-sha256")
         try:
             print(json.dumps(wasm_profile(args.wasm_profile, args.manifest_sha256, args.launcher), sort_keys=True))
-        except (OSError, ValueError, TypeError) as error:
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             parser.error(str(error))
         return
     if args.launcher is not None:
@@ -452,8 +493,8 @@ def main():
         if args.prefix is None or args.manifest_sha256 is None or args.current_sha256 is None or args.activate:
             parser.error("--rollback requires --prefix, --manifest-sha256 and --current-sha256")
         try:
-            print(json.dumps(rollback_installation(args.prefix, args.manifest_sha256, args.current_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError) as error:
+            print(json.dumps(rollback_installation(args.prefix, args.manifest_sha256, args.current_sha256, state=args.state), sort_keys=True))
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             parser.error(str(error))
         return
     if args.current_sha256 is not None and not (args.select_installed or args.install is not None and args.activate):
@@ -462,8 +503,8 @@ def main():
         if args.prefix is None or args.manifest_sha256 is None or args.activate:
             parser.error("--select-installed requires --prefix and --manifest-sha256")
         try:
-            print(json.dumps(select_installed(args.prefix, args.manifest_sha256, expected_current=args.current_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError) as error:
+            print(json.dumps(select_installed(args.prefix, args.manifest_sha256, expected_current=args.current_sha256, state=args.state), sort_keys=True))
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             parser.error(str(error))
         return
     if args.status:
@@ -471,7 +512,7 @@ def main():
             parser.error("--status requires --prefix")
         try:
             print(json.dumps(installation_status(args.prefix, args.manifest_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError) as error:
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             parser.error(str(error))
         return
     if args.install is not None:
@@ -479,8 +520,9 @@ def main():
             parser.error("--install requires --prefix and --manifest-sha256")
         try:
             print(json.dumps(install_bundle(args.install, args.prefix, args.manifest_sha256,
-                                            activate=args.activate, expected_current=args.current_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError) as error:
+                                            activate=args.activate, expected_current=args.current_sha256,
+                                            state=args.state), sort_keys=True))
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             parser.error(str(error))
         return
     if args.prefix is not None or args.activate:
@@ -488,7 +530,7 @@ def main():
     if args.verify is not None:
         try:
             print(json.dumps(verify_bundle(args.verify, args.manifest_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError) as error:
+        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
             parser.error(str(error))
         return
     if args.manifest_sha256 is not None:
