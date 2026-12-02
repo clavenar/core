@@ -749,7 +749,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                     ("--wasi-stdout", False, len(module)),
                     (stdin + " --wasi-stdout", True, len(module) + len(input_bytes)),
                 ):
-                    self.create_goal(f"--read-under /initrd --read-bytes {read} --reply-bytes 7")
+                    self.create_goal(f"--egress offline --read-under /initrd --read-bytes {read} --reply-bytes 7")
+                    self.expect_line("goal status", b"egress=offline")
                     self.expect_line("goal grant-file --directory /initrd", b"file granted")
                     self.launch_agent(f"--wasm-file stream.wasm --module-sha256 {module_pin} --fuel 96 {bindings}")
                     self.expect_line("wait hello", f"hello exited 0x{int(not success):016x}".encode())
