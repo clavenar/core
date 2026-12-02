@@ -218,6 +218,8 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         if "backup_sha256" in approval:
             workload["backup_sha256"] = approval["backup_sha256"]
 
+    if boot.get("offline_goal_policy") == 1 and goal.get("egress_policy") != "offline":
+        raise ValueError(f"rank trial {trial.name} lacks an offline goal confirmation")
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
             or receipt["kernel_sha256"] != boot["kernel_sha256"]
@@ -232,7 +234,8 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     if lease_elapsed is not None and (type(lease_elapsed) is not int or lease_elapsed <= 0):
         raise ValueError("invalid measured machine lease duration")
     duration = {} if lease_elapsed is None else {"lease_elapsed_ns": lease_elapsed}
-    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **duration,
+    policy = {"egress": "offline"} if boot.get("offline_goal_policy") == 1 else {}
+    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **duration, **policy,
             **workload, "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
             "initrd_sha256": receipt["initrd_sha256"],
@@ -400,6 +403,9 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
             raise ValueError("invalid machine receipt measurement")
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
+        if ("egress" in receipt and receipt["egress"] != "offline"
+                or boot is not None and boot.get("offline_goal_policy") == 1 and receipt.get("egress") != "offline"):
+            raise ValueError("rank report lacks the approved offline policy")
         if (("initrd_sha256" in receipt and (not isinstance(initrd, str) or not DIGEST.fullmatch(initrd)))
                 or boot is not None and (receipt.get("kernel_sha256") != boot["kernel_sha256"]
                                          or initrd is not None and initrd != boot["initrd_sha256"])):
