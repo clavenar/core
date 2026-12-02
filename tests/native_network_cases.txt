@@ -81,3 +81,4 @@ mcp-list mcp_discovery_wrong_schema
 mcp-list mcp_discovery_wrong_version
 mcp-routed checkpoint_external_complete
 mcp-routed checkpoint_generation_replacement
+mcp-routed checkpoint_hello_complete
