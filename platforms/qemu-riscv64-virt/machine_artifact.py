@@ -648,6 +648,15 @@ def organizer_publication(image, machine):
         if "worker_sha256" in goal:
             release["worker_sha256"] = goal["worker_sha256"]
         publication["release"] = release
+    network = {"peer": goal["peer"], "peer_policy_sha256": goal["peer_policy_sha256"],
+               "reply_sha256": goal["reply_sha256"], "request_id": goal["network_request"],
+               "tx_bytes": goal["network_tx"], "rx_bytes": goal["network_rx"],
+               "tx_limit": goal["tx_limit"], "rx_limit": goal["rx_limit"]}
+    if (goal["operation"] != "mcp-call" or goal["network_reply_sha256"] != network["reply_sha256"]
+            or not 0 < network["tx_bytes"] <= network["tx_limit"]
+            or not 0 < network["rx_bytes"] <= network["rx_limit"]):
+        raise ValueError("the native publication differs from its approved MCP result or allowance")
+    publication["network"] = network
     return publication
 
 
