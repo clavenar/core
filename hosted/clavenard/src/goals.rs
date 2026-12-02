@@ -2,6 +2,7 @@
 
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::protocol::{ErrorCode, Operation, Reply};
+use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
 use crate::sandbox::{InputGrant, MAX_INPUT_BYTES};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ pub enum GoalState {
     MemoryLimit,
     OutputLimit,
     Cancelled,
+    Revoked,
     Closed,
 }
 
@@ -168,6 +170,7 @@ impl Goals {
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
+            Operation::GoalRevokeInput { id } => self.revoke_input(owner, id),
             Operation::GoalInputStatus { id } => self.input_status(owner, id),
             Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
             Operation::GoalStart { id } => self.start(owner, &id),
@@ -260,6 +263,37 @@ impl Goals {
         Reply::Goal { goal: summary }
     }
 
+    fn revoke_input(&mut self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        let Some(input) = goal.input.as_mut() else {
+            return Reply::error(ErrorCode::NotFound, "the goal has no input grant");
+        };
+        if input.receipt.state == InputState::Revoked {
+            return Reply::GoalInput {
+                id,
+                input: input.receipt.clone(),
+            };
+        }
+        let was_running = goal.summary.state == GoalState::Running;
+        if !was_running && goal.summary.state != GoalState::Ready {
+            return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome");
+        }
+        if let Some(run) = goal.run.as_mut()
+            && let Err(error) = run.terminate()
+        {
+            eprintln!("clavenard input revocation: {error}");
+            return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
+        }
+        input.revoke();
+        let receipt = input.receipt.clone();
+        if was_running {
+            goal.finish(GoalState::Revoked, None, None);
+        }
+        Reply::GoalInput { id, input: receipt }
+    }
+
     fn input_status(&self, owner: libc::uid_t, id: GoalId) -> Reply {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
@@ -289,7 +323,9 @@ impl Goals {
                 "expected up to 2048 input bytes as lowercase hexadecimal",
             );
         };
-        if let Some(grant) = &goal.input {
+        if let Some(grant) = &goal.input
+            && grant.receipt.state != InputState::Revoked
+        {
             return if grant.matches(&data) {
                 Reply::GoalInput {
                     id,

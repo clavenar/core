@@ -68,6 +68,7 @@ pub enum InputState {
     Issued,
     Dispatched,
     Discarded,
+    Revoked,
 }
 
 pub struct InputGrant {
@@ -102,6 +103,11 @@ impl InputGrant {
         if self.sealed.take().is_some() {
             self.receipt.state = InputState::Dispatched;
         }
+    }
+
+    pub fn revoke(&mut self) {
+        self.sealed = None;
+        self.receipt.state = InputState::Revoked;
     }
 
     pub fn discard_unstarted(&mut self) {

@@ -42,6 +42,14 @@ fn main() -> ExitCode {
             assert!(std::fs::read("/worker").unwrap().starts_with(b"\x7fELF"));
             println!("Socket creation refused");
         }
+        Some("hold-input") => {
+            assert_eq!(std::fs::read("/input").unwrap(), b"private");
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        Some("no-input") => {
+            assert_eq!(std::fs::read("/input").unwrap_err().kind(), io::ErrorKind::NotFound);
+            println!("Input unavailable");
+        }
         Some("input") => {
             let input = std::fs::read("/input").unwrap();
             assert!(std::fs::OpenOptions::new().write(true).open("/input").is_err());

@@ -34,6 +34,9 @@ pub enum Operation {
     GoalStatus {
         id: GoalId,
     },
+    GoalRevokeInput {
+        id: GoalId,
+    },
     GoalInputStatus {
         id: GoalId,
     },
