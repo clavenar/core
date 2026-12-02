@@ -30,6 +30,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     module = build.get("portable_classifier_sha256")
     if module is None:
         raise ValueError("the Hosted release lacks its portable classifier")
+    counter = build.get("portable_file_counter_sha256")
     abi = build.get("core_abi_version")
     identities = {}
     for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
@@ -42,6 +43,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         if (release["revision"] != revision or release["version"] != version
                 or release.get("local_rank", {}).get("sha256") != module):
             raise ValueError(f"{expected} bundle source, version or portable module differs")
+        if counter is not None and release.get("text_bytes", {}).get("sha256") != counter:
+            raise ValueError(f"{expected} portable file counter differs from the Hosted release")
         if abi is not None and release.get("abi_version") != abi:
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
         identities[architecture] = {"manifest_sha256": pin, "kernel_sha256": kernel,
@@ -50,7 +53,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
-            "core_abi_version": abi,
+            "core_abi_version": abi, "file_counter_sha256": counter,
             "launcher_manifest_sha256": launcher_manifest,
             "publication_input": build.get("publication_input"),
             "publication_backup": publication_backup, "native": identities}
