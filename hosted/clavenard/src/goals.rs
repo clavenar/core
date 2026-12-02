@@ -9,6 +9,7 @@ use crate::cgroup::{Domain, MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::events::{self, EventQuery};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
+use crate::machine::MachineReceipt;
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::publication::{
     Publication, PublicationRoot, PublicationState, ReviewOrigin, valid_target,
@@ -72,6 +73,8 @@ pub struct GoalSummary {
     pub sandbox_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,7 +258,7 @@ impl Goals {
             let Some(run) = goal.run.as_mut() else {
                 continue;
             };
-            let (state, exit_code, output) = match run.poll() {
+            let (mut state, mut exit_code, mut output) = match run.poll() {
                 Ok(None) => continue,
                 Ok(Some(Completion::Exit { code, stdout })) => (
                     if code == Some(0) {
@@ -274,6 +277,22 @@ impl Goals {
                     (GoalState::Failed, None, None)
                 }
             };
+            if state == GoalState::Succeeded
+                && let Some(Backend::Kvm(machine)) = &self.sandbox
+            {
+                match machine.confirm(
+                    goal.summary.id.as_str(),
+                    output.as_deref().unwrap_or_default(),
+                ) {
+                    Ok(receipt) => goal.summary.machine = Some(receipt),
+                    Err(error) => {
+                        eprintln!("clavenard machine receipt: {error}");
+                        state = GoalState::Failed;
+                        exit_code = None;
+                        output = None;
+                    }
+                }
+            }
             goal.finish(state, exit_code, output);
             if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
                 let _ = persistence_error(error);
@@ -1383,6 +1402,7 @@ impl Goals {
             worker_sha256: None,
             sandbox_sha256: None,
             module_sha256: None,
+            machine: None,
             cpu_ms,
             outcome: None,
             exit_code: None,

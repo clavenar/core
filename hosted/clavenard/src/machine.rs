@@ -111,6 +111,60 @@ impl MachinePlan {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineReceipt {
+    pub machine_id: String,
+    pub bundle_sha256: String,
+    pub kernel_sha256: String,
+    pub initrd_sha256: String,
+    pub spec_sha256: String,
+    pub guest_cpu_ns: u64,
+    pub output_sha256: String,
+}
+
+#[derive(Deserialize)]
+struct NativeRecord {
+    schema: u16,
+    machine_id: String,
+    architecture: String,
+    accelerator: String,
+    state: String,
+    exit_status: i32,
+    transport: String,
+    broker_session: Option<String>,
+    kernel_sha256: String,
+    initrd_sha256: String,
+    release: NativeRelease,
+    goal: NativeGoal,
+}
+
+#[derive(Deserialize)]
+struct NativeRelease {
+    manifest_sha256: String,
+    local_rank: NativeRank,
+}
+
+#[derive(Deserialize)]
+struct NativeRank {
+    sha256: String,
+    worker_sha256: String,
+    bytes: u16,
+}
+
+#[derive(Deserialize)]
+struct NativeGoal {
+    state: String,
+    definition: String,
+    private: bool,
+    spec_sha256: String,
+    score: i32,
+    result_sha256: String,
+    cpu_ns: u64,
+    reply_bytes: u16,
+    read_bytes: u16,
+}
+
 pub struct Machine {
     plan: MachinePlan,
     pub info: MachineInfo,
@@ -136,6 +190,51 @@ impl Machine {
             info,
             delegation,
             records,
+        })
+    }
+
+    pub fn confirm(&self, id: &str, output: &[u8]) -> io::Result<MachineReceipt> {
+        let path = self.records.join(id).join("machine.json");
+        let record: NativeRecord =
+            serde_json::from_slice(&read_regular(&path, MAX_MANIFEST_BYTES)?)?;
+        let goal = record.goal;
+        let release = record.release;
+        if record.schema != 1
+            || record.architecture != "amd64"
+            || record.accelerator != "kvm"
+            || record.state != "finished"
+            || record.exit_status != 0
+            || record.transport != "standalone"
+            || record.broker_session.is_some()
+            || !crate::ledger::valid_id(&record.machine_id)
+            || !digest_valid(&record.kernel_sha256)
+            || !digest_valid(&record.initrd_sha256)
+            || release.manifest_sha256 != self.info.bundle_sha256
+            || release.local_rank.sha256 != self.info.module_sha256
+            || release.local_rank.worker_sha256 != self.info.worker_sha256
+            || release.local_rank.bytes == 0
+            || release.local_rank.bytes != goal.read_bytes
+            || goal.state != "completed"
+            || goal.definition != "local-rank"
+            || goal.private
+            || goal.reply_bytes != 4
+            || goal.cpu_ns == 0
+            || !digest_valid(&goal.spec_sha256)
+            || output != goal.score.to_le_bytes()
+            || sha256(output) != goal.result_sha256
+        {
+            return Err(invalid(
+                "the machine result differs from the admitted native release",
+            ));
+        }
+        Ok(MachineReceipt {
+            machine_id: record.machine_id,
+            bundle_sha256: release.manifest_sha256,
+            kernel_sha256: record.kernel_sha256,
+            initrd_sha256: record.initrd_sha256,
+            spec_sha256: goal.spec_sha256,
+            guest_cpu_ns: goal.cpu_ns,
+            output_sha256: goal.result_sha256,
         })
     }
 

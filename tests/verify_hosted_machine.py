@@ -52,6 +52,12 @@ def verify(bundle):
             assert proof["state"] == "finished" and proof["transport"] == "standalone", proof
             assert proof["release"]["manifest_sha256"] == config["bundle_sha256"], proof
             assert proof["goal"]["result_sha256"] == sha256(bytes.fromhex(result["stdout_hex"])).hexdigest()
+            receipt = outcome["machine"]
+            assert receipt["machine_id"] == proof["machine_id"], receipt
+            assert receipt["kernel_sha256"] == proof["kernel_sha256"], receipt
+            assert receipt["initrd_sha256"] == proof["initrd_sha256"], receipt
+            assert receipt["guest_cpu_ns"] == proof["goal"]["cpu_ns"], receipt
+            assert receipt["output_sha256"] == proof["goal"]["result_sha256"], receipt
             limited = create(runtime, "CPU-limited machine", cpu_ms=1)
             require(runtime, "goal-start", "goal", id=limited)
             exhausted = await_outcome(runtime, limited)
