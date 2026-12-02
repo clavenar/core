@@ -23,6 +23,7 @@ class Release(NamedTuple):
     initrd: Path
     metadata: dict
     directory: Path
+    manifest_sha256: str
 
     def new_checkpoint(self, destination):
         name = self.metadata.get("local_checkpoint_template")
@@ -38,7 +39,7 @@ def release(directory, expected=None):
     manifest, _ = verify_release_files(directory, expected)
     arch, kernel, _, initrd, _, _ = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
-    return Release(arch, kernel, initrd, metadata, directory)
+    return Release(arch, kernel, initrd, metadata, directory, manifest)
 
 
 def require(guest, command, expected):
@@ -183,7 +184,7 @@ def verify_executable_pin(source, target, directory):
 
 def managed(release, directory, definition, *options, succeeds=True, lease_ms=15000):
     launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
-    manifest = sha256((release.directory / "SHA256SUMS").read_bytes()).hexdigest()
+    manifest = release.manifest_sha256
     args = [sys.executable, "-B", launcher, "--bundle", release.directory, "--bundle-sha256", manifest,
             "--standalone", "--lease-ms", str(lease_ms), "--machine-dir", directory, "--run-goal", definition, *options]
     if release.arch == "amd64":
