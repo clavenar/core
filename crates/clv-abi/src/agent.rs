@@ -479,6 +479,7 @@ pub enum CheckpointState {
     HostCancelled = 6,
     NativePending = 7,
     NativeCompleted = 8,
+    NativeFailed = 10,
     NativeCancelled = 9,
 }
 
@@ -583,6 +584,7 @@ impl CheckpointStatus {
             6 => CheckpointState::HostCancelled,
             7 => CheckpointState::NativePending,
             8 => CheckpointState::NativeCompleted,
+            10 => CheckpointState::NativeFailed,
             9 => CheckpointState::NativeCancelled,
             _ => return None,
         };

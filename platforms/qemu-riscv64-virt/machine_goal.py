@@ -514,7 +514,9 @@ class MachineGoal:
         if status not in NATIVE_FAILURE_REPLIES:
             raise ValueError("unknown retained native checkpoint outcome")
         reason = re.escape(NATIVE_FAILURE_REPLIES[status])
-        self.steps = (*INSPECT_NATIVE_SEARCH[:-1],
+        boot, (_, state), _ = INSPECT_NATIVE_SEARCH
+        state = state.replace(b"native-completed", rb"native-(?:failed|completed)")
+        self.steps = (boot, ("agent status", state),
                       ("recv --checkpoint hello", rb"(?m)^" + reason + rb"\r?\nread_bytes=0 reply_bytes=1\r?$"))
         self.receipt["expected_failure"] = status
 

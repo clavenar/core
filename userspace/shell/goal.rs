@@ -1502,7 +1502,7 @@ fn print_handles(label: &[u8], handle: usize, related_label: &[u8], related: usi
 fn print_checkpoint_status() {
     use agent::CheckpointState::{
         Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending, NativeCancelled,
-        NativeCompleted, NativePending, Paused,
+        NativeCompleted, NativeFailed, NativePending, Paused,
     };
 
     let Some(status) = agent::checkpoint_status() else {
@@ -1518,6 +1518,7 @@ fn print_checkpoint_status() {
         HostCancelled => b"host-cancelled",
         NativePending => b"native-pending",
         NativeCompleted => b"native-completed",
+        NativeFailed => b"native-failed",
         NativeCancelled => b"native-cancelled",
     };
     let policy: &[u8] = match status.guest_only {

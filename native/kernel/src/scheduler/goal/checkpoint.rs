@@ -1118,7 +1118,7 @@ impl Scheduler {
     pub(crate) fn checkpoint_status(&self) -> Option<CheckpointStatus> {
         use CheckpointState::{
             Cancelled, Completed, Consumed, HostCancelled, HostCompleted, HostPending,
-            NativeCancelled, NativeCompleted, NativePending, Paused,
+            NativeCancelled, NativeCompleted, NativeFailed, NativePending, Paused,
         };
 
         if !self.is_shell() || self.goal.is_some() {
@@ -1134,7 +1134,14 @@ impl Scheduler {
             CheckpointRecord::Host(_, None) => (HostPending, None),
             CheckpointRecord::Host(_, Some(_)) => (HostCompleted, None),
             CheckpointRecord::Native(_, NativeOutcome::Pending) => (NativePending, None),
-            CheckpointRecord::Native(_, NativeOutcome::Completed(_)) => (NativeCompleted, None),
+            CheckpointRecord::Native(_, NativeOutcome::Completed(receipt)) => {
+                let state = if receipt.status() == HttpsStatus::Complete {
+                    NativeCompleted
+                } else {
+                    NativeFailed
+                };
+                (state, None)
+            }
             CheckpointRecord::Native(_, NativeOutcome::Cancelled) => (NativeCancelled, None),
         };
         Some(CheckpointStatus {
