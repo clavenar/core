@@ -334,45 +334,18 @@ fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {
     {
         return Err(invalid("Hosted backup database differs from its manifest"));
     }
-    if backup.publications.len() > MAX_GOALS
-        || backup
-            .publications
-            .windows(2)
-            .any(|entries| entries[0].goal_id >= entries[1].goal_id)
-    {
-        return Err(invalid(
-            "Hosted publication manifest has inconsistent goal IDs",
-        ));
-    }
-    let mut publication_directory = backup.publication_directory.clone();
-    if version == 1 && publication_directory.is_some() {
-        return Err(invalid(
-            "ledger-only snapshot unexpectedly names a publication directory",
-        ));
-    }
-    let mut publications = Vec::new();
-    for archived in &backup.publications {
-        let record = publication::get(&database, &archived.goal_id)?
-            .filter(|receipt| {
-                receipt.state == PublicationState::Published
-                    && ArchivedPublication::from_record(receipt) == *archived
-            })
-            .ok_or_else(|| invalid("archived publication differs from its recorded approval"))?;
-        let directory = &record.scope.directory;
-        if publication_directory.get_or_insert_with(|| directory.clone()) != directory {
+    let publications = if version == 2 {
+        archived_payloads(&database, &backup, |name, limit| {
+            read_regular(&source.join(name), limit)
+        })?
+    } else {
+        if backup.publication_directory.is_some() {
             return Err(invalid(
-                "archived publication comes from a different reviewed directory",
+                "ledger-only snapshot unexpectedly names a publication directory",
             ));
         }
-        let filename = archived.filename();
-        let contents = read_regular(&source.join(&filename), u64::from(archived.bytes))?;
-        if !record.scope.matches_output(&contents) {
-            return Err(invalid(
-                "archived publication bytes differ from the approved output",
-            ));
-        }
-        publications.push(Payload { filename, contents });
-    }
+        Vec::new()
+    };
     Ok(VerifiedBackup {
         receipt: Receipt {
             manifest_sha256,
@@ -382,6 +355,52 @@ fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {
         database: bytes,
         publications,
     })
+}
+
+fn archived_payloads(
+    database: &Connection,
+    authority: &Backup,
+    mut read: impl FnMut(&str, u64) -> io::Result<Vec<u8>>,
+) -> io::Result<Vec<Payload>> {
+    let directory = authority
+        .publication_directory
+        .as_ref()
+        .ok_or_else(|| invalid("publication archive has no original directory identity"))?;
+    if authority.version != 2
+        || authority.publications.is_empty()
+        || authority.publications.len() > MAX_GOALS
+        || authority
+            .publications
+            .windows(2)
+            .any(|entries| entries[0].goal_id >= entries[1].goal_id)
+    {
+        return Err(invalid(
+            "Hosted publication manifest has inconsistent goal IDs or version",
+        ));
+    }
+    let mut payloads = Vec::new();
+    for archived in &authority.publications {
+        let record = publication::get(database, &archived.goal_id)?
+            .filter(|receipt| {
+                receipt.state == PublicationState::Published
+                    && ArchivedPublication::from_record(receipt) == *archived
+            })
+            .ok_or_else(|| invalid("archived publication differs from its recorded approval"))?;
+        if &record.scope.directory != directory {
+            return Err(invalid(
+                "archived publication comes from a different reviewed directory",
+            ));
+        }
+        let filename = archived.filename();
+        let contents = read(&filename, u64::from(archived.bytes))?;
+        if !record.scope.matches_output(&contents) {
+            return Err(invalid(
+                "archived publication bytes differ from the approved output",
+            ));
+        }
+        payloads.push(Payload { filename, contents });
+    }
+    Ok(payloads)
 }
 
 fn describe(path: &Path, bytes: &[u8]) -> io::Result<(Backup, Connection)> {
