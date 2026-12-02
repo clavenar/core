@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
+from machine_goal import NATIVE_FAILURE_REPLIES
 from native_tap import tap_name
 
 
@@ -45,7 +46,7 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply):
     assert "reply_sha256" not in record["goal"] and not (request / "checkpoint.img").exists()
 
 
-def verify_pair(first, second, *, tap, reply, peer, accel, revision):
+def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None):
     first_arch, _, _, _, _, left = boot_bundle(*first)
     second_arch, _, _, _, _, right = boot_bundle(*second)
     if {first_arch, second_arch} != {"rv64", "amd64"} or left["revision"] != right["revision"]:
@@ -63,7 +64,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision):
             target_arch, target_release, target_args = boot_options(*target, accel, consumer)
             assert target_release["native_network"] == release["native_network"]
             spec = root / f"request-{index}.json"
-            spec.write_text(json.dumps({"schema": 1, "definition": "native-record-search", "peer": peer, "reply": reply}))
+            expected = {"reply": reply} if failure is None else {"expected_failure": failure}
+            spec.write_text(json.dumps({"schema": 1, "definition": "native-record-search", "peer": peer, **expected}))
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *source_args, "--native-tap", tap,
                  "--goal-spec", spec, "--goal-sha256", sha256(spec.read_bytes()).hexdigest(),
                  "--scratch-checkpoint", "--retain-checkpoint"], cwd=ROOT, check=True, timeout=25)
@@ -73,7 +75,12 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision):
             assert machine["broker_session"] is None and not (producer / "broker.sqlite3").exists()
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
             assert checkpoint["state"] == "retained-native" and checkpoint["generation"] == 2
-            assert checkpoint["reply_sha256"] == sha256(reply.encode("ascii")).hexdigest()
+            if failure is None:
+                assert checkpoint["phase"] == "native-completed"
+                assert checkpoint["reply_sha256"] == sha256(reply.encode("ascii")).hexdigest()
+            else:
+                assert checkpoint["phase"] == "native-failed" and checkpoint["terminal_status"] == failure
+                assert "reply_sha256" not in checkpoint
             assert checkpoint["network_tx"] > 0 and checkpoint["network_rx"] > 0
             saved = (producer / "checkpoint.img").read_bytes()
             assert sha256(saved).hexdigest() == checkpoint["sha256"]
@@ -84,7 +91,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision):
             assert inspected["state"] == "finished" and inspected["transport"] == "standalone", inspected
             assert inspected["broker_session"] is None and not (consumer / "checkpoint.img").exists()
             assert inspected["checkpoint_source"]["machine_id"] == machine["machine_id"]
-            assert inspected["goal"]["reply_sha256"] == checkpoint["reply_sha256"]
+            assert inspected["goal"].get("reply_sha256") == checkpoint.get("reply_sha256")
+            assert inspected["goal"].get("terminal_status") == checkpoint.get("terminal_status")
             assert inspected["goal"]["checkpoint_policy"] == checkpoint["peer_policy_sha256"]
             assert (producer / "checkpoint.img").read_bytes() == saved
             assert status("--cancel-machine", producer)["checkpoint"]["state"] == "revoked"
@@ -102,8 +110,11 @@ if __name__ == "__main__":
     parser.add_argument("--tap", required=True, type=tap_name)
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--peer", choices=("primary", "secondary", "tertiary", "quaternary"), default="primary")
-    parser.add_argument("--reply", default="Hello from MCP")
+    outcome = parser.add_mutually_exclusive_group()
+    outcome.add_argument("--reply", default="Hello from MCP")
+    outcome.add_argument("--expected-failure", choices=NATIVE_FAILURE_REPLIES)
     parser.add_argument("--revision")
     args = parser.parse_args()
     verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
-                tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision)
+                tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision,
+                failure=args.expected_failure)
