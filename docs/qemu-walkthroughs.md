@@ -290,6 +290,67 @@ choose `cancel-search` when creating the consumer. Its generation-two
 receipt records `cancelled`. A resume or cancellation reserves the source
 before boot. If the consumer crashes after admission the claim remains spent.
 
+## Back up and recover an approved native tree
+
+Build or extract an RV64 bundle and an AMD64 bundle. Set `from_bundle`
+and `to_bundle` to those directories. Either architecture can produce the
+snapshot. Run these commands from the Core root on a host with both QEMU
+emulators installed.
+
+```sh
+out=$(mktemp -d)
+host=platforms/qemu-riscv64-virt/host_bridge.py
+from_pin=$(sha256sum "$from_bundle/SHA256SUMS" | cut -d ' ' -f 1)
+to_pin=$(sha256sum "$to_bundle/SHA256SUMS" | cut -d ' ' -f 1)
+
+python3 -B "$host" --bundle "$from_bundle" --bundle-sha256 "$from_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/producer" \
+  --run-goal publish-note --retain-tree
+tree_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"]["sha256"])' "$out/producer/machine.json")
+
+python3 -B "$host" --tree-inventory "$out/producer" --tree-sha256 "$tree_pin"
+python3 -B "$host" --approve-tree "$out/producer" --tree-sha256 "$tree_pin"
+receipt=$(python3 -B "$host" --backup-tree "$out/producer" \
+  --tree-sha256 "$tree_pin" --output "$out/tree-backup.json")
+backup_pin=$(printf '%s' "$receipt" | python3 -c 'import json,sys; print(json.load(sys.stdin)["backup_sha256"])')
+```
+
+The inventory prints the paths as hexadecimal bytes plus file lengths and
+SHA-256 digests. The approval authorizes the full snapshot including
+both journal slots. Store the backup and its exact digest in a private
+location. The backup contains file contents. Hold on to the digest
+through a trusted channel when moving the backup to another host.
+
+Run the following on the recovery host. Set `out` and `backup_pin` if
+you moved the backup there, along with `host`, `to_bundle` and `to_pin`.
+
+```sh
+receipt=$(python3 -B "$host" --verify-tree-backup "$out/tree-backup.json" --backup-sha256 "$backup_pin")
+tree_pin=$(printf '%s' "$receipt" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tree"]["sha256"])')
+python3 -B "$host" --restore-tree-backup "$out/tree-backup.json" --backup-sha256 "$backup_pin" \
+  --machine-dir "$out/restored"
+python3 -B "$host" --approve-tree "$out/restored" --tree-sha256 "$tree_pin"
+
+python3 -B "$host" --bundle "$to_bundle" --bundle-sha256 "$to_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/inspection" \
+  --run-goal inspect-tree --tree-from-machine "$out/restored" --tree-sha256 "$tree_pin"
+python3 -B "$host" --machine-status "$out/inspection"
+```
+
+The restore enters `pending` owner review. The read-only guest checks
+the recovered revision and batch digest. The final machine record shows
+`storage.state` as `unchanged` and names the admitted snapshot in
+`input_tree`.
+
+To publish a successor, use a fresh machine directory and change
+`--run-goal inspect-tree` to
+`--run-goal rename-input --rename-tree-path /work/note.txt --retain-tree`.
+The guest commits `/work/final.txt` at generation two, preserves the
+restored copy, and returns a new candidate for owner review. You can set
+`--tree-review-ms` when retaining or restoring a tree to limit the time
+available for that approval. `--cancel-machine` revokes the private
+retained copy.
+
 ## Exchange journals between native releases
 
 From a clean Core checkout with both QEMU system emulators installed, build

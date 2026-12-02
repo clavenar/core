@@ -58,6 +58,12 @@ GRUB Multiboot2. The release verifier checks reproducibility, runs the
 measured classifier from optical and USB media, and recovers a reviewed
 file tree from a read-only VirtIO disk. [AMD64 UEFI quickstart](README.md#boot-the-amd64-uefi-image)
 
+The Virtual V0.6 tree handoff retains a committed RamFS snapshot for
+digest-bound owner review. RV64 and AMD64 can recover it read-only or
+publish a reviewed successor while preserving the previous journal slot.
+An offline backup binds the exact tree bytes and commit receipt. A restore
+creates a fresh owner review. [Back up and recover a tree](docs/qemu-walkthroughs.md#back-up-and-recover-an-approved-native-tree)
+
 ## Hosted
 
 - An approved static AMD64 worker runs in Bubblewrap with syscall filtering. A delegated profile gives each active goal its own CPU, memory and task limits. The daemon supports up to four configured worker slots and can recover interrupted usage when the original cgroup is available. [Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)
