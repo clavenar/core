@@ -70,6 +70,7 @@ class TreeBase(NamedTuple):
     digest: str
     generation: int
     files: dict
+    directories: frozenset
 
 
 def tree_base(image, expected=None):
@@ -77,8 +78,10 @@ def tree_base(image, expected=None):
     if expected is not None and digest != expected:
         raise ValueError("scratch base SHA-256 mismatch")
     latest = latest_tree(image)
-    files = published_files(latest.payload)[2] if latest else {}
-    return TreeBase(image, digest, latest.generation if latest else 0, files)
+    if latest is None:
+        return TreeBase(image, digest, 0, {}, frozenset())
+    _, _, files, directories = published_tree(latest.payload)
+    return TreeBase(image, digest, latest.generation, files, directories)
 
 
 def load_base(path, expected=None):
@@ -99,7 +102,7 @@ class Payload:
         return int.from_bytes(self.take(width), "little")
 
 
-def published_files(payload):
+def published_tree(payload):
     reader = Payload(payload)
     digest = reader.take(32).hex()
     revision = reader.number(8)
@@ -140,7 +143,7 @@ def published_files(payload):
         files[path] = reader.take(size)
     if reader.rest:
         raise ValueError("trailing durable publication data")
-    return revision, digest, files
+    return revision, digest, files, frozenset(occupied)
 
 
 def renamed_files(base, source, destination):
@@ -161,7 +164,7 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
     latest = latest_tree(image)
     if latest is None:
         return {"state": "empty"}, None
-    revision, digest, files = published_files(latest.payload)
+    revision, digest, files, directories = published_tree(latest.payload)
     if expected_batch is not None and digest != expected_batch:
         raise ValueError("durable batch differs from the reviewed guest transaction")
     receipt = {"state": "committed", "generation": latest.generation,
@@ -172,6 +175,8 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
         return {**receipt, "state": "unchanged"}, None
     if expected_files is not None:
         verify_successor(image, latest.generation, initial)
+        if directories != initial.directories:
+            raise ValueError("the journal changed directories outside the declared update")
         if files != expected_files:
             raise ValueError("the journal changed files outside the declared update")
     if requested is None or requested.encode() not in files:
@@ -198,7 +203,7 @@ def tree_receipt(image, storage):
     latest = latest_tree(image)
     if latest is None or storage.get("state") != "committed":
         raise ValueError("the retained tree requires a confirmed guest commit")
-    revision, batch, files = published_files(latest.payload)
+    revision, batch, files, _ = published_tree(latest.payload)
     receipt = {"generation": latest.generation, "checksum": f"{latest.checksum:08x}",
                "revision": revision, "batch_sha256": batch, "bytes": len(image),
                "sha256": sha256(image).hexdigest(), "files": len(files)}
