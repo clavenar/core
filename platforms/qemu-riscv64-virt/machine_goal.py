@@ -361,6 +361,8 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
         (f"goal grant-file --stage-rename --destination {destination} --delegate-to grep --argument Hello {source}",
          b"file granted"),
         ("agent run hello --plan organize-file@5", LAUNCHED),
+        ("agent status",
+         rb"(?m)^definition=organize-file@5 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?$"),
         ("wait hello", rb"(?m)^hello exited 0x0000000000000000\r?$"),
         ("goal audit",
          rb"(?m)^agent=" + HANDLE + rb" program=grep bytes=1024 file=yes accepted child=(?P<search_helper>"

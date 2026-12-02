@@ -108,6 +108,8 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert goal["input_sha256"] == workload["input_sha256"] == sha256(expected).hexdigest()
     assert goal["source_path"] == "/work/" + workload["source_name"]
     assert goal["timeout_ms"] == workload["timeout_ms"] and goal["deadline_ns"] > 0
+    plan = ROOT / "userspace/hello/definitions/organize-file-v5.toml"
+    assert goal["definition_sha256"] == sha256(plan.read_bytes()).hexdigest()
     assert artifact["state"] == "pending" and artifact["guest_path"] == guest_path, artifact
     artifact_pin = artifact["sha256"]
     assert artifact_pin == sha256(expected).hexdigest() and (producer / "candidate.bin").read_bytes() == expected
