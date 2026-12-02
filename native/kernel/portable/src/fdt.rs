@@ -143,7 +143,7 @@ impl<'a> DeviceTree<'a> {
         Some(value)
     }
 
-    /// Resolve a byte-wide 16550 console on a directly mapped bus.
+    /// Resolve a byte-wide 16550 console and translate its register span.
     pub fn console_uart(&self) -> Option<ConsoleUart> {
         let path = self.resolve_path(self.property(b"chosen", b"stdout-path")?)?;
         if let Some(input) = self.find_property(b"chosen", b"stdin-path")?
@@ -158,8 +158,7 @@ impl<'a> DeviceTree<'a> {
             return None;
         }
         let parent = &path[..path.iter().rposition(|&byte| byte == b'/')?];
-        let (base, bytes) =
-            mmio_range(self.property(path, b"reg")?, self.direct_bus_cells(parent)?)?;
+        let (base, bytes) = self.mmio_range(parent, self.property(path, b"reg")?)?;
         Some(ConsoleUart {
             base,
             bytes,
@@ -174,7 +173,7 @@ impl<'a> DeviceTree<'a> {
         let mut rtc = None;
         self.direct_nodes(|parent, node| {
             if enabled(node.status) && compatible(node.compatible, b"google,goldfish-rtc") {
-                let (base, bytes) = mmio_range(node.reg?, self.direct_bus_cells(parent)?)?;
+                let (base, bytes) = self.mmio_range(parent, node.reg?)?;
                 if base == 0 || !base.is_multiple_of(4) || bytes < 8 || rtc.replace(base).is_some()
                 {
                     return None;
@@ -185,12 +184,11 @@ impl<'a> DeviceTree<'a> {
         rtc
     }
 
-    /// Visit enabled VirtIO transports directly under the root or a directly mapped bus.
+    /// Visit enabled VirtIO transports under the root or a root-level bus.
     pub fn virtio_mmio(&self, mut visit: impl FnMut(MmioWindow) -> Option<()>) -> Option<()> {
         self.direct_nodes(|parent, node| {
             if compatible(node.compatible, b"virtio,mmio") && enabled(node.status) {
-                let cells = self.direct_bus_cells(parent)?;
-                let (base, bytes) = mmio_range(node.reg?, cells)?;
+                let (base, bytes) = self.mmio_range(parent, node.reg?)?;
                 let interrupt_parent = match node.interrupt_parent {
                     Some(value) => phandle(value)?,
                     None => self.interrupt_parent(parent)?,
@@ -219,7 +217,7 @@ impl<'a> DeviceTree<'a> {
                 if preferred.is_some_and(|preferred| preferred != handle) {
                     return Some(());
                 }
-                let (base, bytes) = mmio_range(node.reg?, self.direct_bus_cells(parent)?)?;
+                let (base, bytes) = self.mmio_range(parent, node.reg?)?;
                 let sources = u32::from_be_bytes(node.sources?.try_into().ok()?);
                 let context = supervisor_context(node.interrupts_extended?, cpu)?;
                 if node.interrupt_controller != Some(b"")
@@ -357,21 +355,39 @@ impl<'a> DeviceTree<'a> {
         })
     }
 
-    fn direct_bus_cells(&self, parent: &[u8]) -> Option<[u32; 2]> {
+    fn mmio_range(&self, parent: &[u8], reg: &[u8]) -> Option<(u64, u64)> {
         let parent = parent.strip_prefix(b"/").unwrap_or(parent);
+        let root_cells = self.root_reg_cells()?;
         if parent.is_empty() {
-            return self.root_reg_cells();
+            return single_reg_range(reg, root_cells);
         }
-        if parent.contains(&b'/')
-            || !enabled(self.find_property(parent, b"status")?)
-            || !self.property(parent, b"ranges")?.is_empty()
-        {
+        if parent.contains(&b'/') || !enabled(self.find_property(parent, b"status")?) {
             return None;
         }
-        Some([
-            self.cells(parent, b"#address-cells", None)?,
-            self.cells(parent, b"#size-cells", None)?,
-        ])
+        let address_cells = self.cells(parent, b"#address-cells", None)?;
+        let size_cells = self.cells(parent, b"#size-cells", None)?;
+        let (base, size) = single_reg_range(reg, [address_cells, size_cells])?;
+        let mut ranges = self.property(parent, b"ranges")?;
+        if ranges.is_empty() {
+            return Some((base, size));
+        }
+
+        let limit = base + size;
+        let mut physical = None;
+        while !ranges.is_empty() {
+            let child = take_cells(&mut ranges, address_cells)?;
+            let parent = take_cells(&mut ranges, root_cells[0])?;
+            let length = take_cells(&mut ranges, size_cells)?;
+            let child_limit = child.checked_add(length)?;
+            parent.checked_add(length)?;
+            if length != 0 && base < child_limit && child < limit {
+                if base < child || limit > child_limit || physical.is_some() {
+                    return None;
+                }
+                physical = Some(parent + (base - child));
+            }
+        }
+        Some((physical?, size))
     }
 
     fn resolve_path(&self, property: &'a [u8]) -> Option<&'a [u8]> {
@@ -588,7 +604,7 @@ fn compatible(value: Option<&[u8]>, expected: &[u8]) -> bool {
         .is_some_and(|value| value.split(|&byte| byte == 0).any(|kind| kind == expected))
 }
 
-fn mmio_range(mut reg: &[u8], [address_cells, size_cells]: [u32; 2]) -> Option<(u64, u64)> {
+fn single_reg_range(mut reg: &[u8], [address_cells, size_cells]: [u32; 2]) -> Option<(u64, u64)> {
     let base = take_cells(&mut reg, address_cells)?;
     let size = take_cells(&mut reg, size_cells)?;
     base.checked_add(size)?;

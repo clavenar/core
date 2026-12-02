@@ -1295,6 +1295,36 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertEqual(b"Console UART selected from firmware" in boot.splitlines(), admitted)
                     self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
+    def test_virtio_translates_the_firmware_bus_address(self):
+        with TemporaryDirectory(prefix="clavenar-soc-ranges-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            original = dump_virt_dtb(dtb)
+            total, structure, strings = unpack_from(">III", original, 4)
+            length, = unpack_from(">I", original, 36)
+            registers = original.index(b"reg\0", strings) - strings
+            ranges = original.index(b"ranges\0", strings) - strings
+            mapping = original.index(pack(">III", 3, 0, ranges), structure, strings)
+            physical, child, page = 0x10001000, 0x110001000, 4096
+            rebased = bytearray(original)
+            for slot in range(8):
+                address = physical + page * slot
+                entry = original.index(pack(">IIIQQ", 3, 16, registers, address, page),
+                                       structure, strings)
+                pack_into(">Q", rebased, entry + 12, child + page * slot)
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+            for size, accepted in ((8 * page, True), (8 * page - 1, False)):
+                blob = bytearray(rebased)
+                table = pack(">6Q", 0, 0, 1 << 32, child, physical, size)
+                blob[mapping:mapping + 12] = pack(">III", 3, len(table), ranges) + table
+                for position, offset in ((4, total), (12, strings), (36, length)):
+                    pack_into(">I", blob, position, offset + len(table))
+                dtb.write_bytes(blob)
+                with self.boot_shell(journal, qemu_args=("-dtb", str(dtb))) as boot:
+                    self.assertEqual(b"virtio block sectors=" in boot, accepted)
+                    self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     @unittest.skipUnless(ARCH == "rv64", "requires the RV64 PLIC")
     def test_plic_uses_the_enable_bank_for_a_high_uart_interrupt(self):
         with TemporaryDirectory(prefix="clavenar-plic-banks-") as directory:
