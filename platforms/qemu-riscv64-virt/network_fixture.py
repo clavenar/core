@@ -1319,6 +1319,21 @@ def check_egress_denial(host, guest, log, *, operation, policy="guest-only",
     return budget
 
 
+def check_offline_token_admission(host, guest):
+    created = guest_command(guest, "goal create --egress offline --allow-mcp-call --reply-bytes 24")
+    if b"goal created" not in created:
+        raise RuntimeError("Could not create an offline credential test goal")
+    token = "fixture-offline-credential"
+    denied = guest_command(guest, f"goal mcp-token {token}")
+    if token.encode() in denied or b"cannot set MCP token" not in denied.splitlines():
+        raise RuntimeError("An offline goal accepted or displayed a bearer token")
+    budget = guest_command(guest, "goal budget")
+    require_transmit_balance(budget, 0, None)
+    require_receive_balance(budget, 0)
+    if select([host], [], [], 0.1)[0] or b"goal closed" not in guest_command(guest, "goal close"):
+        raise RuntimeError("The offline credential check did not close without traffic")
+
+
 MCP_PAGE_IDS = (2, 4, 5)
 MCP_CURSORS = ('page "two" π \\', "page three", "page four")
 MCP_PAGE_COUNTS = {"paginated": 2, "cross-page-duplicate": 2, "page-limit": 3, "annotated-pattern": 2}
@@ -3085,6 +3100,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         if smoke:
             wrong_name = leaf("wrong-name", "other.clavenar.test", "fixture", 2)
             def verify_policy_and_peer(host, guest, log):
+                check_offline_token_admission(host, guest)
                 for policy in ("offline", "guest-only"):
                     for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
                         check_egress_denial(host, guest, log, operation=operation, policy=policy, tx_limit=32768)
