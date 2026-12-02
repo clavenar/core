@@ -229,6 +229,11 @@ dispatch. The packaged service verifies worker execution with sealed input,
 checkpoint claims, empty provider ledgers and an audit retained through the
 schema 14 to 15 upgrade. [Hosted offline goal](README.md#keep-a-hosted-goal-offline)
 
+Phase 17 runs the same native user-mode scenarios on RV64 and AMD64.
+The paired CI gate records both case lists, the common source and ABI,
+and the measured base kernels. Each scenario can build its own instrumented
+fixture where needed. [Native policy verifier](tests/verify_native_policy.py)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

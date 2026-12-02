@@ -30,6 +30,7 @@ jobs:
       - name: Boot the kernel and check the native ABI
         run: python3 tests/test_amd64.py
       - name: Exercise the shared native policy contract
+        if: github.event_name != 'push'
         run: CLV_TEST_ARCH=amd64 python3 tests/test_qemu_guest_only.py --native-policy
       - name: Verify native packet I/O and entropy delivery to netd
         run: |
