@@ -1,0 +1,111 @@
+"""Validate a bounded standalone rank experiment against measured native releases."""
+
+import argparse
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
+sys.path.insert(0, str(PLATFORM))
+
+from boot_bundle import boot_bundle
+from host_json import decode_json
+
+MAX_PLAN_BYTES = 8192
+MAX_TRIALS = 8
+DIGEST = re.compile(r"[0-9a-f]{64}")
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+
+
+@dataclass(frozen=True)
+class Trial:
+    name: str
+    arch: str
+    accel: str
+    counts: tuple[int, int]
+    bundle_sha256: str
+
+    @classmethod
+    def from_json(cls, value):
+        if not isinstance(value, dict) or set(value) != {"name", "arch", "accel", "counts", "bundle_sha256"}:
+            raise ValueError("unexpected rank trial fields")
+        name, arch, accel, counts, digest = (
+            value["name"], value["arch"], value["accel"], value["counts"], value["bundle_sha256"],
+        )
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise ValueError("invalid rank trial name")
+        if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
+            raise ValueError("unsupported rank trial platform")
+        if (not isinstance(counts, list) or len(counts) != 2
+                or any(type(count) is not int or not 0 <= count <= 127 for count in counts)):
+            raise ValueError("two integer counts from zero through 127 are required")
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            raise ValueError("a lowercase native manifest SHA-256 is required")
+        return cls(name, arch, accel, tuple(counts), digest)
+
+
+def read_plan(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("expected a regular rank plan")
+        data = source.read(MAX_PLAN_BYTES + 1)
+    if len(data) > MAX_PLAN_BYTES:
+        raise ValueError("rank plan exceeds the byte limit")
+    value = decode_json(data)
+    if (not isinstance(value, dict) or set(value) != {"version", "trials"}
+            or type(value["version"]) is not int or value["version"] != 1
+            or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS):
+        raise ValueError("expected a version 1 plan with two to eight trials")
+    trials = [Trial.from_json(item) for item in value["trials"]]
+    if len({trial.name for trial in trials}) != len(trials):
+        raise ValueError("rank trial names must be distinct")
+    return sha256(data).hexdigest(), trials
+
+
+def approve(trials, bundles):
+    checked = {}
+    modules = set()
+    for trial in trials:
+        bundle = bundles.get(trial.arch)
+        if bundle is None:
+            raise ValueError(f"{trial.arch} trials require a native bundle")
+        if trial.arch not in checked:
+            arch, _, _, _, _, release = boot_bundle(bundle, trial.bundle_sha256)
+            if arch != trial.arch:
+                raise ValueError("trial bundle architecture differs")
+            checked[arch] = release
+            modules.add(release["local_rank"]["sha256"])
+        if trial.bundle_sha256 != checked[trial.arch]["manifest_sha256"]:
+            raise ValueError("trials on one platform must use the approved release")
+    if len(modules) != 1:
+        raise ValueError("rank trials must use identical portable module bytes")
+    module, = modules
+    return module
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("--rv64-bundle", type=Path)
+    parser.add_argument("--amd64-bundle", type=Path)
+    options = parser.parse_args()
+    bundles = {name: path.resolve() for name, path in (
+        ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
+    ) if path is not None}
+    try:
+        plan_sha256, trials = read_plan(options.plan)
+        module = approve(trials, bundles)
+        print(json.dumps({"plan_sha256": plan_sha256, "module_sha256": module,
+                          "trials": [trial.name for trial in trials]}, sort_keys=True))
+    except (OSError, ValueError, RecursionError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
