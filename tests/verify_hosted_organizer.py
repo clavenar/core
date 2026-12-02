@@ -9,6 +9,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
+from hosted_package import add_package_arguments, checked_package
 from test_clavenard import DAEMON, ROOT, await_outcome, build_daemon, build_worker, create, require, serve
 
 
@@ -23,8 +24,14 @@ def settled(runtime, kind, goal, request):
         sleep(0.05)
 
 
-def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, checkpoint=False, audit=False):
-    build_daemon()
+def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, checkpoint=False, audit=False, hosted_bundle=None):
+    if hosted_bundle:
+        executable = hosted_bundle / "bin/clavenard"
+        broker = hosted_bundle / "hosted/broker_effect.py"
+    else:
+        build_daemon()
+        executable = DAEMON
+        broker = ROOT / "hosted/broker_effect.py"
     with TemporaryDirectory(prefix="clv-hosted-organizer-") as directory:
         runtime = Path(directory)
         worker = runtime / "worker"
@@ -45,10 +52,10 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, check
         }]}))
         plan, tool = "1" * 32, "2" * 32
         args = ("--state", state, "--agents", agents, "--sandbox", profile,
-                "--broker", ROOT / "hosted/broker_effect.py", "--publish-dir", exports)
+                "--broker", broker, "--publish-dir", exports)
         checkpoint_digest = None
         with ExitStack() as daemon:
-            daemon.enter_context(serve(runtime, *args))
+            daemon.enter_context(serve(runtime, *args, daemon=executable))
             definition, = require(runtime, "definitions", "definitions")["agents"]
             goal = create(runtime, "Review the local greeting", definition=definition["pin"])
             require(runtime, "model-reserve", "model-operation", id=goal, request_id=plan, tokens=token_budget)
@@ -77,7 +84,7 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, check
                 proof = {"generation": generation, "checkpoint_sha256": checkpoint_digest}
                 claim = require(runtime, "checkpoint-claim", "checkpoint", id=goal, **proof)
                 daemon.close()
-                daemon.enter_context(serve(runtime, *args))
+                daemon.enter_context(serve(runtime, *args, daemon=executable))
                 assert require(runtime, "checkpoint-inspect", "checkpoint", id=goal) == claim
                 assert require(runtime, "goal-status", "goal", id=goal)["goal"] == paused
                 resumed = require(runtime, "goal-resume", "goal", id=goal,
@@ -118,7 +125,7 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, check
 
         audit_digest = None
         audit_path = runtime / "audit.json"
-        with serve(runtime, "--state", state, "--publish-dir", exports):
+        with serve(runtime, "--state", state, "--publish-dir", exports, daemon=executable):
             assert require(runtime, "goal-status", "goal", id=goal) == final
             assert require(runtime, "model-status", "model-operation", id=goal, request_id=plan) == model_receipt
             assert require(runtime, "tool-status", "tool-operation", id=goal, request_id=tool) == tool_receipt
@@ -136,12 +143,12 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, check
                     assert receipt["checkpoint"] == {
                         "sha256": checkpoint_digest, "generation": generation, "claim": "consumed",
                     }
-                export = run([DAEMON, "goal", runtime, "audit", goal], capture_output=True,
+                export = run([executable, "goal", runtime, "audit", goal], capture_output=True,
                              check=True, timeout=3)
                 audit_path.write_bytes(export.stdout)
 
         if audit:
-            verification = run([DAEMON, "verify-audit", audit_path, "--sha256", audit_digest],
+            verification = run([executable, "verify-audit", audit_path, "--sha256", audit_digest],
                                capture_output=True, check=True, timeout=3)
             assert json.loads(verification.stdout)["goal"] == goal
 
@@ -161,6 +168,8 @@ if __name__ == "__main__":
     arguments.add_argument("--resources", action="store_true", help="use a delegated cgroup v2 service")
     arguments.add_argument("--checkpoint", action="store_true", help="resume after a daemon restart")
     arguments.add_argument("--audit", action="store_true", help="verify the closed audit offline")
+    add_package_arguments(arguments)
     args = arguments.parse_args()
     print(json.dumps(verify(args.bubblewrap, args.ollama_model, args.ollama_port, args.mcp_port,
-                            args.expected_text, resources=args.resources, checkpoint=args.checkpoint, audit=args.audit)))
+                            args.expected_text, resources=args.resources, checkpoint=args.checkpoint, audit=args.audit,
+                            hosted_bundle=checked_package(arguments, args))))
