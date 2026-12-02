@@ -224,3 +224,10 @@ fn helper_program_selector_is_exact() {
 fn helper_and_tool_selectors_are_exclusive() {
     assert!(decode_goal_fields(3, 13, &[(2, 0x12), (4, 1)]).is_none());
 }
+
+#[test]
+fn first_tool_id_decodes_as_64_bits() {
+    let id = (2 << 32) | 1;
+    let request = decode_goal_fields(1, 11, &[(2, 1 << 4), (4, id)]).unwrap();
+    assert!(request.policy.allowed_tools == [Some(clv_abi::tool::ToolId(id)), None]);
+}
