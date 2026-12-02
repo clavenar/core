@@ -129,6 +129,11 @@ def verify_bundle(directory, expected=None):
     if "native_tree_input" in metadata and (type(metadata["native_tree_input"]) is not int
                                             or metadata["native_tree_input"] != 1):
         raise ValueError("unrecognized Hosted native tree input capability")
+    if "offline_goal_policy" in metadata and (type(metadata["offline_goal_policy"]) is not int
+                                                or metadata["offline_goal_policy"] != 1
+                                                or type(metadata.get("ledger_schema")) is not int
+                                                or metadata["ledger_schema"] < 15):
+        raise ValueError("unrecognized Hosted offline goal policy capability")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
                                                or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
@@ -232,7 +237,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "ledger_schema": schema,
                 "publication_backup": 3,
                 "publication_input": 1,
-                "native_tree_input": 1}
+                "native_tree_input": 1,
+                "offline_goal_policy": 1}
     if rebuild_verified:
         metadata["rebuild_verified"] = True
     if archive and rebuild_verified:
