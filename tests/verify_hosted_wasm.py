@@ -26,7 +26,7 @@ def build_runner():
 
 
 def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *,
-            pinned=False, stdin=None, daemon=DAEMON, archive=False, handoff=None):
+            pinned=False, stdin=None, daemon=DAEMON, archive=False, handoff=None, egress=None):
     profile = runtime / "profile.json"
     worker_sha256 = sha256(worker.read_bytes()).hexdigest()
     config = {
@@ -47,7 +47,7 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
             sandbox = require(runtime, "features", "features")["sandbox"]
             assert sandbox["module_sha256"] == module_sha256, sandbox
             path.write_bytes(b"changed after daemon startup")
-        goal = create(runtime)
+        goal = create(runtime, **({"egress": egress} if egress else {}))
         payload = stdin if pinned else module
         if payload is not None:
             grant = require(runtime, "goal-grant-input", "goal-input", id=goal,
@@ -56,6 +56,8 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
         assert summary["state"] == state and summary["exit_code"] == exit_code, summary
+        if egress is not None:
+            assert summary["egress"] == egress, summary
         assert summary["worker_sha256"] == worker_sha256, summary
         assert summary.get("module_sha256") == (module_sha256 if pinned else None), summary
         observed = require(runtime, "goal-result", "goal-result", id=goal)
@@ -63,7 +65,9 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         if pinned and state == "succeeded":
             publication = confirm_portable_publication(runtime, goal, module_sha256, output)
         if pinned:
-            confirm_portable_audit(runtime, goal, summary)
+            audit = confirm_portable_audit(runtime, goal, summary)
+            if egress is not None:
+                assert audit["record"]["goal"]["egress"] == egress, audit
     if archive:
         assert publication is not None
         return confirm_portable_archive(runtime, daemon, goal, publication, output, handoff=handoff)
@@ -372,12 +376,13 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             payload = b"AB\n"
             output = b"\0" * 4 + payload
             mode = ["--module", "run-stdio"]
-            launch(stream, ["--fuel", "96", *mode], "succeeded", output, 0, pinned=True, stdin=payload)
+            launch(stream, ["--fuel", "96", *mode], "succeeded", output, 0,
+                   pinned=True, stdin=payload, egress="offline")
             launch(stream, mode, "failed", b"", 1, pinned=True)
             launch(stream, mode, "failed", b"", 1, pinned=True, stdin=b"A" * 65)
             launch(stream, ["--fuel", "1", *mode], "failed", b"", 2, pinned=True, stdin=payload)
             launch(stream, ["--module", "run-stdin"], "failed", b"", 1, pinned=True, stdin=payload)
-            hosted["wasi_stream"] = {"module_sha256": sha256(stream).hexdigest(),
+            hosted["wasi_stream"] = {"egress": "offline", "module_sha256": sha256(stream).hexdigest(),
                                      "input_sha256": sha256(payload).hexdigest(),
                                      "result_sha256": sha256(output).hexdigest()}
         if archived is not None:
