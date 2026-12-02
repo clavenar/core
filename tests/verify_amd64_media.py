@@ -59,7 +59,7 @@ def checked_media_contents(image, directory, kernel_pin, initrd_pin):
         raise ValueError("the EFI partition loader differs from the ISO boot loader")
 
 
-def verify_journal(image, code, initial_variables, directory, banner, template):
+def verify_journal(image, code, initial_variables, directory, banner, template, *, usb_recovery=False):
     journal = directory / "uefi-tree.img"
     copyfile(template, journal)
     output = boot_media(image, code, initial_variables, directory, banner, disk=pci_disk(journal), commands=(
@@ -79,14 +79,15 @@ def verify_journal(image, code, initial_variables, directory, banner, template):
     assert batch, output
     frozen = journal.read_bytes()
     recovered = boot_media(image, code, initial_variables, directory, banner,
-                           disk=pci_disk(journal, readonly=True), commands=(
+                           disk=pci_disk(journal, readonly=True), usb=usb_recovery, commands=(
         ("goal status --durable", receipt[0].replace(b"writes=available", b"writes=unavailable")),
         ("cat /work/firmware.txt", b"durable-via-uefi"),
     ))
     assert b"durable rename recovered generation=0x0000000000000001" in recovered, recovered
     assert journal.read_bytes() == frozen, "read-only recovery changed the journal"
     return {"generation": 1, "batch_sha256": batch[1].decode("ascii"),
-            "image_sha256": sha256(frozen).hexdigest()}
+            "image_sha256": sha256(frozen).hexdigest(),
+            "read_only_recovery": "usb" if usb_recovery else "optical"}
 
 
 def verify_media(directory, code, initial_variables, revision=None, *,
@@ -125,7 +126,7 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         )
         boot_media(image, code, initial_variables, scratch, banner, commands=commands)
         journal = verify_journal(image, code, initial_variables, scratch, banner,
-                                 directory / metadata["ramfs_journal_template"])
+                                 directory / metadata["ramfs_journal_template"], usb_recovery=usb)
         if usb:
             boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
