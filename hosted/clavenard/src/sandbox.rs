@@ -2,7 +2,7 @@
 
 use crate::cgroup::{Delegation, Domain, ResourceLimits, ResourceUsage};
 use crate::linux_elf;
-use crate::publication::PublicationSource;
+use crate::publication::{Publication, PublicationSource, PublicationState};
 use crate::seccomp::SyscallProfile;
 use crate::tool_ledger::ToolEvidence;
 use serde::{Deserialize, Serialize};
@@ -99,6 +99,16 @@ pub enum InputOrigin {
 }
 
 impl InputReceipt {
+    pub fn matches_publication(&self, receipt: &Publication) -> bool {
+        receipt.state == PublicationState::Published
+            && self
+                .publication
+                .as_ref()
+                .is_some_and(|source| source.matches_receipt(receipt))
+            && self.sha256 == receipt.scope.output_sha256
+            && self.bytes == receipt.scope.bytes
+    }
+
     pub fn valid_for(&self, goal: &crate::goals::GoalId) -> bool {
         usize::from(self.bytes) <= MAX_INPUT_BYTES
             && crate::protocol::valid_sha256(&self.sha256)

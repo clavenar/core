@@ -1822,6 +1822,20 @@ class SandboxTest(unittest.TestCase):
             verified = run([DAEMON, "verify-audit", path, "--sha256", packet["sha256"]],
                            capture_output=True, timeout=4, check=True)
             self.assertEqual(json.loads(verified.stdout)["goal"], target)
+            upstream = run([DAEMON, "goal", self.runtime, "audit", producer],
+                           capture_output=True, timeout=4, check=True)
+            source_audit = self.runtime / "source-audit.json"
+            source_audit.write_bytes(upstream.stdout)
+            upstream_pin = json.loads(upstream.stdout)["result"]["packet"]["sha256"]
+            command = [DAEMON, "verify-audit", path, "--sha256", packet["sha256"],
+                       "--source-audit", source_audit, "--source-sha256"]
+            verified = run([*command, upstream_pin], capture_output=True, timeout=4, check=True)
+            source = json.loads(verified.stdout)
+            self.assertEqual(source["source_goal"], producer)
+            self.assertEqual(source["source_review_sha256"], digest)
+            self.assertEqual(source["input_sha256"], result["input"]["sha256"])
+            wrong = run([*command, "0" * 64], capture_output=True, timeout=4)
+            self.assertNotEqual(wrong.returncode, 0)
             packet["record"]["input"]["publication"]["review_sha256"] = "0" * 64
             record = json.dumps(packet["record"], separators=(",", ":"), ensure_ascii=False).encode()
             packet["sha256"] = sha256(b"clavenar-hosted-audit-v1\0" + record).hexdigest()

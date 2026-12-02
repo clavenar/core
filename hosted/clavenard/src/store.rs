@@ -133,12 +133,7 @@ impl Store {
                 && let Some(source) = &input.publication
             {
                 let current = publication::get(&self.connection, &source.goal_id)?;
-                if current.is_some_and(|receipt| {
-                    receipt.state != PublicationState::Published
-                        || !source.matches_receipt(&receipt)
-                        || input.sha256 != receipt.scope.output_sha256
-                        || input.bytes != receipt.scope.bytes
-                }) {
+                if current.is_some_and(|receipt| !input.matches_publication(&receipt)) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "stored input differs from its original publication",

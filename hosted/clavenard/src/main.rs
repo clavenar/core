@@ -40,6 +40,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
+       clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|result|usage|input-status|audit> ID
@@ -432,19 +433,7 @@ fn display(response: protocol::Response) -> io::Result<ExitCode> {
     })
 }
 
-fn verify_audit(
-    path: PathBuf,
-    mut options: impl Iterator<Item = OsString>,
-) -> io::Result<ExitCode> {
-    let expected = match (options.next(), options.next(), options.next()) {
-        (None, None, None) => None,
-        (Some(flag), Some(value), None) if flag == "--sha256" => Some(
-            value
-                .into_string()
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid audit digest"))?,
-        ),
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
-    };
+fn read_audit(path: &std::path::Path) -> io::Result<audit::Packet> {
     let path = std::env::current_dir()?.join(path);
     let response: protocol::Response =
         serde_json::from_slice(&sandbox::read_regular(&path, 32 * 1024)?)?;
@@ -460,9 +449,35 @@ fn verify_audit(
             "unsupported audit protocol version",
         ));
     }
-    let verified = packet.verify(expected.as_deref())?;
+    Ok(packet)
+}
+
+fn verify_audit(path: PathBuf, options: impl Iterator<Item = OsString>) -> io::Result<ExitCode> {
+    let options: Vec<_> = options.collect();
+    let packet = read_audit(&path)?;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &verified)?;
+    match options.as_slice() {
+        [] => serde_json::to_writer(&mut output, &packet.verify(None)?)?,
+        [flag, expected] if flag == "--sha256" => {
+            let expected = expected.to_str().ok_or_else(invalid)?;
+            serde_json::to_writer(&mut output, &packet.verify(Some(expected))?)?;
+        }
+        [flag, expected, source_flag, source, pin_flag, pin]
+            if flag == "--sha256"
+                && source_flag == "--source-audit"
+                && pin_flag == "--source-sha256" =>
+        {
+            let source = read_audit(std::path::Path::new(source))?;
+            let proof = packet.verify_source(
+                expected.to_str().ok_or_else(invalid)?,
+                &source,
+                pin.to_str().ok_or_else(invalid)?,
+            )?;
+            serde_json::to_writer(&mut output, &proof)?;
+        }
+        _ => return Err(invalid()),
+    }
     writeln!(output)?;
     Ok(ExitCode::SUCCESS)
 }

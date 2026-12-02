@@ -103,6 +103,18 @@ pub struct VerifiedAudit<'a> {
     pub tool_operations: usize,
 }
 
+#[derive(Serialize)]
+pub struct VerifiedSource<'a> {
+    goal: &'a GoalId,
+    audit_sha256: &'a str,
+    source_goal: &'a GoalId,
+    source_audit_sha256: &'a str,
+    source_review_sha256: &'a str,
+    input_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_manifest_sha256: Option<&'a str>,
+}
+
 impl Packet {
     pub fn verify(&self, expected: Option<&str>) -> io::Result<VerifiedAudit<'_>> {
         let record = &self.record;
@@ -151,6 +163,48 @@ impl Packet {
             audit_sha256: &self.sha256,
             model_operations: record.model_operations.len(),
             tool_operations: record.tool_operations.len(),
+        })
+    }
+}
+
+impl Packet {
+    pub fn verify_source<'a>(
+        &'a self,
+        expected: &str,
+        source: &'a Self,
+        expected_source: &str,
+    ) -> io::Result<VerifiedSource<'a>> {
+        self.verify(Some(expected))?;
+        source.verify(Some(expected_source))?;
+        let bad_link = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the dispatched input differs from the source audit's published result",
+            )
+        };
+        let input = self
+            .record
+            .input
+            .as_ref()
+            .filter(|input| input.state == InputState::Dispatched)
+            .ok_or_else(bad_link)?;
+        let publication = source
+            .record
+            .publication
+            .as_ref()
+            .filter(|receipt| input.matches_publication(receipt))
+            .ok_or_else(bad_link)?;
+        Ok(VerifiedSource {
+            goal: &self.record.goal.id,
+            audit_sha256: &self.sha256,
+            source_goal: &source.record.goal.id,
+            source_audit_sha256: &source.sha256,
+            source_review_sha256: &publication.review_sha256,
+            input_sha256: &input.sha256,
+            archive_manifest_sha256: input
+                .publication
+                .as_ref()
+                .and_then(|origin| origin.archive_manifest_sha256.as_deref()),
         })
     }
 }
