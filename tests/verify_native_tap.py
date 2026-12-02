@@ -91,7 +91,14 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup):
     artifact, tree, goal = machine["artifact"], machine["tree"], machine["goal"]
     expected = ORGANIZER_SOURCE.encode("ascii") + b"\r\n"
     assert artifact["state"] == "pending" and artifact["guest_path"] == ORGANIZER_OUTPUT, artifact
-    assert artifact["sha256"] == sha256(expected).hexdigest() and (producer / "candidate.bin").read_bytes() == expected
+    artifact_pin = artifact["sha256"]
+    assert artifact_pin == sha256(expected).hexdigest() and (producer / "candidate.bin").read_bytes() == expected
+    assert status("--approve-artifact", producer, "--artifact-sha256", artifact_pin)["artifact"]["state"] == "approved"
+    exported = producer.with_suffix(".artifact")
+    output = status("--export-artifact", producer, "--artifact-sha256", artifact_pin, "--output", exported)
+    assert output == {"machine_id": machine["machine_id"], "guest_path": ORGANIZER_OUTPUT,
+                      "sha256": artifact_pin, "bytes": len(expected)}
+    assert exported.read_bytes() == expected
     assert len({goal["child_id"], goal["reviewer_id"], goal["monitor_id"]}) == 3, goal
     assert tree["state"] == "pending" and tree["revision"] == goal["publication_revision"], tree
     assert tree["batch_sha256"] == goal["batch_sha256"], tree
