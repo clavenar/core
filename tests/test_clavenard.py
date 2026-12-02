@@ -45,8 +45,8 @@ def connect(runtime):
 
 
 @contextmanager
-def serve(runtime, *options):
-    with Popen([DAEMON, "serve", runtime, *options], stdout=DEVNULL, stderr=PIPE) as process:
+def serve(runtime, *options, daemon=DAEMON):
+    with Popen([daemon, "serve", runtime, *options], stdout=DEVNULL, stderr=PIPE) as process:
         try:
             deadline = monotonic() + 4
             while True:

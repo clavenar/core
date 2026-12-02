@@ -7,7 +7,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from test_clavenard import ROOT, create, require
+from test_clavenard import ROOT, create, require, serve
 
 
 def install(bundle, prefix, pin):
@@ -17,6 +17,23 @@ def install(bundle, prefix, pin):
     receipt = json.loads(installed.stdout)
     assert receipt["activated"] and receipt["manifest_sha256"] == pin, receipt
     return prefix / "current"
+
+
+def verify_direct(bundle, pin):
+    with TemporaryDirectory(prefix="clv-hosted-package-") as directory:
+        root = Path(directory)
+        release = install(bundle, root / "prefix", pin)
+        daemon = release / "bin/clavenard"
+        config = release / "hosted/systemd/service.json"
+        runtime, state = root / "run", root / "state"
+        with serve(runtime, "--state", state, "--config", config, daemon=daemon):
+            goal = create(runtime, "Packaged Hosted daemon")
+            require(runtime, "goal-close", "goal", id=goal)
+            packet = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+        with serve(runtime, "--state", state, "--config", config, daemon=daemon):
+            recovered = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+            assert recovered == packet, recovered
+        return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"]}
 
 
 def verify(bundle, pin):
@@ -57,5 +74,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--direct", action="store_true", help="run the packaged daemon without a service manager")
     args = parser.parse_args()
-    print(json.dumps(verify(args.bundle, args.manifest_sha256), sort_keys=True))
+    check = verify_direct if args.direct else verify
+    print(json.dumps(check(args.bundle, args.manifest_sha256), sort_keys=True))
