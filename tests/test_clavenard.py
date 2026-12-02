@@ -1145,6 +1145,41 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual((exports / "greeting.txt").read_bytes(), HOST_SEARCH_TEXT)
             self.assertEqual(len(calls), 1)
 
+    def test_denial_threshold_previews_then_drains_a_running_worker(self):
+        self.start_profile("hold-input", "--state", self.runtime / "state")
+        for mode, revoked in (("preview", False), ("revoke-input", True)):
+            goal_id = create(self.runtime)
+            original = require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=b"private".hex())
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 16, "mode": mode}
+            require(self.runtime, "reflex-arm", "reflex-watch", id=goal_id, rule=rule)
+            for _ in range(15):
+                denied = require(self.runtime, "goal-grant-input", "error", id=goal_id, data_hex="Z")
+                self.assertEqual(denied["code"], "invalid-request")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"]["state"], "running")
+            for _ in range(17):
+                require(self.runtime, "goal-grant-input", "error", id=goal_id, data_hex="Z")
+            receipt = require(self.runtime, "reflex-status", "reflex-watch", id=goal_id)["watch"]
+            self.assertTrue(receipt["prediction"]["would_drain_worker"])
+            self.assertEqual(receipt["prediction"]["grant_id"], original["input"]["grant_id"])
+            metrics = require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal_id)["metrics"]
+            self.assertEqual((metrics["matching"], metrics["coalesced"], metrics["snapshots"], metrics["applied_actions"]),
+                             (32, 31, 1, int(revoked)))
+            status = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)["input"]
+            self.assertEqual(status["state"], "revoked" if revoked else "dispatched")
+            if revoked:
+                self.assertEqual(receipt["action"], "applied")
+                self.assertEqual(await_outcome(self.runtime, goal_id)["outcome"], "revoked")
+            else:
+                self.assertNotIn("action", receipt)
+                self.assertEqual(require(self.runtime, "goal-status", "goal",
+                                         id=goal_id)["goal"]["state"], "running")
+                require(self.runtime, "goal-cancel", "goal", id=goal_id)
+            require(self.runtime, "goal-close", "goal", id=goal_id)
+            final = require(self.runtime, "reflex-collect", "reflex-watch", id=goal_id,
+                            generation=receipt["generation"])["watch"]
+            self.assertEqual(final, receipt | {"state": "collected", "counter_end": 32})
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)
