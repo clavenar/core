@@ -497,6 +497,7 @@ def verify_upgrade(previous, candidate, revision=None):
     def identity(bundle):
         return {"architecture": bundle.arch, "revision": bundle.metadata["git_revision"],
                 "core_version": bundle.metadata["kernel_version"], "abi_version": bundle.metadata["abi_version"],
+                "abi_source_sha256": bundle.metadata.get("abi_source_sha256"),
                 "manifest_sha256": bundle.manifest_sha256, "kernel_sha256": bundle.kernel_sha256,
                 "initrd_sha256": bundle.initrd_sha256}
 

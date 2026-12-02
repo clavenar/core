@@ -288,6 +288,8 @@ def verify_native_upgrade(report, options):
             boot = release["native"][arch]
             if (identity["architecture"] != arch or identity["revision"] != release["revision"]
                     or identity["core_version"] != release["core_version"]
+                    or identity["abi_version"] != release["abi_version" if name == "previous" else "core_abi_version"]
+                    or identity["abi_source_sha256"] != release["abi_source_sha256"]
                     or any(identity[key] != boot[key] for key in ("manifest_sha256", "kernel_sha256", "initrd_sha256"))):
                 raise ValueError("native upgrade evidence differs from its pinned boot images")
         if observed["amd64_accelerator"] != accelerator:
