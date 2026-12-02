@@ -443,6 +443,16 @@ for each target from the same clean revision. Pass each receipt as
 RV64 TCG, AMD64 TCG and AMD64 KVM. The two AMD64 reports must measure
 the same base kernel. [Run native policy conformance](docs/native-syscall-abi.md#native-policy-conformance)
 
+Pass `--native-network-receipt FILE SHA256` for each approved fixture
+receipt. The verifier checks these against the case roster embedded in the
+three packages. Add `--require-network-kvm` for all three QEMU profiles.
+[Collect native network receipts](docs/qemu-walkthroughs.md#verify-native-network-fixture-receipts)
+
+Use `--measure-native-devices` with both native package pins to record QEMU's
+journal reads, writes and flushes during publication and checkpoint recovery.
+With `--kvm`, the report includes AMD64 KVM alongside the TCG runs.
+[Measure native journal device work](docs/qemu-walkthroughs.md#measure-native-journal-device-work)
+
 For a host with AMD64 KVM, add `--kvm` for direct native execution.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
@@ -456,6 +466,13 @@ is revoked. With file measurement support, the verifier compares the
 restored bytes on AMD64, RV64 and Hosted and checks the sealed Hosted
 input approval. Optionally pin the two
 firmware files with `--uefi-code-sha256` and `--uefi-vars-sha256`.
+Pass `--previous-native ARCH DIRECTORY SHA256` twice, once for `rv64` and
+once for `amd64`, to identify the previous paired release. With
+`--bubblewrap`, the verifier exercises both same-architecture upgrades and
+both cross-architecture upgrades. When supplied, the previous Hosted bundle
+must come from that same release. The evidence includes the journal and
+checkpoint measurements before and after the handoff.
+
 Add `--file-experiment` to compare word counts from the approved archive.
 With the current bundles, `--experiment-resources` uses a version 3 plan
 under the systemd wrapper above. It runs two trials per platform across
