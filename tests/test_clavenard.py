@@ -15,6 +15,8 @@ from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
 
+from test_qemu_guest_only import HOST_SEARCH_TEXT, mcp_search_fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "target" / "hosted-acceptance"
 DAEMON = BUILD / "debug" / "clavenard"
@@ -555,6 +557,84 @@ class BrokerTest(unittest.TestCase):
             budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
             self.assertEqual((budget["held_tokens"], budget["available_tokens"]), (0, 2080))
         self.assertEqual(self.fixture.chat_calls, [])
+
+
+class McpTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory(prefix="clv-mcp-"))
+        self.runtime = Path(directory)
+        self.plan = "1" * 32
+        self.request_id = "2" * 32
+
+    def arguments(self, port):
+        agents = self.runtime / "agents.json"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+            "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": 1},
+        }]}))
+        return "--state", self.runtime / "state", "--agents", agents, "--broker", ROOT / "hosted/broker_effect.py"
+
+    def begin(self):
+        definition, = require(self.runtime, "definitions", "definitions")["agents"]
+        goal = create(self.runtime, definition=definition["pin"])
+        require(self.runtime, "model-reserve", "model-operation", id=goal,
+                request_id=self.plan, tokens=12)
+        require(self.runtime, "model-dispatch", "model-operation", id=goal, request_id=self.plan)
+        require(self.runtime, "tool-reserve", "tool-operation", id=goal, request_id=self.request_id, plan_id=self.plan)
+        dispatched = require(self.runtime, "tool-dispatch", "tool-operation", id=goal, request_id=self.request_id)
+        self.assertEqual(dispatched["operation"]["state"], "dispatched")
+        return goal
+
+    def settle(self, goal):
+        deadline = monotonic() + 4
+        while True:
+            result = require(self.runtime, "tool-status", "tool-operation", id=goal, request_id=self.request_id)
+            if result["operation"]["state"] != "dispatched":
+                return result
+            self.assertLess(monotonic(), deadline)
+            sleep(0.02)
+
+    def test_pinned_mcp_call_is_settled_once(self):
+        with mcp_search_fixture() as (port, calls):
+            args = self.arguments(port)
+            with serve(self.runtime, *args):
+                goal = self.begin()
+                settled = self.settle(goal)
+                operation = settled["operation"]
+                self.assertEqual(operation["result"], {"used_calls": 1, "text": HOST_SEARCH_TEXT.decode("ascii")})
+                self.assertEqual((operation["state"], operation["charged_calls"]), ("completed", 1))
+                self.assertEqual(require(self.runtime, "tool-dispatch", "tool-operation", id=goal,
+                                         request_id=self.request_id), settled)
+            with serve(self.runtime, *args):
+                self.assertEqual(require(self.runtime, "tool-status", "tool-operation", id=goal,
+                                         request_id=self.request_id), settled)
+            self.assertEqual(calls, [(f"{goal}/{self.request_id}", {"name": "text.search", "arguments": {"pattern": "Hello"}})])
+
+    def test_goal_close_preserves_the_unfinished_mcp_call(self):
+        called, release = Event(), Event()
+
+        def hold_tool_reply():
+            called.set()
+            release.wait(timeout=3)
+
+        with mcp_search_fixture(drop_reply=True, before_tool_reply=hold_tool_reply) as (port, calls):
+            try:
+                args = self.arguments(port)
+                with serve(self.runtime, *args):
+                    goal = self.begin()
+                    self.assertTrue(called.wait(timeout=3))
+                    require(self.runtime, "goal-close", "goal", id=goal)
+                    receipt = self.settle(goal)
+                    self.assertEqual(receipt["operation"]["state"], "unknown")
+                    self.assertNotIn("charged_calls", receipt["operation"])
+                release.set()
+                with serve(self.runtime, *args):
+                    self.assertEqual(require(self.runtime, "tool-dispatch", "tool-operation", id=goal,
+                                             request_id=self.request_id), receipt)
+                self.assertEqual(len(calls), 1)
+            finally:
+                release.set()
 
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
