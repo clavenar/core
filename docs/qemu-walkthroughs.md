@@ -422,6 +422,13 @@ generation-three candidate retains the `/work` directory. Its
 inventory shows zero files. Give it a new owner approval before
 handing it to a guest.
 
+For a selected file under `/work`, add `--tree-file PATH` and
+`--artifact-sha256 HASH` to `--export-tree`. This exports the file bytes
+and prints a JSON receipt. Save the receipt to use it with Hosted's
+`goal grant-input --native-tree-receipt FILE`. On a restored tree, the
+receipt identifies the original machine, the pinned backup and the
+machine that received the latest owner approval.
+
 ## Transfer only the latest committed tree
 
 A full-tree image can retain old file versions in its previous slot.

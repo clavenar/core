@@ -427,7 +427,10 @@ For an AMD64 bundle built with `--uefi-media`, add `--uefi-code FILE`
 and `--uefi-vars FILE` with the OVMF firmware files. This adds the ISO's
 embedded measurements and read-only recovery from USB. Add
 `--managed-uefi` to check the leased goal on both media and have the
-paired RV64 guest recover the approved tree. Optionally pin the two
+paired RV64 guest recover the approved journal after its original producer
+is revoked. With file measurement support, the verifier compares the
+restored bytes on AMD64, RV64 and Hosted and checks the sealed Hosted
+input approval. Optionally pin the two
 firmware files with `--uefi-code-sha256` and `--uefi-vars-sha256`.
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
