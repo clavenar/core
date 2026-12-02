@@ -124,6 +124,24 @@ def measure_checkpoint(package, disk, accelerator):
     return {"pause": paused, "resume": resumed, "replay": replayed, "journal_sha256": sha256(frozen).hexdigest()}
 
 
+
+def measure_cancelled_checkpoint(package, disk, accelerator):
+    package.new_checkpoint(disk)
+    with measured_boot(package, disk, accelerator) as (guest, _, _):
+        pause_search(guest, egress="offline")
+        require(guest, "goal status", b"egress=offline")
+    with measured_boot(package, disk, accelerator) as (guest, qmp, _):
+        _, cancelled = measure(qmp, lambda: require(guest, "goal cancel --checkpoint", b"agent checkpoint cancelled"))
+        require_persisted(cancelled, "checkpoint cancellation")
+    frozen = disk.read_bytes()
+    with measured_boot(package, disk, accelerator, read_only=True) as (guest, _, _):
+        require(guest, "agent status", b"checkpoint=cancelled journal_writes=unavailable")
+        require(guest, "recv --checkpoint hello", b"no completed checkpoint reply")
+    if disk.read_bytes() != frozen:
+        raise ValueError("read-only cancellation inspection changed the recorded journal")
+    return {"cancel": cancelled, "journal_sha256": sha256(frozen).hexdigest()}
+
+
 def verify(directory, approved, accelerator):
     package = release(directory, approved)
     qemu = machine(package.arch, accelerator)[0]
@@ -134,6 +152,7 @@ def verify(directory, approved, accelerator):
             "extended": measure_publication(package, root / "extended.img", accelerator, extended=True),
         }
         checkpoint = measure_checkpoint(package, root / "checkpoint.img", accelerator)
+        cancelled = measure_cancelled_checkpoint(package, root / "cancelled.img", accelerator)
     return {
         "schema": 1, "revision": package.metadata["git_revision"],
         "core_version": package.metadata["kernel_version"], "architecture": package.arch,
@@ -141,7 +160,7 @@ def verify(directory, approved, accelerator):
         "kernel_sha256": package.kernel_sha256, "initrd_sha256": package.initrd_sha256,
         "qemu_version": check_output([qemu, "--version"], text=True).splitlines()[0],
         "clock": "host_monotonic_ns", "block_cache": "writeback", "publication": publication,
-        "checkpoint": checkpoint,
+        "checkpoint": checkpoint, "cancelled_checkpoint": cancelled,
     }
 
 
