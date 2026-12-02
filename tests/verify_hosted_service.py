@@ -65,7 +65,16 @@ def verify(bundle, pin):
             assert record["goal"]["state"] == "ready", record
             require(runtime, "goal-close", "goal", id=goal)
             packet = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
-            return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"]}
+            run(["systemctl", "--user", "stop", unit], check=True, timeout=14)
+            snapshot, restored = root / "backup", root / "restored"
+            backup = run([daemon, "backup", state, snapshot], capture_output=True, check=True, timeout=5)
+            recovery = json.loads(backup.stdout)
+            run([daemon, "restore", snapshot, restored, "--sha256", recovery["manifest_sha256"]],
+                check=True, capture_output=True, timeout=5)
+            with serve(runtime, "--state", restored, "--config", config, daemon=daemon):
+                assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == packet
+            return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"],
+                    "backup_sha256": recovery["manifest_sha256"]}
         finally:
             run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=10)
 
