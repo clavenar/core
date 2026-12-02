@@ -750,6 +750,30 @@ class ControlPlaneTest(unittest.TestCase):
                              checkpoint_sha256=digest, claim_id=second)
             self.assertIn(denied["code"], ("forbidden", "invalid-state"))
 
+    def test_closed_goal_audit_binds_receipts_without_an_active_daemon_scope(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            self.assertEqual(require(self.runtime, "goal-audit", "error", id=goal)["code"], "invalid-state")
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex=b"private memo".hex())
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            require(self.runtime, "goal-pause", "goal", id=goal)
+            checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            claimed = require(self.runtime, "checkpoint-claim", "checkpoint", id=goal,
+                              generation=1, checkpoint_sha256=checkpoint["sha256"])["checkpoint"]
+            final = require(self.runtime, "goal-close", "goal", id=goal)["goal"]
+            audit = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+            body = audit["record"]
+            self.assertEqual(body["goal"], final)
+            self.assertEqual(body["events"]["last_sequence"], 1)
+            self.assertEqual(body["checkpoint"], {"sha256": checkpoint["sha256"], "generation": 1, "claim": "cancelled"})
+            serialized = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
+            self.assertEqual(audit["sha256"], sha256(b"clavenar-hosted-audit-v1\0" + serialized).hexdigest())
+            self.assertNotIn(b"private memo", serialized)
+            self.assertNotIn(claimed["claim"]["id"].encode(), serialized)
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"], audit)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

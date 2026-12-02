@@ -1,5 +1,6 @@
 //! Durable owner-bound goal records in a private local SQLite database.
 
+use crate::audit::{self, Packet};
 use crate::cgroup::ResourceUsage;
 use crate::checkpoint::{self, Checkpoint};
 use crate::definitions::ModelResult;
@@ -495,6 +496,32 @@ impl Store {
 
     pub fn reflex(&self, id: &GoalId) -> io::Result<Option<Watch>> {
         reflex::get(&self.connection, id)
+    }
+
+    pub fn audit(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<Option<Packet>> {
+        let Some(stored) = self
+            .load(owner)?
+            .into_iter()
+            .find(|stored| &stored.summary.id == id)
+        else {
+            return Ok(None);
+        };
+        if stored.summary.state != GoalState::Closed {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a goal must be closed before auditing",
+            ));
+        }
+        let checkpoint = self.checkpoint(id)?;
+        audit::collect(
+            &self.connection,
+            stored.summary,
+            stored.input,
+            stored.output.as_deref(),
+            stored.usage,
+            checkpoint,
+        )
+        .map(Some)
     }
 
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {

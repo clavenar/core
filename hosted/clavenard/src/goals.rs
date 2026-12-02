@@ -357,6 +357,7 @@ impl Goals {
                 generation,
                 claim_id,
             } => self.release_checkpoint_claim(owner, id, generation, &claim_id),
+            Operation::GoalAudit { id } => self.audit_goal(owner, id),
             Operation::CheckpointInspect { id } => self.inspect_checkpoint(owner, id),
             Operation::GoalPause { id } => self.pause_goal(owner, id),
             Operation::GoalCancel { id } => self.cancel(owner, &id),
@@ -430,6 +431,27 @@ impl Goals {
             Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
+        }
+    }
+
+    fn audit_goal(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "closed goal audit needs durable state",
+            );
+        };
+        match store.audit(owner, &id) {
+            Ok(Some(packet)) => Reply::GoalAudit { packet },
+            Ok(None) => Reply::error(ErrorCode::NotFound, "goal does not exist"),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Reply::error(
+                ErrorCode::InvalidState,
+                "a goal must be closed before auditing",
+            ),
+            Err(error) => persistence_error(error),
         }
     }
 
