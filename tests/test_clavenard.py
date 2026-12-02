@@ -2007,6 +2007,11 @@ class SandboxTest(unittest.TestCase):
                         "--source-audit", source_audit, "--source-sha256", source_sha, "--backup"]
             receipt = run([*verified, backup], capture_output=True, timeout=4, check=True)
             self.assertEqual(json.loads(receipt.stdout)["archive_manifest_sha256"], pin)
+            carried_receipt = run([*verified, carried, "--backup-sha256", second_pin],
+                                  capture_output=True, timeout=4, check=True)
+            self.assertEqual(json.loads(carried_receipt.stdout), json.loads(receipt.stdout))
+            wrong_archive = run([*verified, carried, "--backup-sha256", pin], capture_output=True, timeout=4)
+            self.assertNotEqual(wrong_archive.returncode, 0)
             (backup / f"publication-{producer}.bin").write_bytes(b"bad")
             refused = run([*verified, backup], capture_output=True, timeout=4)
             self.assertNotEqual(refused.returncode, 0)

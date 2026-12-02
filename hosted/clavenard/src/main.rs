@@ -40,7 +40,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
-       clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY]
+       clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|result|usage|input-status|audit> ID
@@ -485,7 +485,17 @@ fn verify_audit(path: PathBuf, options: impl Iterator<Item = OsString>) -> io::R
                 [] => {}
                 [flag, directory] if flag == "--backup" => {
                     let location = std::env::current_dir()?.join(directory);
-                    proof.verify_archive(&location, &source)?;
+                    proof.verify_archive(&location, &source, None)?;
+                }
+                [flag, directory, pin_flag, hash]
+                    if flag == "--backup" && pin_flag == "--backup-sha256" =>
+                {
+                    let location = std::env::current_dir()?.join(directory);
+                    let sha = hash
+                        .to_str()
+                        .filter(|pin| protocol::valid_sha256(pin))
+                        .ok_or_else(invalid)?;
+                    proof.verify_archive(&location, &source, Some(sha))?;
                 }
                 _ => return Err(invalid()),
             }

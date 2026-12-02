@@ -312,12 +312,14 @@ fn read_private_at(directory: &File, name: &str, limit: u64) -> io::Result<Vec<u
 pub fn verify_publication(
     source: &Path,
     expected: &str,
+    original: &str,
     publication: &Publication,
 ) -> io::Result<()> {
     let checked = read_verified(source, expected)?;
     let wanted = ArchivedPublication::from_record(publication);
     if !checked.recovered.as_ref().is_some_and(|recovered| {
-        recovered.authority.publications.contains(&wanted)
+        digest(&recovered.manifest) == original
+            && recovered.authority.publications.contains(&wanted)
             && recovered.authority.publication_directory.as_ref()
                 == Some(&publication.scope.directory)
     }) {

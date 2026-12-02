@@ -210,7 +210,12 @@ impl Packet {
 }
 
 impl VerifiedSource<'_> {
-    pub fn verify_archive(&self, directory: &std::path::Path, upstream: &Packet) -> io::Result<()> {
+    pub fn verify_archive(
+        &self,
+        directory: &std::path::Path,
+        upstream: &Packet,
+        backup_pin: Option<&str>,
+    ) -> io::Result<()> {
         let missing = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -222,7 +227,7 @@ impl VerifiedSource<'_> {
             return Err(missing());
         }
         let receipt = upstream.record.publication.as_ref().ok_or_else(missing)?;
-        crate::backup::verify_publication(directory, pin, receipt)
+        crate::backup::verify_publication(directory, backup_pin.unwrap_or(pin), pin, receipt)
     }
 }
 
