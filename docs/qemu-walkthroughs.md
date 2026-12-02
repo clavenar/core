@@ -1076,6 +1076,8 @@ SDK callers can also bind descriptor 0 through `parse_with_wasi` and
 `run_i32_with_wasi`. An explicit input slice supplies up to 64 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
 charges fuel for each byte delivered, and returns zero bytes at EOF.
+`fd_pread` applies the same checks to an explicit unsigned 64-bit offset
+and leaves the current position unchanged.
 `fd_tell` reports the sealed input's current position in an eight-byte
 little-endian word. `fd_seek` uses a signed 64-bit offset relative to the
 start, current position or end. Both validate the full result range and

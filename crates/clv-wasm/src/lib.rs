@@ -19,6 +19,8 @@ use wasi::{Stdin, Stdout};
 pub const MAX_MODULE_BYTES: usize = 512;
 pub const MAX_PARAMETERS: usize = 4;
 pub const MAX_EXECUTION_STEPS: usize = 1_024;
+// WASI fd_pread has five parameters. The caller-facing run ABI stays at four.
+const MAX_FUNCTION_PARAMETERS: usize = 5;
 const MAX_INSTRUCTIONS: usize = 64;
 const MAX_OPERANDS: usize = 8;
 const MAX_LOCALS: usize = 8;
@@ -122,7 +124,7 @@ impl EntryKind {
 
 #[derive(Clone, Copy, Default)]
 struct Signature {
-    parameters: [OperandType; MAX_PARAMETERS],
+    parameters: [OperandType; MAX_FUNCTION_PARAMETERS],
     arity: u8,
     result: bool,
 }
@@ -136,8 +138,8 @@ impl Signature {
         if types.byte()? != 0x60 {
             return Err(Error::UnsupportedModule);
         }
-        let arity = types.count(MAX_PARAMETERS)?;
-        let mut parameters = [I32; MAX_PARAMETERS];
+        let arity = types.count(MAX_FUNCTION_PARAMETERS)?;
+        let mut parameters = [I32; MAX_FUNCTION_PARAMETERS];
         for parameter in &mut parameters[..arity] {
             *parameter = OperandType::decode(types.byte()?)?;
         }
@@ -412,7 +414,7 @@ impl Module {
         for index in imported..function_count {
             let mut body = Reader(code.vector()?);
             let signature = decoded.functions[index].signature;
-            let mut locals = [I32; MAX_PARAMETERS + MAX_LOCALS];
+            let mut locals = [I32; MAX_FUNCTION_PARAMETERS + MAX_LOCALS];
             let parameters = signature.parameters();
             locals[..parameters.len()].copy_from_slice(parameters);
             let count =
@@ -482,6 +484,10 @@ impl Module {
                 return Err(Error::InvalidModule);
             }
             if name == self.entry_kind.name() {
+                if kind == 0 && usize::from(self.functions[index].signature.arity) > MAX_PARAMETERS
+                {
+                    return Err(Error::LimitExceeded);
+                }
                 if kind != 0
                     || !self.entry_kind.accepts(self.functions[index].signature)
                     || self.functions[index].kind != FunctionKind::Defined
@@ -647,7 +653,7 @@ impl Module {
     ) -> Result<FunctionOutcome, Error> {
         let frames = frames.checked_sub(1).ok_or(Error::Trap)?;
         let mut operands = [0; MAX_OPERANDS];
-        let mut locals = [0; MAX_PARAMETERS + MAX_LOCALS];
+        let mut locals = [0; MAX_FUNCTION_PARAMETERS + MAX_LOCALS];
         locals[..arguments.len()].copy_from_slice(arguments);
         let mut depth = 0usize;
         // Parsing checked the height and type of every operand.

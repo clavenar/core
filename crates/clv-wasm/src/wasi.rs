@@ -1,5 +1,7 @@
 use crate::memory::Memory;
-use crate::{EntryKind, Error, Execution, Fuel, FunctionOutcome, MAX_PARAMETERS, OperandType};
+use crate::{
+    EntryKind, Error, Execution, Fuel, FunctionOutcome, MAX_FUNCTION_PARAMETERS, OperandType,
+};
 use OperandType::{I32, I64};
 
 pub const MAX_STDOUT_BYTES: usize = 60;
@@ -33,6 +35,7 @@ pub struct WasiBindings {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Import {
     Read,
+    Pread,
     Write,
     Close,
     Stat,
@@ -53,6 +56,7 @@ impl Import {
     pub(crate) fn named(name: &[u8]) -> Option<Self> {
         Some(match name {
             b"fd_read" => Self::Read,
+            b"fd_pread" => Self::Pread,
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
             b"fd_fdstat_get" => Self::Stat,
@@ -74,6 +78,7 @@ impl Import {
     pub(crate) fn signature(self) -> (&'static [OperandType], bool) {
         match self {
             Self::Read | Self::Write => (&[I32; 4], true),
+            Self::Pread => (&[I32, I32, I32, I64, I32], true),
             Self::Seek => (&[I32, I64, I32, I32], true),
             Self::PrestatName => (&[I32; 3], true),
             Self::Close | Self::Sync | Self::DataSync => (&[I32], true),
@@ -101,7 +106,7 @@ impl Import {
         // Read and write imports require a buffer on every run. Descriptor
         // management can report BADF for a stream the caller did not bind.
         match self {
-            Self::Read if bindings.stdin => required.stdin = true,
+            Self::Read | Self::Pread if bindings.stdin => required.stdin = true,
             Self::Write if bindings.stdout => required.stdout = true,
             Self::Close | Self::Stat | Self::Tell | Self::Seek | Self::Sync | Self::DataSync
                 if bindings.stdin || bindings.stdout || entry == EntryKind::Command => {}
@@ -132,18 +137,24 @@ impl Import {
             ..
         } = execution;
         // Module validation checked the argument count against this import's signature.
-        let mut words = [0; MAX_PARAMETERS];
+        let mut words = [0; MAX_FUNCTION_PARAMETERS];
         for (word, &operand) in words.iter_mut().zip(operands) {
             *word = operand as i32;
         }
         let arguments = &words[..operands.len()];
         let result = match self {
-            Self::Read => {
-                let args = arguments.try_into().expect("validated fd_read signature");
+            Self::Read | Self::Pread => {
+                let offset = (self == Self::Pread).then(|| operands[3] as u64);
+                let args = [
+                    arguments[0],
+                    arguments[1],
+                    arguments[2],
+                    arguments[arguments.len() - 1],
+                ];
                 stdin
                     .as_mut()
                     .ok_or(Error::MissingStdin)?
-                    .read(memory, fuel, args)?
+                    .read(memory, fuel, args, offset)?
             }
             Self::Write => {
                 let args = arguments.try_into().expect("validated fd_write signature");
@@ -415,6 +426,7 @@ impl<'a> Stdin<'a> {
         memory: &mut Memory,
         fuel: &mut Fuel,
         [fd, iovecs, count, result]: [i32; 4],
+        offset: Option<u64>,
     ) -> Result<i32, Error> {
         if fd != STDIN_FD || self.closed {
             return Ok(BADF);
@@ -434,7 +446,7 @@ impl<'a> Stdin<'a> {
             }
             capacity += descriptor.length;
         }
-        let start = self.position.min(self.bytes.len() as u64) as usize;
+        let start = offset.unwrap_or(self.position).min(self.bytes.len() as u64) as usize;
         let length = capacity.min(self.bytes.len() - start);
         fuel.charge(length)?;
         let mut input = &self.bytes[start..start + length];
@@ -444,7 +456,9 @@ impl<'a> Stdin<'a> {
             input = rest;
         }
         memory.write(result as u32, 0, &(length as u32).to_le_bytes())?;
-        self.position += length as u64;
+        if offset.is_none() {
+            self.position += length as u64;
+        }
         Ok(SUCCESS)
     }
 }
@@ -637,7 +651,7 @@ mod tests {
             Ok(SUCCESS)
         );
         assert_eq!(
-            input.read(&mut memory, &mut fuel, [0, 0, 1, 32]),
+            input.read(&mut memory, &mut fuel, [0, 0, 1, 32], None),
             Ok(SUCCESS)
         );
         let mut result = [255; 8];
@@ -650,7 +664,7 @@ mod tests {
         assert_eq!(input.seek(0, 3, 24, &mut memory, &mut fuel), Ok(INVAL));
         assert_eq!(input.position, 3);
         assert_eq!(
-            input.read(&mut memory, &mut fuel, [0, 0, 1, 32]),
+            input.read(&mut memory, &mut fuel, [0, 0, 1, 32], None),
             Ok(SUCCESS)
         );
         let mut byte = [0];
@@ -692,11 +706,14 @@ mod tests {
             Ok(BADF)
         );
         assert_eq!(
-            stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32]),
+            stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32], None),
             Ok(SUCCESS)
         );
         assert_eq!(close(0, Some(&mut stdin), Some(&mut stdout)), SUCCESS);
-        assert_eq!(stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32]), Ok(BADF));
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 1, 32], None),
+            Ok(BADF)
+        );
         assert_eq!(stdout.captured(), b"A");
     }
 
@@ -713,11 +730,17 @@ mod tests {
         }
         let mut fuel = Fuel::new(4).unwrap();
         let mut stdin = Stdin::new(b"ABCD").unwrap();
-        assert_eq!(stdin.read(&mut memory, &mut fuel, [1, 0, 2, 32]), Ok(BADF));
-        assert_eq!(stdin.read(&mut memory, &mut fuel, [0, 0, 2, -1]), Ok(FAULT));
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [1, 0, 2, 32], None),
+            Ok(BADF)
+        );
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, -1], None),
+            Ok(FAULT)
+        );
         assert_eq!(stdin.position, 0);
         assert_eq!(
-            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32]),
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32], None),
             Ok(SUCCESS)
         );
         let mut first = [0; 1];
@@ -732,14 +755,35 @@ mod tests {
         );
 
         assert_eq!(
-            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32]),
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32], None),
             Ok(SUCCESS)
         );
         memory.read(16, 0, &mut first).unwrap();
         memory.read(32, 0, &mut result).unwrap();
         assert_eq!((&first, u32::from_le_bytes(result)), (b"D", 1));
         assert_eq!(
-            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32]),
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32], None),
+            Ok(SUCCESS)
+        );
+        memory.read(32, 0, &mut result).unwrap();
+        assert_eq!(u32::from_le_bytes(result), 0);
+        assert_eq!(stdin.position, 4);
+        assert_eq!(fuel.remaining(), 0);
+
+        let mut fuel = Fuel::new(2).unwrap();
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32], Some(2)),
+            Ok(SUCCESS)
+        );
+        memory.read(16, 0, &mut first).unwrap();
+        memory.read(24, 0, &mut second).unwrap();
+        memory.read(32, 0, &mut result).unwrap();
+        assert_eq!(
+            (&first, second[0], u32::from_le_bytes(result)),
+            (b"C", b'D', 2)
+        );
+        assert_eq!(
+            stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32], Some(1 << 32)),
             Ok(SUCCESS)
         );
         memory.read(32, 0, &mut result).unwrap();
