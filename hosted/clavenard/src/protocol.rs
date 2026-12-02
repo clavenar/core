@@ -37,6 +37,10 @@ pub enum Operation {
     ModelBudget {
         id: GoalId,
     },
+    ModelDispatch {
+        id: GoalId,
+        request_id: String,
+    },
     ModelStatus {
         id: GoalId,
         request_id: String,

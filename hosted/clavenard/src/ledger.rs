@@ -1,5 +1,6 @@
 //! Durable model reservations tied to an owned goal and an exact agent definition.
 
+use crate::definitions::ModelResult;
 use crate::goals::GoalId;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE model_operations (
     reserved_tokens INTEGER NOT NULL CHECK(reserved_tokens > 0),
     charged_tokens INTEGER CHECK(charged_tokens BETWEEN 0 AND reserved_tokens),
     state TEXT NOT NULL,
+    result TEXT,
     PRIMARY KEY (goal_id, request_id)
 ) STRICT;";
 
@@ -21,6 +23,9 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE model_operations (
 #[serde(rename_all = "kebab-case")]
 pub enum ModelState {
     Reserved,
+    Dispatched,
+    Completed,
+    Failed,
     Cancelled,
 }
 
@@ -33,12 +38,15 @@ pub struct Reservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charged_tokens: Option<u32>,
     pub state: ModelState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ModelResult>,
 }
 
 #[derive(Debug)]
 pub enum ReserveError {
     Conflict,
     Limit,
+    NotFound,
     Storage(io::Error),
 }
 
@@ -122,6 +130,7 @@ pub fn reserve(
         reserved_tokens: tokens,
         charged_tokens: None,
         state: ModelState::Reserved,
+        result: None,
     })
 }
 
@@ -132,12 +141,92 @@ pub fn get(
 ) -> rusqlite::Result<Option<Reservation>> {
     database
         .query_row(
-            "SELECT request_id,definition_sha256,reserved_tokens,charged_tokens,state
+            "SELECT request_id,definition_sha256,reserved_tokens,charged_tokens,state,result
          FROM model_operations WHERE goal_id=?1 AND request_id=?2",
             params![goal.as_str(), request],
             decode,
         )
         .optional()
+}
+
+pub enum Dispatch {
+    Started(Reservation),
+    Previous(Reservation),
+}
+
+pub fn dispatch(
+    database: &mut Connection,
+    goal: &GoalId,
+    request: &str,
+    digest: &str,
+    tokens: u32,
+) -> Result<Dispatch, ReserveError> {
+    let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut operation) = get(&tx, goal, request)? else {
+        return Err(ReserveError::NotFound);
+    };
+    if operation.definition_sha256 != digest {
+        return Err(ReserveError::Conflict);
+    }
+    if operation.state != ModelState::Reserved {
+        return Ok(Dispatch::Previous(operation));
+    }
+    if operation.reserved_tokens < tokens {
+        return Err(ReserveError::Limit);
+    }
+    tx.execute(
+        "UPDATE model_operations SET state='dispatched' WHERE goal_id=?1 AND request_id=?2",
+        params![goal.as_str(), request],
+    )?;
+    tx.commit()?;
+    operation.state = ModelState::Dispatched;
+    Ok(Dispatch::Started(operation))
+}
+
+pub fn complete(
+    database: &mut Connection,
+    goal: &GoalId,
+    request: &str,
+    result: ModelResult,
+) -> io::Result<Reservation> {
+    let tx = database
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    let mut operation = get(&tx, goal, request)
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "model reservation disappeared"))?;
+    let Some(tokens) = result
+        .tokens()
+        .filter(|tokens| *tokens <= operation.reserved_tokens)
+    else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "provider token use exceeds the reservation",
+        ));
+    };
+    if operation.state != ModelState::Dispatched {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "model reservation was not dispatched",
+        ));
+    }
+    let state = if result.action.is_some() {
+        "completed"
+    } else {
+        "failed"
+    };
+    let encoded = serde_json::to_string(&result)?;
+    tx.execute("UPDATE model_operations SET charged_tokens=?3,state=?4,result=?5 WHERE goal_id=?1 AND request_id=?2",
+        params![goal.as_str(), request, tokens, state, encoded]).map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)?;
+    operation.state = if result.action.is_some() {
+        ModelState::Completed
+    } else {
+        ModelState::Failed
+    };
+    operation.charged_tokens = Some(tokens);
+    operation.result = Some(result);
+    Ok(operation)
 }
 
 pub fn cancel(
@@ -179,6 +268,9 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Reservation> {
     let raw: String = row.get(4)?;
     let state = match raw.as_str() {
         "reserved" => ModelState::Reserved,
+        "dispatched" => ModelState::Dispatched,
+        "completed" => ModelState::Completed,
+        "failed" => ModelState::Failed,
         "cancelled" => ModelState::Cancelled,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
@@ -188,5 +280,17 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Reservation> {
         reserved_tokens: row.get(2)?,
         charged_tokens: row.get(3)?,
         state,
+        result: row
+            .get::<_, Option<String>>(5)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    5,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
     })
 }

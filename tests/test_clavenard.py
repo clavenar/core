@@ -147,7 +147,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 5)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -247,6 +247,35 @@ class ControlPlaneTest(unittest.TestCase):
                 record = require(self.runtime, "model-status", "model-operation", id=goal,
                                  request_id=request_id)["operation"]
                 self.assertEqual((record["state"], record["charged_tokens"]), ("cancelled", 0))
+
+    def test_mock_model_settles_exact_token_use_once(self):
+        agents = self.runtime / "agents.json"
+        state = self.runtime / "state"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+        }]}))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal = create(self.runtime, definition=definition["pin"])
+            small, allowed = "1" * 32, "2" * 32
+            require(self.runtime, "model-reserve", "model-operation", id=goal, request_id=small, tokens=11)
+            self.assertEqual(require(self.runtime, "model-dispatch", "error", id=goal,
+                                     request_id=small)["code"], "limit")
+            require(self.runtime, "model-cancel", "model-operation", id=goal, request_id=small)
+            require(self.runtime, "model-reserve", "model-operation", id=goal,
+                    request_id=allowed, tokens=50)
+            receipt = require(self.runtime, "model-dispatch", "model-operation", id=goal, request_id=allowed)
+            operation = receipt["operation"]
+            self.assertEqual(operation["result"], {"action": "search", "prompt_tokens": 8, "generation_tokens": 4})
+            self.assertEqual((operation["state"], operation["charged_tokens"]), ("completed", 12))
+            self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal,
+                                     request_id=allowed), receipt)
+            budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
+            self.assertEqual((budget["charged_tokens"], budget["held_tokens"], budget["available_tokens"]), (12, 0, 52))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
+                                     request_id=allowed), receipt)
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

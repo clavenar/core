@@ -27,7 +27,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
        clavenard model ABSOLUTE_RUNTIME_DIR budget GOAL
-       clavenard model ABSOLUTE_RUNTIME_DIR <status|cancel> GOAL REQUEST
+       clavenard model ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -119,13 +119,14 @@ fn model_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation
         [verb, goal] if verb == "budget" => Ok(Operation::ModelBudget {
             id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
         }),
-        [verb, goal, request_id] if matches!(verb.as_str(), "status" | "cancel") => {
+        [verb, goal, request_id] if matches!(verb.as_str(), "status" | "cancel" | "dispatch") => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
             let request_id = request_id.clone();
-            Ok(if verb == "status" {
-                Operation::ModelStatus { id, request_id }
-            } else {
-                Operation::ModelCancel { id, request_id }
+            Ok(match verb.as_str() {
+                "status" => Operation::ModelStatus { id, request_id },
+                "cancel" => Operation::ModelCancel { id, request_id },
+                "dispatch" => Operation::ModelDispatch { id, request_id },
+                _ => unreachable!("checked model command"),
             })
         }
         _ => Err(invalid()),

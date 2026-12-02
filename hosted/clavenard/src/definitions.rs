@@ -25,12 +25,62 @@ pub enum Workflow {
     FindGreetingV2,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlanAction {
+    Search,
+    Skip,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<PlanAction>,
+    pub prompt_tokens: u32,
+    pub generation_tokens: u32,
+}
+
+impl ModelResult {
+    pub fn tokens(&self) -> Option<u32> {
+        self.prompt_tokens.checked_add(self.generation_tokens)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Provider {
+    Mock {
+        action: PlanAction,
+        prompt_tokens: u32,
+        generation_tokens: u32,
+    },
+}
+
+impl Provider {
+    pub fn mock_result(&self) -> ModelResult {
+        match *self {
+            Self::Mock {
+                action,
+                prompt_tokens,
+                generation_tokens,
+            } => ModelResult {
+                action: Some(action),
+                prompt_tokens,
+                generation_tokens,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefinitionInfo {
     pub pin: DefinitionPin,
     pub workflow: Workflow,
     pub model_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -39,6 +89,8 @@ struct Definition {
     name: String,
     workflow: Workflow,
     model_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<Provider>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +123,12 @@ impl Definitions {
                     .bytes()
                     .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
                 || !(1..=MAX_MODEL_TOKENS).contains(&agent.model_tokens)
+                || agent.provider.as_ref().is_some_and(|provider| {
+                    provider
+                        .mock_result()
+                        .tokens()
+                        .is_none_or(|tokens| !(1..=agent.model_tokens).contains(&tokens))
+                })
             {
                 return Err(invalid_definitions());
             }
@@ -82,6 +140,7 @@ impl Definitions {
                 },
                 workflow: agent.workflow,
                 model_tokens: agent.model_tokens,
+                provider: agent.provider,
             };
             if entries.insert(agent.name, info).is_some() {
                 return Err(invalid_definitions());

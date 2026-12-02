@@ -2,7 +2,7 @@
 
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions};
-use crate::ledger::{self, ReserveError};
+use crate::ledger::{self, Dispatch, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
@@ -246,6 +246,9 @@ impl Goals {
             } => self.reserve_model(owner, id, request_id, tokens),
             Operation::ModelCancel { id, request_id } => self.cancel_model(owner, id, &request_id),
             Operation::ModelBudget { id } => self.model_budget(owner, id),
+            Operation::ModelDispatch { id, request_id } => {
+                self.dispatch_model(owner, id, &request_id)
+            }
             Operation::ModelStatus { id, request_id } => self.model_status(owner, id, &request_id),
             Operation::GoalCreate {
                 name,
@@ -307,15 +310,56 @@ impl Goals {
             definition.model_tokens,
         ) {
             Ok(operation) => Reply::ModelOperation { id, operation },
-            Err(ReserveError::Conflict) => Reply::error(
-                ErrorCode::Conflict,
-                "request ID already identifies a different reservation",
-            ),
-            Err(ReserveError::Limit) => Reply::error(
-                ErrorCode::Limit,
-                "model reservation exceeds the remaining budget",
-            ),
-            Err(ReserveError::Storage(error)) => persistence_error(error),
+            Err(error) => model_admission_error(error),
+        }
+    }
+
+    fn dispatch_model(&mut self, owner: libc::uid_t, id: GoalId, request_id: &str) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if !ledger::valid_id(request_id) {
+            return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");
+        }
+        let Some(definition) = goal
+            .summary
+            .definition
+            .as_ref()
+            .and_then(|pin| self.definitions.lookup(pin))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "this goal has no available model definition",
+            );
+        };
+        let Some(provider) = &definition.provider else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the agent definition has no provider",
+            );
+        };
+        if !matches!(goal.summary.state, GoalState::Ready | GoalState::Running) {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal no longer accepts new model work",
+            );
+        }
+        let Some(store) = self.store.as_mut() else {
+            return Reply::error(ErrorCode::Unavailable, "model dispatch needs durable state");
+        };
+        let result = provider.mock_result();
+        let tokens = result
+            .tokens()
+            .expect("registered model usage fits the budget");
+        match store.dispatch_model(&id, request_id, &definition.pin.sha256, tokens) {
+            Ok(Dispatch::Previous(operation)) => Reply::ModelOperation { id, operation },
+            Ok(Dispatch::Started(started)) => {
+                match store.complete_model(&id, &started.request_id, result) {
+                    Ok(operation) => Reply::ModelOperation { id, operation },
+                    Err(error) => persistence_error(error),
+                }
+            }
+            Err(error) => model_admission_error(error),
         }
     }
 
@@ -825,6 +869,23 @@ fn persist_outcome(store: Option<&Store>, goal: &Goal) -> io::Result<()> {
             goal.input_receipt(),
         )
     })
+}
+
+fn model_admission_error(error: ReserveError) -> Reply {
+    match error {
+        ReserveError::Conflict => Reply::error(
+            ErrorCode::Conflict,
+            "request ID identifies a different model reservation",
+        ),
+        ReserveError::Limit => Reply::error(
+            ErrorCode::Limit,
+            "model reservation is outside the token budget",
+        ),
+        ReserveError::NotFound => {
+            Reply::error(ErrorCode::NotFound, "model operation does not exist")
+        }
+        ReserveError::Storage(error) => persistence_error(error),
+    }
 }
 
 fn persistence_error(error: io::Error) -> Reply {

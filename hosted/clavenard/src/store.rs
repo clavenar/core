@@ -1,8 +1,9 @@
 //! Durable owner-bound goal records in a private local SQLite database.
 
 use crate::cgroup::ResourceUsage;
+use crate::definitions::ModelResult;
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
-use crate::ledger::{self, ModelBudget, Reservation, ReserveError};
+use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use rusqlite::{Connection, OpenFlags, params};
@@ -12,7 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -191,6 +192,25 @@ impl Store {
         ledger::budget(&self.connection, goal, limit)
     }
 
+    pub fn dispatch_model(
+        &mut self,
+        goal: &GoalId,
+        request_id: &str,
+        pin: &str,
+        tokens: u32,
+    ) -> Result<Dispatch, ReserveError> {
+        ledger::dispatch(&mut self.connection, goal, request_id, pin, tokens)
+    }
+
+    pub fn complete_model(
+        &mut self,
+        goal: &GoalId,
+        request_id: &str,
+        result: ModelResult,
+    ) -> io::Result<Reservation> {
+        ledger::complete(&mut self.connection, goal, request_id, result)
+    }
+
     pub fn model_operation(&self, goal: &GoalId, request: &str) -> io::Result<Option<Reservation>> {
         ledger::get(&self.connection, goal, request).map_err(io::Error::other)
     }
@@ -226,7 +246,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=3)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=4)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -254,7 +274,11 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if version < 3 {
         tx.execute_batch("ALTER TABLE goals ADD COLUMN input TEXT;")?;
     }
-    tx.execute_batch(ledger::CREATE_LEDGER)?;
+    if version < 4 {
+        tx.execute_batch(ledger::CREATE_LEDGER)?;
+    } else {
+        tx.execute_batch("ALTER TABLE model_operations ADD COLUMN result TEXT;")?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
