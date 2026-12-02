@@ -3,11 +3,16 @@
 use super::{Goal, GoalId, GoalState, Goals, persistence_error};
 use crate::broker::{ActiveEffect, EffectKind, ProviderOutcome};
 use crate::definitions::Provider;
-use crate::ledger::{self, Dispatch, EffectState, ReserveError};
-use crate::protocol::{ErrorCode, Reply};
+use crate::ledger::{Dispatch, EffectState, ReserveError};
+use crate::protocol::{ErrorCode, Reply, valid_id};
 use crate::store::Store;
 use crate::tool_ledger::ToolEvidence;
 use std::io;
+
+pub(super) enum ReceiptAction {
+    Read,
+    Cancel,
+}
 
 impl Goals {
     pub(super) fn shutdown_effect(&mut self) -> io::Result<()> {
@@ -83,7 +88,7 @@ impl Goals {
                 "the offline goal cannot use providers",
             );
         }
-        if !ledger::valid_id(&request) || !ledger::valid_id(&plan) {
+        if !valid_id(&request) || !valid_id(&plan) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid tool or plan request ID");
         }
         let Some(definition) = goal
@@ -135,7 +140,7 @@ impl Goals {
                 "the offline goal cannot use providers",
             );
         }
-        if !ledger::valid_id(request) {
+        if !valid_id(request) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
         }
         let Some(definition) = goal
@@ -207,76 +212,6 @@ impl Goals {
         }
     }
 
-    pub(super) fn cancel_tool(&mut self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
-        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        };
-        if goal.summary.state == GoalState::Paused {
-            return Reply::error(
-                ErrorCode::InvalidState,
-                "the current logical checkpoint is paused",
-            );
-        }
-        if !ledger::valid_id(request) {
-            return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
-        }
-        let Some(store) = self.store.as_mut() else {
-            return Reply::error(
-                ErrorCode::Unavailable,
-                "tool reservations need durable state",
-            );
-        };
-        match store.cancel_tool(&id, request) {
-            Ok(Some(operation)) => {
-                self.stop_effect(&id, Some((EffectKind::Tool, request)));
-                Reply::ToolOperation { id, operation }
-            }
-            Ok(None) => Reply::error(ErrorCode::NotFound, "tool operation does not exist"),
-            Err(error) => persistence_error(error),
-        }
-    }
-
-    pub(super) fn tool_budget(&self, owner: libc::uid_t, id: GoalId) -> Reply {
-        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        };
-        let Some(pin) = goal.summary.definition.as_ref() else {
-            return Reply::error(ErrorCode::InvalidState, "the goal has no tool definition");
-        };
-        let Some(store) = &self.store else {
-            return Reply::error(ErrorCode::Unavailable, "tool budgets need durable state");
-        };
-        let limit = self
-            .definitions
-            .lookup(pin)
-            .and_then(|definition| definition.mcp.as_ref())
-            .map(|tool| tool.calls);
-        match store.tool_budget(&id, limit) {
-            Ok(budget) => Reply::ToolBudget { id, budget },
-            Err(error) => persistence_error(error),
-        }
-    }
-
-    pub(super) fn tool_status(&self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
-        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        }
-        if !ledger::valid_id(request) {
-            return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
-        }
-        let Some(store) = &self.store else {
-            return Reply::error(
-                ErrorCode::Unavailable,
-                "tool reservations need durable state",
-            );
-        };
-        match store.tool_operation(&id, request) {
-            Ok(Some(operation)) => Reply::ToolOperation { id, operation },
-            Ok(None) => Reply::error(ErrorCode::NotFound, "tool operation does not exist"),
-            Err(error) => persistence_error(error),
-        }
-    }
-
     pub(super) fn reserve_model(
         &mut self,
         owner: libc::uid_t,
@@ -293,7 +228,7 @@ impl Goals {
                 "the offline goal cannot use providers",
             );
         }
-        if !ledger::valid_id(&request_id) || tokens == 0 {
+        if !valid_id(&request_id) || tokens == 0 {
             return Reply::error(
                 ErrorCode::InvalidRequest,
                 "expected a request ID and a positive token reservation",
@@ -349,7 +284,7 @@ impl Goals {
                 "the offline goal cannot use providers",
             );
         }
-        if !ledger::valid_id(request_id) {
+        if !valid_id(request_id) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");
         }
         let Some(definition) = goal
@@ -450,81 +385,118 @@ impl Goals {
         }
     }
 
-    pub(super) fn cancel_model(
+    pub(super) fn provider_receipt(
         &mut self,
         owner: libc::uid_t,
         id: GoalId,
-        request_id: &str,
+        request: &str,
+        kind: EffectKind,
+        action: ReceiptAction,
     ) -> Reply {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if goal.summary.state == GoalState::Paused {
+        let cancel = matches!(action, ReceiptAction::Cancel);
+        if cancel && goal.summary.state == GoalState::Paused {
             return Reply::error(
                 ErrorCode::InvalidState,
                 "the current logical checkpoint is paused",
             );
         }
-        if !ledger::valid_id(request_id) {
-            return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");
+        let name = kind.name();
+        if !valid_id(request) {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                format!("invalid {name} request ID"),
+            );
         }
         let Some(store) = self.store.as_mut() else {
             return Reply::error(
                 ErrorCode::Unavailable,
-                "model reservations need durable state",
+                format!("{name} reservations need durable state"),
             );
         };
-        match store.cancel_model(&id, request_id) {
-            Ok(Some(operation)) => {
-                self.stop_effect(&id, Some((EffectKind::Model, request_id)));
-                Reply::ModelOperation { id, operation }
+        let result = match kind {
+            EffectKind::Model => {
+                let receipt = if cancel {
+                    store.cancel_model(&id, request)
+                } else {
+                    store.model_operation(&id, request)
+                };
+                receipt.map(|receipt| {
+                    receipt.map(|operation| Reply::ModelOperation {
+                        id: id.clone(),
+                        operation,
+                    })
+                })
             }
-            Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
+            EffectKind::Tool => {
+                let receipt = if cancel {
+                    store.cancel_tool(&id, request)
+                } else {
+                    store.tool_operation(&id, request)
+                };
+                receipt.map(|receipt| {
+                    receipt.map(|operation| Reply::ToolOperation {
+                        id: id.clone(),
+                        operation,
+                    })
+                })
+            }
+        };
+        match result {
+            Ok(Some(reply)) => {
+                if cancel {
+                    // Record the cancellation or unknown outcome before stopping the provider.
+                    self.stop_effect(&id, Some((kind, request)));
+                }
+                reply
+            }
+            Ok(None) => Reply::error(
+                ErrorCode::NotFound,
+                format!("{name} operation does not exist"),
+            ),
             Err(error) => persistence_error(error),
         }
     }
 
-    pub(super) fn model_budget(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+    pub(super) fn provider_budget(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        kind: EffectKind,
+    ) -> Reply {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
+        let name = kind.name();
         let Some(pin) = goal.summary.definition.as_ref() else {
-            return Reply::error(ErrorCode::InvalidState, "the goal has no model definition");
+            return Reply::error(
+                ErrorCode::InvalidState,
+                format!("the goal has no {name} definition"),
+            );
         };
         let Some(store) = &self.store else {
             return Reply::error(
                 ErrorCode::Unavailable,
-                "model reservations need durable state",
+                format!("{name} budgets need durable state"),
             );
         };
-        let limit = self
-            .definitions
-            .lookup(pin)
-            .map(|definition| definition.model_tokens);
-        match store.model_budget(&id, limit) {
-            Ok(budget) => Reply::ModelBudget { id, budget },
-            Err(error) => persistence_error(error),
+        let definition = self.definitions.lookup(pin);
+        match kind {
+            EffectKind::Model => store
+                .model_budget(&id, definition.map(|definition| definition.model_tokens))
+                .map(|budget| Reply::ModelBudget { id, budget }),
+            EffectKind::Tool => {
+                let limit = definition
+                    .and_then(|definition| definition.mcp.as_ref())
+                    .map(|tool| tool.calls);
+                store
+                    .tool_budget(&id, limit)
+                    .map(|budget| Reply::ToolBudget { id, budget })
+            }
         }
-    }
-
-    pub(super) fn model_status(&self, owner: libc::uid_t, id: GoalId, request_id: &str) -> Reply {
-        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
-        }
-        if !ledger::valid_id(request_id) {
-            return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");
-        }
-        let Some(store) = &self.store else {
-            return Reply::error(
-                ErrorCode::Unavailable,
-                "model reservations need durable state",
-            );
-        };
-        match store.model_operation(&id, request_id) {
-            Ok(Some(operation)) => Reply::ModelOperation { id, operation },
-            Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
-            Err(error) => persistence_error(error),
-        }
+        .unwrap_or_else(persistence_error)
     }
 
     pub(super) fn approved_tool_text(
@@ -532,7 +504,7 @@ impl Goals {
         goal: &Goal,
         request: &str,
     ) -> Result<(ToolEvidence, String), Reply> {
-        if !ledger::valid_id(request) {
+        if !valid_id(request) {
             return Err(Reply::error(
                 ErrorCode::InvalidRequest,
                 "invalid tool evidence request ID",

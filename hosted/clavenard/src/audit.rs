@@ -262,7 +262,7 @@ impl Record {
         let models_valid = self.model_operations.len() <= 8
             && self.model_operations.iter().all(|effect| {
                 model_ids.insert(effect.request_id.as_str())
-                    && ledger::valid_id(&effect.request_id)
+                    && crate::protocol::valid_id(&effect.request_id)
                     && pin == Some(effect.definition_sha256.as_str())
                     && effect.reserved_tokens > 0
                     && match effect.state {
@@ -290,7 +290,7 @@ impl Record {
             && self.tool_operations.iter().all(|effect| {
                 tool_ids.insert(effect.request_id.as_str())
                     && plan_ids.insert(effect.plan_id.as_str())
-                    && ledger::valid_id(&effect.request_id)
+                    && crate::protocol::valid_id(&effect.request_id)
                     && pin == Some(effect.definition_sha256.as_str())
                     && self.model_operations.iter().any(|plan| {
                         plan.request_id == effect.plan_id

@@ -119,7 +119,7 @@ impl Checkpoint {
             && self
                 .claim
                 .as_ref()
-                .is_none_or(|claim| ledger::valid_id(&claim.id))
+                .is_none_or(|claim| crate::protocol::valid_id(&claim.id))
             && self.sha256 == digest(manifest)?)
     }
 }

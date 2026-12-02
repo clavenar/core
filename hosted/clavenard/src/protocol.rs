@@ -325,8 +325,10 @@ impl From<Reply> for Response {
     }
 }
 
+const ID_BYTES: usize = 16;
+
 pub fn random_id() -> io::Result<String> {
-    let mut bytes = [0u8; 16];
+    let mut bytes = [0u8; ID_BYTES];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(encode_hex(&bytes))
 }
@@ -339,8 +341,16 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     encoded
 }
 
+pub fn valid_id(encoded: &str) -> bool {
+    valid_hex(encoded, 2 * ID_BYTES)
+}
+
 pub fn valid_sha256(encoded: &str) -> bool {
-    encoded.len() == 64
+    valid_hex(encoded, 64)
+}
+
+fn valid_hex(encoded: &str, digits: usize) -> bool {
+    encoded.len() == digits
         && encoded
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

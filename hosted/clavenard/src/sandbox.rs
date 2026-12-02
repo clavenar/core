@@ -108,8 +108,8 @@ pub struct NativeTreeSource {
 
 impl NativeTreeSource {
     fn valid_for(&self, sha256: &str) -> bool {
-        crate::ledger::valid_id(&self.source_machine_id)
-            && crate::ledger::valid_id(&self.approved_machine_id)
+        crate::protocol::valid_id(&self.source_machine_id)
+            && crate::protocol::valid_id(&self.approved_machine_id)
             && crate::protocol::valid_sha256(&self.tree_sha256)
             && self.file_sha256 == sha256
             && self
@@ -188,7 +188,10 @@ impl InputReceipt {
     pub fn valid_for(&self, goal: &crate::goals::GoalId) -> bool {
         usize::from(self.bytes) <= MAX_INPUT_BYTES
             && crate::protocol::valid_sha256(&self.sha256)
-            && self.grant_id.as_deref().is_none_or(crate::ledger::valid_id)
+            && self
+                .grant_id
+                .as_deref()
+                .is_none_or(crate::protocol::valid_id)
             && self
                 .publication
                 .as_ref()

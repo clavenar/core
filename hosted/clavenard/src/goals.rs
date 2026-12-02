@@ -6,15 +6,15 @@ mod publication_api;
 mod reflex_api;
 mod worker;
 
+use self::effects::ReceiptAction;
 use crate::backend::Backend;
-use crate::broker::{ActiveEffect, Broker};
+use crate::broker::{ActiveEffect, Broker, EffectKind};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions};
 use crate::events::{self, EventQuery};
-use crate::ledger;
 use crate::machine::MachineReceipt;
 use crate::process::{Run, WorkerWait};
-use crate::protocol::{ErrorCode, Operation, Reply};
+use crate::protocol::{ErrorCode, Operation, Reply, valid_id};
 use crate::publication::PublicationRoot;
 use crate::sandbox::{InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES};
 use crate::store::Store;
@@ -45,11 +45,7 @@ impl TryFrom<String> for GoalId {
     type Error = &'static str;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.len() != 32
-            || !value
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !valid_id(&value) {
             return Err("goal ID must contain 32 lowercase hexadecimal digits");
         }
         Ok(Self(value))
@@ -372,20 +368,44 @@ impl Goals {
             Operation::ToolDispatch { id, request_id } => {
                 self.dispatch_tool(owner, id, &request_id)
             }
-            Operation::ToolCancel { id, request_id } => self.cancel_tool(owner, id, &request_id),
-            Operation::ToolBudget { id } => self.tool_budget(owner, id),
-            Operation::ToolStatus { id, request_id } => self.tool_status(owner, id, &request_id),
+            Operation::ToolCancel { id, request_id } => self.provider_receipt(
+                owner,
+                id,
+                &request_id,
+                EffectKind::Tool,
+                ReceiptAction::Cancel,
+            ),
+            Operation::ToolBudget { id } => self.provider_budget(owner, id, EffectKind::Tool),
+            Operation::ToolStatus { id, request_id } => self.provider_receipt(
+                owner,
+                id,
+                &request_id,
+                EffectKind::Tool,
+                ReceiptAction::Read,
+            ),
             Operation::ModelReserve {
                 id,
                 request_id,
                 tokens,
             } => self.reserve_model(owner, id, request_id, tokens),
-            Operation::ModelCancel { id, request_id } => self.cancel_model(owner, id, &request_id),
-            Operation::ModelBudget { id } => self.model_budget(owner, id),
+            Operation::ModelCancel { id, request_id } => self.provider_receipt(
+                owner,
+                id,
+                &request_id,
+                EffectKind::Model,
+                ReceiptAction::Cancel,
+            ),
+            Operation::ModelBudget { id } => self.provider_budget(owner, id, EffectKind::Model),
             Operation::ModelDispatch { id, request_id } => {
                 self.dispatch_model(owner, id, &request_id)
             }
-            Operation::ModelStatus { id, request_id } => self.model_status(owner, id, &request_id),
+            Operation::ModelStatus { id, request_id } => self.provider_receipt(
+                owner,
+                id,
+                &request_id,
+                EffectKind::Model,
+                ReceiptAction::Read,
+            ),
             Operation::GoalCreate {
                 name,
                 timeout_ms,
@@ -553,7 +573,7 @@ impl Goals {
             return Reply::error(ErrorCode::NotFound, "the goal has no input grant");
         };
         if let Some(expected) = expected {
-            if !ledger::valid_id(expected) {
+            if !valid_id(expected) {
                 return Reply::error(ErrorCode::InvalidRequest, "invalid input grant ID");
             }
             if input.receipt.grant_id.as_deref() != Some(expected) {

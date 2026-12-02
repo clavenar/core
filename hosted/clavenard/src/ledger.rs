@@ -72,10 +72,6 @@ impl From<rusqlite::Error> for ReserveError {
     }
 }
 
-pub fn valid_id(id: &str) -> bool {
-    id.len() == 32 && crate::protocol::decode_hex(id, 16).is_some()
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelBudget {

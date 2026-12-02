@@ -128,7 +128,7 @@ impl Watch {
             || self
                 .grant_id
                 .as_deref()
-                .is_some_and(|id| !crate::ledger::valid_id(id))
+                .is_some_and(|id| !crate::protocol::valid_id(id))
             || self.prediction.as_ref().is_some_and(|prediction| {
                 self.grant_id.as_ref() != Some(&prediction.grant_id)
                     || prediction.would_drain_worker && !prediction.would_revoke

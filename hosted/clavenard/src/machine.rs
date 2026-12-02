@@ -242,7 +242,7 @@ pub struct MachineReceipt {
 
 impl MachineReceipt {
     pub fn validates(&self, output_sha256: &str, output_bytes: usize) -> bool {
-        crate::ledger::valid_id(&self.machine_id)
+        crate::protocol::valid_id(&self.machine_id)
             && [
                 &self.bundle_sha256,
                 &self.kernel_sha256,
@@ -358,7 +358,7 @@ impl Machine {
             || record.exit_status != 0
             || record.transport != "standalone"
             || record.broker_session.is_some()
-            || !crate::ledger::valid_id(&record.machine_id)
+            || !crate::protocol::valid_id(&record.machine_id)
             || record.kernel_sha256 != self.boot.kernel_sha256
             || record.initrd_sha256 != self.boot.initrd_sha256
             || release.manifest_sha256 != self.info.bundle_sha256

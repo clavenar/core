@@ -101,6 +101,15 @@ pub enum EffectKind {
     Tool,
 }
 
+impl EffectKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Tool => "tool",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case", deny_unknown_fields)]
 enum WorkerOutcome<T> {
