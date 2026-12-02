@@ -174,6 +174,11 @@ def verify_switch(bundle, pin, previous, previous_pin):
         if next_schema is None:
             install(bundle, prefix, pin)
         else:
+            stale = installation_command("--select-installed", "--prefix", prefix, "--manifest-sha256", pin,
+                                         "--current-sha256", pin, "--state", state)
+            assert stale.returncode != 0 and b"current Hosted release differs" in stale.stderr
+            current = installation_command("--status", "--prefix", prefix, "--manifest-sha256", previous_pin)
+            current.check_returncode()
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
                                             "--state", state)
