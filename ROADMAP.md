@@ -89,6 +89,11 @@ and both typed failures. Inspection attaches a read-only journal to an
 offline guest and confirms the same peer policy and traffic totals.
 [Archive and inspect a native result](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
+The managed standalone organizer uses a scoped local search and a native
+MCP call on Linux TAP. An independent reviewer and monitor verify the
+committed rename. Both architectures recover each other's approved tree
+backups without a NIC. [Native organizer acceptance](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
+
 ## Hosted
 
 - An approved static AMD64 worker runs in Bubblewrap with syscall filtering. A delegated profile gives each active goal its own CPU, memory and task limits. The daemon supports up to four configured worker slots and can recover interrupted usage when the original cgroup is available. [Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)

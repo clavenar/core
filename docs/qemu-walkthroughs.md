@@ -2018,6 +2018,34 @@ python3 -B tests/verify_native_tap.py --tap "$native_tap" \
   --amd64 "$to_bundle" --amd64-sha256 "$to_pin"
 ```
 
+### Run and recover a native organizer publication
+
+Use the paired TLS bundles and the MCP peer from the managed native call
+walkthrough. Set `from_bundle` to the RV64 bundle and `to_bundle` to the
+AMD64 bundle, with `from_pin` and `to_pin` set to their checksum manifest
+digests. Run the verifier in the namespace that owns `native_tap`.
+
+```sh
+python3 -B tests/verify_native_tap.py --tap "$native_tap" \
+  --rv64 "$from_bundle" --rv64-sha256 "$from_pin" \
+  --amd64 "$to_bundle" --amd64-sha256 "$to_pin" \
+  --organizer --recover-backup
+```
+
+In each direction, an organizer searches its scratch file with a scoped
+helper and invokes the approved remote MCP tool using guest HTTPS. The
+supervisor checks the reply digest. A separate reviewer and publication
+monitor confirm the rename to `/work/final.txt` and its committed batch.
+The host verifies the file export after owner approval, archives the
+approved tree, and revokes the original producer. The other architecture
+inspects the restored tree read-only after a new owner approval. Add
+`--accel kvm` to use hardware acceleration for AMD64.
+
+The peer should observe two `tools/call` requests, one from each
+producer. The offline inspection uses a guest without a NIC, and the
+additional one-byte transmit allowance case leaves the scratch storage
+discarded.
+
 ### Call MCP across a Linux route
 
 Run the host commands from `core` in one Linux Bash session. This walkthrough
