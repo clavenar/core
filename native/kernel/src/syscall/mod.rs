@@ -74,7 +74,7 @@ use crate::drivers::virtio::net::{self, NetError, Nic};
 use crate::fs::calls::{open_mode, path_operation, with_user_path, write_file};
 use crate::fs::ramfs::{
     FileGrantMode, GrantArgument, GrantReplacement, RamFs, ReadSource, StagedFileChange,
-    StagedFileChanges, TaskFs,
+    StagedFileChanges,
 };
 use crate::ipc::pipe::PipeResult;
 use crate::ipc::{Message, MessageKind};

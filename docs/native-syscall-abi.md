@@ -1,14 +1,15 @@
 # Native syscall ABI
 
-The RV64 prototype implements the 78 calls defined by `clv-abi`, numbered
-from 0 through 77.
-The caller places the call number in `a7`, passes up to six arguments in
-`a0`–`a5`, and executes `ecall`. A nonempty input buffer must fit in one
+The RV64 and AMD64 kernels share the 78 calls defined by `clv-abi`, numbered
+from 0 through 77. The tables use RV64 register names. The RV64 caller places
+the call number in `a7`, passes up to six arguments in `a0`–`a5`, and executes
+`ecall`. A nonempty input buffer must fit in one
 readable mapping of the active task, including its text, data or stack. A
 nonempty output buffer must fit in one writable mapping, either private data
 or the stack.
 [Shared call numbers](../crates/clv-abi/src/lib.rs) · [User-space wrappers](../userspace/libclv/lib.rs)
 
+- [AMD64 calling convention](#amd64-calling-convention)
 - [Console and timer calls](#console-and-timer-calls)
 - [RamFS](#ramfs)
 - [Process lifecycle and launch messages](#process-lifecycle-and-launch-messages)

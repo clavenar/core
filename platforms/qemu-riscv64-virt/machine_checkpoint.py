@@ -4,7 +4,7 @@ from fcntl import LOCK_EX, LOCK_SH, flock
 from hashlib import sha256
 import os
 import stat
-from struct import pack_into, unpack_from
+from struct import Struct, pack_into, unpack_from
 from zlib import crc32
 
 from machine_record import load_state, read_status, sync_directory, write_state
@@ -14,9 +14,15 @@ SECTOR = 512
 HEADER = b"CLVCHK01".ljust(SECTOR, b"\0")
 MIN_BYTES = 3 * SECTOR
 MAX_BYTES = 1024 * 1024
-
-
 EMPTY_CHECKPOINT = HEADER.ljust(MIN_BYTES, b"\0")
+
+SLOT_HEADER = Struct("<IIQ")
+SLOT_CHECKSUM_OFFSET = SECTOR - 4
+GUEST_ONLY_PAUSED = 0x81
+GUEST_ONLY_COMPLETED = 0x83
+CANCELLED = b"\x04"
+# Tag and 34-byte definition pin, then three u64 fields before spent and reserved.
+REPLY_BALANCE_OFFSET = 1 + 34 + 3 * 8
 
 
 def checkpoint_image(path):
@@ -31,16 +37,31 @@ def checkpoint_image(path):
     return data
 
 
-def pause_receipt(data):
+def _slot_payload(slot, expected_generation):
+    version, length, generation = SLOT_HEADER.unpack_from(slot)
+    start = SLOT_HEADER.size
+    end = start + length
+    checksum = unpack_from("<I", slot, SLOT_CHECKSUM_OFFSET)[0]
+    if (version != 1 or generation != expected_generation or end > SLOT_CHECKSUM_OFFSET
+            or any(slot[end:SLOT_CHECKSUM_OFFSET]) or crc32(slot[:SLOT_CHECKSUM_OFFSET]) != checksum):
+        return None
+    return slot[start:end]
+
+
+def _paused_payload(data):
     # The managed recipe starts with a fresh disk and pauses a built-in search once.
     if len(data) != MIN_BYTES or data[:SECTOR] != HEADER or any(data[2 * SECTOR:]):
         raise ValueError("expected an initial local checkpoint")
-    slot = data[SECTOR:2 * SECTOR]
-    version, length, generation = unpack_from("<IIQ", slot)
-    if (version != 1 or generation != 1 or length not in (93, 125, 133) or slot[16] != 0x81
-            or any(slot[16 + length:-4]) or crc32(slot[:-4]) != unpack_from("<I", slot, SECTOR - 4)[0]):
+    paused = _slot_payload(data[SECTOR:2 * SECTOR], 1)
+    # Older records omit the helper read limit or both budget extensions.
+    if not paused or len(paused) not in (93, 125, 133) or paused[0] != GUEST_ONLY_PAUSED:
         raise ValueError("expected a verified guest-only pause in generation one")
-    return {"state": "retained", "phase": "paused", "generation": generation,
+    return paused
+
+
+def pause_receipt(data):
+    _paused_payload(data)
+    return {"state": "retained", "phase": "paused", "generation": 1,
             "bytes": len(data), "sha256": sha256(data).hexdigest()}
 
 
@@ -93,20 +114,15 @@ def confirm_terminal(image, original, phase):
     # The second slot must settle the identical paused definition, reply and budgets.
     if len(image) != MIN_BYTES or image[:2 * SECTOR] != original[:2 * SECTOR]:
         raise ValueError("the checkpoint lost its original pause")
-    slot = image[2 * SECTOR:]
-    version, length, generation = unpack_from("<IIQ", slot)
     if phase == "cancelled":
-        expected = b"\x04"  # Durable cancellation tombstone.
+        expected = CANCELLED
     else:
-        original_length = unpack_from("<I", original, SECTOR + 4)[0]
-        expected = bytearray(original[SECTOR + 16:SECTOR + 16 + original_length])
-        expected[0] = 0x83  # Guest-only completed record.
-        # After the tag and 34-byte definition pin come five little-endian budget words.
-        pack_into("<QQ", expected, 35 + 3 * 8, 36, 0)
-    if (version != 1 or generation != 2 or length != len(expected) or slot[16:16 + length] != expected
-            or any(slot[16 + length:-4]) or crc32(slot[:-4]) != unpack_from("<I", slot, SECTOR - 4)[0]):
+        expected = bytearray(_paused_payload(original))
+        expected[0] = GUEST_ONLY_COMPLETED
+        pack_into("<QQ", expected, REPLY_BALANCE_OFFSET, 36, 0)
+    if _slot_payload(image[2 * SECTOR:], 2) != expected:
         raise ValueError("unconfirmed local checkpoint transition")
-    return {"state": "discarded", "phase": phase, "generation": generation}
+    return {"state": "discarded", "phase": phase, "generation": 2}
 
 
 def revoke_checkpoint(directory, machine):

@@ -1,9 +1,9 @@
 # Clavenar Core
 
 Clavenar is a Rust operating system for running programs and agents with
-explicit authority and resource limits. The native kernel boots on RV64 QEMU `virt` with OpenSBI and on
-the AMD64 QEMU PC with TCG or KVM. Both targets run isolated ELF programs,
-the `clsh` shell and RamFS.
+explicit authority and resource limits. The native kernel boots on RV64
+QEMU `virt` with OpenSBI and on the AMD64 QEMU PC with TCG or KVM.
+Both targets run isolated ELF programs, the `clsh` shell and RamFS.
 The boot shell owns raw serial input. Launch pipes supply stdin to workloads.
 The goal owner can grant file access, set a deadline and limit CPU time,
 RamFS reads, replies and native HTTPS traffic in each direction.
@@ -66,14 +66,15 @@ shell with no pending deadline sleeps until a device interrupt. With the local
 APIC disabled, the kernel uses PIT channel zero and chains its 16-bit counts
 for longer deadlines.
 
-Run the scheduler, fallback timer and independently linked ABI checks with
-`python3 tests/test_amd64.py`.
+With Python 3.11 or later, run the scheduler, fallback timer and independently
+linked ABI checks with `python3 tests/test_amd64.py`.
 On a Linux host with access to `/dev/kvm`, use
 `CLV_AMD64_ACCEL=kvm python3 tests/test_amd64.py` for hardware acceleration.
 
-The AMD64 native checks workflow uploads the tested boot bundle for a main-branch push
-or a manual run. From a clean checkout, build a versioned AMD64 boot bundle with its portable
-workloads, blank journal, SHA-256 manifest and launch instructions.
+The AMD64 native checks workflow uploads the tested boot bundle for a
+main-branch push or a manual run. From a clean checkout, build a versioned
+AMD64 boot bundle with its portable workloads, blank journals, SHA-256
+manifest and launch instructions.
 
 ```sh
 bundle=$(python3 xtask/native_release.py --arch amd64 --verify-reproducible --bundle-dir target/release-bundles)
@@ -93,9 +94,10 @@ sockets. An explicitly supplied journal or disk persists across runs.
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
-`rustfmt` and the `riscv64gc-unknown-none-elf` and `wasm32-unknown-unknown`
-targets. The latter builds the portable workload fixtures. On Debian 13,
-`qemu-system-riscv` provides the emulator and pulls in OpenSBI.
+`rustfmt` and the native `riscv64gc-unknown-none-elf` and
+`x86_64-unknown-none` targets. The `wasm32-unknown-unknown` target builds
+the portable workloads. On Debian 13, `qemu-system-riscv` provides the
+RV64 emulator and OpenSBI.
 [Toolchain configuration](rust-toolchain.toml)
 
 ```sh
@@ -162,15 +164,15 @@ In the printed bundle directory, follow `BOOT.txt` to check the SHA-256
 checksums and start QEMU. The packager checks that the checkout is clean
 and still at its starting revision before publishing the directory.
 `build.json` records that revision, the kernel and ABI versions, target and Rust toolchain.
-The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm` and
-`command.wasm` with instructions in `BOOT.txt`. The stream example reads
-the bundled `stdin.bin`. The command example exercises an explicit argument,
-the empty environment, captured stdout and WASI exit.
+The bundle includes `lookup.wasm`, `stdout.wasm`, `stream.wasm`,
+`command.wasm` and the local classifier `text_rank.wasm`. The stream example
+reads the bundled `stdin.bin`. The command example exercises an explicit
+argument, the empty environment, captured stdout and WASI exit.
 The SHA-256 values appear in `build.json` and the guest launch commands.
 The `portable.cpio` boot archive supplies those files under `/initrd` and
 loads the native worker as `external`.
-The bundle includes a blank `ramfs-tree.img` journal. Follow `BOOT.txt` to
-boot with a writable copy for reviewed publication and recovery.
+Follow `BOOT.txt` to boot with a private copy of `ramfs-tree.img` for reviewed
+publication or `local-checkpoint.img` for protected search recovery.
 The bundle verifier runs the portable worker while recovering the saved
 tree from a read-only journal attachment.
 Add `--verify-reproducible` to compare the kernel, native worker and Wasm modules with
@@ -213,11 +215,11 @@ shared ABI and the Wasm/WASI interpreter.
 cargo test --locked -p clavenar-kernel-portable -p clv-abi -p clv-wasm
 ```
 
-With Python 3.10 or later and the build and boot prerequisites above, run the RV64
-guest suite in QEMU.
+With Python 3.11 or later and the build and boot prerequisites above, run the
+RV64 guest suite in QEMU.
 
 ```sh
-python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -p test_qemu_guest_only.py -v
 ```
 
 The suite builds the RV64 release image and boots fresh guests. It also builds

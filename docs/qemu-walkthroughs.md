@@ -6,6 +6,14 @@ QEMU. Start each independent example with a fresh boot unless it explicitly
 continues the previous one. Goal handles and ordinary RamFS changes live for one boot.
 [Build and boot the kernel](../README.md#build-and-run-the-rv64-kernel)
 
+- [Run inference entirely inside a native guest](#run-inference-entirely-inside-a-native-guest)
+- [Inspect a native checkpoint without a broker](#inspect-a-native-checkpoint-without-a-broker)
+- [Hand a paused search to another native machine](#hand-a-paused-search-to-another-native-machine)
+- [Exchange journals between native releases](#exchange-journals-between-native-releases)
+- [Run a disposable goal from a release](#run-a-disposable-goal-from-a-release)
+  - [Pass the approved file to another machine](#pass-the-approved-file-to-another-machine)
+- [Limit the host resources of a Goal Machine](#limit-the-host-resources-of-a-goal-machine)
+- [Review one artifact from a disposable Goal Machine](#review-one-artifact-from-a-disposable-goal-machine)
 - [Boot and shell](#boot-and-shell)
   - [Launch an independently compiled ELF](#launch-an-independently-compiled-elf)
   - [Wait for UART input at the shell](#wait-for-uart-input-at-the-shell)
@@ -107,6 +115,10 @@ text, and zero for a tie. The owner supplies counts from 0 to 127. The
 worker loads the measured module and returns a four-byte signed integer.
 The current fixture measures CPU time in the VM.
 
+Start from a clean Core checkout with Python 3.11 or later and QEMU.
+For the following AMD64 example, use a Linux host with access to `/dev/kvm`
+or omit `--accel kvm` to use TCG.
+
 ```sh
 out=$(mktemp -d)
 bundle=$(python3 -B xtask/native_release.py --arch amd64 --bundle-dir "$out")
@@ -126,22 +138,23 @@ A `--goal-spec` file can choose its own counts or withhold the score.
 {"schema":1,"definition":"local-rank","greetings":0,"farewells":3,"fuel":32,"private":true}
 ```
 
-### Inspect a native checkpoint without a broker
+## Inspect a native checkpoint without a broker
 
-With a native release bundle and a saved local checkpoint in the current
-directory, attach it read-only and open the ordinary guest shell.
+From the Core root, set `bundle` to an extracted native release bundle.
+Set `checkpoint` to a saved local checkpoint image, then attach it read-only
+and open the guest shell.
 
 ```sh
 python3 platforms/qemu-riscv64-virt/host_bridge.py --bundle "$bundle" \
-  --standalone --checkpoint-disk checkpoint.img --checkpoint-read-only
+  --standalone --checkpoint-disk "$checkpoint" --checkpoint-read-only
 ```
 
 At `clsh>`, run `agent status`. The checkpoint reports
-`journal_writes=unavailable`. Local checkpoint disks have the `CLVCHK01`
-header and use three or more aligned sectors. A broker session journal
-continues to use its original recovery path.
+`journal_writes=unavailable`. The launcher accepts regular local checkpoint
+images with the `CLVCHK01` header and a size from 1,536 bytes to 1 MiB in
+512-byte sectors. [Recover a brokered checkpoint](#recover-a-host-mcp-search-checkpoint)
 
-### Hand a paused search to another native machine
+## Hand a paused search to another native machine
 
 Run these commands from the Core root. Set `from_bundle` and `to_bundle`
 to the extracted RV64 and AMD64 release directories. The two targets can

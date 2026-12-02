@@ -25,7 +25,9 @@ from bridge_protocol import (
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
-from machine_artifact import approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status
+from machine_artifact import (
+    approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status,
+)
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, read_goal
@@ -516,6 +518,44 @@ def run_qemu(
                 guest.wait()
 
 
+def validate_launch_options(args, parser):
+    if args.accel == "kvm" and args.arch != "amd64":
+        parser.error("--accel kvm requires --arch amd64")
+    checkpoint_disk = args.checkpoint_disk
+    if args.mode == "recover" and checkpoint_disk is None:
+        parser.error("--mode recover requires --checkpoint-disk")
+    if checkpoint_disk is not None and not args.standalone and args.mode not in ("mcp", "recover"):
+        parser.error("--checkpoint-disk requires --mode mcp or --mode recover")
+    replay_source = (args.replay_journal, args.replay_session, args.replay_goal)
+    if args.mode == "replay":
+        if None in replay_source:
+            parser.error("--mode replay requires --replay-journal, --replay-session and --replay-goal")
+    elif any(value is not None for value in replay_source):
+        parser.error("replay options require --mode replay")
+    if not 0 <= args.budget_units < 2**63:
+        parser.error("--budget-units must be a nonnegative SQLite integer")
+    if not 0 <= args.budget_tokens < 2**63:
+        parser.error("--budget-tokens must be a nonnegative SQLite integer")
+    if not 0 <= args.budget_calls < 2**63:
+        parser.error("--budget-calls must be a nonnegative SQLite integer")
+    if args.mode in ("ollama", "combined") and not args.ollama_model:
+        parser.error(f"--mode {args.mode} requires --ollama-model")
+    if not 1 <= args.ollama_port <= 65535:
+        parser.error("--ollama-port must be between 1 and 65535")
+    if args.mode in ("mcp", "combined") and (
+        args.mcp_port is None or not 1 <= args.mcp_port <= 65535
+    ):
+        parser.error(f"--mode {args.mode} requires --mcp-port between 1 and 65535")
+    if not args.kernel.is_file():
+        parser.error(f"{args.arch} kernel ELF does not exist ({args.kernel})")
+    if args.initrd_sha256 is not None and args.initrd is None:
+        parser.error("--initrd-sha256 requires --initrd")
+    if args.initrd is not None and not args.initrd.is_file():
+        parser.error(f"initial RAM disk does not exist ({args.initrd})")
+    if args.durable_disk is not None and not args.durable_disk.is_file():
+        parser.error("--durable-disk must be an existing image file")
+
+
 def main() -> int:
     lease_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     lease_options.add_argument("--lease-ms", type=int, help="host wall-clock limit for the VM and its broker")
@@ -620,6 +660,7 @@ def main() -> int:
             parser.error("release target differs from the requested architecture")
         args.arch = arch
     args.arch = args.arch or "rv64"
+    args.kernel = args.kernel or kernel_path(args.arch)
     base = provenance = None
     if bool(args.input_from_machine) != bool(args.input_sha256):
         parser.error("machine input requires --input-from-machine and --input-sha256")
@@ -637,34 +678,28 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
-    checkpoint = EMPTY_CHECKPOINT if args.scratch_checkpoint else None
-    checkpoint_source = None
     if bool(args.checkpoint_from_machine) != bool(args.checkpoint_sha256):
         parser.error("checkpoint transfer requires --checkpoint-from-machine and --checkpoint-sha256")
-    if args.checkpoint_from_machine:
-        try:
-            checkpoint, checkpoint_source = checkpoint_seed(args.checkpoint_from_machine, args.checkpoint_sha256)
-        except (OSError, ValueError) as error:
-            parser.error(str(error))
     explicit_mode = args.mode
-    goal = None
+    goal = definition = None
     if args.goal_sha256 and not (args.run_goal or args.goal_spec):
         parser.error("--goal-sha256 requires a goal")
     if args.run_goal or args.goal_spec:
         if args.machine_dir is None:
-            parser.error("--run-goal requires --machine-dir for the result")
+            parser.error("a managed goal requires --machine-dir for the result")
         try:
             goal = read_goal(args.goal_spec, provenance, release) if args.goal_spec else default_goal(args.run_goal, provenance, release)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
-        if goal.receipt["definition"] == "pause-search" and not args.scratch_checkpoint:
+        definition = goal.receipt["definition"]
+        if definition == "pause-search" and not args.scratch_checkpoint:
             parser.error("pause-search requires --scratch-checkpoint")
         if args.standalone:
             try:
                 goal.use_standalone()
             except ValueError as error:
                 parser.error(str(error))
-        required_mode = SERVICE_MODES.get(goal.receipt["definition"], "probe-only")
+        required_mode = SERVICE_MODES.get(definition, "probe-only")
         args.mode = args.mode or required_mode
         if args.mode != required_mode:
             parser.error(f"this goal requires --mode {required_mode}")
@@ -675,12 +710,12 @@ def main() -> int:
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
-    if args.retain_checkpoint and (goal is None or goal.receipt["definition"] != "pause-search"):
+    if args.retain_checkpoint and definition != "pause-search":
         parser.error("--retain-checkpoint requires the pause-search goal")
-    definition = goal.receipt["definition"] if goal else None
-    if (definition in RECOVERY_GOALS) != bool(checkpoint_source):
+    if (definition in RECOVERY_GOALS) != bool(args.checkpoint_from_machine):
         parser.error("checkpoint recovery goals require a pinned source checkpoint")
-    if checkpoint is not None and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
+    managed_checkpoint = args.scratch_checkpoint or args.checkpoint_from_machine is not None
+    if managed_checkpoint and (not args.standalone or args.machine_dir is None or args.checkpoint_disk is not None):
         parser.error("a managed checkpoint requires a standalone machine with its own checkpoint disk slot")
     if args.checkpoint_read_only and (not args.standalone or args.checkpoint_disk is None):
         parser.error("--checkpoint-read-only requires a standalone checkpoint disk")
@@ -697,6 +732,10 @@ def main() -> int:
         parser.error("--scratch-tree requires a lease and its own durable disk slot")
     if args.machine_dir is not None and args.lease_ms is None:
         parser.error("--machine-dir requires --lease-ms")
+    if args.lease_ms is not None and not 0 < args.lease_ms < 2**63:
+        parser.error("--lease-ms requires a positive 63-bit duration")
+    # Reject invalid launch options before recording a machine or spending a checkpoint claim.
+    validate_launch_options(args, parser)
     if args.systemd_resources:
         if args.lease_ms is None or sys.platform != "linux":
             parser.error("--systemd-resources requires a Linux machine lease")
@@ -715,8 +754,13 @@ def main() -> int:
     if args.max_tasks is not None and (args.cgroup_parent is None or not 1 <= args.max_tasks < 2**31):
         parser.error("--max-tasks requires a cgroup parent and a positive task limit")
     if args.lease_ms is not None:
-        if not 0 < args.lease_ms < 2**63:
-            parser.error("--lease-ms requires a positive 63-bit duration")
+        checkpoint = EMPTY_CHECKPOINT if args.scratch_checkpoint else None
+        checkpoint_source = None
+        if args.checkpoint_from_machine:
+            try:
+                checkpoint, checkpoint_source = checkpoint_seed(args.checkpoint_from_machine, args.checkpoint_sha256)
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
         _, worker_args = lease_options.parse_known_args()
         if release:
             worker_args.extend(["--arch", args.arch, "--kernel", str(args.kernel), "--kernel-sha256", args.kernel_sha256,
@@ -758,54 +802,17 @@ def main() -> int:
         finally:
             if record:
                 record.close()
-    if args.accel == "kvm" and args.arch != "amd64":
-        parser.error("--accel kvm requires --arch amd64")
-    if args.kernel is None:
-        args.kernel = kernel_path(args.arch)
+    default_journal = REPLAY_JOURNAL if args.mode == "replay" else JOURNAL
+    path = (args.journal or default_journal).resolve()
     checkpoint_disk = args.checkpoint_disk
-    if args.mode == "recover" and checkpoint_disk is None:
-        parser.error("--mode recover requires --checkpoint-disk")
     if checkpoint_disk is not None and args.standalone:
         try:
             checkpoint_image(checkpoint_disk)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-    elif checkpoint_disk is not None and args.mode not in ("mcp", "recover"):
-        parser.error("--checkpoint-disk requires --mode mcp or --mode recover")
-    replay_source = (args.replay_journal, args.replay_session, args.replay_goal)
-    if args.mode == "replay":
-        if None in replay_source:
-            parser.error("--mode replay requires --replay-journal, --replay-session and --replay-goal")
-    elif any(value is not None for value in replay_source):
-        parser.error("replay options require --mode replay")
-    if not 0 <= args.budget_units < 2**63:
-        parser.error("--budget-units must be a nonnegative SQLite integer")
-    if not 0 <= args.budget_tokens < 2**63:
-        parser.error("--budget-tokens must be a nonnegative SQLite integer")
-    if not 0 <= args.budget_calls < 2**63:
-        parser.error("--budget-calls must be a nonnegative SQLite integer")
-    if args.mode in ("ollama", "combined") and not args.ollama_model:
-        parser.error(f"--mode {args.mode} requires --ollama-model")
-    if not 1 <= args.ollama_port <= 65535:
-        parser.error("--ollama-port must be between 1 and 65535")
-    if args.mode in ("mcp", "combined") and (
-        args.mcp_port is None or not 1 <= args.mcp_port <= 65535
-    ):
-        parser.error(f"--mode {args.mode} requires --mcp-port between 1 and 65535")
-    if not args.kernel.is_file():
-        parser.error(f"{args.arch} kernel ELF does not exist ({args.kernel})")
-    if args.initrd_sha256 is not None and args.initrd is None:
-        parser.error("--initrd-sha256 requires --initrd")
-    if args.initrd is not None and not args.initrd.is_file():
-        parser.error(f"initial RAM disk does not exist ({args.initrd})")
-
-    default_journal = REPLAY_JOURNAL if args.mode == "replay" else JOURNAL
-    path = (args.journal or default_journal).resolve()
     durable_disk = args.durable_disk
     if durable_disk is not None:
         durable_disk = durable_disk.resolve()
-        if not durable_disk.is_file():
-            parser.error("--durable-disk must be an existing image file")
         if (
             checkpoint_disk is not None and checkpoint_disk.exists() and durable_disk.samefile(checkpoint_disk)
         ):

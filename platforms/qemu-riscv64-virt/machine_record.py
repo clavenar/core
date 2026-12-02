@@ -4,18 +4,17 @@ from contextlib import contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
 import json
 import os
+from pathlib import Path
+from shutil import rmtree
 import socket
 import sqlite3
 import stat
-from shutil import rmtree
 from tempfile import TemporaryDirectory
-from pathlib import Path
 from time import monotonic, sleep, time_ns
 from uuid import uuid4
 
-
-from machine_resources import recover_group
 from machine_account import accounting
+from machine_resources import recover_group
 
 
 class MachineRecord:
@@ -35,8 +34,10 @@ class MachineRecord:
         self.lock.close()
 
     def update(self, state, **values):
-        self.data.update(state=state, **values)
-        write_state(self.directory, self.data)
+        data = {**self.data, **values, "state": state}
+        # Runtime cleanup depends on the state that reached disk.
+        write_state(self.directory, data)
+        self.data = data
 
     def finish(self, state, code):
         self.update(state, exit_status=code, finished_unix_ns=time_ns())
@@ -71,13 +72,15 @@ def load_state(directory):
     return data
 
 
-def clear_runtime(directory):
+def clear_runtime(directory, *, interrupted):
     path = directory / "runtime"
     if path.is_dir() and not path.is_symlink():
-        for name, staged_name in (("candidate.bin", "candidate.data"), ("checkpoint.img", "checkpoint.img")):
-            partial, staged = directory / name, path / staged_name
-            if partial.exists() and staged.exists() and partial.samefile(staged):
-                partial.unlink()
+        if interrupted:
+            # Only retract a publication linked from this runtime directory.
+            for name, staged_name in (("candidate.bin", "candidate.data"), ("checkpoint.img", "checkpoint.img")):
+                partial, staged = directory / name, path / staged_name
+                if partial.exists() and staged.exists() and partial.samefile(staged):
+                    partial.unlink()
         rmtree(path)
     control = directory / "control.sock"
     if control.exists() and stat.S_ISSOCK(control.lstat().st_mode):
@@ -103,8 +106,9 @@ def read_status(directory):
         data = load_state(directory)
         if recover_group(data):
             write_state(directory, data)
-        if data["state"] in ACTIVE:
-            clear_runtime(directory)
+        interrupted = data["state"] in ACTIVE
+        clear_runtime(directory, interrupted=interrupted)
+        if interrupted:
             journal = Path(data.get("journal_path", directory / "broker.sqlite3"))
             if journal.is_file() or data.get("broker_session") is not None:
                 try:
@@ -118,13 +122,6 @@ def read_status(directory):
                 data["goal"]["state"] = "interrupted"
             data.update(state="interrupted", exit_status=None, reconciled_unix_ns=time_ns())
             write_state(directory, data)
-        else:
-            runtime = directory / "runtime"
-            if runtime.is_dir() and not runtime.is_symlink():
-                rmtree(runtime)
-            control = directory / "control.sock"
-            if control.exists() and stat.S_ISSOCK(control.lstat().st_mode):
-                control.unlink()
         return data
 
 
@@ -139,10 +136,7 @@ def runtime_directory(record):
     try:
         yield str(runtime)
     finally:
-        if record.data["state"] in ACTIVE:
-            clear_runtime(record.directory)
-        else:
-            rmtree(runtime)
+        clear_runtime(record.directory, interrupted=record.data["state"] in ACTIVE)
 
 
 @contextmanager

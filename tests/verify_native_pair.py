@@ -188,6 +188,9 @@ def verify_managed_checkpoint(source, target, root):
         assert paused["checkpoint"]["sha256"] == digest
         options = ("--checkpoint-from-machine", producer, "--checkpoint-sha256", digest)
         managed(target, root / ("wrong-" + phase), action, *options[:-1], "0" * 64, succeeds=False)
+        if target.arch == "rv64":
+            managed(target, root / ("kvm-" + phase), action, *options, "--accel", "kvm", succeeds=False)
+        managed(target, root / ("budget-" + phase), action, *options, "--budget-units", "-1", succeeds=False)
         inspected = managed(target, root / ("inspect-" + phase), "inspect-search", *options)
         assert inspected["checkpoint_source"]["machine_id"] == paused["machine_id"]
         directory = root / phase
