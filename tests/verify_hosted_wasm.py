@@ -102,7 +102,12 @@ def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None):
             checkpoint = require(runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
             recovery = {"id": goal, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
             claim = require(runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
-        with serve(runtime, "--sandbox", config, "--state", state, daemon=daemon):
+        backup, restored = runtime / "ledger-backup", runtime / "restored-ledger"
+        captured = run([daemon, "backup", state, backup], check=True, capture_output=True, timeout=8)
+        backup_pin = json.loads(captured.stdout)["manifest_sha256"]
+        run([daemon, "restore", backup, restored, "--sha256", backup_pin], check=True,
+            capture_output=True, timeout=8)
+        with serve(runtime, "--sandbox", config, "--state", restored, daemon=daemon):
             require(runtime, "goal-resume", "goal", **recovery, claim_id=claim)
             reissued = require(runtime, "goal-grant-input", "goal-input", **input_request)["input"]
             assert reissued["grant_id"] != grant["grant_id"] and reissued["native_tree"] == native_tree
