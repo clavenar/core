@@ -389,11 +389,13 @@ def verify_upgraded_tree(source, target, root):
     assert tree["state"] == "pending" and tree["bytes"] == 17 * 512 and tree["sha256"] != legacy
     assert tree["batch_sha256"] == initial["tree"]["batch_sha256"]
     assert tree["generation"] == initial["tree"]["generation"] and tree["revision"] == initial["tree"]["revision"]
-    assert converted["upgraded_from"] == {"source_machine_id": initial["machine_id"], "tree_sha256": legacy}
+    assert converted["upgraded_from"] == {"source_machine_id": initial["machine_id"], "tree_sha256": legacy,
+                                          "origin_machine_id": initial["machine_id"]}
     options = ("--tree-from-machine", output, "--tree-sha256", tree["sha256"])
     managed(target, root / "upgraded-unapproved", "inspect-tree", *options, succeeds=False)
     assert review_tree(output, tree["sha256"])["state"] == "approved"
     final = managed(target, root / "upgraded-inspected", "inspect-tree", *options)
+    assert final["input_tree"]["source_machine_id"] == initial["machine_id"]
     assert final["input_tree"]["format"] == "extended-tree" and final["storage"]["state"] == "unchanged"
 
 
