@@ -829,6 +829,24 @@ class ControlPlaneTest(unittest.TestCase):
         self.assertEqual(snapshot.stat().st_mode & 0o077, 0)
         self.assertEqual((snapshot / "goals.sqlite3").stat().st_mode & 0o077, 0)
 
+    def test_verify_backup_requires_the_exact_manifest_and_database(self):
+        state = self.runtime / "state"
+        snapshot = self.runtime / "backup"
+        with serve(self.runtime, "--state", state):
+            create(self.runtime)
+        command = run([DAEMON, "backup", state, snapshot], capture_output=True, timeout=3, check=True)
+        receipt = json.loads(command.stdout)
+        saved = snapshot / "goals.sqlite3"
+        verify = [DAEMON, "verify-backup", snapshot, "--sha256", receipt["manifest_sha256"]]
+        self.assertEqual(json.loads(run(verify, capture_output=True, check=True, timeout=3).stdout), receipt)
+        with saved.open("ab") as output:
+            output.write(b"alteration")
+        rejected = run(verify, capture_output=True, timeout=3)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b"differs from its manifest", rejected.stderr)
+        rejected = run(verify[:-1] + ["0" * 64], capture_output=True, timeout=3)
+        self.assertIn(b"manifest SHA-256 differs", rejected.stderr)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

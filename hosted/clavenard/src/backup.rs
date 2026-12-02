@@ -44,6 +44,33 @@ pub fn capture(state: &Path, destination: &Path) -> io::Result<Receipt> {
     })
 }
 
+pub fn verify(source: &Path, expected: &str) -> io::Result<Receipt> {
+    let (receipt, _) = read_verified(source, expected)?;
+    Ok(receipt)
+}
+
+fn read_verified(source: &Path, expected: &str) -> io::Result<(Receipt, Vec<u8>)> {
+    verify_runtime(source)?;
+    let manifest = read_regular(&source.join(MANIFEST), 4096)?;
+    let manifest_sha256 = digest(&manifest);
+    if manifest_sha256 != expected {
+        return Err(invalid("Hosted backup manifest SHA-256 differs"));
+    }
+    let backup: Backup = serde_json::from_slice(&manifest)?;
+    let database = source.join(DATABASE);
+    let bytes = read_regular(&database, MAX_DATABASE_BYTES)?;
+    if backup != describe(&database, &bytes)? {
+        return Err(invalid("Hosted backup database differs from its manifest"));
+    }
+    Ok((
+        Receipt {
+            manifest_sha256,
+            backup,
+        },
+        bytes,
+    ))
+}
+
 fn describe(path: &Path, bytes: &[u8]) -> io::Result<Backup> {
     if ["-journal", "-wal", "-shm"].into_iter().any(|suffix| {
         path.with_file_name(format!("{DATABASE}{suffix}"))
