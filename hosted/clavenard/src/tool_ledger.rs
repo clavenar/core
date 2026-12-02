@@ -41,7 +41,7 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE tool_operations (
     FOREIGN KEY (goal_id,plan_id) REFERENCES model_operations(goal_id,request_id) ON DELETE RESTRICT
 ) STRICT;";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ToolResult {
     pub used_calls: u8,
@@ -64,7 +64,7 @@ impl ToolResult {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ToolReceipt {
     pub request_id: String,

@@ -681,6 +681,21 @@ class ControlPlaneTest(unittest.TestCase):
                              snapshot)
             self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal)["input"]["state"],
                              "discarded")
+            self.assertEqual(require(self.runtime, "goal-resume", "error", id=goal,
+                                     generation=1, checkpoint_sha256="0"*64)["code"], "conflict")
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("UPDATE model_operations SET reserved_tokens=49 WHERE goal_id=?", (goal,))
+        with serve(self.runtime, *args):
+            denied = require(self.runtime, "goal-resume", "error", id=goal,
+                             generation=1, checkpoint_sha256=snapshot["sha256"])
+            self.assertEqual(denied["code"], "conflict")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "paused")
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("UPDATE model_operations SET reserved_tokens=50 WHERE goal_id=?", (goal,))
+        with serve(self.runtime, *args):
+            resumed = require(self.runtime, "goal-resume", "goal", id=goal,
+                              generation=1, checkpoint_sha256=snapshot["sha256"])
+            self.assertEqual(resumed["goal"]["state"], "ready")
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
@@ -1290,6 +1305,27 @@ class SandboxTest(unittest.TestCase):
             self.assertNotEqual(current["policy_sha256"], policy)
             staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target="wrapped.bin")
             self.assertEqual(staged["receipt"]["scope"]["sandbox_sha256"], policy)
+
+    def test_checkpoint_resume_requires_the_same_sandbox_policy(self):
+        state = self.runtime / "state"
+        settings = self.runtime / "profile.json"
+        profile = {"version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
+                   "worker": {"file": str(self.worker), "sha256": self.worker_pin}}
+        args = "--sandbox", settings, "--state", state
+        settings.write_text(json.dumps(profile))
+        with serve(self.runtime, *args):
+            goal_id = create(self.runtime)
+            require(self.runtime, "goal-pause", "goal", id=goal_id)
+            sha = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]["sha256"]
+        settings.write_text(json.dumps(profile | {"arguments": ["workspace"]}))
+        with serve(self.runtime, *args):
+            rejected = require(self.runtime, "goal-resume", "error", id=goal_id, generation=1, checkpoint_sha256=sha)
+            self.assertEqual(rejected["code"], "unavailable")
+            self.assertIn("sandbox policy", rejected["message"])
+        settings.write_text(json.dumps(profile))
+        with serve(self.runtime, *args):
+            self.assertEqual(require(self.runtime, "goal-resume", "goal", id=goal_id,
+                                     generation=1, checkpoint_sha256=sha)["goal"]["state"], "ready")
 
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")

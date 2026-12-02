@@ -185,6 +185,26 @@ impl Store {
         checkpoint::get(&self.connection, id)
     }
 
+    pub fn checkpoint_agrees(
+        &self,
+        checkpoint: &Checkpoint,
+        goal: &GoalSummary,
+        input: Option<&InputReceipt>,
+    ) -> io::Result<bool> {
+        let manifest = &checkpoint.manifest;
+        let mut planned_input = manifest.input.clone();
+        if let Some(planned) = &mut planned_input
+            && planned.state == crate::sandbox::InputState::Issued
+            && input.is_some_and(|receipt| receipt.state == crate::sandbox::InputState::Discarded)
+        {
+            planned.state = crate::sandbox::InputState::Discarded;
+        }
+        Ok(&manifest.goal == goal
+            && planned_input.as_ref() == input
+            && manifest.model_operations == ledger::list(&self.connection, &goal.id)?
+            && manifest.tool_operations == tool_ledger::list(&self.connection, &goal.id)?)
+    }
+
     pub fn finish(
         &self,
         owner: libc::uid_t,

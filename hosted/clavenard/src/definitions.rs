@@ -47,7 +47,7 @@ pub enum PlanAction {
     Skip,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -54,7 +54,7 @@ impl TryFrom<String> for GoalId {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct GoalSummary {
     pub id: GoalId,
@@ -335,7 +335,11 @@ impl Goals {
                 publication: self.publication.is_some(),
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
-            Operation::GoalResume { id, generation } => self.resume_goal(owner, id, generation),
+            Operation::GoalResume {
+                id,
+                generation,
+                checkpoint_sha256,
+            } => self.resume_goal(owner, id, generation, checkpoint_sha256.as_deref()),
             Operation::CheckpointInspect { id } => self.inspect_checkpoint(owner, id),
             Operation::GoalPause { id } => self.pause_goal(owner, id),
             Operation::GoalCancel { id } => self.cancel(owner, &id),

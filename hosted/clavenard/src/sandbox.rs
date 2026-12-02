@@ -60,7 +60,7 @@ pub struct SandboxInfo {
     syscalls: SyscallProfile,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct InputReceipt {
     pub sha256: String,

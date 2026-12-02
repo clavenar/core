@@ -124,6 +124,7 @@ pub enum Operation {
     GoalResume {
         id: GoalId,
         generation: u32,
+        checkpoint_sha256: Option<String>,
     },
     CheckpointInspect {
         id: GoalId,

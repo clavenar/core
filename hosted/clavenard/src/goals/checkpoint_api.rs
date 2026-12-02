@@ -20,7 +20,13 @@ impl Goals {
         }
     }
 
-    pub(super) fn resume_goal(&mut self, owner: libc::uid_t, id: GoalId, generation: u32) -> Reply {
+    pub(super) fn resume_goal(
+        &mut self,
+        owner: libc::uid_t,
+        id: GoalId,
+        generation: u32,
+        digest: Option<&str>,
+    ) -> Reply {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
@@ -29,6 +35,23 @@ impl Goals {
                 ErrorCode::Conflict,
                 "the current checkpoint generation differs",
             );
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "a logical checkpoint needs durable state",
+            );
+        };
+        let checkpoint = match store.checkpoint(&id) {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => return persistence_error(error),
+        };
+        if let Some(digest) = digest
+            && checkpoint
+                .as_ref()
+                .is_none_or(|checkpoint| checkpoint.sha256 != digest)
+        {
+            return Reply::error(ErrorCode::Conflict, "the current checkpoint digest differs");
         }
         if goal.summary.state == GoalState::Ready {
             return Reply::Goal {
@@ -52,12 +75,37 @@ impl Goals {
                 "the checkpoint definition digest is unavailable",
             );
         }
-        let Some(store) = &self.store else {
+        let Some(checkpoint) = checkpoint else {
             return Reply::error(
                 ErrorCode::Unavailable,
-                "a logical checkpoint needs durable state",
+                "the goal has no verified checkpoint manifest",
             );
         };
+        if checkpoint
+            .manifest
+            .sandbox_sha256
+            .as_deref()
+            .is_some_and(|policy| {
+                self.sandbox
+                    .as_ref()
+                    .is_none_or(|sandbox| sandbox.policy_sha256() != policy)
+            })
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the checkpoint sandbox policy digest is unavailable",
+            );
+        }
+        match store.checkpoint_agrees(&checkpoint, &goal.summary, goal.input_receipt()) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Reply::error(
+                    ErrorCode::Conflict,
+                    "the logical checkpoint resources differ",
+                );
+            }
+            Err(error) => return persistence_error(error),
+        }
         let mut next = goal.summary.clone();
         next.state = GoalState::Ready;
         if let Err(error) = store.update(owner, &next, goal.input_receipt()) {
