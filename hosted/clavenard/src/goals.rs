@@ -70,6 +70,8 @@ pub struct GoalSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<GoalState>,
@@ -1378,6 +1380,7 @@ impl Goals {
             definition,
             worker_sha256: None,
             sandbox_sha256: None,
+            module_sha256: None,
             cpu_ms,
             outcome: None,
             exit_code: None,
@@ -1635,6 +1638,7 @@ impl Goals {
         admitted.state = GoalState::Running;
         admitted.worker_sha256 = Some(sandbox.worker_sha256().into());
         admitted.sandbox_sha256 = Some(sandbox.policy_sha256().into());
+        admitted.module_sha256 = sandbox.module_sha256().map(str::to_owned);
         let mut dispatched = goal.input_receipt().cloned();
         if let Some(receipt) = &mut dispatched
             && receipt.state == InputState::Issued

@@ -31,7 +31,7 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         path.write_bytes(module)
         config["module"] = {"file": str(path), "sha256": module_sha256}
     profile.write_text(json.dumps(config))
-    with serve(runtime, "--sandbox", profile):
+    with serve(runtime, "--sandbox", profile, "--state", runtime / "state"):
         if pinned:
             sandbox = require(runtime, "features", "features")["sandbox"]
             assert sandbox["module_sha256"] == module_sha256, sandbox
@@ -46,8 +46,17 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         summary = await_outcome(runtime, goal)
         assert summary["state"] == state and summary["exit_code"] == exit_code, summary
         assert summary["worker_sha256"] == worker_sha256, summary
+        assert summary.get("module_sha256") == (module_sha256 if pinned else None), summary
         observed = require(runtime, "goal-result", "goal-result", id=goal)
         assert bytes.fromhex(observed["stdout_hex"]) == output, observed
+        if pinned:
+            confirm_portable_audit(runtime, goal, summary)
+
+
+def confirm_portable_audit(runtime, goal, summary):
+    require(runtime, "goal-close", "goal", id=goal)
+    packet = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+    assert packet["record"]["goal"]["module_sha256"] == summary["module_sha256"], packet
 
 
 def compare_native(runtime, architecture, accelerator, bundle, module, score):

@@ -257,6 +257,10 @@ impl Sandbox {
         &self.info.policy_sha256
     }
 
+    pub fn module_sha256(&self) -> Option<&str> {
+        self.info.module_sha256.as_deref()
+    }
+
     pub fn worker_sha256(&self) -> &str {
         &self.info.worker_sha256
     }
