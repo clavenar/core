@@ -228,7 +228,6 @@ impl Sandbox {
         command
             .env_clear()
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .args([
                 "--unshare-user",
@@ -278,38 +277,7 @@ impl Sandbox {
                 Ok(())
             });
         }
-        let started = Instant::now();
-        let mut child = command.spawn()?;
-        let pidfd = match open_pidfd(child.id()) {
-            Ok(pidfd) => pidfd,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        };
-        let cpu = cpu_ms.map(|budget| CpuBudget {
-            usec: u64::from(budget) * 1000,
-            next_sample: started,
-        });
-        let mut run = Run {
-            child,
-            pidfd,
-            domain,
-            deadline: started + Duration::from_millis(u64::from(timeout_ms)),
-            cpu,
-            stdout: None,
-            output: Vec::new(),
-        };
-        let stdout = run.child.stdout.take().expect("piped stdout");
-        let fd = stdout.as_raw_fd();
-        // SAFETY: fd is the live reader end of the pipe.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        run.stdout = Some(stdout);
-        Ok(run)
+        Run::spawn(&mut command, domain, timeout_ms, cpu_ms)
     }
 }
 
@@ -403,6 +371,47 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn spawn(
+        command: &mut Command,
+        domain: Option<Domain>,
+        timeout_ms: u32,
+        cpu_ms: Option<u32>,
+    ) -> io::Result<Self> {
+        command.stdout(Stdio::piped());
+        let started = Instant::now();
+        let mut child = command.spawn()?;
+        let pidfd = match open_pidfd(child.id()) {
+            Ok(pidfd) => pidfd,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        let cpu = cpu_ms.map(|budget| CpuBudget {
+            usec: u64::from(budget) * 1000,
+            next_sample: started,
+        });
+        let mut run = Self {
+            child,
+            pidfd,
+            domain,
+            deadline: started + Duration::from_millis(u64::from(timeout_ms)),
+            cpu,
+            stdout: None,
+            output: Vec::new(),
+        };
+        let stdout = run.child.stdout.take().expect("piped stdout");
+        let fd = stdout.as_raw_fd();
+        // SAFETY: fd is the live reader end of the pipe.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        run.stdout = Some(stdout);
+        Ok(run)
+    }
+
     pub fn usage(&self) -> io::Result<Option<ResourceUsage>> {
         self.domain.as_ref().map(Domain::usage).transpose()
     }
