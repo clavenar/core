@@ -67,8 +67,8 @@ def package_version(manifest):
 
 
 def portable_module(directory, name):
-    if name == "text_rank":
-        return build_wasm_module(directory, name, ROOT / "userspace/portable/text_rank.rs")
+    if name in ("text_rank", "text_bytes"):
+        return build_wasm_module(directory, name, ROOT / "userspace/portable" / f"{name}.rs")
     return build_wasm_fixture(directory, name)
 
 
@@ -160,6 +160,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             modules[fixture] = module
             metadata[field] = module.name
             metadata[f"{field}_sha256"] = sha256(module.read_bytes()).hexdigest()
+        file_counter = portable_module(output, "text_bytes")
+        metadata["text_bytes_module"] = file_counter.name
+        metadata["text_bytes_module_sha256"] = sha256(file_counter.read_bytes()).hexdigest()
         stream_input = b"AB\n"
         stream_input_pin = sha256(stream_input).hexdigest()
         (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
@@ -184,6 +187,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                     if module.read_bytes() != rebuilt:
                         raise SystemExit(f"{module.name} differs from an independent release build.")
                     rebuilt_assets.append((f"wasm/{module.name}".encode("ascii"), rebuilt))
+                repeated_counter = portable_module(Path(rebuild_dir), "text_bytes")
+                if repeated_counter.read_bytes() != file_counter.read_bytes():
+                    raise SystemExit("The portable file counter differs from an independent release build.")
                 rebuilt_workers = bundled_workers(Path(rebuild_dir) / "cargo", arch, network is not None)
                 if workers != rebuilt_workers:
                     raise SystemExit("The packaged workers differ from an independent release build.")
