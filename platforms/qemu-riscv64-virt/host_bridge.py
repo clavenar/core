@@ -28,7 +28,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_se
 from machine_artifact import (
     added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file, tree_inventory,
 )
-from machine_tree_backup import backup_tree
+from machine_tree_backup import backup_tree, verify_tree_backup
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
@@ -606,6 +606,8 @@ def main() -> int:
     actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
     actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
     actions.add_argument("--tree-inventory", type=Path, help="list paths and hashes in a retained tree")
+    actions.add_argument("--verify-tree-backup", type=Path, help="verify a pinned native tree backup offline")
+    parser.add_argument("--backup-sha256", type=digest_argument, help="pin the exact native tree backup bytes")
     actions.add_argument("--backup-tree", type=Path, help="save an approved tree and commit receipt as one backup")
     actions.add_argument("--export-tree", type=Path, help="copy an approved RamFS journal")
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
@@ -647,6 +649,16 @@ def main() -> int:
     if args.rank_result and (not args.standalone or not args.bundle_sha256
                              or not (args.run_goal == "local-rank" or args.goal_spec)):
         parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
+    if args.verify_tree_backup is not None:
+        if args.backup_sha256 is None:
+            parser.error("tree backup verification requires --backup-sha256")
+        try:
+            print(json.dumps(verify_tree_backup(args.verify_tree_backup, args.backup_sha256), sort_keys=True))
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(str(error))
+        return 0
+    if args.backup_sha256 is not None:
+        parser.error("--backup-sha256 requires --verify-tree-backup")
     if args.tree_inventory is not None:
         if args.tree_sha256 is None:
             parser.error("tree inventory requires --tree-sha256")

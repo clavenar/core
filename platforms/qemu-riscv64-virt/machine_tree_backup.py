@@ -1,14 +1,51 @@
 """Transfer one approved native tree with its guest commit receipt."""
 
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from hashlib import sha256
 import json
+import re
 
-from machine_artifact import approved_tree, install_verified
+from boot_bundle import read_limited
+from host_json import decode_json
+
+from machine_artifact import EMPTY_TREE, approved_tree, image_inventory, install_verified, tree_receipt
 
 
 STORAGE_RECEIPT = ("state", "generation", "checksum", "revision", "batch_sha256")
 TREE_RECEIPT = ("generation", "checksum", "revision", "batch_sha256", "bytes", "sha256", "files")
+
+
+def load_tree_backup(path, pin):
+    encoded = read_limited(path, 8192)
+    if sha256(encoded).hexdigest() != pin:
+        raise ValueError("tree backup SHA-256 mismatch")
+    document = decode_json(encoded)
+    if (not isinstance(document, dict)
+            or set(document) != {"schema", "source_machine_id", "storage", "tree", "image_base64"}
+            or type(document["schema"]) is not int or document["schema"] != 1
+            or not isinstance(document["source_machine_id"], str)
+            or not re.fullmatch(r"[a-f0-9]{32}", document["source_machine_id"])):
+        raise ValueError("unrecognized native tree backup")
+    if not isinstance(document["image_base64"], str):
+        raise ValueError("invalid native tree backup image")
+    image = b64decode(document["image_base64"], validate=True)
+    if len(image) != len(EMPTY_TREE) or b64encode(image).decode("ascii") != document["image_base64"]:
+        raise ValueError("invalid native tree backup image")
+    storage, tree = document["storage"], document["tree"]
+    if not isinstance(storage, dict) or set(storage) != set(STORAGE_RECEIPT) or not isinstance(tree, dict):
+        raise ValueError("invalid native tree backup receipt")
+    verified = tree_receipt(image, storage)
+    if (set(tree) != set(verified)
+            or any(type(value) is not type(tree[key]) or value != tree[key] for key, value in verified.items())
+            or any(type(storage[key]) is not type(verified[key]) for key in STORAGE_RECEIPT if key != "state")):
+        raise ValueError("native tree backup receipt differs from the journal")
+    return image, document
+
+
+def verify_tree_backup(path, pin):
+    image, document = load_tree_backup(path, pin)
+    return {"backup_sha256": pin, "source_machine_id": document["source_machine_id"],
+            "tree": document["tree"], **image_inventory(image)}
 
 
 def backup_tree(directory, digest, output):
