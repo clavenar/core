@@ -165,3 +165,4 @@ mcp-call mcp_invocation_late_response
 mcp-call mcp_invocation_max_result
 mcp-call mcp_invocation_missing_grant
 mcp-call mcp_invocation_oversized
+mcp-call mcp_invocation_paginated
