@@ -179,3 +179,4 @@ mcp-call mcp_invocation_session_restored_list
 mcp-call mcp_invocation_short_budget
 mcp-call mcp_invocation_sse
 mcp-call mcp_invocation_sse_duplicate
+mcp-call mcp_invocation_sse_incomplete
