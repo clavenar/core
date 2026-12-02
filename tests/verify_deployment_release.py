@@ -146,6 +146,24 @@ def verify_firmware(report, result_sha256, options):
     return observed
 
 
+def verify_native_recovery(report, options):
+    pins = {arch: entry["manifest_sha256"] for arch, entry in report["native"].items()}
+    command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", options.rv64_bundle,
+               options.amd64_bundle, "--first-sha256", pins["rv64"], "--second-sha256", pins["amd64"],
+               "--revision", report["revision"], "--json"]
+    accelerator = "kvm" if options.kvm else "tcg"
+    result = run(command, capture_output=True, timeout=160, env=os.environ | {"CLV_AMD64_ACCEL": accelerator})
+    if result.returncode:
+        raise ValueError(f"native recovery acceptance failed {result.stderr.decode(errors='replace').strip()}")
+    evidence = json.loads(result.stdout)
+    directions = {(row["source"], row["target"]) for row in evidence["directions"]}
+    if (evidence["revision"] != report["revision"] or evidence["core_version"] != report["core_version"]
+            or evidence["manifests"] != pins or evidence["amd64_accelerator"] != accelerator
+            or directions != {("rv64", "amd64"), ("amd64", "rv64")}):
+        raise ValueError("the native recovery evidence differs from the paired release")
+    return evidence
+
+
 def run_acceptance(report, options):
     from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
@@ -191,6 +209,8 @@ def run_acceptance(report, options):
             organizer=True, hosted=(hosted, options.manifest_sha256, options.bubblewrap.resolve()),
             progress=False,
         )
+    if options.native_recovery:
+        acceptance["native_recovery"] = verify_native_recovery(report, options)
     if options.hosted_kvm:
         from verify_hosted_machine import verify as verify_machine
         machine = verify_machine(options.amd64_bundle.resolve(), hosted,
@@ -230,6 +250,7 @@ def main():
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
     from native_tap import tap_name
 
+    parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
@@ -259,6 +280,8 @@ def main():
         parser.error("--file-experiment requires --managed-uefi")
     if options.experiment_resources and not options.file_experiment:
         parser.error("--experiment-resources requires --file-experiment")
+    if options.native_recovery and options.bubblewrap is None:
+        parser.error("--native-recovery requires deployment execution with --bubblewrap")
     if options.native_tap is not None and options.bubblewrap is None:
         parser.error("native organizer acceptance requires deployment execution with --bubblewrap")
     if options.hosted_kvm and options.bubblewrap is None:
