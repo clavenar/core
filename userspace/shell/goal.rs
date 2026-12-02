@@ -954,6 +954,7 @@ fn print_journal_health(health: clv_abi::goal::JournalHealth) {
         JournalWriteState::ReadError => b"read-error",
         JournalWriteState::GenerationExhausted => b"generation-exhausted",
         JournalWriteState::RevisionExhausted => b"revision-exhausted",
+        JournalWriteState::Unconfirmed => b"outcome-unknown",
         JournalWriteState::Failed => b"write-failed",
     };
     let mut line = ConsoleLine::new();
@@ -962,6 +963,12 @@ fn print_journal_health(health: clv_abi::goal::JournalHealth) {
     if let Some(sector) = health.invalid_slot_sector {
         line.write(b" invalid_slot_sector=");
         line.write(&hex(sector.get() as usize));
+    }
+    if let Some(attempt) = health.attempt {
+        line.write(b" attempted_generation=");
+        line.write(&hex(attempt.generation.get() as usize));
+        line.write(b" attempted_checksum=");
+        line.write(&hex(attempt.checksum as usize));
     }
     line.finish(&[]);
 }

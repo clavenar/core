@@ -748,7 +748,9 @@ pub(crate) fn dispatch(
                 scheduler
                     .durable_rename_health()
                     .map_or(SYSCALL_ERROR, |health| {
-                        write_status(frame, health.registers())
+                        let (writes, sector, generation, checksum) = health.registers();
+                        frame.results()[3] = checksum;
+                        write_status(frame, (writes, sector, generation))
                     })
             } else {
                 SYSCALL_ERROR

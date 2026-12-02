@@ -184,6 +184,7 @@ pub enum JournalWriteState {
     GenerationExhausted,
     RevisionExhausted,
     Failed,
+    Unconfirmed,
 }
 
 impl JournalWriteState {
@@ -195,6 +196,7 @@ impl JournalWriteState {
             4 => Self::ReadError,
             5 => Self::GenerationExhausted,
             6 => Self::RevisionExhausted,
+            8 => Self::Unconfirmed,
             7 => Self::Failed,
             _ => return None,
         })
@@ -205,25 +207,42 @@ impl JournalWriteState {
 pub struct JournalHealth {
     pub writes: JournalWriteState,
     pub invalid_slot_sector: Option<NonZeroU64>,
+    pub attempt: Option<CommitReceipt>,
 }
 
 impl JournalHealth {
-    pub fn registers(self) -> (usize, usize, usize) {
+    pub fn registers(self) -> (usize, usize, usize, usize) {
+        let (generation, checksum) = self.attempt.map_or((0, 0), CommitReceipt::registers);
         (
             self.writes as usize,
             self.invalid_slot_sector
                 .map_or(0, |sector| sector.get() as usize),
-            0,
+            generation,
+            checksum,
         )
     }
 
-    pub const fn from_registers(writes: usize, invalid_slot: usize) -> Option<Self> {
-        let Some(writes) = JournalWriteState::decode(writes) else {
+    pub fn from_registers(
+        writes: usize,
+        invalid_slot: usize,
+        generation: usize,
+        checksum: usize,
+    ) -> Option<Self> {
+        let writes = JournalWriteState::decode(writes)?;
+        let attempt = if writes == JournalWriteState::Unconfirmed {
+            Some(CommitReceipt {
+                generation: NonZeroU64::new(generation as u64)?,
+                checksum: checksum.try_into().ok()?,
+            })
+        } else if generation == 0 && checksum == 0 {
+            None
+        } else {
             return None;
         };
         Some(Self {
             writes,
             invalid_slot_sector: NonZeroU64::new(invalid_slot as u64),
+            attempt,
         })
     }
 }

@@ -267,7 +267,7 @@ impl JournalDevice {
                 kind: self.kind,
                 journal,
                 append: None,
-                failed: false,
+                retirement: None,
                 revision_exhausted: false,
             },
             recovered,
@@ -281,8 +281,13 @@ pub(crate) struct JournalDisk {
     kind: JournalKind,
     journal: Journal,
     append: Option<Append>,
-    failed: bool,
+    retirement: Option<Retirement>,
     revision_exhausted: bool,
+}
+
+enum Retirement {
+    Failed,
+    Unconfirmed(JournalRecord),
 }
 
 pub(crate) enum JournalSaveError {
@@ -303,8 +308,11 @@ impl JournalDisk {
     }
 
     pub(crate) fn write_state(&self) -> JournalWriteState {
-        if self.failed {
-            return JournalWriteState::Failed;
+        if let Some(retirement) = &self.retirement {
+            return match retirement {
+                Retirement::Failed => JournalWriteState::Failed,
+                Retirement::Unconfirmed(_) => JournalWriteState::Unconfirmed,
+            };
         }
         if self.journal.had_read_error {
             return JournalWriteState::ReadError;
@@ -322,6 +330,13 @@ impl JournalDisk {
             Some(WriteRestriction::ReadOnly) => JournalWriteState::ReadOnly,
             Some(WriteRestriction::FlushUnavailable) => JournalWriteState::FlushUnavailable,
             None => JournalWriteState::Ready,
+        }
+    }
+
+    pub(crate) fn unconfirmed_record(&self) -> Option<JournalRecord> {
+        match self.retirement {
+            Some(Retirement::Unconfirmed(record)) => Some(record),
+            _ => None,
         }
     }
 
@@ -380,7 +395,7 @@ impl JournalDisk {
                 Ok(())
             }
             Err(_) => {
-                self.retire();
+                self.retire(Retirement::Failed);
                 Err(JournalSaveError::Failed)
             }
         }
@@ -407,17 +422,17 @@ impl JournalDisk {
         Poll::Ready(match outcome {
             JournalUpdate::Flushed(record) => Ok(record),
             JournalUpdate::Unconfirmed(cause, attempt) => {
-                self.retire();
+                self.retire(Retirement::Unconfirmed(attempt));
                 Err(JournalSaveError::OutcomeUnknown { attempt, cause })
             }
             _ => unreachable!("a submitted append either flushed or has an unknown outcome"),
         })
     }
 
-    fn retire(&mut self) {
+    fn retire(&mut self, retirement: Retirement) {
         // A timed-out request may still own the DMA buffers. Stop using the
         // journal for this boot and keep the buffers reserved even if reset fails.
-        self.failed = true;
+        self.retirement = Some(retirement);
         self.block.device.set_interrupt(false);
         self.block.device.request_reset();
     }

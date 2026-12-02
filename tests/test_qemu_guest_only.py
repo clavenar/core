@@ -3288,7 +3288,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             args = (
                 "-qmp", f"unix:{path},server=on,wait=off",
                 "-netdev", f"dgram,id=net0,local.type=fd,local.str={fd}",
-                "-device", "virtio-net-device,netdev=net0,mac=52:54:00:12:34:56",
+                "-device", virtio(ARCH, "net", "netdev=net0,mac=52:54:00:12:34:56"),
                 "-trace", "enable=virtio_blk_handle_write",
             )
             if broker:
@@ -3296,7 +3296,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                     journal.parent, checkpoint=journal, trace=trace, qemu_args=args, pass_fds=(fd,),
                 )
             else:
-                args += ("-cpu", "rv64,sstc=false", "-d", "int", "-D", str(trace))
+                args += ("-d", "int", "-D", str(trace))
+                if ARCH == "rv64":
+                    args += ("-cpu", "rv64,sstc=false")
                 drive = f"blkdebug::{journal}" if blkdebug else journal
                 session = self.boot_shell(drive, qemu_args=args, pass_fds=(fd,))
             with session as guest:
@@ -3954,6 +3956,11 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertRegex(output, rb"durable commit generation=0x0+1 checksum=0x[0-9a-f]+")
                 self.expect_line("goal status --durable",
                                  b"durable_format=pair journal_writes=unavailable generation=none")
+                attempt = re.search(rb"durable commit generation=(0x[0-9a-f]{16}) checksum=(0x[0-9a-f]{16})", output)
+                self.assertIsNotNone(attempt, output)
+                self.expect_line("goal status --durable",
+                                 b"journal_state=outcome-unknown attempted_generation=%s attempted_checksum=%s"
+                                 % (attempt[1], attempt[2]))
                 self.expect_line("cat /draft-a.txt", b"alpha")
                 self.expect_line("cat /draft-b.txt", b"beta")
                 self.expect_line("cat /final-a.txt", b"cannot open path")
