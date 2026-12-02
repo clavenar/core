@@ -96,15 +96,17 @@ def previous_native_identity(report, inputs):
         if bundle.arch != architecture:
             raise ValueError("the previous native bundle has a different architecture")
         identity = bundle.identity
-        identities.add((identity["revision"], identity["version"], identity.get("abi_version")))
+        identities.add((identity["revision"], identity["version"], identity.get("abi_version"),
+                        identity.get("abi_source_sha256")))
         paired[architecture] = {"manifest_sha256": identity["manifest_sha256"],
                                 "kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
     if paired.keys() != report["native"].keys() or len(identities) != 1:
         raise ValueError("the previous native bundles must come from one paired release")
-    (revision, version, abi), = identities
+    (revision, version, abi, abi_source), = identities
     if revision == report["revision"]:
         raise ValueError("the previous native bundles must differ from the candidate revision")
-    return {"revision": revision, "core_version": version, "abi_version": abi, "native": paired}
+    return {"revision": revision, "core_version": version, "abi_version": abi,
+            "abi_source_sha256": abi_source, "native": paired}
 
 
 def verify_policy_receipts(report, options):
@@ -516,7 +518,8 @@ def main():
                 host = verify_bundle(options.previous_hosted_bundle.resolve(), options.previous_hosted_sha256)["build"]
                 previous = report["previous_native"]
                 if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
-                        or host.get("core_abi_version") != previous["abi_version"]):
+                        or host.get("core_abi_version") != previous["abi_version"]
+                        or host.get("core_abi_source_sha256") != previous["abi_source_sha256"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
         if options.measure_native_devices:
             report["native_device_io"] = measure_native_devices(report, options)
