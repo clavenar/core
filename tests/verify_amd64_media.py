@@ -35,8 +35,26 @@ def verify_media(directory, code, initial_variables, revision=None):
         variables = Path(directory) / "vars.fd"
         copyfile(initial_variables, variables)
         args = (*firmware_args(code, variables), "-boot", "order=d", "-cdrom", image)
-        boot_until(None, b"Hello from RamFS", kernel=None, qemu_args=args, timeout=40,
-                   interactions=[(b"clsh> ", b"cat /hello.txt\n")],
+        model_size = (image.parent / "text_rank.wasm").stat().st_size
+        launch = (
+            f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
+            "--fuel 32 4 1"
+        )
+        commands = (
+            ("cat /hello.txt", b"Hello from RamFS"),
+            ("ls /initrd", b"text_rank.wasm"),
+            (f"goal create --agent-sha256 {metadata['portable_worker_sha256']} --read-under /initrd "
+             f"--read-bytes {model_size} --reply-bytes 4", b"goal created"),
+            ("goal grant-file --directory /initrd", b"file granted"),
+            (launch, b"child=0x"),
+            ("wait external", b"external exited 0x0000000000000000"),
+            ("recv external", b"Wasm result 9"),
+            ("goal close", b"goal closed"),
+        )
+        interactions = []
+        for command, marker in commands:
+            interactions.extend([(b"clsh> ", command.encode("ascii") + b"\n"), (marker, None)])
+        boot_until(None, b"clsh> ", kernel=None, qemu_args=args, timeout=40, interactions=interactions,
                    required=[banner, b"Multiboot2 usable RAM=", b"W^X enabled"])
     print("Verified AMD64 UEFI boot for kernel", metadata["kernel_version"])
 
