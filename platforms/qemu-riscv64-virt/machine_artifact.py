@@ -200,6 +200,8 @@ def renamed_files(base, source, destination):
 
 def added_file(base, destination, data):
     path = destination.encode("utf-8")
+    if len(base.files) >= base.format.max_files:
+        raise ValueError("the approved tree has no vacant file slots")
     if b"/work" not in base.directories or path in base.files or path in base.directories:
         raise ValueError("the approved tree needs /work and an unused publication name")
     return {**base.files, path: data}
