@@ -275,6 +275,27 @@ available on AMD64. The verifier runs both guests without a NIC or host
 service device and compares the module and result digests. Hosted Linux
 uses the shared-kernel sandbox. Each native guest runs its own kernel.
 
+### Verify the Hosted KVM Goal Machine
+
+Use an AMD64 Linux host with `/dev/kvm`, QEMU, Python and a systemd user
+manager with delegated cgroup v2 controllers. Set `amd64_bundle` to an
+extracted AMD64 native release. This profile starts the standalone
+classifier with no network or host service device. It records guest CPU
+time separately from Linux cgroup usage.
+
+```sh
+systemd-run --user --wait --pipe --collect \
+  -p Delegate=yes -p DelegateSubgroup=manager \
+  /usr/bin/python3 -B "$PWD/tests/verify_hosted_machine.py" --bundle "$amd64_bundle"
+```
+
+The check accepts a four-byte rank result only after the native machine
+receipt confirms it. It also checks the CPU limit, owner cancellation,
+the execution policy after restart and the offline audit. The active
+daemon uses `clavenard serve RUNTIME --state STATE --machine PROFILE`.
+Run `clavenard inspect-machine PROFILE` to inspect the approved release
+and worker before serving. Machine records live in `STATE/machines`.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
