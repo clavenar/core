@@ -311,6 +311,13 @@ def owner_directory(path):
         raise ValueError("the Hosted prefix must be controlled by the installing user")
 
 
+def take_release_lock(owner, busy):
+    try:
+        flock(owner, LOCK_EX | LOCK_NB)
+    except BlockingIOError as error:
+        raise ValueError(busy) from error
+
+
 @contextmanager
 def installation(prefix, *, create=False):
     prefix = prefix.absolute()
@@ -320,7 +327,7 @@ def installation(prefix, *, create=False):
     lock = os.open(prefix / "install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(lock, "rb") as owner:
         check_owner_file(os.fstat(owner.fileno()), "expected a private regular Hosted installation lock")
-        flock(owner, LOCK_EX | LOCK_NB)
+        take_release_lock(owner, "another Hosted release operation holds the installation lock")
         releases = prefix / "releases"
         if create:
             releases.mkdir(mode=0o700, exist_ok=True)
@@ -343,7 +350,7 @@ def check_ledger(state, maximum) -> Iterator[None]:
     lock = os.open(state / "state.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(lock, "rb") as owner:
         check_owner_file(os.fstat(owner.fileno()), "expected a private regular Hosted state lock")
-        flock(owner, LOCK_EX | LOCK_NB)
+        take_release_lock(owner, "the Hosted goal ledger is locked by another process")
         ledger = state / "goals.sqlite3"
         info = ledger.lstat()
         check_owner_file(info, "expected a private Hosted goal ledger")

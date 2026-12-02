@@ -81,7 +81,8 @@ def verify_state_guard(bundle, pin):
         with serve(runtime, "--state", state, daemon=daemon):
             goal = create(runtime, "Keep the stopped ledger across activation")
             refused = installation_command(*selection)
-            assert refused.returncode != 0 and not (prefix / "current").exists()
+            assert refused.returncode != 0 and b"Hosted goal ledger is locked" in refused.stderr
+            assert not (prefix / "current").exists()
         selected = installation_command(*selection)
         selected.check_returncode()
         assert json.loads(selected.stdout)["current"]["manifest_sha256"] == pin
