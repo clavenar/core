@@ -184,6 +184,22 @@ confirms the protected reply while leaving it queued in the guest.
 Hosted binds its 40-byte limit to the measured execution profile and
 the recovered checkpoint. [Portable measurement and approval](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
+## Core 0.7.199 qualification
+
+The standalone gate checks independently rebuilt RV64, AMD64 and
+Hosted packages from one pinned Core revision. RV64 uses QEMU TCG.
+AMD64 can use TCG or KVM. The gate runs the organizer in both
+directions on Linux TAP, checks its local-miss and transmit allowance
+refusals, and verifies read-only recovery, protected replies and the
+same byte and word counts from the approved archive.
+
+The paired report can include managed AMD64 optical and USB boot,
+the firmware journal handoff to RV64 and Hosted, delegated native
+file trials, and the Hosted KVM supervisor. Hosted's systemd upgrade
+check retains the previous audit, restores its pinned pre-upgrade
+ledger when schemas differ, and reopens the preserved upgraded
+ledger. [Deployment verification](README.md#verify-one-deployment-revision) · [Native file trials](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

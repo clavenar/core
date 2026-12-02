@@ -440,11 +440,13 @@ same approved archive. To record delegated cgroup usage, add
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
 
-To qualify the standalone organizer as part of this deployment, use
-TLS builds of both native bundles and add `--native-tap "$native_tap"`.
-Run in the namespace that owns the TAP with the approved MCP peer
-available. The report compares the same approved file and Wasm result
-from both offline native guests and the Hosted worker.
+For the full Phase 15 gate, add `--qualify-standalone` and
+`--native-tap "$native_tap"`. Build both native packages with the same
+approved TLS profile. Run in the namespace that owns the TAP with the
+approved MCP peer returning `Hello from MCP`. The gate checks both
+native checkpoint handoffs, the organizer's approved archive and its
+two refused publications on each producer. Cargo uses cached build
+dependencies for the native recovery fixtures in this mode.
 [Standalone organizer walkthrough](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
 ### Run a supervised Hosted goal
