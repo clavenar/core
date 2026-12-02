@@ -831,6 +831,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                     ("--wasi-stdout", 0, -8),
                     (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 34),
                     ("--wasi-stdin empty.bin", 1, -8),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 0, 34),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 1, 81),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 3, -8),
                 ):
                     self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
                     self.expect_line("goal grant-file --directory /initrd", b"file granted")
