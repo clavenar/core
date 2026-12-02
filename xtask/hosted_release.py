@@ -1,6 +1,7 @@
 """Build a versioned Hosted Linux bundle from a clean Core checkout."""
 
 import argparse
+from gzip import GzipFile
 from hashlib import file_digest
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import stat
 from shutil import copyfile
 from subprocess import check_output, run
+import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
@@ -123,12 +125,25 @@ def write_manifest(directory):
     (directory / "SHA256SUMS").write_text(data, encoding="ascii")
 
 
-def assemble(parent, revision, binaries):
+def package_archive(directory, archive):
+    with archive.open("xb") as output:
+        with GzipFile(fileobj=output, filename="", mode="wb", mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                for name, path in sorted(package_files(directory).items()):
+                    entry = tarfile.TarInfo(f"{directory.name}/{name}")
+                    entry.size = path.stat().st_size
+                    entry.mode = stat.S_IMODE(path.stat().st_mode)
+                    with path.open("rb") as source:
+                        tar.addfile(entry, source)
+
+
+def assemble(parent, revision, binaries, *, archive=False):
     hosted_version = package_version("hosted/clavenard/Cargo.toml")
     kernel_version = package_version("native/kernel/Cargo.toml")
     name = f"clavenar-hosted-{hosted_version}-core-{kernel_version}-linux-amd64"
     destination = parent / name
-    if destination.exists():
+    archive_path = parent / (name + ".tar.gz")
+    if destination.exists() or archive and archive_path.exists():
         raise ValueError(f"bundle already exists at {destination}")
     with (ROOT / "rust-toolchain.toml").open("rb") as source:
         toolchain = tomllib.load(source)["toolchain"]["channel"]
@@ -149,6 +164,10 @@ def assemble(parent, revision, binaries):
         package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES))
         (directory / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         write_manifest(directory)
+        if archive:
+            packed = Path(staging) / archive_path.name
+            package_archive(directory, packed)
+            os.link(packed, archive_path)
         directory.rename(destination)
     return destination
 
@@ -160,6 +179,7 @@ def main():
     action.add_argument("--bundle-dir", type=Path)
     action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
     parser.add_argument("--manifest-sha256")
+    parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     args = parser.parse_args()
     if args.verify is not None:
         try:
@@ -174,7 +194,7 @@ def main():
     bundle_dir = args.bundle_dir.resolve()
     try:
         revision = source_revision(bundle_dir)
-        print(assemble(bundle_dir, revision, build(args.target_dir.resolve())))
+        print(assemble(bundle_dir, revision, build(args.target_dir.resolve()), archive=args.archive))
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
