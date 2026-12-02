@@ -375,22 +375,33 @@ make a separate backup with `--publish-dir`.
 ### Verify one deployment revision
 
 Build the RV64 and AMD64 native bundles and the Hosted bundle from the
-same clean Core revision. Set `rv64_bundle`, `amd64_bundle` and
-`bundle` to their paths. Run the verifier from that revision. It checks
-the kernel version, source revision and classifier digest across the
-three packages. With Bubblewrap and QEMU it also installs the Hosted
-daemon in a private directory, restarts it, and compares the portable
-result on all three deployment paths.
+same clean Core revision. Use `--verify-reproducible` in each builder.
+Set `rv64_bundle`, `amd64_bundle` and `bundle` to their paths. Set
+`rv64_pin`, `amd64_pin` and `manifest_digest` to their approved
+checksum manifest SHA-256 values.
 
 ```sh
 python3 -B tests/verify_deployment_release.py \
-  --rv64-bundle "$rv64_bundle" --amd64-bundle "$amd64_bundle" \
+  --rv64-bundle "$rv64_bundle" --rv64-sha256 "$rv64_pin" \
+  --amd64-bundle "$amd64_bundle" --amd64-sha256 "$amd64_pin" \
   --hosted-bundle "$bundle" --manifest-sha256 "$manifest_digest" \
-  --revision "$(git rev-parse HEAD)" --bubblewrap "$(command -v bwrap)"
+  --revision "$(git rev-parse HEAD)" --require-reproducible \
+  --bubblewrap "$(command -v bwrap)"
 ```
 
-Add `--kvm` when testing AMD64 with access to `/dev/kvm`. Omit
-`--bubblewrap` for the bundle identity check alone.
+The report binds the shared Core revision and ABI, the exact executable
+images, and the portable result from all three packages. It also checks
+the recovered Hosted Wasm input and the original publication approval.
+
+For a host with AMD64 KVM, add `--kvm` for direct native execution.
+Run the verifier in a delegated systemd service and add `--hosted-kvm`
+to qualify the packaged Hosted KVM path and its restored output.
+For an AMD64 bundle built with `--uefi-media`, add `--uefi-code FILE`
+and `--uefi-vars FILE` with the OVMF firmware files. This adds the ISO's
+embedded measurements and read-only recovery from USB. Supply the
+previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
+`--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
+
 
 ### Run a supervised Hosted goal
 
