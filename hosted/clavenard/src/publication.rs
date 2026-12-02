@@ -63,6 +63,12 @@ impl PublicationSource {
             && crate::protocol::valid_sha256(&self.review_sha256)
     }
 
+    pub fn matches_receipt(&self, receipt: &Publication) -> bool {
+        self.goal_id == receipt.scope.id
+            && self.target == receipt.scope.target
+            && self.review_sha256 == receipt.review_sha256
+    }
+
     pub fn from_receipt(receipt: &Publication) -> Self {
         Self {
             goal_id: receipt.scope.id.clone(),

@@ -114,6 +114,22 @@ impl Store {
                     "invalid stored input receipt",
                 ));
             }
+            if let Some(input) = &input
+                && let Some(source) = &input.publication
+            {
+                let current = publication::get(&self.connection, &source.goal_id)?;
+                if current.is_some_and(|receipt| {
+                    receipt.state != PublicationState::Published
+                        || !source.matches_receipt(&receipt)
+                        || input.sha256 != receipt.scope.output_sha256
+                        || input.bytes != receipt.scope.bytes
+                }) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "stored input differs from its original publication",
+                    ));
+                }
+            }
             goals.push(StoredGoal {
                 summary,
                 output,

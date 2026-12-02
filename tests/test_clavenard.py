@@ -1802,6 +1802,19 @@ class SandboxTest(unittest.TestCase):
             self.assertNotEqual(refused.returncode, 0)
             self.assertIn(b"audit failed verification", refused.stderr)
 
+        with serve(self.runtime, *args):
+            current = require(self.runtime, "goal-audit", "goal-audit", id=target)["packet"]
+            self.assertEqual(current["record"]["input"]["publication"], evidence)
+
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            row, = database.execute("SELECT input FROM goals WHERE id=?", (target,)).fetchone()
+            malformed = json.loads(row)
+            malformed["publication"]["review_sha256"] = "f" * 64
+            database.execute("UPDATE goals SET input=? WHERE id=?", (json.dumps(malformed), target))
+        reopened = run([DAEMON, "serve", self.runtime, *args], capture_output=True, timeout=4)
+        self.assertNotEqual(reopened.returncode, 0)
+        self.assertIn(b"stored input differs from its original publication", reopened.stderr)
+
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
         exports = self.runtime / "exports"
         agents = self.runtime / "agents.json"
