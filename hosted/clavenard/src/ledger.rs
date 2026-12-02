@@ -27,6 +27,7 @@ pub enum ModelState {
     Completed,
     Failed,
     Cancelled,
+    Unknown,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -243,6 +244,12 @@ pub fn cancel(
             params![goal.as_str(), request])?;
         operation.state = ModelState::Cancelled;
         operation.charged_tokens = Some(0);
+    } else if operation.state == ModelState::Dispatched {
+        tx.execute(
+            "UPDATE model_operations SET state='unknown' WHERE goal_id=?1 AND request_id=?2",
+            params![goal.as_str(), request],
+        )?;
+        operation.state = ModelState::Unknown;
     }
     tx.commit()?;
     Ok(Some(operation))
@@ -251,6 +258,18 @@ pub fn cancel(
 pub fn release_pending(database: &Connection, goal: &GoalId) -> rusqlite::Result<()> {
     database.execute("UPDATE model_operations SET state='cancelled',charged_tokens=0 WHERE goal_id=?1 AND state='reserved'",
         [goal.as_str()])?;
+    database.execute(
+        "UPDATE model_operations SET state='unknown' WHERE goal_id=?1 AND state='dispatched'",
+        [goal.as_str()],
+    )?;
+    Ok(())
+}
+
+pub fn recover_unconfirmed(database: &Connection) -> rusqlite::Result<()> {
+    database.execute(
+        "UPDATE model_operations SET state='unknown' WHERE state='dispatched'",
+        [],
+    )?;
     Ok(())
 }
 
@@ -271,6 +290,7 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Reservation> {
         "dispatched" => ModelState::Dispatched,
         "completed" => ModelState::Completed,
         "failed" => ModelState::Failed,
+        "unknown" => ModelState::Unknown,
         "cancelled" => ModelState::Cancelled,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };

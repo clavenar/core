@@ -44,6 +44,7 @@ impl Store {
             )
             .map_err(io::Error::other)?;
         initialize(&mut connection).map_err(io::Error::other)?;
+        ledger::recover_unconfirmed(&connection).map_err(io::Error::other)?;
         Ok(Self {
             connection,
             _lock: lock,

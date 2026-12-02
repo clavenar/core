@@ -277,6 +277,34 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
                                      request_id=allowed), receipt)
 
+    def test_dispatched_reservation_recovers_as_unknown(self):
+        agents = self.runtime / "agents.json"
+        state = self.runtime / "state"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "skip", "prompt_tokens": 8, "generation_tokens": 4},
+        }]}))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal = create(self.runtime, definition=definition["pin"])
+            request = "1" * 32
+            require(self.runtime, "model-reserve", "model-operation", id=goal, request_id=request, tokens=50)
+        # Reproduce the durable record at the point where a provider has been dispatched.
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("UPDATE model_operations SET state='dispatched' WHERE goal_id=? AND request_id=?",
+                             (goal, request))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            receipt = require(self.runtime, "model-status", "model-operation", id=goal, request_id=request)
+            self.assertEqual(receipt["operation"]["state"], "unknown")
+            self.assertNotIn("charged_tokens", receipt["operation"])
+            self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal,
+                                     request_id=request), receipt)
+            budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
+            self.assertEqual((budget["charged_tokens"], budget["held_tokens"], budget["available_tokens"]), (0, 50, 14))
+            require(self.runtime, "goal-close", "goal", id=goal)
+            self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
+                                     request_id=request), receipt)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
