@@ -112,8 +112,8 @@ def boot_media_metadata(arch, metadata, sums):
     return media | {"rebuild_verified": rebuilt}
 
 
-def portable_stdin_module(directory, metadata, sums, identifier):
-    field = f"{identifier}_module"
+def portable_stdin_module(directory, metadata, sums, identifier, *, field=None):
+    field = field or f"{identifier}_module"
     if field not in metadata:
         return None
     name = f"{identifier}.wasm"
@@ -226,6 +226,16 @@ def boot_bundle(directory, expected=None, *, verify_files=False):
         module = portable_stdin_module(directory, metadata, sums, identifier)
         if module is not None:
             release[identifier] = module
+    stream = portable_stdin_module(directory, metadata, sums, "stream", field="wasi_stream_fixture")
+    if stream is not None:
+        name = "stdin.bin"
+        data = read_limited(directory / name, 64)
+        pin = sha256(data).hexdigest()
+        if (metadata.get("wasi_stream_input") != name or pin != sums.get(name)
+                or pin != metadata.get("wasi_stream_input_sha256")):
+            raise ValueError("the stdin fixture differs from its portable release measurement")
+        stream["input"] = {"name": name, "sha256": pin, "bytes": len(data)}
+        release["wasi_stream"] = stream
     return BootBundle(
         directory=directory,
         arch=arch,
