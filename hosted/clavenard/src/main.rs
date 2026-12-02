@@ -35,7 +35,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard tool ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST PLAN
        clavenard tool ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
-       clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET
+       clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET [--mcp-evidence REQUEST]
        clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
@@ -179,10 +179,18 @@ fn publication_operation(args: impl Iterator<Item = OsString>) -> io::Result<Ope
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| invalid())?;
     match args.as_slice() {
-        [verb, goal, target] if verb == "stage" => Ok(Operation::PublicationStage {
-            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
-            target: target.clone(),
-        }),
+        [verb, goal, target, tool @ ..] if verb == "stage" => {
+            let tool_request_id = match tool {
+                [] => None,
+                [flag, request] if flag == "--mcp-evidence" => Some(request.clone()),
+                _ => return Err(invalid()),
+            };
+            Ok(Operation::PublicationStage {
+                id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+                target: target.clone(),
+                tool_request_id,
+            })
+        }
         [verb, goal, review] if matches!(verb.as_str(), "approve" | "commit") => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
             let review_sha256 = review.clone();

@@ -880,6 +880,47 @@ class SandboxTest(unittest.TestCase):
         self.assertFalse((exports / "note.bin").exists())
         self.assertFalse((moved / "note.bin").exists())
 
+    def test_publication_review_can_require_confirmed_mcp_evidence(self):
+        exports = self.runtime / "exports"
+        agents = self.runtime / "agents.json"
+        with mcp_search_fixture() as (port, calls):
+            agents.write_text(json.dumps({"version": 1, "agents": [{
+                "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+                "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+                "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": 1},
+            }]}))
+            self.start_profile("workspace", "--state", self.runtime / "state", "--publish-dir", exports,
+                               "--agents", agents, "--broker", ROOT / "hosted/broker_effect.py")
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal_id = create(self.runtime, definition=definition["pin"])
+            plan, tool = "1" * 32, "2" * 32
+            require(self.runtime, "model-reserve", "model-operation", id=goal_id, request_id=plan, tokens=12)
+            require(self.runtime, "model-dispatch", "model-operation", id=goal_id, request_id=plan)
+            require(self.runtime, "tool-reserve", "tool-operation", id=goal_id, request_id=tool, plan_id=plan)
+            require(self.runtime, "tool-dispatch", "tool-operation", id=goal_id, request_id=tool)
+            deadline = monotonic() + 4
+            while require(self.runtime, "tool-status", "tool-operation", id=goal_id,
+                          request_id=tool)["operation"]["state"] == "dispatched":
+                self.assertLess(monotonic(), deadline)
+                sleep(0.02)
+
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+            denied = require(self.runtime, "publication-stage", "error", id=goal_id, target="greeting.txt",
+                             tool_request_id="3"*32)
+            self.assertEqual(denied["code"], "forbidden")
+            staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target="greeting.txt",
+                             tool_request_id=tool)["receipt"]
+            evidence = staged["scope"]["tool"]
+            self.assertEqual(evidence, {"request_id": tool, "plan_id": plan, "result_sha256": sha256(HOST_SEARCH_TEXT).hexdigest()})
+            require(self.runtime, "publication-approve", "publication", id=goal_id,
+                    review_sha256=staged["review_sha256"])
+            published = require(self.runtime, "publication-commit", "publication", id=goal_id,
+                                review_sha256=staged["review_sha256"])["receipt"]
+            self.assertEqual(published["scope"]["tool"], evidence)
+            self.assertEqual((exports / "greeting.txt").read_bytes(), b"Hello from the private workspace\n")
+            self.assertEqual(len(calls), 1)
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

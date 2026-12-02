@@ -30,6 +30,7 @@ pub enum Operation {
     PublicationStage {
         id: GoalId,
         target: String,
+        tool_request_id: Option<String>,
     },
     PublicationApprove {
         id: GoalId,

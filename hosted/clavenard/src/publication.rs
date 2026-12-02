@@ -27,12 +27,32 @@ pub struct FileIdentity {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct ToolEvidence {
+    pub request_id: String,
+    pub plan_id: String,
+    pub result_sha256: String,
+}
+
+impl ToolEvidence {
+    pub fn from_text(request_id: String, plan_id: String, text: &str) -> Self {
+        Self {
+            request_id,
+            plan_id,
+            result_sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReviewScope {
     pub id: GoalId,
     pub target: String,
     pub directory: FileIdentity,
     pub output_sha256: String,
     pub bytes: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolEvidence>,
 }
 
 impl ReviewScope {
@@ -104,13 +124,20 @@ impl PublicationRoot {
         })
     }
 
-    pub fn review(&self, id: GoalId, target: String, output: &[u8]) -> io::Result<Publication> {
+    pub fn review(
+        &self,
+        id: GoalId,
+        target: String,
+        output: &[u8],
+        tool: Option<ToolEvidence>,
+    ) -> io::Result<Publication> {
         let scope = ReviewScope {
             id,
             target,
             directory: self.identity.clone(),
             output_sha256: format!("{:x}", Sha256::digest(output)),
             bytes: u16::try_from(output.len()).map_err(io::Error::other)?,
+            tool,
         };
         Ok(Publication {
             review_sha256: review_sha256(&scope)?,

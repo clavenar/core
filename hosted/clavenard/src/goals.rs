@@ -5,7 +5,9 @@ use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
-use crate::publication::{Publication, PublicationRoot, PublicationState, valid_target};
+use crate::publication::{
+    Publication, PublicationRoot, PublicationState, ToolEvidence, valid_target,
+};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
@@ -308,7 +310,11 @@ impl Goals {
             Operation::Definitions {} => Reply::Definitions {
                 agents: self.definitions.list(),
             },
-            Operation::PublicationStage { id, target } => self.stage_publication(owner, id, target),
+            Operation::PublicationStage {
+                id,
+                target,
+                tool_request_id,
+            } => self.stage_publication(owner, id, target, tool_request_id.as_deref()),
             Operation::PublicationDiff { id } => self.publication_diff(owner, id),
             Operation::PublicationApprove { id, review_sha256 } => {
                 self.approve_publication(owner, id, &review_sha256)
@@ -353,7 +359,13 @@ impl Goals {
         }
     }
 
-    fn stage_publication(&self, owner: libc::uid_t, id: GoalId, target: String) -> Reply {
+    fn stage_publication(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        target: String,
+        tool_request: Option<&str>,
+    ) -> Reply {
         let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
@@ -385,7 +397,14 @@ impl Goals {
                 "the goal must have a successful captured result",
             );
         };
-        let receipt = match root.review(id, target, output) {
+        let tool = match tool_request
+            .map(|request| self.approved_tool_text(goal, request))
+            .transpose()
+        {
+            Ok(tool) => tool.map(|(evidence, _)| evidence),
+            Err(reply) => return reply,
+        };
+        let receipt = match root.review(id, target, output, tool) {
             Ok(receipt) => receipt,
             Err(error) => return publication_error(error),
         };
@@ -413,6 +432,65 @@ impl Goals {
             Ok(()) => Reply::Publication { receipt },
             Err(error) => publication_error(error),
         }
+    }
+
+    fn approved_tool_text(
+        &self,
+        goal: &Goal,
+        request: &str,
+    ) -> Result<(ToolEvidence, String), Reply> {
+        if !ledger::valid_id(request) {
+            return Err(Reply::error(
+                ErrorCode::InvalidRequest,
+                "invalid tool evidence request ID",
+            ));
+        }
+        let store = self.store.as_ref().ok_or_else(|| {
+            Reply::error(ErrorCode::Unavailable, "tool evidence needs durable state")
+        })?;
+        let pin = goal.summary.definition.as_ref().ok_or_else(|| {
+            Reply::error(
+                ErrorCode::Forbidden,
+                "the goal has no approved tool definition",
+            )
+        })?;
+        let receipt = store
+            .tool_operation(&goal.summary.id, request)
+            .map_err(persistence_error)?
+            .filter(|tool| {
+                tool.state == EffectState::Completed && tool.definition_sha256 == pin.sha256
+            })
+            .ok_or_else(|| {
+                Reply::error(
+                    ErrorCode::Forbidden,
+                    "the goal has no matching confirmed tool result",
+                )
+            })?;
+        let text = receipt
+            .result
+            .and_then(|result| result.text)
+            .filter(|text| text.contains("Hello"))
+            .ok_or_else(|| {
+                Reply::error(
+                    ErrorCode::Forbidden,
+                    "the confirmed text does not match the greeting workflow",
+                )
+            })?;
+        let evidence = ToolEvidence::from_text(receipt.request_id, receipt.plan_id, &text);
+        Ok((evidence, text))
+    }
+
+    fn verify_tool_evidence(&self, goal: &Goal, review: &Publication) -> Result<(), Reply> {
+        if let Some(expected) = &review.scope.tool {
+            let (current, _) = self.approved_tool_text(goal, &expected.request_id)?;
+            if &current != expected {
+                return Err(Reply::error(
+                    ErrorCode::Conflict,
+                    "the tool evidence changed since staging",
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn owned_publication(
@@ -454,6 +532,9 @@ impl Goals {
                 ErrorCode::Forbidden,
                 "approval requires the demonstrated review digest",
             );
+        }
+        if let Err(reply) = self.verify_tool_evidence(goal, &prior) {
+            return reply;
         }
         let Some(root) = self
             .publication
@@ -522,6 +603,9 @@ impl Goals {
         }
         if prior.state == PublicationState::Published {
             return Reply::Publication { receipt: prior };
+        }
+        if let Err(reply) = self.verify_tool_evidence(goal, &prior) {
+            return reply;
         }
         let Some(root) = self
             .publication
