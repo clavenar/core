@@ -12,7 +12,7 @@ from subprocess import check_output
 from tempfile import TemporaryDirectory
 
 from test_amd64 import ROOT, boot_until, pci_disk
-from verify_native_pair import Release, managed, owner_action, release, review_tree
+from verify_native_pair import Release, managed, owner_action, release, review_tree, verify_egress_policy
 from machine_goal import public_rank_result
 from boot_bundle import boot_bundle
 from boot_images import digest_argument, snapshot
@@ -83,7 +83,8 @@ def verify_managed_rank(bundle, scratch, identity, firmware, variables, loader, 
                 or record["initrd_sha256"] != initrd or public_rank_result(record) != b"\x09\0\0\0"):
             raise ValueError(f"managed UEFI {medium} boot differs from the admitted release")
         results[medium] = {"result_sha256": record["goal"]["result_sha256"], "firmware": expected,
-                           "cpu_ns": record["goal"]["cpu_ns"]}
+                           "cpu_ns": record["goal"]["cpu_ns"],
+                           **verify_egress_policy(bundle, record, "offline")}
     return results
 
 
@@ -91,6 +92,7 @@ def publish_managed_tree(bundle, scratch, firmware, variables):
     producer = scratch / "managed-tree"
     published = managed(bundle, producer, "publish-note", "--retain-tree",
                         *uefi_options("optical", firmware, variables))
+    verify_egress_policy(bundle, published, "offline")
     tree = published["tree"]
     if (tree["state"] != "pending" or tree["batch_sha256"] != published["goal"]["batch_sha256"]
             or sha256((producer / "tree.img").read_bytes()).hexdigest() != tree["sha256"]
@@ -134,6 +136,7 @@ def measure_restored_file(bundle, scratch, name, tree_options, boot_options):
             continue
         measured = managed(bundle, scratch / f"managed-{name}-{metric}", "measure-input",
                            *tree_options, *boot_options, "--tree-file", "/work/note.txt", "--input-metric", metric)
+        verify_egress_policy(bundle, measured, "offline")
         result = measured["goal"]
         if (measured["storage"]["state"] != "unchanged" or result[f"measured_{metric}"] != value
                 or result["input_sha256"] != sha256(b"approved").hexdigest()
