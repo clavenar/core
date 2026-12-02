@@ -23,7 +23,7 @@ const RECOVERY_MANIFEST: &str = "publication-recovery.json";
 const MAX_MANIFEST_BYTES: u64 = 32768;
 const MAX_DATABASE_BYTES: u64 = 16 * 1024 * 1024;
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backup {
     pub version: u16,
@@ -34,6 +34,8 @@ pub struct Backup {
     publication_directory: Option<FileIdentity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     publications: Vec<ArchivedPublication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited_manifest_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -75,9 +77,14 @@ pub struct ExtractedPublication {
 
 struct VerifiedBackup {
     receipt: Receipt,
-    manifest: Vec<u8>,
     database: Vec<u8>,
-    publications: Vec<Payload>,
+    recovered: Option<Recovery>,
+}
+
+struct Recovery {
+    manifest: Vec<u8>,
+    authority: Backup,
+    payloads: Vec<Payload>,
 }
 
 #[derive(Serialize)]
@@ -180,15 +187,15 @@ pub fn verify(source: &Path, expected: &str) -> io::Result<Receipt> {
 pub fn restore(source: &Path, destination: &Path, expected: &str) -> io::Result<Receipt> {
     let checked = read_verified(source, expected)?;
     let mut files = vec![(DATABASE, checked.database.as_slice())];
-    if !checked.publications.is_empty() {
-        files.push((RECOVERY_MANIFEST, checked.manifest.as_slice()));
+    if let Some(recovered) = &checked.recovered {
+        files.push((RECOVERY_MANIFEST, recovered.manifest.as_slice()));
+        files.extend(
+            recovered
+                .payloads
+                .iter()
+                .map(|asset| (asset.filename.as_str(), asset.contents.as_slice())),
+        );
     }
-    files.extend(
-        checked
-            .publications
-            .iter()
-            .map(|asset| (asset.filename.as_str(), asset.contents.as_slice())),
-    );
     write_directory(destination, &files)?;
     Ok(checked.receipt)
 }
@@ -271,10 +278,11 @@ pub fn verify_publication(
 ) -> io::Result<()> {
     let checked = read_verified(source, expected)?;
     let wanted = ArchivedPublication::from_record(publication);
-    if !checked.receipt.backup.publications.contains(&wanted)
-        || checked.receipt.backup.publication_directory.as_ref()
-            != Some(&publication.scope.directory)
-    {
+    if !checked.recovered.as_ref().is_some_and(|recovered| {
+        recovered.authority.publications.contains(&wanted)
+            && recovered.authority.publication_directory.as_ref()
+                == Some(&publication.scope.directory)
+    }) {
         return Err(invalid(
             "the exact audited publication is absent from the pinned backup",
         ));
@@ -290,12 +298,14 @@ pub fn extract(
     destination: &Path,
 ) -> io::Result<ExtractedPublication> {
     let checked = read_verified(source, expected)?;
-    let (metadata, payload) = checked
-        .receipt
-        .backup
+    let recovered = checked
+        .recovered
+        .ok_or_else(|| invalid("the pinned backup has no publication catalogue"))?;
+    let (metadata, payload) = recovered
+        .authority
         .publications
         .into_iter()
-        .zip(checked.publications)
+        .zip(recovered.payloads)
         .find(|(metadata, _)| &metadata.goal_id == goal && metadata.review_sha256 == review)
         .ok_or_else(|| invalid("publication differs from the requested archived approval"))?;
     let directory = destination
@@ -326,34 +336,51 @@ fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {
     let path = source.join(DATABASE);
     let bytes = read_regular(&path, MAX_DATABASE_BYTES)?;
     let (measured, database) = describe(&path, &bytes)?;
-    let version = if backup.publications.is_empty() { 1 } else { 2 };
-    if backup.version != version
-        || backup.schema != measured.schema
+    if backup.schema != measured.schema
         || backup.bytes != measured.bytes
         || backup.database_sha256 != measured.database_sha256
     {
         return Err(invalid("Hosted backup database differs from its manifest"));
     }
-    let publications = if version == 2 {
-        archived_payloads(&database, &backup, |name, limit| {
-            read_regular(&source.join(name), limit)
-        })?
-    } else {
-        if backup.publication_directory.is_some() {
-            return Err(invalid(
-                "ledger-only snapshot unexpectedly names a publication directory",
-            ));
-        }
-        Vec::new()
+    let read = |name: &str, limit| read_regular(&source.join(name), limit);
+    let ledger_only = backup.publications.is_empty() && backup.publication_directory.is_none();
+    let recovered = match (backup.version, backup.inherited_manifest_sha256.as_deref()) {
+        (1, None) if ledger_only => None,
+        (2, None) => Some(Recovery {
+            payloads: archived_payloads(&database, &backup, read)?,
+            manifest,
+            authority: backup.clone(),
+        }),
+        (3, Some(pin)) if ledger_only => Some(read_recovery(&database, pin, read)?),
+        _ => return Err(invalid("unsupported or inconsistent Hosted backup version")),
     };
     Ok(VerifiedBackup {
         receipt: Receipt {
             manifest_sha256,
             backup,
         },
-        manifest,
         database: bytes,
-        publications,
+        recovered,
+    })
+}
+
+fn read_recovery(
+    database: &Connection,
+    expected: &str,
+    mut read: impl FnMut(&str, u64) -> io::Result<Vec<u8>>,
+) -> io::Result<Recovery> {
+    let manifest = read(RECOVERY_MANIFEST, MAX_MANIFEST_BYTES)?;
+    if digest(&manifest) != expected {
+        return Err(invalid(
+            "restored publication manifest differs from the requested backup",
+        ));
+    }
+    let authority: Backup = serde_json::from_slice(&manifest)?;
+    let payloads = archived_payloads(database, &authority, read)?;
+    Ok(Recovery {
+        manifest,
+        authority,
+        payloads,
     })
 }
 
@@ -367,6 +394,7 @@ fn archived_payloads(
         .as_ref()
         .ok_or_else(|| invalid("publication archive has no original directory identity"))?;
     if authority.version != 2
+        || authority.inherited_manifest_sha256.is_some()
         || authority.publications.is_empty()
         || authority.publications.len() > MAX_GOALS
         || authority
@@ -443,6 +471,7 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<(Backup, Connection)> {
         bytes: bytes.len(),
         database_sha256: digest(bytes),
         publication_directory: None,
+        inherited_manifest_sha256: None,
         publications: Vec::new(),
     };
     Ok((measurement, database))
