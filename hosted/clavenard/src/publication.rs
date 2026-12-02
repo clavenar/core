@@ -117,6 +117,14 @@ impl Publication {
         );
         Ok(&self.scope.id == id
             && valid_target(&self.scope.target)
+            && self.scope.input_publication.as_ref().is_none_or(|source| {
+                source.valid_for(id)
+                    && self
+                        .scope
+                        .input_sha256
+                        .as_deref()
+                        .is_some_and(crate::protocol::valid_sha256)
+            })
             && linked == self.file.is_some()
             && self.review_sha256 == review_sha256(&self.scope)?)
     }

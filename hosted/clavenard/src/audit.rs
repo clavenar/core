@@ -8,7 +8,7 @@ use crate::goals::{GoalId, GoalState, GoalSummary};
 use crate::ledger::{self, EffectState, Reservation};
 use crate::publication::{self, Publication};
 use crate::reflex::{self, Watch};
-use crate::sandbox::InputReceipt;
+use crate::sandbox::{InputReceipt, InputState};
 use crate::tool_ledger::{self, ToolReceipt};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,18 @@ impl Packet {
             Some(publication) => {
                 publication.validates(&record.goal.id)?
                     && publication.scope.module_sha256 == record.goal.module_sha256
+                    && publication
+                        .scope
+                        .input_publication
+                        .as_ref()
+                        .is_none_or(|source| {
+                            record.input.as_ref().is_some_and(|input| {
+                                input.state == InputState::Dispatched
+                                    && input.publication.as_ref() == Some(source)
+                                    && publication.scope.input_sha256.as_ref()
+                                        == Some(&input.sha256)
+                            })
+                        })
                     && record.output.as_ref().is_some_and(|output| {
                         publication.scope.output_sha256 == output.sha256
                             && usize::from(publication.scope.bytes) == output.bytes
@@ -121,6 +133,10 @@ impl Packet {
             || record.goal.state != GoalState::Closed
             || self.sha256 != digest(record)?
             || expected.is_some_and(|expected| self.sha256 != expected)
+            || record
+                .input
+                .as_ref()
+                .is_some_and(|input| !input.valid_for(&record.goal.id))
             || !record.effects_valid()
             || !record.machine_valid()
             || !publication_valid

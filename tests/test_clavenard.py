@@ -1786,6 +1786,22 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(staged["scope"]["input_sha256"], result["input"]["sha256"])
             self.assertEqual(bytes.fromhex(output["stdout_hex"]), b"\0\xff\n")
 
+            require(self.runtime, "goal-close", "goal", id=target)
+            packet = require(self.runtime, "goal-audit", "goal-audit", id=target)["packet"]
+            path = self.runtime / "downstream-audit.json"
+            path.write_text(json.dumps({"version": 1, "result": {"kind": "goal-audit", "packet": packet}}))
+            verified = run([DAEMON, "verify-audit", path, "--sha256", packet["sha256"]],
+                           capture_output=True, timeout=4, check=True)
+            self.assertEqual(json.loads(verified.stdout)["goal"], target)
+            packet["record"]["input"]["publication"]["review_sha256"] = "0" * 64
+            record = json.dumps(packet["record"], separators=(",", ":"), ensure_ascii=False).encode()
+            packet["sha256"] = sha256(b"clavenar-hosted-audit-v1\0" + record).hexdigest()
+            path.write_text(json.dumps({"version": 1, "result": {"kind": "goal-audit", "packet": packet}}))
+            refused = run([DAEMON, "verify-audit", path, "--sha256", packet["sha256"]],
+                          capture_output=True, timeout=4)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b"audit failed verification", refused.stderr)
+
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
         exports = self.runtime / "exports"
         agents = self.runtime / "agents.json"
