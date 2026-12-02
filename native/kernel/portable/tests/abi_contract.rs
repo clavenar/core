@@ -1,3 +1,5 @@
+use clv_abi::goal::{EgressPolicy, GoalCreateRequest, GoalCreateSupport};
+
 // Released native call numbers are shared by the independent RV64 and AMD64 ELFs.
 macro_rules! syscall_numbers {
     ($($name:ident = $expected:literal),+ $(,)?) => {
@@ -87,4 +89,47 @@ syscall_numbers! {
     SYS_GOAL_REVIEW_BATCH_GRANTED = 75,
     SYS_HOST_BRIDGE = 76,
     SYS_NET_FRAME = 77,
+}
+
+// A raw request fixture independent of the current SDK encoder.
+fn goal_create_wire(version: u64) -> [[u8; 8]; 36] {
+    let mut words = [0; 36];
+    words[0] = version;
+    words[1] = 1; // One child.
+    words[7..=9].fill(u64::MAX); // Unset directory and first-file handles.
+    words[11] = u64::MAX; // Unset second-file handle.
+    if version == 8 {
+        words[17] = 1;
+        words[18] = u64::from(b'A');
+    }
+    if version == 10 {
+        words[2] = (1 << 5) | (1 << 17); // Digest-pinned external reviewer.
+        words[27..31].fill(0x5151_5151_5151_5151);
+    }
+    if version == 11 {
+        words[31..35].fill(0x9292_9292_9292_9292); // Direct agent digest.
+    }
+    words.map(u64::to_le_bytes)
+}
+
+macro_rules! goal_create_layouts {
+    ($($name:ident ($version:literal, $bytes:literal)),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                let wire = goal_create_wire($version);
+                let words = $bytes / 8;
+                let decoded = GoalCreateRequest::decode(&wire[..words]).unwrap();
+                assert_eq!(decoded.policy.options.child_limit, 1);
+                assert_eq!(decoded.policy.egress, EgressPolicy::Scoped);
+                assert!(GoalCreateRequest::decode(&wire[..words - 1]).is_none());
+                assert!(GoalCreateRequest::decode(&wire[..words + 1]).is_none());
+                assert!(GoalCreateSupport::CURRENT.supports_version($version));
+            }
+        )+
+    };
+}
+
+goal_create_layouts! {
+    goal_create_v1(1, 88),
 }
