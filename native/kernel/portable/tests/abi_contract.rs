@@ -360,3 +360,22 @@ fn replacement_flag_requires_version_ten() {
 fn inactive_replacement_field_must_be_zero() {
     assert!(decode_goal_fields(10, 31, &[(26, 1)]).is_none());
 }
+
+#[test]
+fn v11_reviewer_digest_requires_separate_flag() {
+    assert!(decode_goal_fields(11, 35, &[(27, 1)]).is_none());
+    let request = decode_goal_fields(11, 35, &[]).unwrap();
+    assert!(request.files.rename.reviewer_digest.is_none());
+    assert_eq!(request.policy.agent_digest, Some([0x92; 32]));
+}
+
+#[test]
+fn v11_keeps_agent_and_reviewer_digests_distinct() {
+    let flags = (1 << 5) | (1 << 17) | (1 << 19);
+    let reviewer = [0x51; 32];
+    let word = u64::from_le_bytes([0x51; 8]);
+    let fields = [(2, flags), (27, word), (28, word), (29, word), (30, word)];
+    let request = decode_goal_fields(11, 35, &fields).unwrap();
+    assert_eq!(request.files.rename.reviewer_digest, Some(reviewer));
+    assert_eq!(request.policy.agent_digest, Some([0x92; 32]));
+}
