@@ -243,7 +243,9 @@ def measure_native_devices(report, options):
         accelerators = ("tcg", "kvm") if arch == "amd64" and options.kvm else ("tcg",)
         for accelerator in accelerators:
             result = verify(directory, boot["manifest_sha256"], accelerator)
-            if (result["revision"] != report["revision"] or result["core_version"] != report["core_version"]
+            if (result["architecture"] != arch or result["accelerator"] != accelerator
+                    or result["bundle_sha256"] != boot["manifest_sha256"]
+                    or result["revision"] != report["revision"] or result["core_version"] != report["core_version"]
                     or result["abi_version"] != report["core_abi_version"]
                     or result["abi_source_sha256"] != report["abi_source_sha256"]
                     or result["kernel_sha256"] != boot["kernel_sha256"]
@@ -251,6 +253,24 @@ def measure_native_devices(report, options):
                 raise ValueError("native device measurements differ from the approved deployment")
             samples.append(result)
     return samples
+
+
+def compare_native_device_io(samples):
+    def commit_work(sample):
+        phases = {
+            "compact_commit": sample["publication"]["compact"]["commit"],
+            "extended_commit": sample["publication"]["extended"]["commit"],
+            "checkpoint_pause": sample["checkpoint"]["pause"],
+            "checkpoint_resume": sample["checkpoint"]["resume"],
+            "checkpoint_cancel": sample["cancelled_checkpoint"]["cancel"],
+        }
+        return {name: {key: metrics[key] for key in ("wr_bytes", "wr_operations", "flush_operations")}
+                for name, metrics in phases.items()}
+
+    expected = commit_work(samples[0])
+    if any(commit_work(sample) != expected for sample in samples[1:]):
+        raise ValueError("the QEMU profiles disagreed on journal write and flush counts")
+    return expected
 
 
 def verify_native_recovery(report, options):
@@ -556,6 +576,7 @@ def main():
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
         if options.measure_native_devices:
             report["native_device_io"] = measure_native_devices(report, options)
+            report["native_device_equivalence"] = compare_native_device_io(report["native_device_io"])
         if options.native_network_receipt:
             report["native_network"] = verify_network_receipts(report, options)
         if options.policy_receipt:
