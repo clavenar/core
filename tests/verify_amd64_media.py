@@ -99,7 +99,7 @@ def publish_managed_tree(bundle, scratch, firmware, variables):
     return published
 
 
-def archive_managed_tree(scratch, published):
+def archive_managed_tree(bundle, scratch, published, *boot_options):
     producer = scratch / "managed-tree"
     tree = published["tree"]
     archive = scratch / "managed-tree-backup.json"
@@ -117,6 +117,10 @@ def archive_managed_tree(scratch, published):
     if (receipt["tree"]["state"] != "pending" or receipt["tree"]["sha256"] != tree["sha256"]
             or receipt["restored_from"]["source_machine_id"] != published["machine_id"]):
         raise ValueError("the offline restore differs from the native publication")
+    managed(bundle, scratch / "revoked-firmware-source", "inspect-tree",
+            "--tree-from-machine", producer, "--tree-sha256", tree["sha256"], *boot_options, succeeds=False)
+    managed(bundle, scratch / "unapproved-firmware-restore", "inspect-tree",
+            "--tree-from-machine", restored, "--tree-sha256", tree["sha256"], *boot_options, succeeds=False)
     review_tree(restored, tree["sha256"])
     return restored, receipt
 
@@ -198,10 +202,10 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             managed_result = verify_managed_rank(native, scratch, identity, firmware, variables, loader,
                                                  kernel_pin, initrd_pin, usb=usb)
             published = publish_managed_tree(native, scratch, firmware, variables)
-            restored, approval = archive_managed_tree(scratch, published)
             medium = "usb" if usb else "optical"
-            managed_tree = recover_managed_tree(native, scratch, restored, approval,
-                                               *uefi_options(medium, firmware, variables), name="uefi")
+            boot_options = uefi_options(medium, firmware, variables)
+            restored, approval = archive_managed_tree(native, scratch, published, *boot_options)
+            managed_tree = recover_managed_tree(native, scratch, restored, approval, *boot_options, name="uefi")
             if rv64 is not None:
                 managed_tree["rv64"] = recover_managed_tree(rv64, scratch, restored, approval, name="rv64")
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
