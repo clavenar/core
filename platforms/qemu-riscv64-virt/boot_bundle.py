@@ -101,6 +101,16 @@ def boot_bundle(directory, expected=None):
     network = verified_network_profile(metadata, images[0])
     if network is not None:
         release["native_network"] = network
+    if "native_organizer" in metadata:
+        organizer = metadata["native_organizer"]
+        plan = "organize-file-v5.toml"
+        if (network is None or not isinstance(organizer, dict)
+                or set(organizer) != {"definition", "plan_file", "plan_sha256"}
+                or organizer["definition"] != "organize-file@5" or organizer["plan_file"] != plan
+                or sums.get(plan) is None or sums[plan] != organizer["plan_sha256"]
+                or sha256(read_limited(directory / plan, 4096)).hexdigest() != sums[plan]):
+            raise ValueError("the organizer plan differs from its measured native release")
+        release["native_organizer"] = organizer
     version = tuple(map(int, metadata["kernel_version"].split(".")))
     if "local_checkpoint_template" in metadata or version >= (0, 4, 198):
         name = "local-checkpoint.img"
