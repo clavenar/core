@@ -71,7 +71,20 @@ def measure_publication(package, disk, accelerator):
         require_persisted(commit, "reviewed publication")
         require(guest, "goal close", b"goal closed")
         require(guest, "goal status --durable", b"generation=0x0000000000000001")
-    return {"commit": commit, "journal_sha256": sha256(disk.read_bytes()).hexdigest()}
+    frozen = disk.read_bytes()
+    with measured_boot(package, disk, accelerator, read_only=True) as (guest, qmp, _):
+        counters = block_stats(qmp, "journal")
+        recovery = {key: counters[key] for key in COUNTERS}
+        if not recovery["rd_operations"] or recovery["rd_bytes"] < 512:
+            raise ValueError("the read-only boot did not read the publication journal")
+        require_passive(recovery, "read-only publication boot")
+        require(guest, "goal status --durable", b"writes=unavailable")
+        _, lookup = measure(qmp, lambda: require(guest, "cat /work/sample.txt", b"device-io"))
+        require_passive(lookup, "recovered publication lookup")
+    if disk.read_bytes() != frozen:
+        raise ValueError("read-only publication recovery changed the recorded journal")
+    return {"commit": commit, "readonly_boot_io": recovery, "lookup": lookup,
+            "journal_sha256": sha256(frozen).hexdigest()}
 
 
 def verify(directory, approved, accelerator):
