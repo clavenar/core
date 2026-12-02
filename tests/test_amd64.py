@@ -27,17 +27,20 @@ BUILD = ROOT / "target"
 KERNEL = BUILD / TARGET / "release" / "clavenar-kernel"
 
 
-def boot_until(payload, marker, *, interactions=(), required=(), kernel=KERNEL, qemu_args=()):
+def boot_until(payload, marker, *, interactions=(), required=(), kernel=KERNEL, qemu_args=(), timeout=15):
     command = [
         "qemu-system-x86_64", "-machine", "pc", "-accel", os.getenv("CLV_AMD64_ACCEL", "tcg"),
         "-m", "128M", "-smp", "1", "-display", "none", "-monitor", "none",
-        "-serial", "stdio", "-nic", "none", "-no-reboot", "-kernel", kernel, *qemu_args,
+        "-serial", "stdio", "-nic", "none", "-no-reboot",
     ]
+    if kernel is not None:
+        command.extend(["-kernel", kernel])
+    command.extend(qemu_args)
     if payload is not None:
         command.extend(["-initrd", payload])
     with Popen(command, stdin=PIPE, stdout=PIPE, stderr=STDOUT) as guest:
         data = bytearray()
-        deadline = monotonic() + 15
+        deadline = monotonic() + timeout
         position = 0
         try:
             steps = [*interactions, (marker, None)]
