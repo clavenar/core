@@ -327,10 +327,16 @@ def native_steps(spec, release):
             raise ValueError("the organizer scratch data differs from its declared SHA-256")
         expectation.update(source_path="/work/" + source_name, input_sha256=input_digest,
                            publication_path="/work/" + destination)
-        admitted = release.get("native_organizer")
-        if admitted is not None:
+        admitted = release.get("native_organizer", {})
+        worker_pin = admitted.get("worker_sha256")
+        worker = "external2" if worker_pin else "hello"
+        expectation["agent_program"] = worker
+        if admitted:
             expectation["expected_definition_sha256"] = admitted["plan_sha256"]
-        return native_organizer_steps(network, policy_status, audit, source_name, destination, source_text), expectation
+        if worker_pin:
+            expectation["expected_worker_sha256"] = worker_pin
+        return native_organizer_steps(network, policy_status, audit, source_name, destination,
+                                      source_text, worker, worker_pin), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
@@ -347,7 +353,8 @@ def native_steps(spec, release):
     return steps, expectation
 
 
-def native_organizer_steps(network, policy_status, audit, source_name, destination, source_text):
+def native_organizer_steps(network, policy_status, audit, source_name, destination, source_text, worker, worker_pin):
+    pin = f" --agent-sha256 {worker_pin}" if worker_pin else ""
     source = "/work/" + source_name
     contents = source_text.encode("ascii") + b"\r\n"
     write = f"write --hex {source} {contents.hex()}"
@@ -358,17 +365,17 @@ def native_organizer_steps(network, policy_status, audit, source_name, destinati
         (f"cat {source}", rb"(?m)^" + re.escape(source_text.encode("ascii")) + rb"\r?$"),
         ("goal create --durable --children 2 --allow-tool text.search@1 --reply-bytes 1042 "
          f"--read-under /work --read-bytes 64 --rename-under /work --preserve-file {source} "
-         f"--require-rename-review echo {network}", CREATED),
+         f"--require-rename-review echo {network}{pin}", CREATED),
         *policy_status,
         ("goal observe --on-publication echo", rb"(?m)^goal monitor=(?P<monitor_id>" + HANDLE + rb")\r?$"),
         (f"goal grant-file --stage-rename --destination {destination} --delegate-to grep --argument Hello {source}",
          b"file granted"),
-        ("agent run --suspended hello --plan organize-file@5", LAUNCHED),
+        (f"agent run --suspended {worker} --plan organize-file@5", LAUNCHED),
         ("agent status",
          rb"(?m)^definition=organize-file@5 sha256=(?P<definition_sha256>[0-9a-f]{64})\r?\n"
          rb"Suspended child=(?P<suspended_organizer>" + HANDLE + rb")\r?$"),
         ("agent resume", rb"(?m)^agent resumed\r?$"),
-        ("wait hello", rb"(?m)^hello exited 0x0000000000000000\r?$"),
+        (f"wait {worker}", rb"(?m)^" + worker.encode("ascii") + rb" exited 0x0000000000000000\r?$"),
         ("goal audit",
          rb"(?m)^agent=" + HANDLE + rb" program=grep bytes=1024 file=yes accepted child=(?P<search_helper>"
          + HANDLE + rb") caller=agent caller_child=(?P<search_caller>" + HANDLE
@@ -628,8 +635,9 @@ class MachineGoal:
         pattern = self.steps[self.index][1]
         match = re.search(pattern, response)
         if match is None:
-            if (self.receipt["definition"] in NATIVE_GOALS and self.steps[self.index][0] == "wait hello"
-                    and b"hello cancelled reason=deadline" in response.splitlines()):
+            worker = self.receipt.get("agent_program", "hello")
+            if (self.receipt["definition"] in NATIVE_GOALS and self.steps[self.index][0] == f"wait {worker}"
+                    and f"{worker} cancelled reason=deadline".encode("ascii") in response.splitlines()):
                 self.receipt["failure"] = "goal-deadline"
             if (self.receipt["definition"] == NATIVE_INSPECT_GOAL
                     and b"agent native MCP checkpoint peer policy mismatch" in response.splitlines()):
