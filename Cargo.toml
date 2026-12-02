@@ -2,6 +2,7 @@
 members = [
     "crates/clv-abi",
     "crates/clv-wasm",
+    "hosted/clavenard",
     "native/kernel",
     "native/kernel/portable",
     "userspace/libclv",

@@ -121,6 +121,29 @@ mass-storage device.
 python3 -B tests/verify_amd64_media.py "$bundle" --require-reproducible --usb
 ```
 
+## Run the Hosted control daemon
+
+The Hosted daemon runs directly on Linux. The initial local protocol
+reports the Linux backend through a same-user Unix socket. It uses the
+repository Rust toolchain and a Linux linker.
+
+```sh
+cargo build --locked -p clavenard
+runtime=$(mktemp -d)
+target/debug/clavenard serve "$runtime" &
+daemon=$!
+while [ ! -S "$runtime/clavenard.sock" ]; do
+  kill -0 "$daemon" || break
+  sleep 0.1
+done
+target/debug/clavenard features "$runtime"
+kill "$daemon"
+wait "$daemon" || :
+rm -r -- "$runtime"
+```
+
+The response contains protocol version 1 and backend `linux`.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
