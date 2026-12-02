@@ -850,8 +850,8 @@ def main() -> int:
     if args.add_to_tree and (tree_source is None or not args.retain_tree or args.tree_file):
         parser.error("--add-to-tree requires an approved tree and --retain-tree")
     if args.tree_file:
-        if tree_source is None or not args.retain_tree:
-            parser.error("--tree-file requires an approved tree and --retain-tree")
+        if tree_source is None:
+            parser.error("--tree-file requires an approved tree")
         try:
             provenance = select_tree_file(base, args.tree_file, tree_source)
         except ValueError as error:
@@ -921,11 +921,14 @@ def main() -> int:
         parser.error("tree handoff requires a standalone machine record")
     if args.add_to_tree and definition != "publish-note":
         parser.error("--add-to-tree requires the publish-note goal")
-    tree_read_only = tree_source is not None and not (args.tree_file or args.add_to_tree)
+    file_update = args.tree_file is not None and definition in ("rename-input", "replace-input", "delete-input")
+    if file_update and not args.retain_tree:
+        parser.error("a tree file update requires --retain-tree")
+    tree_read_only = tree_source is not None and not (file_update or args.add_to_tree)
     if tree_read_only and goal and goal.output_path:
         parser.error("approved tree handoff is read-only")
-    if args.tree_file and definition not in ("rename-input", "replace-input", "delete-input"):
-        parser.error("--tree-file requires a rename-input, replace-input or delete-input goal")
+    if args.tree_file and not file_update and definition != "inspect-tree":
+        parser.error("--tree-file requires an inspection or reviewed tree update")
     if definition in ("replace-input", "delete-input") and not args.tree_file:
         parser.error(f"{definition} requires --tree-file")
     if args.native_tap and any((tree_source, args.input_from_machine, args.checkpoint_from_machine, args.rank_result)):
