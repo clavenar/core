@@ -327,6 +327,9 @@ def native_steps(spec, release):
             raise ValueError("the organizer scratch data differs from its declared SHA-256")
         expectation.update(source_path="/work/" + source_name, input_sha256=input_digest,
                            publication_path="/work/" + destination)
+        admitted = release.get("native_organizer")
+        if admitted is not None:
+            expectation["expected_definition_sha256"] = admitted["plan_sha256"]
         return native_organizer_steps(network, policy_status, audit, source_name, destination, source_text), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
@@ -646,6 +649,10 @@ class MachineGoal:
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
             raise ValueError("guest review did not come from a separate launch in this goal")
+        expected_definition = self.receipt.get("expected_definition_sha256")
+        if ("definition_sha256" in fields and expected_definition
+                and fields["definition_sha256"] != expected_definition):
+            raise ValueError("the guest organizer definition differs from its measured release")
         if "search_caller" in fields and (fields.pop("search_caller") != self.receipt["child_id"]
                                           or fields["search_helper"] == self.receipt["child_id"]):
             raise ValueError("local search did not come from a scoped helper of this organizer")
