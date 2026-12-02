@@ -69,7 +69,10 @@ of goal creation request layouts in `a1`, a bitmap of accepted egress policies
 in `a2` and the largest request size in bytes in `a3`. Layout version
 `n` occupies bit `n - 1`. Each egress policy occupies the bit at its
 numeric value. The current kernel returns `0x7ff`, `0x7` and `280`.
-This query is silent. The SDK exposes it as `clv::goal::running_create_support()`.
+This query is silent on kernels that implement it. The SDK exposes it as
+`clv::goal::running_create_support()`. The wrapper returns `None` if an
+older kernel replies with the ordinary probe result. A reply with this
+marker must report at least 88 bytes and a multiple of eight bytes.
 
 For other input values, call 0 returns 42 in `a0`. It prints
 `task N user probe` for ordinary callers and returns silently for guest-only
@@ -997,7 +1000,7 @@ bits 0–3 for the probe, initialization, discovery and invocation grants
 respectively. Admission clears the operation's bit. The configured
 peer timeout in milliseconds is returned in `a2`. The shell reads
 these settings through `goal status --https`.
-Bit 13 enables a finite HTTPS transmit allowance in versions 4–7. A clear bit
+Bit 13 enables a finite HTTPS transmit allowance in versions 4–11. A clear bit
 gives an unlimited allowance. Versions 1–3 have an unlimited transmit balance.
 
 Bit 14 sets the guest-only policy for the lifetime of the goal. This blocks
@@ -1012,7 +1015,7 @@ owner can collect normal console output and approve local file publication.
 Bits 14 and 20 are mutually exclusive. Clearing both selects grant-controlled
 egress. [Offline walkthrough](qemu-walkthroughs.md#keep-a-reviewed-goal-offline) · [Guest-only walkthrough](qemu-walkthroughs.md#use-a-guest-only-goal)
 
-Bit 15 enables a finite HTTPS receive allowance in version 7, including a
+Bit 15 enables a finite HTTPS receive allowance in versions 7–11, including a
 zero-byte allowance. Earlier versions and requests with bit 15 clear have
 an unlimited receive balance.
 
