@@ -8,7 +8,8 @@ import re
 from boot_bundle import read_limited
 from host_json import decode_json
 
-from machine_artifact import EMPTY_TREE, approved_tree, image_inventory, install_verified, tree_receipt
+from machine_artifact import EMPTY_TREE, approved_tree, image_inventory, install_verified, retain_tree, tree_receipt
+from machine_record import MachineRecord, runtime_directory
 
 
 STORAGE_RECEIPT = ("state", "generation", "checksum", "revision", "batch_sha256")
@@ -46,6 +47,25 @@ def verify_tree_backup(path, pin):
     image, document = load_tree_backup(path, pin)
     return {"backup_sha256": pin, "source_machine_id": document["source_machine_id"],
             "tree": document["tree"], **image_inventory(image)}
+
+
+def restore_tree_backup(path, pin, directory):
+    image, document = load_tree_backup(path, pin)
+    record = MachineRecord(directory, None, None, None)
+    try:
+        record.update("starting", transport="offline-restore", restored_from={
+            "source_machine_id": document["source_machine_id"], "backup_sha256": pin,
+        })
+        with runtime_directory(record):
+            scratch = record.directory / "runtime" / "scratch-tree.img"
+            scratch.write_bytes(image)
+            storage = document["storage"]
+            tree = retain_tree(scratch, record.directory, storage)
+            record.update("starting", storage=storage, tree=tree)
+            record.finish("finished", 0)
+        return record.data
+    finally:
+        record.close()
 
 
 def backup_tree(directory, digest, output):
