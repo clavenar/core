@@ -464,12 +464,13 @@ def verify_upgrade(previous, candidate, revision=None):
         return {"architecture": bundle.arch, "revision": bundle.metadata["git_revision"],
                 "core_version": bundle.metadata["kernel_version"], "manifest_sha256": bundle.manifest_sha256}
 
-    checks = ["tree"]
+    checks = ["tree", "checkpoint-resume"]
     for bundle in (previous, candidate):
         verify_boot(bundle)
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
         verify_tree(previous, candidate, directory)
+        verify_checkpoint(previous, candidate, directory)
         if previous.metadata.get("extended_tree_template"):
             verify_extended_tree(previous, candidate, directory)
             checks.append("extended-tree")
