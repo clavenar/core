@@ -731,7 +731,7 @@ def select_tree_file(base, path, tree):
     data = base.files.get(path.encode("utf-8"))
     if data is None:
         raise ValueError("the selected file is absent from the approved tree")
-    return {"guest_path": path, "sha256": sha256(data).hexdigest(),
+    return {"guest_path": path, "sha256": sha256(data).hexdigest(), "bytes": len(data),
             "tree_sha256": tree["sha256"], "machine_id": tree["machine_id"]}
 
 
