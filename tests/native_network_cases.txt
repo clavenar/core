@@ -189,3 +189,4 @@ mcp-call mcp_invocation_tool_error
 mcp-call mcp_invocation_tool_error_bad_content
 mcp-call mcp_invocation_unicode_control
 mcp-call mcp_invocation_unicode_linebreak
+mcp-call mcp_invocation_unicode_result
