@@ -209,7 +209,7 @@ SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
 def native_steps(spec, release):
-    if set(spec) != {"schema", "definition", "peer", "reply"}:
+    if set(spec) - {"timeout_ms"} != {"schema", "definition", "peer", "reply"}:
         raise ValueError("a native network goal requires a peer and the expected text")
     peer, reply = spec["peer"], spec["reply"]
     anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
@@ -217,6 +217,9 @@ def native_steps(spec, release):
         raise ValueError("the measured native profile does not include that HTTPS peer")
     if not isinstance(reply, str) or not re.fullmatch(r"[ -~]{1,63}", reply):
         raise ValueError("expected 1 to 63 printable ASCII characters for the native response")
+    timeout = spec.get("timeout_ms", 5000)
+    if type(timeout) is not int or not 100 <= timeout <= 30000:
+        raise ValueError("native goal timeout must be between 100 and 30000 milliseconds")
     operation = NATIVE_GOALS[spec["definition"]]
     wire_reply = reply.encode("ascii") + (b"\n" if operation == "https-probe" else b"")
     reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
@@ -230,7 +233,7 @@ def native_steps(spec, release):
     steps = (
         (None, b"Clavenar kernel booted"),
         (f"goal create --reply-bytes {len(wire_reply)} --allow-{operation} --https-peer {peer} "
-         "--https-tx-bytes 32768 --https-rx-bytes 32768", CREATED),
+         f"--https-tx-bytes 32768 --https-rx-bytes 32768 --timeout-ms {timeout}", CREATED),
         (f"agent run hello --{operation}", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("recv hello", reply_pattern),
@@ -423,7 +426,7 @@ class MachineGoal:
 
         if spec["definition"] in NATIVE_GOALS:
             self.receipt.update(peer=spec["peer"], operation=NATIVE_GOALS[spec["definition"]],
-                                expected_reply_sha256=response_digest)
+                                expected_reply_sha256=response_digest, timeout_ms=spec.get("timeout_ms", 5000))
 
         change = file_update(spec["definition"], provenance, self.output_path, self.output_sha256)
         if change:
@@ -463,6 +466,9 @@ class MachineGoal:
         pattern = self.steps[self.index][1]
         match = re.search(pattern, response)
         if match is None:
+            if (self.receipt["definition"] in NATIVE_GOALS and self.steps[self.index][0] == "wait hello"
+                    and b"hello cancelled reason=deadline" in response.splitlines()):
+                self.receipt["failure"] = "goal-deadline"
             raise ValueError("guest did not confirm the requested goal step")
         # Devices may finish the accepted save on either side of the prompt.
         if (self.receipt["definition"] == "pause-search" and pattern == LAUNCHED
