@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -63,10 +64,16 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         return confirm_portable_archive(runtime, daemon, goal, publication, output, handoff=handoff)
 
 
-def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None):
+def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, metric="bytes"):
     from hosted_release import wasm_profile
 
-    profile = wasm_profile(bundle, pin, launcher, file_counter=True)
+    if metric not in ("bytes", "words"):
+        raise ValueError("expected a file measurement of bytes or words")
+    profile = wasm_profile(bundle, pin, launcher, file_counter=metric == "bytes", file_words=metric == "words")
+    maximum = profile.get("input_max_bytes", 64)
+    if len(data) > maximum:
+        raise ValueError(f"the {metric} measurement accepts at most {maximum} input bytes")
+    value = len(data) if metric == "bytes" else len(re.findall(rb"[\x21-\xff]+", data))
     module_pin = profile["module"]["sha256"]
     input_pin = sha256(data).hexdigest()
     def measure(runtime, goal):
@@ -77,7 +84,7 @@ def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None):
         assert summary["worker_sha256"] == profile["worker"]["sha256"], summary
         observed = require(runtime, "goal-result", "goal-result", id=goal)
         result = bytes.fromhex(observed["stdout_hex"])
-        assert result == len(data).to_bytes(4, "little"), observed
+        assert result == value.to_bytes(4, "little"), observed
         audit = confirm_portable_audit(runtime, goal, summary)
         assert audit["record"]["input"].get("native_tree") == native_tree, audit
         return {"module_sha256": module_pin, "input_sha256": input_pin,
