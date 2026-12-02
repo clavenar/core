@@ -5,11 +5,12 @@ from hashlib import sha256
 import os
 import json
 from pathlib import Path
+import sys
 import re
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-from test_amd64 import boot_until, pci_disk
+from test_amd64 import ROOT, boot_until, pci_disk
 from verify_native_pair import managed, owner_action, release, review_tree
 from machine_goal import public_rank_result
 from boot_bundle import boot_bundle, verify_release_files
@@ -176,9 +177,32 @@ def recover_managed_tree(bundle, scratch, source, approval, *boot_options, name)
     return report
 
 
+def measure_firmware_input_in_hosted(hosted, scratch, restored, tree):
+    from verify_hosted_wasm import verify_file_counter
+
+    expected = sha256(b"approved").hexdigest()
+    output = scratch / "approved-firmware.txt"
+    exported = owner_action("--export-tree", restored, "--tree-sha256", tree["tree_sha256"],
+                            "--tree-file", "/work/note.txt", "--artifact-sha256", expected, "--output", output)
+    data = output.read_bytes()
+    source = exported["native_tree"]
+    if (source["source_machine_id"] != tree["producer"]
+            or source["approved_machine_id"] != tree["approved_source"]
+            or source["backup_sha256"] != tree["backup_sha256"] or source["file_sha256"] != expected
+            or source["tree_sha256"] != tree["tree_sha256"] or sha256(data).hexdigest() != expected):
+        raise ValueError("Hosted input differs from the approved firmware archive and file")
+    measurements = {
+        metric: verify_file_counter(*hosted, data, native_tree=source, metric=metric)
+        for metric in tree["file_measurements"]
+    }
+    if measurements != tree["file_measurements"]:
+        raise ValueError("Hosted did not reproduce the archived native firmware measurements")
+    return measurements, source
+
+
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
-                 managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None):
+                 managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None, hosted=None):
     manifest, _ = verify_release_files(directory, manifest_sha256)
     target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
@@ -196,6 +220,21 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         rv64 = release(rv64_bundle, rv64_pin)
         if rv64.arch != "rv64" or rv64.metadata["git_revision"] != identity["revision"]:
             raise ValueError("RV64 firmware journal recovery requires the paired release revision")
+    if hosted is not None:
+        sys.path.insert(0, str(ROOT / "xtask"))
+        from hosted_release import verify_bundle
+
+        hosted_bundle, hosted_pin, _ = hosted
+        build = verify_bundle(hosted_bundle, hosted_pin)["build"]
+        if (not managed_boot or build.get("native_tree_input") != 1
+                or build["git_revision"] != identity["revision"]
+                or build["core_kernel_version"] != identity["version"]):
+            raise ValueError("Hosted firmware input verification requires the paired release revision")
+        for identifier, field in (("text_bytes", "portable_file_counter_sha256"),
+                                  ("text_words", "portable_word_counter_sha256")):
+            module = identity.get(identifier, {}).get("sha256")
+            if module != build.get(field):
+                raise ValueError(f"the hosted firmware input profile differs for {identifier}")
     banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
     with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
         scratch = Path(scratch)
@@ -241,6 +280,10 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             managed_tree = recover_managed_tree(native, scratch, restored, approval, *boot_options, name="uefi")
             if rv64 is not None:
                 managed_tree["rv64"] = recover_managed_tree(rv64, scratch, restored, approval, name="rv64")
+            if hosted is not None:
+                measurements, origin = measure_firmware_input_in_hosted(hosted, scratch, restored, managed_tree)
+                managed_tree["hosted_file_measurements"] = measurements
+                managed_tree["hosted_input_source"] = origin
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
@@ -264,17 +307,27 @@ if __name__ == "__main__":
     parser.add_argument("--managed", action="store_true", help="also qualify the leased standalone firmware path")
     parser.add_argument("--rv64-bundle", type=Path, help="qualify read-only RV64 recovery of the managed UEFI journal")
     parser.add_argument("--rv64-sha256", help="pin the matching RV64 release")
+    parser.add_argument("--hosted-bundle", type=Path, help="qualify Hosted consumption of the approved firmware file")
+    parser.add_argument("--hosted-sha256", type=digest_argument, help="pin the matching Hosted release")
+    parser.add_argument("--bubblewrap", type=Path, help="use this executable for Hosted file measurement")
     parser.add_argument("--json", action="store_true", help="print the measured firmware acceptance result")
     args = parser.parse_args()
     if bool(args.rv64_bundle) != bool(args.rv64_sha256):
         parser.error("--rv64-bundle and --rv64-sha256 are used together")
     if args.rv64_bundle and not args.managed:
         parser.error("RV64 recovery requires --managed")
+    hosted = None
+    hosted_arguments = (args.hosted_bundle, args.hosted_sha256, args.bubblewrap)
+    if any(value is not None for value in hosted_arguments):
+        if not (all(hosted_arguments) and args.managed):
+            parser.error("Hosted verification requires --managed, a pinned Hosted bundle and --bubblewrap")
+        hosted = args.hosted_bundle.resolve(), args.hosted_sha256, args.bubblewrap.resolve()
     receipt = verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
                  require_reproducible=args.require_reproducible, usb=args.usb,
                            manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed,
                            rv64_bundle=args.rv64_bundle, rv64_pin=args.rv64_sha256,
-                           code_pin=args.firmware_code_sha256, variables_pin=args.firmware_vars_sha256)
+                           code_pin=args.firmware_code_sha256, variables_pin=args.firmware_vars_sha256,
+                           hosted=hosted)
     if args.json:
         print(json.dumps(receipt, sort_keys=True))
     else:
