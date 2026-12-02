@@ -50,4 +50,5 @@ syscall_numbers! {
     SYS_AGENT_RUN = 38,
     SYS_AGENT_STATUS = 39,
     SYS_AGENT_SUSPEND = 40,
+    SYS_AGENT_RESUME = 41,
 }
