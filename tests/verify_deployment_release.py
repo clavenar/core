@@ -259,6 +259,7 @@ def main():
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
     from native_tap import tap_name
 
+    parser.add_argument("--qualify-standalone", action="store_true", help="run the pinned Phase 15 deployment qualification")
     parser.add_argument("--native-recovery", action="store_true", help="qualify both native checkpoint and tree handoffs")
     parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
@@ -273,6 +274,12 @@ def main():
     parser.add_argument("--file-experiment", action="store_true", help="compare native word-count trials from the approved firmware archive")
     parser.add_argument("--experiment-resources", action="store_true", help="include delegated cgroup usage in the file trials")
     options = parser.parse_args()
+    if options.qualify_standalone:
+        if not (options.revision and options.rv64_sha256 and options.amd64_sha256
+                and options.native_tap and options.bubblewrap):
+            parser.error("--qualify-standalone requires the source revision, both native pins, a TAP and Bubblewrap")
+        options.require_reproducible = True
+        options.native_recovery = True
     if (options.previous_hosted_bundle is None) != (options.previous_hosted_sha256 is None):
         parser.error("--previous-hosted-bundle and --previous-hosted-sha256 are used together")
     if options.previous_hosted_bundle is not None and options.bubblewrap is None:
