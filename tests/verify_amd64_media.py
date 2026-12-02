@@ -19,6 +19,7 @@ from qemu_native import uefi_arguments
 def boot_media(image, code, initial_variables, directory, banner, *, commands, disk=(), usb=False):
     variables = directory / "vars.fd"
     copyfile(initial_variables, variables)
+    variables.chmod(0o600)
     medium = "usb" if usb else "optical"
     args = (*uefi_arguments(image, code, variables, medium), *disk)
     interactions = []
@@ -96,6 +97,9 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         boot_image = snapshot(directory / media["file"], scratch / media["file"],
                               media["sha256"], maximum=64 * 1024 * 1024)
         image = boot_image.path
+        firmware = snapshot(code, scratch / "code.fd", None, maximum=8 * 1024 * 1024)
+        variables = snapshot(initial_variables, scratch / "initial-vars.fd", None, maximum=8 * 1024 * 1024)
+        code, initial_variables = firmware.path, variables.path
         if check_contents:
             checked_media_contents(image, scratch, kernel_pin, initrd_pin)
         model_size = (directory / "text_rank.wasm").stat().st_size
@@ -121,6 +125,7 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
+            "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
             "accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "usb": usb, "checked_contents": check_contents,
             "score": 9, "journal": journal}
 
