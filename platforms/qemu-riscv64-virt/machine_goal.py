@@ -418,7 +418,7 @@ def inspect_tree(spec, tree):
 
 
 def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
-    if (set(spec) - {"metric"} != {"schema", "definition", "path", "input_sha256"}
+    if (set(spec) - {"metric", "private"} != {"schema", "definition", "path", "input_sha256"}
             or provenance is None or tree is None):
         raise ValueError("measure-input requires a selected file from an approved tree")
     path = provenance["guest_path"]
@@ -428,13 +428,15 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
     metric = spec.get("metric", "bytes")
     if not isinstance(metric, str) or metric not in INPUT_METRICS:
         raise ValueError("expected a portable input metric of bytes or words")
+    private = spec.get("private", False)
+    if type(private) is not bool:
+        raise ValueError("measure-input private must be a boolean")
     identifier, maximum = INPUT_METRICS[metric]
     value = provenance["bytes"]
     if not 0 <= value <= maximum:
         raise ValueError(f"the {metric} measurement accepts at most {maximum} input bytes")
     if input_data is None or len(input_data) != value or sha256(input_data).hexdigest() != provenance["sha256"]:
         raise ValueError("the selected input differs from its approved tree bytes")
-    expected = value if metric == "bytes" else len(re.findall(rb"[\x21-\xff]+", input_data))
     counter = (release or {}).get(identifier)
     worker = (release or {}).get("local_rank", {}).get("worker_sha256")
     if bundle is None or counter is None or worker is None:
@@ -447,25 +449,43 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
         raise ValueError("the measured file counter exceeds the shell command limit")
     stdin = path.rsplit("/", 1)[1]
     pin = provenance["sha256"]
-    audit = (
-        rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") source=file args=0 "
-        + rb"fuel=1024 stdout=disabled "
-        + b"expected_sha256=" + counter["sha256"].encode("ascii")
-        + rb" reply=value reply_bytes=4 queued=yes collected=yes completion=exited "
-        + f"verified_module_bytes={len(module)} ".encode("ascii")
-        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) stdin=bound expected_stdin_sha256="
-        + pin.encode("ascii") + f" verified_stdin_bytes={value}".encode("ascii") + rb"\r?$"
-    )
+    audit_prefix = (rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE
+                    + rb") source=file args=0 fuel=1024 stdout=disabled ")
+    verified_sizes = f"verified_module_bytes={len(module)} ".encode("ascii")
+    stdin_size = f" verified_stdin_bytes={value}".encode("ascii")
+    measurement = {}
+    if private:
+        policy = " --egress guest-only"
+        collect = (
+            ("wait external", rb"(?m)^external exited \(detail protected\)"),
+            ("recv external", rb"(?m)^protected reply pending"),
+        )
+        audit = (audit_prefix + rb"reply=value reply_bytes=4 queued=yes collected=no completion=exited "
+                 + verified_sizes + rb"stdin=bound" + stdin_size + rb"\r?$")
+    else:
+        policy = ""
+        collect = (
+            ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
+            ("recv external", rb"(?m)^Wasm result (?P<measured_value>[0-9]+)\r?$"),
+        )
+        audit = (
+            audit_prefix + b"expected_sha256=" + counter["sha256"].encode("ascii")
+            + rb" reply=value reply_bytes=4 queued=yes collected=yes completion=exited "
+            + verified_sizes + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) stdin=bound expected_stdin_sha256="
+            + pin.encode("ascii") + stdin_size + rb"\r?$"
+        )
+        expected = value if metric == "bytes" else len(re.findall(rb"[\x21-\xff]+", input_data))
+        measurement.update(expected_value=expected,
+                           expected_result_sha256=sha256(expected.to_bytes(4, "little")).hexdigest())
     steps = (
         *inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree),
         (write, rb"(?m)^" + re.escape(write.encode("ascii")) + rb"\r?$"),
-        (f"goal create --read-under /work --read-bytes {len(module) + value} --reply-bytes 4 "
+        (f"goal create{policy} --read-under /work --read-bytes {len(module) + value} --reply-bytes 4 "
          f"--agent-sha256 {worker}", CREATED),
         ("goal grant-file --directory /work", b"file granted"),
         (f"agent run external --wasm-file {COUNTER_GUEST_FILE} --module-sha256 {counter['sha256']} "
          f"--fuel 1024 --wasi-stdin {stdin} --stdin-sha256 {pin}", LAUNCHED),
-        ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
-        ("recv external", rb"(?m)^Wasm result (?P<measured_value>[0-9]+)\r?$"),
+        *collect,
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal audit --wasm", audit),
         ("goal budget", rb"(?m)^available=0 reserved=0 spent=4\r?$"),
@@ -475,8 +495,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
     )
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
                    "module_bytes": len(module), "agent_program": "external", "expected_worker_sha256": worker,
-                   "metric": metric, "expected_value": expected, "fuel_limit": 1024,
-                   "expected_result_sha256": sha256(expected.to_bytes(4, "little")).hexdigest()}
+                   "metric": metric, "private": private, "fuel_limit": 1024, **measurement}
 
 
 def reflex_steps(spec):
@@ -792,7 +811,7 @@ class MachineGoal:
             if fields["read_bytes"] != expected_reads:
                 raise ValueError("Wasm read count differs from the admitted module and input sizes")
         if "wasm_child" in fields and (fields.pop("wasm_child") != self.receipt["child_id"]
-                                       or fields["result_sha256"] != self.receipt["expected_result_sha256"]):
+                                       or fields.get("result_sha256") != self.receipt.get("expected_result_sha256")):
             raise ValueError("Wasm result audit differs from the measured input or launched worker")
         if "measured_value" in fields:
             measured = int(fields.pop("measured_value"))
