@@ -100,20 +100,20 @@ pub fn observed_operation(operation: &Operation) -> Option<(&GoalId, EventCatego
     }
 }
 
+pub fn is_denial(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::Conflict
+            | ErrorCode::Forbidden
+            | ErrorCode::InvalidRequest
+            | ErrorCode::InvalidState
+            | ErrorCode::Limit
+    )
+}
+
 pub fn reason(reply: &Reply) -> Option<ErrorCode> {
     match reply {
-        Reply::Error { code, .. }
-            if matches!(
-                code,
-                ErrorCode::Conflict
-                    | ErrorCode::Forbidden
-                    | ErrorCode::InvalidRequest
-                    | ErrorCode::InvalidState
-                    | ErrorCode::Limit
-            ) =>
-        {
-            Some(*code)
-        }
+        Reply::Error { code, .. } if is_denial(*code) => Some(*code),
         _ => None,
     }
 }
@@ -128,6 +128,15 @@ pub fn record(
     let sequence = latest(&tx, goal)?.checked_add(1).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "goal event sequence exhausted")
     })?;
+    crate::reflex::observe(
+        &tx,
+        goal,
+        DenialEvent {
+            sequence,
+            category,
+            reason,
+        },
+    )?;
     let category = serde_json::to_string(&category)?;
     let reason = serde_json::to_string(&reason)?;
     tx.execute(
@@ -237,7 +246,7 @@ fn counts(database: &Connection, goal: &GoalId) -> io::Result<Vec<EventCount>> {
     Ok(counts)
 }
 
-fn latest(database: &Connection, goal: &GoalId) -> io::Result<i64> {
+pub fn latest(database: &Connection, goal: &GoalId) -> io::Result<i64> {
     database
         .query_row(
             "SELECT coalesce(max(sequence),0) FROM goal_events WHERE goal_id=?1",

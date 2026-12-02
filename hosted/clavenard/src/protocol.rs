@@ -6,6 +6,7 @@ use crate::events::{EventLog, EventQuery};
 use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::publication::Publication;
+use crate::reflex::{Rule, Watch};
 use crate::sandbox::{InputReceipt, SandboxInfo};
 use crate::tool_ledger::{ToolBudget, ToolReceipt};
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,13 @@ pub enum Operation {
     GoalResult {
         id: GoalId,
     },
+    ReflexArm {
+        id: GoalId,
+        rule: Rule,
+    },
+    ReflexStatus {
+        id: GoalId,
+    },
     GoalEvents {
         id: GoalId,
         #[serde(default)]
@@ -190,6 +198,10 @@ pub enum Reply {
     GoalResult {
         id: GoalId,
         stdout_hex: String,
+    },
+    ReflexWatch {
+        id: GoalId,
+        watch: Watch,
     },
     GoalEvents {
         id: GoalId,

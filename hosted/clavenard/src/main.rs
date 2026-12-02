@@ -9,6 +9,7 @@ mod local;
 mod protocol;
 
 mod publication;
+mod reflex;
 mod sandbox;
 mod seccomp;
 mod signals;
@@ -42,6 +43,8 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET [--mcp-evidence REQUEST]
        clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
+       clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD
+       clavenard reflex ABSOLUTE_RUNTIME_DIR status GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -261,6 +264,30 @@ fn publication_operation(args: impl Iterator<Item = OsString>) -> io::Result<Ope
     }
 }
 
+fn reflex_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    let args = args
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid())?;
+    match args.as_slice() {
+        [verb, goal, category, reason, threshold] if verb == "arm" => Ok(Operation::ReflexArm {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+            rule: reflex::Rule {
+                category: serde_json::from_value(serde_json::Value::String(category.clone()))
+                    .map_err(|_| invalid())?,
+                reason: serde_json::from_value(serde_json::Value::String(reason.clone()))
+                    .map_err(|_| invalid())?,
+                threshold: threshold.parse().map_err(|_| invalid())?,
+            },
+        }),
+        [verb, goal] if verb == "status" => Ok(Operation::ReflexStatus {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+        }),
+        _ => Err(invalid()),
+    }
+}
+
 fn display(response: protocol::Response) -> io::Result<ExitCode> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, &response)?;
@@ -318,6 +345,7 @@ fn run() -> io::Result<ExitCode> {
         Some("publication") => publication_operation(args)?,
         Some("tool") => tool_operation(args)?,
         Some("model") => model_operation(args)?,
+        Some("reflex") => reflex_operation(args)?,
         Some("goal") => goal_operation(args)?,
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     };

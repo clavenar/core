@@ -1,5 +1,7 @@
 //! Owned goal records for the Linux control plane.
 
+mod reflex_api;
+
 use crate::broker::{ActiveEffect, Broker, EffectKind, ProviderOutcome};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
@@ -317,6 +319,8 @@ impl Goals {
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
+            Operation::ReflexArm { id, rule } => self.arm_reflex(owner, id, rule),
+            Operation::ReflexStatus { id } => self.reflex_status(owner, id),
             Operation::GoalEvents { id, query } => self.event_log(owner, id, &query),
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),

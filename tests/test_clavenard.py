@@ -161,7 +161,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 11)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -437,6 +437,7 @@ class ControlPlaneTest(unittest.TestCase):
                 require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
         with sqlite3.connect(state / "goals.sqlite3") as database:
             database.execute("DROP TABLE goal_event_counts")
+            database.execute("DROP TABLE goal_reflexes")
             database.execute("PRAGMA user_version=9")
         with serve(self.runtime, "--state", state):
             before = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
@@ -447,6 +448,26 @@ class ControlPlaneTest(unittest.TestCase):
             after = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
             self.assertEqual((after["last_sequence"], after["unclassified"], after["counters"][0]["total"]),
                              (72, 4, 68))
+
+    def test_threshold_watch_uses_only_new_matching_events(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 2}
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            armed = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)
+            self.assertEqual((armed["watch"]["after_sequence"], armed["watch"]["matches"]), (1, 0))
+            require(self.runtime, "model-reserve", "error", id=goal, request_id="wrong", tokens=30)
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            first = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual((first["state"], first["matches"]), ("armed", 1))
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            fired = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual((fired["state"], fired["matches"], fired["trigger"]["sequence"]), ("triggered", 2, 4))
+            for _ in range(35):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"], fired)
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

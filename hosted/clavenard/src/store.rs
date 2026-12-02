@@ -8,6 +8,7 @@ use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::protocol::ErrorCode;
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
+use crate::reflex::{self, Rule, Watch};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
@@ -17,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 10;
+const SCHEMA_VERSION: u32 = 11;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -338,6 +339,14 @@ impl Store {
         events::log(&self.connection, id, query)
     }
 
+    pub fn arm_reflex(&self, id: &GoalId, rule: Rule) -> io::Result<Watch> {
+        reflex::arm(&self.connection, id, rule)
+    }
+
+    pub fn reflex(&self, id: &GoalId) -> io::Result<Option<Watch>> {
+        reflex::get(&self.connection, id)
+    }
+
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {
         let changed = self
             .connection
@@ -365,7 +374,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=9)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=10)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -409,7 +418,10 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if version < 9 {
         tx.execute_batch(events::CREATE_LEDGER)?;
     }
-    tx.execute_batch(events::CREATE_COUNTERS)?;
+    if version < 10 {
+        tx.execute_batch(events::CREATE_COUNTERS)?;
+    }
+    tx.execute_batch(reflex::CREATE_LEDGER)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
