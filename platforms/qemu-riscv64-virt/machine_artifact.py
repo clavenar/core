@@ -196,6 +196,38 @@ def retain_tree(path, directory, storage):
     return {"state": "pending", **receipt}
 
 
+def verified_tree(path, expected, storage):
+    image = tree_image(path)
+    receipt = tree_receipt(image, storage)
+    if any(value != expected.get(key) for key, value in receipt.items()):
+        raise ValueError("retained tree differs from the recorded snapshot")
+    return image
+
+
+def decide_tree(directory, digest, approve):
+    if read_status(directory)["state"] != "finished":
+        raise ValueError("machine must finish successfully before tree review")
+    with (directory / "lease.lock").open("rb") as lock:
+        flock(lock, LOCK_EX)
+        machine = load_state(directory)
+        tree = machine.get("tree", {})
+        if machine["state"] != "finished" or tree.get("sha256") != digest:
+            raise ValueError("tree digest differs from the requested review")
+        goal = "approved" if approve else "rejected"
+        if tree["state"] not in ("pending", goal):
+            raise ValueError("the tree already has a different decision")
+        path = directory / "tree.img"
+        if approve:
+            verified_tree(path, tree, machine["storage"])
+        if tree["state"] != goal:
+            tree.update(state=goal, decision_unix_ns=time_ns())
+            write_state(directory, machine)
+        if not approve:
+            path.unlink(missing_ok=True)
+            sync_directory(directory)
+        return machine
+
+
 def verified_bytes(path, artifact):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source:

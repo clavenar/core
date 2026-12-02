@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
 from machine_artifact import (
-    approved_seed, artifact_path, cancel_and_revoke, decide_artifact, export_artifact, load_base, owner_status,
+    approved_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, load_base, owner_status,
 )
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -596,6 +596,9 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="host destination for an approved artifact")
     actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
     actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
+    actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
+    actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
+    parser.add_argument("--tree-sha256", type=digest_argument, help="pin the retained RamFS journal")
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
     actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
@@ -632,6 +635,17 @@ def main() -> int:
     if args.rank_result and (not args.standalone or not args.bundle_sha256
                              or not (args.run_goal == "local-rank" or args.goal_spec)):
         parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
+    tree_review = args.approve_tree or args.reject_tree
+    if tree_review is not None:
+        if args.tree_sha256 is None:
+            parser.error("tree review requires --tree-sha256")
+        try:
+            print(json.dumps(decide_tree(tree_review, args.tree_sha256, args.approve_tree is not None), sort_keys=True))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
+    if args.tree_sha256 is not None:
+        parser.error("--tree-sha256 requires a tree decision")
     if args.export_artifact is not None:
         if args.artifact_sha256 is None or args.output is None:
             parser.error("artifact export requires --artifact-sha256 and --output")
