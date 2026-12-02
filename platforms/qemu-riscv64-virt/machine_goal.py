@@ -288,6 +288,9 @@ class MachineGoal:
         if spec["definition"] == "local-rank":
             self.receipt["private"] = spec.get("private", False)
             self.receipt["module_bytes"] = release["local_rank"]["bytes"]
+            if not self.receipt["private"]:
+                self.receipt["counts"] = [spec["greetings"], spec["farewells"]]
+                self.receipt["module_sha256"] = release["local_rank"]["sha256"]
             self.receipt["fuel_limit"] = spec.get("fuel", 32)
 
     def use_standalone(self):

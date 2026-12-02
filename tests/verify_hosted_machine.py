@@ -75,6 +75,8 @@ def verify(bundle):
             assert usage["complete"] and usage["usage"]["cpu_usec"] > 0, usage
             proof = json.loads((state / "machines" / goal / "machine.json").read_bytes())
             assert proof["state"] == "finished" and proof["transport"] == "standalone", proof
+            assert proof["goal"]["module_sha256"] == backend["module_sha256"], proof
+            assert proof["goal"]["counts"] == backend["counts"], proof
             assert proof["release"]["manifest_sha256"] == config["bundle_sha256"], proof
             assert proof["goal"]["result_sha256"] == sha256(bytes.fromhex(result["stdout_hex"])).hexdigest()
             receipt = outcome["machine"]

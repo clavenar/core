@@ -90,6 +90,7 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score):
     assert record["architecture"] == architecture and record["accelerator"] == accelerator, record
     assert release["manifest_sha256"] == manifest, release
     assert release["local_rank"]["sha256"] == sha256(module).hexdigest(), release
+    assert goal["counts"] == [4, 1] and goal["module_sha256"] == sha256(module).hexdigest(), goal
     assert goal["state"] == "completed" and goal["score"] == score, goal
     assert goal["result_sha256"] == sha256(score.to_bytes(4, "little", signed=True)).hexdigest(), goal
     assert goal["read_bytes"] == len(module) and goal["reply_bytes"] == 4 and goal["cpu_ns"] > 0, goal
