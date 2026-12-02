@@ -320,6 +320,12 @@ impl Goals {
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::ReflexArm { id, rule } => self.arm_reflex(owner, id, rule),
+            Operation::ReflexCollect { id, generation } => {
+                self.change_reflex(owner, id, generation, crate::reflex::WatchChange::Collect)
+            }
+            Operation::ReflexDisarm { id, generation } => {
+                self.change_reflex(owner, id, generation, crate::reflex::WatchChange::Disarm)
+            }
             Operation::ReflexStatus { id } => self.reflex_status(owner, id),
             Operation::GoalEvents { id, query } => self.event_log(owner, id, &query),
             Operation::GoalUsage { id } => self.usage(owner, id),

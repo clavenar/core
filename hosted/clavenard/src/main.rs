@@ -44,6 +44,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
        clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD
+       clavenard reflex ABSOLUTE_RUNTIME_DIR <collect|disarm> GOAL GENERATION
        clavenard reflex ABSOLUTE_RUNTIME_DIR status GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
@@ -281,6 +282,15 @@ fn reflex_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operatio
                 threshold: threshold.parse().map_err(|_| invalid())?,
             },
         }),
+        [verb, goal, generation] if matches!(verb.as_str(), "collect" | "disarm") => {
+            let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
+            let generation = generation.parse().map_err(|_| invalid())?;
+            Ok(if verb == "collect" {
+                Operation::ReflexCollect { id, generation }
+            } else {
+                Operation::ReflexDisarm { id, generation }
+            })
+        }
         [verb, goal] if verb == "status" => Ok(Operation::ReflexStatus {
             id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
         }),

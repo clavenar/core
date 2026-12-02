@@ -128,6 +128,14 @@ pub enum Operation {
         id: GoalId,
         rule: Rule,
     },
+    ReflexCollect {
+        id: GoalId,
+        generation: u32,
+    },
+    ReflexDisarm {
+        id: GoalId,
+        generation: u32,
+    },
     ReflexStatus {
         id: GoalId,
     },

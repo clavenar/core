@@ -35,6 +35,8 @@ impl Rule {
 pub enum WatchState {
     Armed,
     Triggered,
+    Collected,
+    Disarmed,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -42,19 +44,28 @@ pub enum WatchState {
 pub struct Watch {
     pub rule: Rule,
     pub state: WatchState,
+    #[serde(default = "first_generation")]
+    pub generation: u32,
     pub after_sequence: i64,
     pub matches: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<DenialEvent>,
 }
 
+fn first_generation() -> u32 {
+    1
+}
+
 impl Watch {
     fn valid(&self) -> bool {
         self.rule.valid()
+            && self.generation > 0
             && self.after_sequence >= 0
             && match self.state {
-                WatchState::Armed => self.trigger.is_none() && self.matches < self.rule.threshold,
-                WatchState::Triggered => {
+                WatchState::Armed | WatchState::Disarmed => {
+                    self.trigger.is_none() && self.matches < self.rule.threshold
+                }
+                WatchState::Triggered | WatchState::Collected => {
                     self.matches == self.rule.threshold
                         && self.trigger.as_ref().is_some_and(|event| {
                             event.sequence > self.after_sequence && self.rule.accepts(event)
@@ -66,19 +77,25 @@ impl Watch {
 
 pub fn arm(database: &Connection, goal: &GoalId, rule: Rule) -> io::Result<Watch> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
-    if let Some(prior) = get(&tx, goal)? {
-        return if prior.state == WatchState::Armed && prior.rule == rule {
-            Ok(prior)
-        } else {
-            Err(io::Error::new(
+    let generation = match get(&tx, goal)? {
+        None => first_generation(),
+        Some(prior) if prior.state == WatchState::Armed && prior.rule == rule => return Ok(prior),
+        Some(prior) if matches!(prior.state, WatchState::Collected | WatchState::Disarmed) => {
+            prior.generation.checked_add(1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "watch generations exhausted")
+            })?
+        }
+        Some(_) => {
+            return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "goal already has a denial watch",
-            ))
-        };
-    }
+            ));
+        }
+    };
     let watch = Watch {
         rule,
         state: WatchState::Armed,
+        generation,
         after_sequence: events::latest(&tx, goal)?,
         matches: 0,
         trigger: None,
@@ -123,6 +140,55 @@ pub fn observe(database: &Connection, goal: &GoalId, event: DenialEvent) -> io::
         watch.trigger = Some(event);
     }
     write(database, goal, &watch)
+}
+
+#[derive(Clone, Copy)]
+pub enum WatchChange {
+    Disarm,
+    Collect,
+}
+
+pub fn change(
+    database: &Connection,
+    goal: &GoalId,
+    generation: u32,
+    action: WatchChange,
+) -> io::Result<Option<Watch>> {
+    let tx = database.unchecked_transaction().map_err(io::Error::other)?;
+    let Some(mut watch) = get(&tx, goal)? else {
+        return Ok(None);
+    };
+    if watch.generation != generation {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "watch generation has changed",
+        ));
+    }
+    watch.state = match (watch.state, action) {
+        (WatchState::Armed | WatchState::Disarmed, WatchChange::Disarm) => WatchState::Disarmed,
+        (WatchState::Triggered | WatchState::Collected, WatchChange::Collect) => {
+            WatchState::Collected
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "watch does not accept this transition",
+            ));
+        }
+    };
+    write(&tx, goal, &watch)?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(Some(watch))
+}
+
+pub fn disarm_pending(database: &Connection, goal: &GoalId) -> io::Result<()> {
+    if let Some(mut watch) = get(database, goal)?
+        && watch.state == WatchState::Armed
+    {
+        watch.state = WatchState::Disarmed;
+        write(database, goal, &watch)?;
+    }
+    Ok(())
 }
 
 fn write(database: &Connection, goal: &GoalId, watch: &Watch) -> io::Result<()> {

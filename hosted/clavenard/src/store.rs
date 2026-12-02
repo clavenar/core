@@ -8,7 +8,7 @@ use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::protocol::ErrorCode;
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
-use crate::reflex::{self, Rule, Watch};
+use crate::reflex::{self, Rule, Watch, WatchChange};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
@@ -155,6 +155,7 @@ impl Store {
             tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         }
         if summary.state == GoalState::Closed {
+            reflex::disarm_pending(&tx, &summary.id)?;
             publication::discard_pending(&tx, &summary.id)?;
         }
         tx.commit().map_err(io::Error::other)
@@ -341,6 +342,15 @@ impl Store {
 
     pub fn arm_reflex(&self, id: &GoalId, rule: Rule) -> io::Result<Watch> {
         reflex::arm(&self.connection, id, rule)
+    }
+
+    pub fn change_reflex(
+        &self,
+        id: &GoalId,
+        generation: u32,
+        action: WatchChange,
+    ) -> io::Result<Option<Watch>> {
+        reflex::change(&self.connection, id, generation, action)
     }
 
     pub fn reflex(&self, id: &GoalId) -> io::Result<Option<Watch>> {

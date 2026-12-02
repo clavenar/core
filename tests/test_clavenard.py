@@ -469,6 +469,33 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"], fired)
 
+    def test_reflex_collection_and_disarm_are_generation_bound(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 1}
+            armed = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+            first = armed["generation"]
+            self.assertEqual(require(self.runtime, "reflex-collect", "error", id=goal,
+                                     generation=first)["code"], "invalid-state")
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            captured = require(self.runtime, "reflex-collect", "reflex-watch", id=goal, generation=first)
+            self.assertEqual(captured["watch"]["state"], "collected")
+            self.assertEqual(require(self.runtime, "reflex-collect", "reflex-watch", id=goal,
+                                     generation=first), captured)
+            second = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+            self.assertEqual(second["generation"], first+1)
+            self.assertEqual(require(self.runtime, "reflex-collect", "error", id=goal,
+                                     generation=first)["code"], "conflict")
+            stopped = require(self.runtime, "reflex-disarm", "reflex-watch", id=goal, generation=first+1)
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal), stopped)
+            third = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+            self.assertEqual(third["generation"], first+2)
+            require(self.runtime, "goal-close", "goal", id=goal)
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]["state"], "disarmed")
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
