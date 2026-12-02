@@ -173,7 +173,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         for binary, source in binaries.items():
             copyfile(source, bindir / binary)
             (bindir / binary).chmod(0o755)
-        package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES))
+        package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES,
+                                    "hosted/systemd/clavenard.service", "hosted/systemd/service.json"))
         (directory / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         write_manifest(directory)
         if archive:

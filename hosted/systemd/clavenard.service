@@ -1,0 +1,22 @@
+[Unit]
+Description=Clavenar Hosted control daemon
+
+[Service]
+Type=notify
+NotifyAccess=main
+WorkingDirectory=%S/clavenar-hosted
+ExecStart=%h/.local/lib/clavenar-hosted/current/bin/clavenard serve %t/clavenar-hosted --state %S/clavenar-hosted --config %E/clavenar-hosted/service.json
+RuntimeDirectory=clavenar-hosted
+RuntimeDirectoryMode=0700
+StateDirectory=clavenar-hosted
+StateDirectoryMode=0700
+UMask=0077
+Delegate=yes
+DelegateSubgroup=manager
+KillMode=mixed
+TimeoutStartSec=10s
+TimeoutStopSec=5s
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
