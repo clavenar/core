@@ -332,6 +332,7 @@ impl Goals {
             Operation::ReflexDisarm { id, generation } => {
                 self.change_reflex(owner, id, generation, crate::reflex::WatchChange::Disarm)
             }
+            Operation::ReflexMetrics { id } => self.reflex_metrics(owner, id),
             Operation::ReflexStatus { id } => self.reflex_status(owner, id),
             Operation::GoalEvents { id, query } => self.event_log(owner, id, &query),
             Operation::GoalUsage { id } => self.usage(owner, id),

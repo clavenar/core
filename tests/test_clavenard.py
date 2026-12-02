@@ -574,6 +574,26 @@ class ControlPlaneTest(unittest.TestCase):
                 granted = require(self.runtime, "goal-input-status", "goal-input", id=goal)["input"]
                 self.assertEqual(granted["state"], input_state)
 
+    def test_reflex_coalesces_thirty_two_denials_into_one_snapshot(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")
+            rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 16, "mode": "revoke-input"}
+            require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)
+            for _ in range(15):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            early = require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"]
+            self.assertEqual(early, {"generation": 1, "matching": 15, "coalesced": 15, "snapshots": 0, "applied_actions": 0})
+            for _ in range(17):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            final = require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"]
+            self.assertEqual(final, {"generation": 1, "matching": 32, "coalesced": 31, "snapshots": 1, "applied_actions": 1})
+            require(self.runtime, "reflex-collect", "reflex-watch", id=goal, generation=1)
+            require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"], final)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

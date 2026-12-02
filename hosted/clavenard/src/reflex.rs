@@ -96,6 +96,10 @@ pub struct Watch {
     pub prediction: Option<Prediction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counter_base: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counter_end: Option<i64>,
 }
 
 fn first_generation() -> u32 {
@@ -103,6 +107,18 @@ fn first_generation() -> u32 {
 }
 
 impl Watch {
+    fn settle_counters(&mut self, database: &Connection, goal: &GoalId) -> io::Result<()> {
+        if self.counter_base.is_some() && self.counter_end.is_none() {
+            self.counter_end = Some(events::category_total(
+                database,
+                goal,
+                self.rule.category,
+                self.rule.reason,
+            )?);
+        }
+        Ok(())
+    }
+
     fn valid(&self) -> bool {
         let scoped = self.rule.mode != Mode::Observe;
         let triggered = matches!(self.state, WatchState::Triggered | WatchState::Collected);
@@ -175,6 +191,13 @@ pub fn arm(
         grant_id,
         prediction: None,
         action: None,
+        counter_base: Some(events::category_total(
+            &tx,
+            goal,
+            rule.category,
+            rule.reason,
+        )?),
+        counter_end: None,
     };
     write(&tx, goal, &watch)?;
     tx.commit().map_err(io::Error::other)?;
@@ -312,6 +335,7 @@ pub fn change(
             ));
         }
     };
+    watch.settle_counters(&tx, goal)?;
     write(&tx, goal, &watch)?;
     tx.commit().map_err(io::Error::other)?;
     Ok(Some(watch))
@@ -322,9 +346,39 @@ pub fn disarm_pending(database: &Connection, goal: &GoalId) -> io::Result<()> {
         && watch.state == WatchState::Armed
     {
         watch.state = WatchState::Disarmed;
+        watch.settle_counters(database, goal)?;
         write(database, goal, &watch)?;
     }
     Ok(())
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metrics {
+    pub generation: u32,
+    pub matching: i64,
+    pub coalesced: i64,
+    pub snapshots: u8,
+    pub applied_actions: u8,
+}
+
+pub fn metrics(database: &Connection, goal: &GoalId, watch: &Watch) -> io::Result<Option<Metrics>> {
+    let Some(base) = watch.counter_base else {
+        return Ok(None);
+    };
+    let end = match watch.counter_end {
+        Some(end) => end,
+        None => events::category_total(database, goal, watch.rule.category, watch.rule.reason)?,
+    };
+    let deliveries = u8::from(watch.trigger.is_some());
+    let matching = (end - base).max(0);
+    Ok(Some(Metrics {
+        generation: watch.generation,
+        matching,
+        coalesced: (matching - i64::from(deliveries)).max(0),
+        snapshots: deliveries,
+        applied_actions: u8::from(watch.action == Some(ActionState::Applied)),
+    }))
 }
 
 fn write(database: &Connection, goal: &GoalId, watch: &Watch) -> io::Result<()> {

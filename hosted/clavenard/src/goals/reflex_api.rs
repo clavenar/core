@@ -97,6 +97,25 @@ impl Goals {
         }
     }
 
+    pub(super) fn reflex_metrics(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(ErrorCode::Unavailable, "denial watches need durable state");
+        };
+        let watch = match store.reflex(&id) {
+            Ok(Some(watch)) => watch,
+            Ok(None) => return Reply::error(ErrorCode::NotFound, "the goal has no denial watch"),
+            Err(error) => return persistence_error(error),
+        };
+        match store.reflex_metrics(&id, &watch) {
+            Ok(Some(metrics)) => Reply::ReflexMetrics { id, metrics },
+            Ok(None) => Reply::error(ErrorCode::Unavailable, "the watch predates bounded metrics"),
+            Err(error) => persistence_error(error),
+        }
+    }
+
     pub(super) fn reflex_status(&self, owner: libc::uid_t, id: GoalId) -> Reply {
         if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");

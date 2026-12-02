@@ -250,6 +250,26 @@ fn counts(database: &Connection, goal: &GoalId) -> io::Result<Vec<EventCount>> {
     Ok(counts)
 }
 
+pub fn category_total(
+    database: &Connection,
+    goal: &GoalId,
+    category: EventCategory,
+    reason: ErrorCode,
+) -> io::Result<i64> {
+    database
+        .query_row(
+            "SELECT coalesce(sum(total),0) FROM goal_event_counts
+        WHERE goal_id=?1 AND category=?2 AND reason=?3",
+            params![
+                goal.as_str(),
+                serde_json::to_string(&category)?,
+                serde_json::to_string(&reason)?
+            ],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)
+}
+
 pub fn latest(database: &Connection, goal: &GoalId) -> io::Result<i64> {
     database
         .query_row(
