@@ -99,26 +99,26 @@ def publish_managed_tree(bundle, scratch, firmware, variables):
     return published
 
 
-def recover_managed_tree(bundle, scratch, published, firmware, variables, *, usb):
+def recover_managed_tree(bundle, scratch, published, *boot_options, name):
     producer = scratch / "managed-tree"
     tree = published["tree"]
     frozen = (producer / "tree.img").read_bytes()
     options = ("--tree-from-machine", producer, "--tree-sha256", tree["sha256"])
-    medium = "usb" if usb else "optical"
-    recovered = managed(bundle, scratch / "managed-recovery", "inspect-tree",
-                        *options, *uefi_options(medium, firmware, variables))
+    recovered = managed(bundle, scratch / f"managed-{name}-recovery", "inspect-tree",
+                        *options, *boot_options)
     if (recovered["storage"]["state"] != "unchanged" or recovered["goal"]["tree_sha256"] != tree["sha256"]
             or recovered["input_tree"]["machine_id"] != published["machine_id"]
             or (producer / "tree.img").read_bytes() != frozen):
         raise ValueError("managed UEFI recovery differs from the approved read-only journal")
     return {"tree_sha256": tree["sha256"], "batch_sha256": tree["batch_sha256"],
             "producer": published["machine_id"], "consumer": recovered["machine_id"],
-            "medium": recovered["firmware"]["medium"]}
+            "architecture": recovered["architecture"], "kernel_sha256": recovered["kernel_sha256"],
+            "medium": recovered.get("firmware", {}).get("medium", "direct")}
 
 
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
-                 managed_boot=False):
+                 managed_boot=False, rv64_bundle=None, rv64_pin=None):
     manifest, _ = verify_release_files(directory, manifest_sha256)
     target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
@@ -129,6 +129,13 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         raise ValueError("the AMD64 release does not provide packaged UEFI media")
     if require_reproducible and not media["rebuild_verified"]:
         raise ValueError("the UEFI image requires a verified independent media build")
+    rv64 = None
+    if rv64_bundle is not None:
+        if rv64_pin is None or not managed_boot:
+            raise ValueError("RV64 firmware journal recovery requires a pinned bundle and managed verification")
+        rv64 = release(rv64_bundle, rv64_pin)
+        if rv64.arch != "rv64" or rv64.metadata["git_revision"] != identity["revision"]:
+            raise ValueError("RV64 firmware journal recovery requires the paired release revision")
     banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
     with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
         scratch = Path(scratch)
@@ -168,7 +175,11 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             managed_result = verify_managed_rank(native, scratch, identity, firmware, variables, loader,
                                                  kernel_pin, initrd_pin, usb=usb)
             published = publish_managed_tree(native, scratch, firmware, variables)
-            managed_tree = recover_managed_tree(native, scratch, published, firmware, variables, usb=usb)
+            medium = "usb" if usb else "optical"
+            managed_tree = recover_managed_tree(native, scratch, published,
+                                               *uefi_options(medium, firmware, variables), name="uefi")
+            if rv64 is not None:
+                managed_tree["rv64"] = recover_managed_tree(rv64, scratch, published, name="rv64")
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
@@ -188,11 +199,18 @@ if __name__ == "__main__":
     parser.add_argument("--check-contents", action="store_true", help="measure the kernel, archive and EFI loaders inside the ISO with xorriso and mtools")
     parser.add_argument("--usb", action="store_true", help="also boot the same image as USB mass storage")
     parser.add_argument("--managed", action="store_true", help="also qualify the leased standalone firmware path")
+    parser.add_argument("--rv64-bundle", type=Path, help="qualify read-only RV64 recovery of the managed UEFI journal")
+    parser.add_argument("--rv64-sha256", help="pin the matching RV64 release")
     parser.add_argument("--json", action="store_true", help="print the measured firmware acceptance result")
     args = parser.parse_args()
+    if bool(args.rv64_bundle) != bool(args.rv64_sha256):
+        parser.error("--rv64-bundle and --rv64-sha256 are used together")
+    if args.rv64_bundle and not args.managed:
+        parser.error("RV64 recovery requires --managed")
     receipt = verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
                  require_reproducible=args.require_reproducible, usb=args.usb,
-                           manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed)
+                           manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed,
+                           rv64_bundle=args.rv64_bundle, rv64_pin=args.rv64_sha256)
     if args.json:
         print(json.dumps(receipt, sort_keys=True))
     else:
