@@ -67,3 +67,4 @@ mcp mcp_initialization_rpc_error_initialize
 mcp mcp_initialization_session_changed
 mcp mcp_initialization_session_restored_notification
 mcp mcp_initialization_wrong_id
+mcp mcp_initialization_wrong_version
