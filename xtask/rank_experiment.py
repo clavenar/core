@@ -135,8 +135,12 @@ def approve(trials, bundles):
             checked[native.arch] = native.identity | {"kernel_sha256": native.kernel_sha256,
                                                      "initrd_sha256": native.initrd_sha256}
             modules.add(model["sha256"])
-        if trial.bundle_sha256 != checked[trial.arch]["manifest_sha256"]:
+        approved = checked[trial.arch]
+        if trial.bundle_sha256 != approved["manifest_sha256"]:
             raise ValueError("trials on one platform must use the approved release")
+        if trial.boot is not None and (approved.get("offline_goal_policy") != 1
+                                      or any(approved[key] != value for key, value in trial.boot.items())):
+            raise ValueError("the trial boot pins or offline policy differ from its release")
     if len(modules) != 1:
         raise ValueError("rank trials must use identical portable module bytes")
     module, = modules
