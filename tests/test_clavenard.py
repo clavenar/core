@@ -1,0 +1,202 @@
+"""Verify the Linux Hosted control plane and, when selected, the real sandbox."""
+
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired, run
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "target" / "hosted-acceptance"
+DAEMON = BUILD / "debug" / "clavenard"
+LAUNCHER = os.getenv("CLV_HOSTED_BWRAP")
+
+
+def connect(runtime):
+    stream = socket.socket(socket.AF_UNIX)
+    stream.settimeout(4)
+    try:
+        stream.connect(str(runtime / "clavenard.sock"))
+    except OSError:
+        stream.close()
+        raise
+    return stream
+
+
+@contextmanager
+def serve(runtime, *options):
+    with Popen([DAEMON, "serve", runtime, *options], stdout=DEVNULL, stderr=PIPE) as process:
+        try:
+            deadline = monotonic() + 4
+            while True:
+                if process.poll() is not None:
+                    raise AssertionError(process.stderr.read().decode(errors="replace"))
+                try:
+                    with connect(runtime):
+                        break
+                except (FileNotFoundError, ConnectionRefusedError):
+                    if monotonic() >= deadline:
+                        raise AssertionError("Hosted daemon did not open its control socket")
+                    sleep(0.02)
+            yield process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=4)
+                except TimeoutExpired:
+                    process.kill()
+                    raise
+
+
+def send(runtime, request):
+    with connect(runtime) as stream:
+        stream.sendall(request)
+        stream.shutdown(socket.SHUT_WR)
+        with stream.makefile("rb") as response:
+            return json.loads(response.readline())
+
+
+def call(runtime, operation, *, version=1, **fields):
+    frame = {"version": version, "request": {"op": operation, **fields}}
+    response = send(runtime, json.dumps(frame).encode() + b"\n")
+    assert response["version"] == 1, response
+    return response["result"]
+
+
+def require(runtime, operation, kind, **fields):
+    result = call(runtime, operation, **fields)
+    assert result["kind"] == kind, (operation, result)
+    return result
+
+
+def create(runtime, name="Review a document", **fields):
+    return require(runtime, "goal-create", "goal", name=name, **fields)["goal"]["id"]
+
+
+def await_outcome(runtime, goal_id):
+    deadline = monotonic() + 4
+    while True:
+        goal = require(runtime, "goal-status", "goal", id=goal_id)["goal"]
+        if goal["state"] != "running":
+            return goal
+        if monotonic() >= deadline:
+            raise AssertionError(goal)
+        sleep(0.02)
+
+
+class ControlPlaneTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory(prefix="clv-control-"))
+        self.runtime = Path(directory)
+
+    def test_owner_lifecycle(self):
+        with serve(self.runtime):
+            features = require(self.runtime, "features", "features")
+            self.assertEqual(features["backend"], "linux")
+            self.assertEqual(stat.S_IMODE((self.runtime / "clavenard.sock").stat().st_mode), 0o600)
+            goal_id = create(self.runtime)
+            goal = require(self.runtime, "goal-status", "goal", id=goal_id)["goal"]
+            self.assertEqual(goal["state"], "ready")
+            self.assertEqual(require(self.runtime, "goal-close", "goal", id=goal_id)["goal"]["state"], "closed")
+            require(self.runtime, "goal-forget", "goal-forgotten", id=goal_id)
+            self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [])
+
+    def test_request_schema_and_frame_limit(self):
+        with serve(self.runtime):
+            response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
+            self.assertEqual(response["code"], "invalid-request")
+            self.assertEqual(call(self.runtime, "features", version=2)["code"], "unsupported-version")
+            oversized = send(self.runtime, b" " * 8192 + b"\n")
+            self.assertEqual(oversized["result"]["code"], "invalid-request")
+            self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [])
+
+    def test_partial_control_peer_does_not_hold_other_clients(self):
+        with serve(self.runtime), connect(self.runtime) as held:
+            held.sendall(b'{"version"')
+            before = monotonic()
+            require(self.runtime, "features", "features")
+            self.assertLess(monotonic() - before, 1.5)
+
+    def test_second_listener_cannot_replace_the_socket(self):
+        with serve(self.runtime):
+            other = run([DAEMON, "serve", self.runtime], capture_output=True, timeout=3)
+            self.assertNotEqual(other.returncode, 0)
+            self.assertIn(b"already in use", other.stderr)
+            require(self.runtime, "features", "features")
+        self.assertFalse((self.runtime / "clavenard.sock").exists())
+
+    def test_socket_is_recovered_after_daemon_loss(self):
+        with serve(self.runtime) as process:
+            process.kill()
+            process.wait(timeout=3)
+        self.assertTrue((self.runtime / "clavenard.sock").is_socket())
+        with serve(self.runtime):
+            require(self.runtime, "features", "features")
+
+
+@unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
+class SandboxTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.worker = BUILD / "worker"
+        run(["rustc", "--edition=2024", "-C", "target-feature=+crt-static", "-C", "strip=symbols", "-O",
+             ROOT / "tests/fixtures/hosted_worker.rs", "-o", cls.worker], cwd=ROOT, check=True)
+        cls.worker_pin = sha256(cls.worker.read_bytes()).hexdigest()
+
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory(prefix="clv-worker-"))
+        self.runtime = Path(directory)
+
+    def start_profile(self, argument):
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1,
+            "launcher": LAUNCHER,
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+            "arguments": [argument],
+        }))
+        self.enterContext(serve(self.runtime, "--sandbox", profile))
+
+    def test_worker_reads_only_the_sealed_input(self):
+        self.start_profile("input")
+        goal_id = create(self.runtime)
+        original = b"Hello from Hosted\0\xff"
+        received = require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=original.hex())
+        self.assertEqual(received["input"]["sha256"], sha256(original).hexdigest())
+        require(self.runtime, "goal-start", "goal", id=goal_id)
+        self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+        result = require(self.runtime, "goal-result", "goal-result", id=goal_id)
+        self.assertEqual(bytes.fromhex(result["stdout_hex"]), original)
+        received = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)
+        self.assertEqual(received["input"]["state"], "dispatched")
+
+    def test_static_worker_uses_the_default_syscall_filter(self):
+        self.start_profile("seccomp")
+        goal_id = create(self.runtime)
+        require(self.runtime, "goal-start", "goal", id=goal_id)
+        self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+        output = require(self.runtime, "goal-result", "goal-result", id=goal_id)["stdout_hex"]
+        self.assertEqual(bytes.fromhex(output), b"Socket creation refused\n")
+
+    def test_revoke_a_running_workers_input(self):
+        self.start_profile("hold-input")
+        goal_id = create(self.runtime)
+        require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=b"private".hex())
+        require(self.runtime, "goal-start", "goal", id=goal_id)
+        receipt = require(self.runtime, "goal-revoke-input", "goal-input", id=goal_id)
+        self.assertEqual(receipt["input"]["state"], "revoked")
+        self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "revoked")
+        result = require(self.runtime, "goal-result", "error", id=goal_id)
+        self.assertEqual(result["code"], "invalid-state")
+
+
+if __name__ == "__main__":
+    run(["cargo", "build", "--locked", "-p", "clavenard", "--target-dir", BUILD], cwd=ROOT, check=True)
+    unittest.main()

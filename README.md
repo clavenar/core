@@ -205,6 +205,14 @@ The profile sets the upper limit on CPU time. A goal can narrow it with
 `--cpu-ms`. The process can run for up to three seconds by default, and
 `--timeout-ms` can set a shorter deadline.
 
+Run the local control tests with the built-in Python unittest runner. On
+the same AMD64 Linux host, the second command also starts real sandboxes.
+
+```sh
+python3 -B tests/test_clavenard.py
+CLV_HOSTED_BWRAP="$(command -v bwrap)" python3 -B tests/test_clavenard.py
+```
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
