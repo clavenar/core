@@ -60,10 +60,10 @@ class Record(NamedTuple):
     generation: int
     checksum: int
     contents: TreeContents
+    payload: bytes
 
 
-def latest_tree(image):
-    format = parse_tree_format(image)
+def tree_slots(image, format):
     slot_size = format.slot_size
     footer_offset = slot_size - 12
     slots = []
@@ -78,13 +78,45 @@ def latest_tree(image):
         if (version != format.slot_sectors or not generation or generation % 2 == index or end > footer_offset
                 or any(slot[end:footer_offset]) or footer != generation or checksum != crc32(slot[:-4])):
             raise ValueError("unconfirmed full-tree journal slot")
-        slots.append(Record(generation, checksum, published_tree(slot[16:end], format)))
+        payload = slot[16:end]
+        slots.append(Record(generation, checksum, published_tree(payload, format), payload))
     slots.sort(key=lambda slot: slot.generation)
     if len(slots) == 2:
         older, newer = slots
         if older.generation + 1 != newer.generation or older.contents.revision >= newer.contents.revision:
             raise ValueError("inconsistent full-tree journal history")
+    return slots
+
+
+def latest_tree(image):
+    slots = tree_slots(image, parse_tree_format(image))
     return slots[-1] if slots else None
+
+
+def encode_tree_slot(format, generation, payload):
+    footer_offset = format.slot_size - 12
+    if not 0 < generation < 2**64 or len(payload) > footer_offset - 16:
+        raise ValueError("publication does not fit its journal slot")
+    slot = bytearray(format.slot_size)
+    pack_into("<IIQ", slot, 0, format.slot_sectors, len(payload), generation)
+    slot[16:16 + len(payload)] = payload
+    pack_into("<Q", slot, footer_offset, generation)
+    pack_into("<I", slot, footer_offset + 8, crc32(slot[:-4]))
+    return slot
+
+
+def upgraded_tree_image(image):
+    if parse_tree_format(image) != FULL_TREE:
+        raise ValueError("tree format upgrades start from a legacy full-tree image")
+    old_slots = tree_slots(image, FULL_TREE)
+    if not old_slots:
+        raise ValueError("tree format upgrades require a committed snapshot")
+    converted = bytearray(EMPTY_EXTENDED_TREE)
+    slot_size = EXTENDED_TREE.slot_size
+    for record in old_slots:
+        start = SECTOR_BYTES + slot_size * ((record.generation - 1) % 2)
+        converted[start:start + slot_size] = encode_tree_slot(EXTENDED_TREE, record.generation, record.payload)
+    return bytes(converted)
 
 
 def tree_image(path):
@@ -501,11 +533,7 @@ def approved_seed(directory, expected):
     name = parts[-1]
     payload.extend(pack("<BHH", len(parts) - 1, len(name), len(data)) + name + data)
     image = bytearray(EMPTY_TREE)
-    slot = memoryview(image)[512:2560]
-    pack_into("<IIQ", slot, 0, 4, len(payload), 1)
-    slot[16:16 + len(payload)] = payload
-    pack_into("<Q", slot, 2036, 1)
-    pack_into("<I", slot, 2044, crc32(slot[:-4]))
+    image[SECTOR_BYTES:SECTOR_BYTES + FULL_TREE.slot_size] = encode_tree_slot(FULL_TREE, 1, payload)
     base = tree_base(bytes(image))
     provenance = {"machine_id": machine["machine_id"], "guest_path": artifact["guest_path"], "sha256": expected,
                   "source_batch_sha256": source_batch, "seed_sha256": projection.hexdigest()}
