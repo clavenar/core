@@ -128,6 +128,13 @@ fn resume(scheduler: &mut Scheduler, fs: &mut RamFs, network: &mut Network, fram
             next_deadline(scheduler, network),
             network.needs_timer_poll(),
         );
+        #[cfg(feature = "qemu-scheduler-trace")]
+        if network
+            .restart_rng()
+            .is_some_and(|rng| rng.waiting_for_seed())
+        {
+            super::io::write_u8(0xe9, b'R');
+        }
         // Kernel-mode IRQ stubs only acknowledge hardware and set wake flags.
         unsafe {
             asm!("sti", "hlt", "cli", options(nomem, nostack));

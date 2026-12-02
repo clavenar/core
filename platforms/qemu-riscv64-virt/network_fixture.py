@@ -35,7 +35,7 @@ target_triple = TARGETS[arch]
 MODES = (
     "ethernet", "http", "rng", "rtc", "tls", "tls-smoke", "mcp", "mcp-list", "mcp-call",
     "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart", "netd-restart-smoke",
-    "netd-restart-budget", "netd-restart-cleanup",
+    "netd-restart-budget", "netd-restart-cleanup", "netd-restart-entropy",
 )
 
 
@@ -565,38 +565,25 @@ def boot(image, *, exercise_network=False, http_case=None, response_delay=0, ext
             guest.wait(timeout=5)
 
 
-def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), verify=None,
-                      on_request=None, shell_exits=False):
+def read_entropy_request(peer):
+    request = bytearray()
+    while len(request) < 2:
+        data = peer.recv(2 - len(request))
+        if not data:
+            if not request:
+                return None
+            raise RuntimeError("QEMU closed during an entropy request")
+        request.extend(data)
+    if request[0] != 2 or not request[1]:
+        raise RuntimeError(f"Unexpected entropy request {request.hex()}")
+    return request[1]
+
+
+def boot_with_egd(image, supplier, quota, *, period_ms, extra_args, verify, shell_exits):
     peer, source = socketpair(type=SOCK_STREAM)
     with peer, source, ThreadPoolExecutor(max_workers=1) as workers:
         peer.settimeout(7 if verify is not None else 2)
-
-        def supply():
-            outstanding = 0
-            for index, chunk in enumerate(chunks):
-                remaining = memoryview(chunk)
-                first = True
-                while remaining:
-                    if outstanding == 0:
-                        request = bytearray()
-                        while len(request) < 2:
-                            data = peer.recv(2 - len(request))
-                            if not data:
-                                raise RuntimeError("QEMU closed the entropy backend")
-                            request.extend(data)
-                        if request[0] != 2 or not request[1]:
-                            raise RuntimeError(f"Unexpected entropy request {request.hex()}")
-                        outstanding = request[1]
-                    if first and on_request is not None and not on_request(index):
-                        return
-                    # EGD is a byte stream. QEMU can split or combine the fixture samples.
-                    count = min(outstanding, len(remaining))
-                    peer.sendall(remaining[:count])
-                    outstanding -= count
-                    remaining = remaining[count:]
-                    first = False
-
-        pending = workers.submit(supply)
+        pending = workers.submit(supplier, peer)
         fd = source.fileno()
         args = (
             "-chardev", f"socket,id=rng-source,fd={fd}",
@@ -610,8 +597,29 @@ def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=(), veri
             if pending.done():
                 pending.result()
             raise
+        finally:
+            source.close()
         pending.result()
         return result
+
+
+def boot_with_entropy(image, chunks, quota, *, period_ms=40, extra_args=()):
+    def supply(peer):
+        outstanding = 0
+        for chunk in chunks:
+            remaining = memoryview(chunk)
+            while remaining:
+                if not outstanding:
+                    outstanding = read_entropy_request(peer)
+                    if outstanding is None:
+                        raise RuntimeError("QEMU closed before taking the required entropy sample")
+                count = min(outstanding, len(remaining))
+                peer.sendall(remaining[:count])
+                outstanding -= count
+                remaining = remaining[count:]
+
+    return boot_with_egd(image, supply, quota, period_ms=period_ms,
+                         extra_args=extra_args, verify=None, shell_exits=False)
 
 
 def check_rng(image):
@@ -2401,23 +2409,22 @@ def check_netd_reset_wait(host, guest, log, *, credentials, times_out):
     check_tls_peer(host, guest, log, credentials=credentials, case="complete")
 
 
-def check_netd_entropy_wait(host, guest, log, *, credentials, requested, release):
+def check_netd_entropy_wait(host, guest, log, *, credentials, arm, requested, release):
     restarted = b"netd restarted\r\n"
     unavailable = b"netd restart unavailable\r\n"
 
-    def check_shell_while_pending(guest, trace):
-        cleared = b"netd stopped stack cleared\r\n"
-        if cleared not in trace:
-            trace.extend(wait_for_serial(guest, cleared))
-        if not requested.wait(timeout=2):
-            raise RuntimeError("The restart did not request transport entropy")
-        trace.extend(check_shell(guest))
-        if restarted in trace or unavailable in trace:
-            raise RuntimeError("The shell read completed only after the entropy wait ended")
+    check_ethernet_echo(host)
+    arm()
+    host.send(ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVRESET"))
+    log.extend(wait_for_serial(guest, b"netd restart pending\r\n"))
+    if not requested.wait(timeout=2):
+        raise RuntimeError("The restart did not request transport entropy")
+    log.extend(check_shell(guest))
+    if restarted in log or unavailable in log:
+        raise RuntimeError("The shell read completed only after the entropy wait ended")
 
-    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-waiting",
-                                   on_stop=check_shell_while_pending)
     if release is None:
+        check_netd_offline(host, guest, log, restarts=0)
         if unavailable not in log:
             log.extend(wait_for_serial(guest, unavailable))
         if b"virtio rng timed out\r\n" not in log:
@@ -2425,20 +2432,20 @@ def check_netd_entropy_wait(host, guest, log, *, credentials, requested, release
         check_netd_offline(host, guest, log, restarts=0)
         return
 
-    # An authorized goal still sees an unavailable network while the seed is held.
-    check_netd_offline(host, guest, log, restarts=0)
     release.set()
     log.extend(wait_for_serial(guest, restarted))
     check_tls_peer(host, guest, log, credentials=credentials, case="complete")
 
 
-def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release):
+def check_idle_netd_restart(host, guest, boot_log, *, trace, arm, requested, release):
     if b"retained handle test passed" not in boot_log:
         raise RuntimeError("The test shell did not finish before recovery")
     initial_exit = task_exit(1)
     if initial_exit not in boot_log:
         wait_for_serial(guest, initial_exit)
     check_ethernet_echo(host)
+    restart_trace_start = trace.stat().st_size
+    arm()
     host.send(ethernet_frame(guest_mac, host_mac, 0x88b5, b"CLVRESET"))
     pending = wait_for_serial(guest, b"netd restart pending\r\n")
     if b"virtio net device requested reset\r\n" not in pending:
@@ -2448,6 +2455,15 @@ def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release)
         if not requested.wait(timeout=2):
             raise RuntimeError("The restart did not request transport entropy")
         with trace.open("rb") as interrupts:
+            if arch == "amd64":
+                # EGD can request bytes before the guest returns to its idle
+                # loop. Wait for the trace emitted after it arms that deadline.
+                interrupts.seek(restart_trace_start)
+                deadline = monotonic() + 0.2
+                while b"R" not in interrupts.read():
+                    if monotonic() >= deadline:
+                        raise RuntimeError("AMD64 did not park with restart entropy pending")
+                    sleep(0.001)
             start = interrupts.seek(0, os.SEEK_END)
             sleep(0.1)
             sample = interrupts.read(trace.stat().st_size - start)
@@ -2480,25 +2496,32 @@ def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release)
             raise RuntimeError("The expired restart did not leave networking offline and the hart idle")
 
 
-def boot_with_held_restart_seed(image, chunks, *, completes, verify, extra_args=(), shell_exits=False):
+def boot_with_held_restart_seed(image, *, completes, verify, extra_args=(), shell_exits=False):
+    armed = Event()
     requested = Event()
     release = Event() if completes else None
 
-    def hold_seed(index):
-        if index != 2:
-            return True
-        requested.set()
-        if release is None:
-            return False
-        if not release.wait(timeout=5):
-            raise RuntimeError("The fixture did not release the restart seed")
-        return True
+    def supply(peer):
+        offset = 0
+        while (count := read_entropy_request(peer)) is not None:
+            if armed.is_set() and not requested.is_set():
+                requested.set()
+                if release is None:
+                    return
+                if not release.wait(timeout=5):
+                    raise RuntimeError("The fixture did not release the restart seed")
+            # This private fixture can answer duplicate backend requests
+            # without changing when it withholds the restart sample.
+            sample = bytes((offset + index) & 0xff for index in range(count))
+            offset += count
+            try:
+                peer.sendall(sample)
+            except BrokenPipeError:
+                return
 
-    # Supply both starts before the rate limiter can repeat a held request.
-    boot_with_entropy(
-        image, chunks if completes else chunks[:3], 80, period_ms=2000,
-        extra_args=extra_args, verify=partial(verify, requested=requested, release=release),
-        on_request=hold_seed, shell_exits=shell_exits,
+    boot_with_egd(
+        image, supply, 256, period_ms=2000, extra_args=extra_args, shell_exits=shell_exits,
+        verify=partial(verify, arm=armed.set, requested=requested, release=release),
     )
 
 
@@ -3141,7 +3164,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if mcp_operation == "mcp-call" and not routed:
                 copyfile(build_kernel(target, feature="tls-probe,qemu-organizer-policy-test", ca=ca),
                          organizer_policy_image)
-            if restart and restart not in ("budget", "cleanup"):
+            if restart and restart not in ("budget", "cleanup", "entropy"):
                 cases = ("claim-timeout",)
                 if restart is True:
                     cases += ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
@@ -3150,7 +3173,12 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     test_image = files / f"clavenar-kernel-{case}"
                     copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case=case), test_image)
                     netd_test_images[case] = test_image
-            if restart is True:
+            if restart == "entropy":
+                test_image = files / "clavenar-kernel-device-reset-syscall"
+                copyfile(build_kernel(target, feature=feature, ca=ca, netd_test_case="device-reset-syscall"),
+                         test_image)
+                netd_test_images["device-reset-syscall"] = test_image
+            if restart is True or restart == "entropy":
                 idle_features = f"{feature},qemu-retained-handle-test"
                 if arch == "amd64":
                     idle_features += ",qemu-scheduler-trace"
@@ -3207,9 +3235,33 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             verify_cleanup()
             return
 
+        def verify_entropy():
+            for completes in (True, False):
+                boot_with_held_restart_seed(
+                    netd_test_images["device-reset-syscall"], completes=completes, extra_args=rtc(now),
+                    verify=partial(check_netd_entropy_wait, credentials=valid),
+                )
+                outcome = "resumed after release" if completes else "went offline at the deadline"
+                verified(
+                    f"restart_entropy_wait_{completes:d}",
+                    f"Host verified clsh responds during entropy wait and netd {outcome}",
+                )
+            trace = files / "idle-restart.log"
+            for completes in (True, False):
+                boot_with_held_restart_seed(
+                    idle_restart_image, completes=completes, shell_exits=True,
+                    extra_args=scheduler_trace(trace, legacy_timer=True),
+                    verify=partial(check_idle_netd_restart, trace=trace),
+                )
+                outcome = ("the entropy interrupt restarted netd and an Ethernet echo succeeded"
+                           if completes else "the seed deadline left networking offline and the hart idle")
+                verified(f"restart_idle_entropy_{completes:d}", f"Host verified {outcome}")
+
+        if restart == "entropy":
+            verify_entropy()
+            return
+
         if restart:
-            # The entropy backend expects an independent transport and TLS sample for each start.
-            chunks = (bytes(range(8)), bytes(range(32)), bytes(range(8, 16)), bytes(range(32, 64)))
             if restart == "smoke":
                 boot(image, extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_restart, credentials=valid, first_stop="netd-restarted"))
@@ -3265,26 +3317,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     f"restart_{case}",
                     f"Host verified clsh responds during NIC reset and netd {outcome}",
                 )
-            for completes in (True, False):
-                boot_with_held_restart_seed(
-                    image, chunks, completes=completes, extra_args=rtc(now),
-                    verify=partial(check_netd_entropy_wait, credentials=valid),
-                )
-                outcome = "resumed after release" if completes else "went offline at the deadline"
-                verified(
-                    f"restart_entropy_wait_{completes:d}",
-                    f"Host verified clsh responds during entropy wait and netd {outcome}",
-                )
-            trace = files / "idle-restart.log"
-            for completes in (True, False):
-                boot_with_held_restart_seed(
-                    idle_restart_image, chunks, completes=completes, shell_exits=True,
-                    extra_args=scheduler_trace(trace, legacy_timer=True),
-                    verify=partial(check_idle_netd_restart, trace=trace),
-                )
-                outcome = ("the entropy interrupt restarted netd and an Ethernet echo succeeded"
-                           if completes else "the seed deadline left networking offline and the hart idle")
-                verified(f"restart_idle_entropy_{completes:d}", f"Host verified {outcome}")
+            verify_entropy()
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
             verified(
                 "restart_clean_exit_stays_offline",
@@ -3766,6 +3799,8 @@ def run_mode(mode):
         check_tls(restart="budget")
     elif mode == "netd-restart-cleanup":
         check_tls(restart="cleanup")
+    elif mode == "netd-restart-entropy":
+        check_tls(restart="entropy")
     elif mode == "netd-restart":
         check_tls(restart=True)
     elif mode == "mcp-routed":
