@@ -1,6 +1,6 @@
 """Host representation of the bounded native full-tree journal image."""
 
-from fcntl import LOCK_EX, flock
+from fcntl import LOCK_EX, LOCK_SH, flock
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -239,10 +239,10 @@ def verified_bytes(path, artifact):
     return data
 
 
-def install_verified(final, data, artifact, mode):
+def install_verified(final, data, verify_existing, mode):
     directory = final.parent
     if final.exists():
-        verified_bytes(final, artifact)
+        verify_existing(final)
         return
     with NamedTemporaryFile(dir=directory, prefix=".approval-", delete=False) as out:
         temporary = Path(out.name)
@@ -254,7 +254,7 @@ def install_verified(final, data, artifact, mode):
             try:
                 os.link(temporary, final)
             except FileExistsError:
-                verified_bytes(final, artifact)
+                verify_existing(final)
         finally:
             temporary.unlink(missing_ok=True)
     sync_directory(directory)
@@ -338,7 +338,7 @@ def decide_artifact(directory, digest, approve):
             artifact.update(state=intent, decision_unix_ns=time_ns())
             write_state(directory, machine)
         if approve:
-            install_verified(directory / "approved.bin", data, artifact, 0o400)
+            install_verified(directory / "approved.bin", data, lambda path: verified_bytes(path, artifact), 0o400)
         candidate.unlink(missing_ok=True)
         artifact["state"] = goal
         write_state(directory, machine)
@@ -403,6 +403,27 @@ def export_artifact(directory, digest, destination):
     if machine["state"] != "finished" or artifact.get("state") != "approved" or artifact.get("sha256") != digest:
         raise ValueError("export requires an approved artifact with the requested digest")
     data = verified_bytes(directory / "approved.bin", artifact)
-    install_verified(destination, data, artifact, 0o600)
+    install_verified(destination, data, lambda path: verified_bytes(path, artifact), 0o600)
     return {"machine_id": machine["machine_id"], "guest_path": artifact["guest_path"],
             "sha256": digest, "bytes": len(data)}
+
+
+def approved_tree(directory, digest):
+    if read_status(directory)["state"] != "finished":
+        raise ValueError("machine must finish successfully before tree handoff")
+    with (directory / "lease.lock").open("rb") as lock:
+        flock(lock, LOCK_SH)
+        machine = load_state(directory)
+        tree = machine.get("tree", {})
+        if machine["state"] != "finished" or tree.get("state") != "approved" or tree.get("sha256") != digest:
+            raise ValueError("tree handoff requires an approved snapshot with the requested digest")
+        image = verified_tree(directory / "tree.img", tree, machine["storage"])
+        return image, machine
+
+
+def export_tree(directory, digest, destination):
+    image, machine = approved_tree(directory, digest)
+    tree = machine["tree"]
+    install_verified(destination, image, lambda path: verified_tree(path, tree, machine["storage"]), 0o600)
+    return {"machine_id": machine["machine_id"], "sha256": digest, "bytes": len(image),
+            "generation": tree["generation"], "batch_sha256": tree["batch_sha256"]}
