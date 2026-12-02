@@ -135,6 +135,7 @@ def verify_checkpoint(source, target, directory):
     with source.boot(disk) as guest:
         guest.read_prompt("checkpoint producer")
         pause_search(guest)
+    paused = disk.read_bytes()
     with target.boot(disk) as guest:
         guest.read_prompt("foreign checkpoint resume")
         require(guest, "agent resume", b"agent checkpoint resumed")
@@ -149,7 +150,9 @@ def verify_checkpoint(source, target, directory):
         guest.read_prompt("returned checkpoint receipt")
         require(guest, "agent status", b"checkpoint=completed egress=guest-only journal_writes=unavailable")
         require(guest, "recv --show-protected --checkpoint hello", b"read_bytes=18 reply_bytes=36")
-    assert disk.read_bytes() == frozen
+    assert disk.read_bytes() == frozen and paused != frozen
+    return {"paused_sha256": sha256(paused).hexdigest(), "terminal_sha256": sha256(frozen).hexdigest(),
+            "phase": "completed", "egress": "guest-only"}
 
 
 def verify_checkpoint_cancel(source, target, directory):
@@ -158,6 +161,7 @@ def verify_checkpoint_cancel(source, target, directory):
     with source.boot(disk) as guest:
         guest.read_prompt("cancellation producer")
         pause_search(guest)
+    paused = disk.read_bytes()
     with target.boot(disk) as guest:
         guest.read_prompt("foreign checkpoint cancellation")
         require(guest, "goal cancel --checkpoint", b"agent checkpoint cancelled")
@@ -167,7 +171,9 @@ def verify_checkpoint_cancel(source, target, directory):
         require(guest, "agent status", b"checkpoint=cancelled")
         require(guest, "agent resume", b"no current agent")
         require(guest, "recv --checkpoint hello", b"no completed checkpoint reply")
-    assert frozen == disk.read_bytes()
+    assert frozen == disk.read_bytes() and paused != frozen
+    return {"paused_sha256": sha256(paused).hexdigest(), "terminal_sha256": sha256(frozen).hexdigest(),
+            "phase": "cancelled"}
 
 
 def verify_offline_rollback(previous, candidate, directory):
@@ -514,8 +520,10 @@ def verify_upgrade(previous, candidate, revision=None):
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
         report["compact_tree"] = verify_tree(previous, candidate, directory)
-        verify_checkpoint(previous, candidate, directory)
-        verify_checkpoint_cancel(previous, candidate, directory)
+        report["local_checkpoints"] = [
+            verify_checkpoint(previous, candidate, directory),
+            verify_checkpoint_cancel(previous, candidate, directory),
+        ]
         if previous.metadata.get("extended_tree_template"):
             report["extended_tree"] = verify_extended_tree(previous, candidate, directory)
             checks.append("extended-tree")
