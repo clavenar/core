@@ -250,6 +250,9 @@ impl Record {
     }
 
     fn effects_valid(&self) -> bool {
+        if !self.goal.egress.permits_providers() {
+            return self.model_operations.is_empty() && self.tool_operations.is_empty();
+        }
         let pin = self
             .goal
             .definition

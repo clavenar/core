@@ -1222,6 +1222,30 @@ class McpTest(unittest.TestCase):
             self.assertLess(monotonic(), deadline)
             sleep(0.02)
 
+    def test_offline_audit_rejects_an_inconsistent_provider_receipt(self):
+        with mcp_search_fixture() as (port, _), serve(self.runtime, *self.arguments(port)):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            enabled = create(self.runtime, definition=definition["pin"])
+            require(self.runtime, "model-reserve", "model-operation", id=enabled, request_id=self.plan, tokens=12)
+            require(self.runtime, "goal-close", "goal", id=enabled)
+            ordinary = require(self.runtime, "goal-audit", "goal-audit", id=enabled)["packet"]["record"]
+            offline = create(self.runtime, definition=definition["pin"], egress="offline")
+            require(self.runtime, "goal-close", "goal", id=offline)
+            response = run([DAEMON, "goal", self.runtime, "audit", offline],
+                           capture_output=True, check=True, timeout=3)
+            report = self.runtime / "audit.json"
+            report.write_bytes(response.stdout)
+            self.assertEqual(run([DAEMON, "verify-audit", report], capture_output=True, timeout=3).returncode, 0)
+            envelope = json.loads(response.stdout)
+            packet = envelope["result"]["packet"]
+            packet["record"]["model_operations"] = ordinary["model_operations"]
+            measured = json.dumps(packet["record"], separators=(",", ":"), ensure_ascii=False).encode()
+            packet["sha256"] = sha256(b"clavenar-hosted-audit-v1\0" + measured).hexdigest()
+            report.write_text(json.dumps(envelope))
+            rejected = run([DAEMON, "verify-audit", report], capture_output=True, timeout=3)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(b"audit failed verification", rejected.stderr)
+
     def test_offline_goal_has_no_provider_reservations(self):
         with mcp_search_fixture() as (port, calls):
             args = self.arguments(port)
