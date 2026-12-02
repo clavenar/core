@@ -102,3 +102,4 @@ mcp-packaged checkpoint_mcp_goal_deadline
 mcp-packaged checkpoint_requires_original_trust_anchor
 mcp-packaged checkpoint_write_failure_withholds_reply
 mcp-packaged packaged_review_and_checkpoint
+mcp-peers https_4_peers_after_exhaustion
