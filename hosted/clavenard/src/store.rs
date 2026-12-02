@@ -8,7 +8,7 @@ use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::protocol::ErrorCode;
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
-use crate::reflex::{self, Rule, Watch, WatchChange};
+use crate::reflex::{self, GrantObservation, Rule, Watch, WatchChange};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
@@ -336,16 +336,22 @@ impl Store {
         id: &GoalId,
         category: EventCategory,
         reason: ErrorCode,
+        grant: Option<GrantObservation<'_>>,
     ) -> io::Result<()> {
-        events::record(&self.connection, id, category, reason)
+        events::record(&self.connection, id, category, reason, grant)
     }
 
     pub fn event_log(&self, id: &GoalId, query: &EventQuery) -> io::Result<EventLog> {
         events::log(&self.connection, id, query)
     }
 
-    pub fn arm_reflex(&self, id: &GoalId, rule: Rule) -> io::Result<Watch> {
-        reflex::arm(&self.connection, id, rule)
+    pub fn arm_reflex(
+        &self,
+        id: &GoalId,
+        rule: Rule,
+        grant_id: Option<String>,
+    ) -> io::Result<Watch> {
+        reflex::arm(&self.connection, id, rule, grant_id)
     }
 
     pub fn change_reflex(

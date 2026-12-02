@@ -12,12 +12,28 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE goal_reflexes (
     watch TEXT NOT NULL
 ) STRICT;";
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    Observe,
+    Preview,
+}
+
+impl Mode {
+    fn is_observe(&self) -> bool {
+        *self == Self::Observe
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub category: EventCategory,
     pub reason: ErrorCode,
     pub threshold: u8,
+    #[serde(default, skip_serializing_if = "Mode::is_observe")]
+    pub mode: Mode,
 }
 
 impl Rule {
@@ -41,6 +57,20 @@ pub enum WatchState {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct Prediction {
+    pub grant_id: String,
+    pub would_revoke: bool,
+    pub would_drain_worker: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct GrantObservation<'a> {
+    pub id: &'a str,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Watch {
     pub rule: Rule,
     pub state: WatchState,
@@ -50,6 +80,10 @@ pub struct Watch {
     pub matches: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<DenialEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prediction: Option<Prediction>,
 }
 
 fn first_generation() -> u32 {
@@ -58,6 +92,21 @@ fn first_generation() -> u32 {
 
 impl Watch {
     fn valid(&self) -> bool {
+        let preview = self.rule.mode == Mode::Preview;
+        let triggered = matches!(self.state, WatchState::Triggered | WatchState::Collected);
+        if preview != self.grant_id.is_some()
+            || (preview && triggered) != self.prediction.is_some()
+            || self
+                .grant_id
+                .as_deref()
+                .is_some_and(|id| !crate::ledger::valid_id(id))
+            || self.prediction.as_ref().is_some_and(|prediction| {
+                self.grant_id.as_ref() != Some(&prediction.grant_id)
+                    || prediction.would_drain_worker && !prediction.would_revoke
+            })
+        {
+            return false;
+        }
         self.rule.valid()
             && self.generation > 0
             && self.after_sequence >= 0
@@ -75,11 +124,22 @@ impl Watch {
     }
 }
 
-pub fn arm(database: &Connection, goal: &GoalId, rule: Rule) -> io::Result<Watch> {
+pub fn arm(
+    database: &Connection,
+    goal: &GoalId,
+    rule: Rule,
+    grant_id: Option<String>,
+) -> io::Result<Watch> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
     let generation = match get(&tx, goal)? {
         None => first_generation(),
-        Some(prior) if prior.state == WatchState::Armed && prior.rule == rule => return Ok(prior),
+        Some(prior)
+            if prior.state == WatchState::Armed
+                && prior.rule == rule
+                && prior.grant_id == grant_id =>
+        {
+            return Ok(prior);
+        }
         Some(prior) if matches!(prior.state, WatchState::Collected | WatchState::Disarmed) => {
             prior.generation.checked_add(1).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "watch generations exhausted")
@@ -99,6 +159,8 @@ pub fn arm(database: &Connection, goal: &GoalId, rule: Rule) -> io::Result<Watch
         after_sequence: events::latest(&tx, goal)?,
         matches: 0,
         trigger: None,
+        grant_id,
+        prediction: None,
     };
     write(&tx, goal, &watch)?;
     tx.commit().map_err(io::Error::other)?;
@@ -124,7 +186,12 @@ pub fn get(database: &Connection, goal: &GoalId) -> io::Result<Option<Watch>> {
     Ok(watch)
 }
 
-pub fn observe(database: &Connection, goal: &GoalId, event: DenialEvent) -> io::Result<()> {
+pub fn observe(
+    database: &Connection,
+    goal: &GoalId,
+    event: DenialEvent,
+    grant: Option<GrantObservation<'_>>,
+) -> io::Result<()> {
     let Some(mut watch) = get(database, goal)? else {
         return Ok(());
     };
@@ -138,6 +205,14 @@ pub fn observe(database: &Connection, goal: &GoalId, event: DenialEvent) -> io::
     if watch.matches == watch.rule.threshold {
         watch.state = WatchState::Triggered;
         watch.trigger = Some(event);
+        if let Some(expected) = &watch.grant_id {
+            let same_grant = grant.filter(|current| current.id == expected);
+            watch.prediction = Some(Prediction {
+                grant_id: expected.clone(),
+                would_revoke: same_grant.is_some(),
+                would_drain_worker: same_grant.is_some_and(|current| current.running),
+            });
+        }
     }
     write(database, goal, &watch)
 }

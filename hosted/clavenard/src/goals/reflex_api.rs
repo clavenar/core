@@ -1,6 +1,6 @@
-use super::{GoalId, GoalState, Goals, persistence_error};
+use super::{Goal, GoalId, GoalState, Goals, InputState, persistence_error};
 use crate::protocol::{ErrorCode, Reply};
-use crate::reflex::{Rule, WatchChange};
+use crate::reflex::{GrantObservation, Mode, Rule, WatchChange};
 use std::io;
 
 impl Goals {
@@ -23,10 +23,21 @@ impl Goals {
                 "a denial watch needs a tracked reason and threshold from 1 to 16",
             );
         }
+        let grant_id = if rule.mode == Mode::Preview {
+            let Some(grant) = goal.grant_observation() else {
+                return Reply::error(
+                    ErrorCode::InvalidState,
+                    "a revocation preview needs a current input grant",
+                );
+            };
+            Some(grant.id.to_owned())
+        } else {
+            None
+        };
         let Some(store) = &self.store else {
             return Reply::error(ErrorCode::Unavailable, "denial watches need durable state");
         };
-        match store.arm_reflex(&id, rule) {
+        match store.arm_reflex(&id, rule, grant_id) {
             Ok(watch) => Reply::ReflexWatch { id, watch },
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 Reply::error(ErrorCode::Conflict, "the goal already has a denial watch")
@@ -74,5 +85,20 @@ impl Goals {
             Ok(None) => Reply::error(ErrorCode::NotFound, "the goal has no denial watch"),
             Err(error) => persistence_error(error),
         }
+    }
+}
+
+impl Goal {
+    pub(super) fn grant_observation(&self) -> Option<GrantObservation<'_>> {
+        if !matches!(self.summary.state, GoalState::Ready | GoalState::Running) {
+            return None;
+        }
+        let receipt = self
+            .input_receipt()
+            .filter(|input| matches!(input.state, InputState::Issued | InputState::Dispatched))?;
+        Some(GrantObservation {
+            id: receipt.grant_id.as_deref()?,
+            running: self.run.is_some(),
+        })
     }
 }

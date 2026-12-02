@@ -44,7 +44,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET [--mcp-evidence REQUEST]
        clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
-       clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD
+       clavenard reflex ABSOLUTE_RUNTIME_DIR arm GOAL CATEGORY REASON THRESHOLD [--mode observe|preview]
        clavenard reflex ABSOLUTE_RUNTIME_DIR <collect|disarm> GOAL GENERATION
        clavenard reflex ABSOLUTE_RUNTIME_DIR status GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
@@ -282,16 +282,27 @@ fn reflex_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operatio
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| invalid())?;
     match args.as_slice() {
-        [verb, goal, category, reason, threshold] if verb == "arm" => Ok(Operation::ReflexArm {
-            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
-            rule: reflex::Rule {
-                category: serde_json::from_value(serde_json::Value::String(category.clone()))
-                    .map_err(|_| invalid())?,
-                reason: serde_json::from_value(serde_json::Value::String(reason.clone()))
-                    .map_err(|_| invalid())?,
-                threshold: threshold.parse().map_err(|_| invalid())?,
-            },
-        }),
+        [verb, goal, category, reason, threshold, options @ ..] if verb == "arm" => {
+            let mode = match options {
+                [] => reflex::Mode::Observe,
+                [flag, name] if flag == "--mode" => {
+                    serde_json::from_value(serde_json::Value::String(name.clone()))
+                        .map_err(|_| invalid())?
+                }
+                _ => return Err(invalid()),
+            };
+            Ok(Operation::ReflexArm {
+                id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+                rule: reflex::Rule {
+                    category: serde_json::from_value(serde_json::Value::String(category.clone()))
+                        .map_err(|_| invalid())?,
+                    reason: serde_json::from_value(serde_json::Value::String(reason.clone()))
+                        .map_err(|_| invalid())?,
+                    threshold: threshold.parse().map_err(|_| invalid())?,
+                    mode,
+                },
+            })
+        }
         [verb, goal, generation] if matches!(verb.as_str(), "collect" | "disarm") => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
             let generation = generation.parse().map_err(|_| invalid())?;

@@ -300,7 +300,12 @@ impl Goals {
         let reply = self.handle_operation(owner, operation);
         if let (Some(store), Some((id, category)), Some(reason)) =
             (&self.store, observed, events::reason(&reply))
-            && let Err(error) = store.record_denial(&id, category, reason)
+            && let Err(error) = store.record_denial(
+                &id,
+                category,
+                reason,
+                self.goals.get(&id).and_then(Goal::grant_observation),
+            )
         {
             return persistence_error(error);
         }

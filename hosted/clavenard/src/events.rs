@@ -2,6 +2,7 @@
 
 use crate::goals::GoalId;
 use crate::protocol::{ErrorCode, Operation, Reply};
+use crate::reflex::GrantObservation;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -123,6 +124,7 @@ pub fn record(
     goal: &GoalId,
     category: EventCategory,
     reason: ErrorCode,
+    grant: Option<GrantObservation<'_>>,
 ) -> io::Result<()> {
     let tx = database.unchecked_transaction().map_err(io::Error::other)?;
     let sequence = latest(&tx, goal)?.checked_add(1).ok_or_else(|| {
@@ -136,6 +138,7 @@ pub fn record(
             category,
             reason,
         },
+        grant,
     )?;
     let category = serde_json::to_string(&category)?;
     let reason = serde_json::to_string(&reason)?;

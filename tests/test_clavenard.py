@@ -512,6 +512,32 @@ class ControlPlaneTest(unittest.TestCase):
                                      grant_id=first_id)["code"], "conflict")
             self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal), second)
 
+    def test_preview_predicts_only_the_input_grant_that_was_armed(self):
+        with serve(self.runtime, "--state", self.runtime / "state"):
+            goal = create(self.runtime)
+            rule = {"category": "input-grant", "reason": "invalid-state", "threshold": 2, "mode": "preview"}
+            self.assertEqual(require(self.runtime, "reflex-arm", "error", id=goal, rule=rule)["code"],
+                             "invalid-state")
+            original = require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")
+            armed = require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)["watch"]
+            for _ in range(2):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="bb")
+            snapshot = require(self.runtime, "reflex-collect", "reflex-watch", id=goal,
+                               generation=armed["generation"])["watch"]
+            predicted = snapshot["prediction"]
+            self.assertEqual(predicted, {"grant_id": original["input"]["grant_id"],
+                                         "would_revoke": True, "would_drain_worker": False})
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal), original)
+
+            require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)
+            require(self.runtime, "goal-revoke-input", "goal-input", id=goal)
+            replacement = require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")
+            for _ in range(2):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="bb")
+            stale = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual(stale["prediction"], predicted | {"would_revoke": False})
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal), replacement)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
