@@ -17,6 +17,20 @@ def machine(arch, accel="tcg"):
             "-global", "virtio-mmio.force-legacy=off"]
 
 
+def uefi_arguments(image, code, variables, medium):
+    if medium not in ("optical", "usb"):
+        raise ValueError(f"unsupported UEFI boot medium {medium}")
+    code = str(code.resolve()).replace(",", ",,")
+    variables = str(variables.resolve()).replace(",", ",,")
+    flash = ("-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
+             "-drive", f"if=pflash,unit=1,format=raw,file={variables}")
+    if medium == "optical":
+        return (*flash, "-boot", "order=d", "-cdrom", image)
+    path = str(image.resolve()).replace(",", ",,")
+    return (*flash, "-drive", f"if=none,id=uefiusb,file={path},format=raw,readonly=on",
+            "-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=uefiusb,bootindex=1")
+
+
 def virtio(arch, kind, options):
     bus = "pci,disable-legacy=on" if arch == "amd64" else "device"
     return f"virtio-{kind}-{bus},{options}"

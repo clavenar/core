@@ -12,24 +12,14 @@ from tempfile import TemporaryDirectory
 
 from test_amd64 import boot_until, pci_disk
 from boot_bundle import boot_bundle, verify_release_files
-
-def firmware_args(code, variables):
-    code = str(code.resolve()).replace(",", ",,")
-    variables = str(variables.resolve()).replace(",", ",,")
-    return ("-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
-            "-drive", f"if=pflash,unit=1,format=raw,file={variables}")
+from qemu_native import uefi_arguments
 
 
 def boot_media(image, code, initial_variables, directory, banner, *, commands, disk=(), usb=False):
     variables = directory / "vars.fd"
     copyfile(initial_variables, variables)
-    if usb:
-        path = str(image).replace(",", ",,")
-        media = ("-drive", f"if=none,id=uefiusb,file={path},format=raw,readonly=on",
-                 "-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=uefiusb,bootindex=1")
-    else:
-        media = ("-boot", "order=d", "-cdrom", image)
-    args = (*firmware_args(code, variables), *media, *disk)
+    medium = "usb" if usb else "optical"
+    args = (*uefi_arguments(image, code, variables, medium), *disk)
     interactions = []
     for command, marker in commands:
         interactions.append((b"clsh> ", command.encode("ascii") + b"\n"))
