@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
-from boot_bundle import boot_bundle
+from boot_bundle import boot_bundle, verify_release_files
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
 
@@ -34,9 +34,9 @@ class Release(NamedTuple):
         return closing(QemuShell(journal, arch=self.arch, kernel=self.kernel, qemu_args=args, read_only=read_only))
 
 
-def release(directory):
-    arch, kernel, _, initrd, _, _ = boot_bundle(directory)
-    run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=directory, check=True)
+def release(directory, expected=None):
+    manifest, _ = verify_release_files(directory, expected)
+    arch, kernel, _, initrd, _, _ = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
     return Release(arch, kernel, initrd, metadata, directory)
 
@@ -458,6 +458,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
+    parser.add_argument("--first-sha256", help="pin the first release checksum manifest")
+    parser.add_argument("--second-sha256", help="pin the second release checksum manifest")
     parser.add_argument("--revision", help="expected full source revision for both releases")
     args = parser.parse_args()
-    verify_pair(release(args.first.resolve()), release(args.second.resolve()), args.revision)
+    verify_pair(release(args.first.resolve(), args.first_sha256),
+                release(args.second.resolve(), args.second_sha256), args.revision)
