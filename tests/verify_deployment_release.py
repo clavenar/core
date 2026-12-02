@@ -53,6 +53,10 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
         identities[architecture] = {"manifest_sha256": pin, "kernel_sha256": kernel,
                                     "initrd_sha256": initrd}
+        if "native_network" in release:
+            identities[architecture]["network"] = release["native_network"]
+        if "native_organizer" in release:
+            identities[architecture]["organizer_plan_sha256"] = release["native_organizer"]["plan_sha256"]
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
@@ -162,6 +166,17 @@ def verify_native_recovery(report, options):
             or directions != {("rv64", "amd64"), ("amd64", "rv64")}):
         raise ValueError("the native recovery evidence differs from the paired release")
     return evidence
+
+
+def check_standalone_inputs(report):
+    rv64, amd64 = (report["native"][arch] for arch in ("rv64", "amd64"))
+    if (not rv64.get("network") or rv64["network"] != amd64.get("network")
+            or not rv64.get("organizer_plan_sha256")
+            or rv64["organizer_plan_sha256"] != amd64.get("organizer_plan_sha256")):
+        raise ValueError("standalone qualification requires matching native TLS profiles and organizer plans")
+    if (report["native_tree_input"] != 1
+            or not report["file_counter_sha256"] or not report["word_counter_sha256"]):
+        raise ValueError("standalone qualification requires the paired Hosted native file profiles")
 
 
 def run_acceptance(report, options):
@@ -310,6 +325,8 @@ def main():
                                 options.revision, options.core_version,
                                 rv64_pin=options.rv64_sha256, amd64_pin=options.amd64_sha256,
                                 require_reproducible=options.require_reproducible)
+        if options.qualify_standalone:
+            check_standalone_inputs(report)
         if options.bubblewrap is not None:
             report["acceptance"] = run_acceptance(report, options)
         print(json.dumps(report, sort_keys=True))
