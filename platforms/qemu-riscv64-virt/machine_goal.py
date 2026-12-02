@@ -312,6 +312,7 @@ def native_steps(spec, release):
         + rb"\r?\nhttps_timeout_ms=(?P<peer_timeout>[0-9]+)\r?\n"
           rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$",
     )
+    policy_status = (peer_status, ("goal status", rb"(?m)^deadline_ns=(?P<deadline_ns>[1-9][0-9]*)\r?$"))
     if organizer:
         destination = spec.get("destination", "final.txt")
         source_name = spec.get("source_name", "source.txt")
@@ -326,12 +327,12 @@ def native_steps(spec, release):
             raise ValueError("the organizer scratch data differs from its declared SHA-256")
         expectation.update(source_path="/work/" + source_name, input_sha256=input_digest,
                            publication_path="/work/" + destination)
-        return native_organizer_steps(network, peer_status, audit, source_name, destination, source_text), expectation
+        return native_organizer_steps(network, policy_status, audit, source_name, destination, source_text), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
         (f"goal create --reply-bytes {reply_bytes} {network}", CREATED),
-        peer_status,
+        *policy_status,
         (f"agent run {checkpoint}hello --{operation}", LAUNCHED),
         ("wait hello", b"hello exited 0x000000000000000" + exit_code),
         ("recv hello", reply_pattern),
@@ -343,7 +344,7 @@ def native_steps(spec, release):
     return steps, expectation
 
 
-def native_organizer_steps(network, peer_status, audit, source_name, destination, source_text):
+def native_organizer_steps(network, policy_status, audit, source_name, destination, source_text):
     source = "/work/" + source_name
     contents = source_text.encode("ascii") + b"\r\n"
     write = f"write --hex {source} {contents.hex()}"
@@ -355,7 +356,7 @@ def native_organizer_steps(network, peer_status, audit, source_name, destination
         ("goal create --durable --children 2 --allow-tool text.search@1 --reply-bytes 1042 "
          f"--read-under /work --read-bytes 64 --rename-under /work --preserve-file {source} "
          f"--require-rename-review echo {network}", CREATED),
-        peer_status,
+        *policy_status,
         ("goal observe --on-publication echo", rb"(?m)^goal monitor=(?P<monitor_id>" + HANDLE + rb")\r?$"),
         (f"goal grant-file --stage-rename --destination {destination} --delegate-to grep --argument Hello {source}",
          b"file granted"),
@@ -675,7 +676,7 @@ class MachineGoal:
             raise ValueError("native HTTPS result metadata differs from the admitted reply")
         for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
                      "samples", "network_tx", "network_rx", "network_elapsed", "peer_timeout",
-                     "network_reply_bytes"):
+                     "network_reply_bytes", "deadline_ns"):
             if name in fields:
                 fields[name] = int(fields[name])
         if ("base_revision" in fields and self.expected_base_revision is not None

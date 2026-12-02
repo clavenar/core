@@ -107,6 +107,7 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     guest_path = "/work/" + workload["destination"]
     assert goal["input_sha256"] == workload["input_sha256"] == sha256(expected).hexdigest()
     assert goal["source_path"] == "/work/" + workload["source_name"]
+    assert goal["timeout_ms"] == workload["timeout_ms"] and goal["deadline_ns"] > 0
     assert artifact["state"] == "pending" and artifact["guest_path"] == guest_path, artifact
     artifact_pin = artifact["sha256"]
     assert artifact_pin == sha256(expected).hexdigest() and (producer / "candidate.bin").read_bytes() == expected
@@ -166,6 +167,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             if organizer:
                 text = "Hello from the paired organizer"
                 workload.update(source_name="draft.txt", destination="reviewed-note.txt", text=text,
+                                timeout_ms=7000,
                                 input_sha256=sha256(text.encode("ascii") + b"\r\n").hexdigest())
             spec.write_text(json.dumps(workload))
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *source_args, "--native-tap", tap,
