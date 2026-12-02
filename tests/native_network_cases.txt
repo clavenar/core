@@ -24,3 +24,4 @@ tls https_response_large_record
 tls https_response_malformed
 tls https_response_missing_challenge
 tls https_response_rate_limited
+tls https_response_redirect_denied
