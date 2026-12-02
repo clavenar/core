@@ -156,7 +156,10 @@ def verify_native_recovery(report, options):
                options.amd64_bundle, "--first-sha256", pins["rv64"], "--second-sha256", pins["amd64"],
                "--revision", report["revision"], "--json"]
     accelerator = "kvm" if options.kvm else "tcg"
-    result = run(command, capture_output=True, timeout=160, env=os.environ | {"CLV_AMD64_ACCEL": accelerator})
+    environment = os.environ | {"CLV_AMD64_ACCEL": accelerator}
+    if options.qualify_standalone:
+        environment["CARGO_NET_OFFLINE"] = "true"
+    result = run(command, capture_output=True, timeout=160, env=environment)
     if result.returncode:
         raise ValueError(f"native recovery acceptance failed {result.stderr.decode(errors='replace').strip()}")
     evidence = json.loads(result.stdout)
@@ -353,6 +356,11 @@ def main():
             report["acceptance"] = run_acceptance(report, options)
         if options.qualify_standalone:
             check_standalone_results(report)
+            report["qualification"] = {
+                "phase": 15, "revision": report["revision"], "core_version": report["core_version"],
+                "amd64_accelerator": "kvm" if options.kvm else "tcg",
+                "checks": sorted(report["acceptance"]),
+            }
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
