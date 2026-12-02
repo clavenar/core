@@ -34,6 +34,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     counter = build.get("portable_file_counter_sha256")
     words = build.get("portable_word_counter_sha256")
     stream = build.get("portable_stream_sha256")
+    offline = build.get("offline_goal_policy")
     abi = build.get("core_abi_version")
     abi_source = build.get("core_abi_source_sha256")
     case_set = build.get("native_policy_cases_sha256")
@@ -54,6 +55,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} portable word counter differs from the Hosted release")
         if stream is not None and release.get("wasi_stream", {}).get("sha256") != stream:
             raise ValueError(f"{expected} portable stdio module differs from the Hosted release")
+        if offline is not None and release.get("offline_goal_policy") != offline:
+            raise ValueError(f"{expected} offline goal policy differs from the Hosted release")
         if abi is not None and release.get("abi_version") != abi:
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
         if abi_source is not None and release.get("abi_source_sha256") != abi_source:
@@ -78,7 +81,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "core_abi_version": abi, "abi_source_sha256": abi_source,
             "native_policy_cases_sha256": case_set, "file_counter_sha256": counter, "word_counter_sha256": words,
             "launcher_manifest_sha256": launcher_manifest, "wasi_stream_sha256": stream,
-            "publication_input": build.get("publication_input"),
+            "publication_input": build.get("publication_input"), "offline_goal_policy": offline,
             "native_tree_input": build.get("native_tree_input"),
             "publication_backup": publication_backup, "native": identities}
 
@@ -265,7 +268,8 @@ def run_acceptance(report, options):
     stream = portable.get("wasi_stream")
     if report["wasi_stream_sha256"] is not None:
         expected = report["native"]
-        if (stream is None or stream["module_sha256"] != report["wasi_stream_sha256"]
+        if (stream is None or stream.get("egress") != "offline"
+                or stream["module_sha256"] != report["wasi_stream_sha256"]
                 or len(stream["native"]) != len(expected)
                 or {item["architecture"] for item in stream["native"]} != expected.keys()):
             raise ValueError("the WASI stream did not run on the approved deployment")
