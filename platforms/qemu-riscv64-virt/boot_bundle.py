@@ -148,5 +148,13 @@ def boot_bundle(directory, expected=None):
         if not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{64}", worker):
             raise ValueError("release is missing a measured portable worker")
         release["local_rank"] = {"name": name, "sha256": pin, "bytes": len(model), "worker_sha256": worker}
+    if "text_bytes_module" in metadata:
+        name = "text_bytes.wasm"
+        module = read_limited(directory / name, 512)
+        digest = sha256(module).hexdigest()
+        if (metadata["text_bytes_module"] != name or not module
+                or digest != sums.get(name) or digest != metadata.get("text_bytes_module_sha256")):
+            raise ValueError("the portable file counter differs from its release measurement")
+        release["text_bytes"] = {"name": name, "sha256": digest, "bytes": len(module)}
     return (arch, directory / images[0], sums[images[0]], directory / "portable.cpio", sums["portable.cpio"],
             release)
