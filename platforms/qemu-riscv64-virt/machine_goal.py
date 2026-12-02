@@ -448,7 +448,8 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
     stdin = path.rsplit("/", 1)[1]
     pin = provenance["sha256"]
     audit = (
-        rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") source=file args=0 [^\r\n]*"
+        rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") source=file args=0 "
+        + rb"fuel=1024 stdout=disabled "
         + b"expected_sha256=" + counter["sha256"].encode("ascii") + rb"[^\r\n]*"
         + f"verified_module_bytes={len(module)} ".encode("ascii")
         + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) stdin=bound expected_stdin_sha256="
@@ -461,17 +462,18 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
          f"--agent-sha256 {worker}", CREATED),
         ("goal grant-file --directory /work", b"file granted"),
         (f"agent run external --wasm-file {COUNTER_GUEST_FILE} --module-sha256 {counter['sha256']} "
-         f"--wasi-stdin {stdin} --stdin-sha256 {pin}", LAUNCHED),
+         f"--fuel 1024 --wasi-stdin {stdin} --stdin-sha256 {pin}", LAUNCHED),
         ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
         ("recv external", rb"(?m)^Wasm result (?P<measured_value>[0-9]+)\r?$"),
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal audit --wasm", audit),
         ("goal budget", rb"(?m)^available=0 reserved=0 spent=4\r?$"),
+        ("goal budget --cpu-ns", rb"(?m)^cpu_ns=(?P<cpu_ns>[1-9][0-9]*) "),
         ("goal close", b"goal closed"),
     )
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
                    "module_bytes": len(module), "agent_program": "external", "expected_worker_sha256": worker,
-                   "metric": metric, "expected_value": expected,
+                   "metric": metric, "expected_value": expected, "fuel_limit": 1024,
                    "expected_result_sha256": sha256(expected.to_bytes(4, "little")).hexdigest()}
 
 
