@@ -329,6 +329,18 @@ def select_installed(prefix, expected):
         return selection_report(release, current)
 
 
+def rollback_installation(prefix, expected, expected_current):
+    with installation(prefix) as (prefix, releases):
+        current, previous = read_selection(prefix)
+        if current != expected_current:
+            raise ValueError("the current Hosted release differs from the expected manifest")
+        if previous is None or previous != expected:
+            raise ValueError("the previous Hosted release differs from the requested rollback manifest")
+        release = installed_release(releases, expected)
+        write_selection(prefix, expected, current)
+        return selection_report(release, current)
+
+
 def durable_release(directory):
     # The prefix controls access. Normalize writable modes before exposing any code.
     folders = [directory]
@@ -399,12 +411,14 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--bundle-dir", type=Path)
     action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
+    action.add_argument("--rollback", action="store_true", help="switch to the measured previous release")
     action.add_argument("--select-installed", action="store_true", help="activate a previously installed measured release")
     action.add_argument("--status", action="store_true", help="verify the selected Hosted release")
     action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
     action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
     parser.add_argument("--launcher", type=Path)
     parser.add_argument("--prefix", type=Path)
+    parser.add_argument("--current-sha256", help="pin the installed release being replaced")
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
@@ -420,6 +434,16 @@ def main():
         return
     if args.launcher is not None:
         parser.error("--launcher requires --wasm-profile")
+    if args.rollback:
+        if args.prefix is None or args.manifest_sha256 is None or args.current_sha256 is None or args.activate:
+            parser.error("--rollback requires --prefix, --manifest-sha256 and --current-sha256")
+        try:
+            print(json.dumps(rollback_installation(args.prefix, args.manifest_sha256, args.current_sha256), sort_keys=True))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
+    if args.current_sha256 is not None:
+        parser.error("--current-sha256 requires --rollback")
     if args.select_installed:
         if args.prefix is None or args.manifest_sha256 is None or args.activate:
             parser.error("--select-installed requires --prefix and --manifest-sha256")
