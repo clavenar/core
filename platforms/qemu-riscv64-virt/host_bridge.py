@@ -865,7 +865,7 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
-    tree_source = None
+    tree_source = input_data = None
     if args.tree_from_machine:
         try:
             base, tree_source = approved_tree_seed(args.tree_from_machine, args.tree_sha256)
@@ -879,6 +879,7 @@ def main() -> int:
             parser.error("--tree-file requires an approved tree")
         try:
             provenance = select_tree_file(base, args.tree_file, tree_source)
+            input_data = base.files[args.tree_file.encode("utf-8")]
         except ValueError as error:
             parser.error(str(error))
     if args.scratch_base_sha256 and not args.scratch_base:
@@ -899,8 +900,11 @@ def main() -> int:
         if args.machine_dir is None:
             parser.error("a managed goal requires --machine-dir for the result")
         try:
-            goal = read_goal(args.goal_spec, provenance, release, tree=tree_source, bundle=args.bundle) if args.goal_spec else default_goal(
-                args.run_goal, provenance, release, args.rank_counts or (4, 1), tree=tree_source, bundle=args.bundle)
+            goal_inputs = {"tree": tree_source, "bundle": args.bundle, "input_data": input_data}
+            if args.goal_spec:
+                goal = read_goal(args.goal_spec, provenance, release, **goal_inputs)
+            else:
+                goal = default_goal(args.run_goal, provenance, release, args.rank_counts or (4, 1), **goal_inputs)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]
