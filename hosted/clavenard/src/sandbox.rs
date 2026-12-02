@@ -128,6 +128,15 @@ impl NativeTreeSource {
     pub fn matches_bytes(&self, data: &[u8]) -> bool {
         self.valid_for(&format!("{:x}", Sha256::digest(data)))
     }
+
+    pub fn from_export(path: &Path) -> io::Result<Self> {
+        #[derive(Deserialize)]
+        struct Export {
+            native_tree: NativeTreeSource,
+        }
+        let export: Export = serde_json::from_slice(&read_regular(path, 4096)?)?;
+        Ok(export.native_tree)
+    }
 }
 
 pub enum InputOrigin {

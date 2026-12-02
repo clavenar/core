@@ -54,7 +54,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH] [--claim-id CLAIM]
        clavenard goal DIRECTORY grant-publication-input GOAL_ID SOURCE_ID --review-sha256 HASH [--archive-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
-       clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
+       clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE [--native-tree-receipt FILE]
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
        clavenard model ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard model ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
@@ -110,15 +110,27 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 review_sha256: digest.clone(),
             })
         }
-        [action, raw_id, path] if action == "grant-input" => {
+        [action, raw_id, path, receipt @ ..] if action == "grant-input" => {
             let id = GoalId::try_from(raw_id.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             let path = std::env::current_dir()?.join(path);
             let bytes = sandbox::InputGrant::read_file(&path)?;
+            let native_tree = match receipt {
+                [] => None,
+                [flag, file] if flag == "--native-tree-receipt" => Some(
+                    sandbox::NativeTreeSource::from_export(&std::env::current_dir()?.join(file))?,
+                ),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "expected --native-tree-receipt FILE",
+                    ));
+                }
+            };
             Ok(Operation::GoalGrantInput {
                 id,
                 data_hex: protocol::encode_hex(&bytes),
-                native_tree: None,
+                native_tree,
             })
         }
         [action, value, generation, claim] if action == "release-claim" => {
