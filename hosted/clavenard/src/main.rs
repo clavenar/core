@@ -8,6 +8,7 @@ mod goals;
 mod ledger;
 mod linux_elf;
 mod local;
+mod machine;
 mod protocol;
 
 mod publication;
@@ -30,6 +31,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
+       clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
@@ -444,6 +446,12 @@ fn run() -> io::Result<ExitCode> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     };
     let operation = match command.as_deref().and_then(|value| value.to_str()) {
+        Some("inspect-machine") if args.next().is_none() => {
+            let path = std::env::current_dir()?.join(runtime);
+            let info = machine::MachinePlan::inspect(&path)?;
+            println!("{}", serde_json::to_string(&info)?);
+            return Ok(ExitCode::SUCCESS);
+        }
         Some("verify-audit") => return verify_audit(runtime, args),
         Some("serve") => {
             let mut profile = None;

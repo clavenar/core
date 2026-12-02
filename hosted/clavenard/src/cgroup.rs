@@ -24,6 +24,24 @@ pub struct ResourceLimits {
     pub cpu_ms: Option<u32>,
 }
 
+impl ResourceLimits {
+    pub fn validate(self) -> io::Result<()> {
+        if !(8..=64).contains(&self.tasks)
+            || !(16..=1024).contains(&self.memory_mib)
+            || !(1..=100).contains(&self.cpu_percent)
+            || self
+                .cpu_ms
+                .is_some_and(|budget| !(1..=MAX_CPU_MS).contains(&budget))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid sandbox resource limits",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceUsage {
@@ -72,18 +90,7 @@ pub struct Delegation {
 
 impl Delegation {
     pub fn discover(limits: ResourceLimits) -> io::Result<Self> {
-        if !(8..=64).contains(&limits.tasks)
-            || !(16..=1024).contains(&limits.memory_mib)
-            || !(1..=100).contains(&limits.cpu_percent)
-            || limits
-                .cpu_ms
-                .is_some_and(|budget| !(1..=MAX_CPU_MS).contains(&budget))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid sandbox resource limits",
-            ));
-        }
+        limits.validate()?;
         let membership = fs::read_to_string("/proc/self/cgroup")?;
         let relative = membership
             .lines()
