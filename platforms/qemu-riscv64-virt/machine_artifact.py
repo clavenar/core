@@ -637,9 +637,18 @@ def organizer_publication(image, machine):
             or latest.batch_digest != goal["batch_sha256"]
             or latest.revision != goal["publication_revision"]):
         raise ValueError("the organizer publication differs from its reviewed tree")
-    return {"schema": 1, "machine_id": machine["machine_id"], "source_path": source,
-            "path": path, "sha256": goal["input_sha256"], "batch_sha256": latest.batch_digest,
-            "revision": latest.revision}
+    publication = {"schema": 1, "machine_id": machine["machine_id"], "source_path": source,
+                   "path": path, "sha256": goal["input_sha256"], "batch_sha256": latest.batch_digest,
+                   "revision": latest.revision}
+    if "definition_sha256" in goal:
+        release = {"architecture": machine["architecture"],
+                   "manifest_sha256": machine["release"]["manifest_sha256"],
+                   "plan_sha256": goal["definition_sha256"],
+                   "kernel_sha256": machine["kernel_sha256"], "initrd_sha256": machine["initrd_sha256"]}
+        if "worker_sha256" in goal:
+            release["worker_sha256"] = goal["worker_sha256"]
+        publication["release"] = release
+    return publication
 
 
 def tree_inventory(directory, digest):
