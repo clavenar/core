@@ -181,6 +181,33 @@ class ControlPlaneTest(unittest.TestCase):
         with sqlite3.connect(path) as database:
             self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 14)
 
+    def test_grant_input_checks_native_export_identity_and_byte_count(self):
+        data = b"reviewed native input"
+        path = self.runtime / "input.txt"
+        path.write_bytes(data)
+        receipt_path = self.runtime / "export.json"
+        source = {"source_machine_id": "a" * 32, "approved_machine_id": "b" * 32,
+                  "tree_sha256": "c" * 64, "guest_path": "/work/note.txt",
+                  "file_sha256": sha256(data).hexdigest()}
+        receipt = {"machine_id": source["approved_machine_id"], "guest_path": source["guest_path"],
+                   "tree_sha256": source["tree_sha256"], "sha256": source["file_sha256"],
+                   "bytes": len(data), "native_tree": source}
+        with serve(self.runtime):
+            goal = create(self.runtime)
+            command = [DAEMON, "goal", self.runtime, "grant-input", goal, path,
+                       "--native-tree-receipt", receipt_path]
+            for field, replacement in (("machine_id", "d" * 32), ("tree_sha256", "e" * 64), ("bytes", 0)):
+                with self.subTest(field=field):
+                    receipt_path.write_text(json.dumps(receipt | {field: replacement}))
+                    refused = run(command, capture_output=True, timeout=4)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(b"export receipt differs", refused.stderr)
+                    missing = require(self.runtime, "goal-input-status", "error", id=goal)
+                    self.assertEqual(missing["code"], "not-found")
+            receipt_path.write_text(json.dumps(receipt))
+            admitted = run(command, capture_output=True, check=True, timeout=4)
+            self.assertEqual(json.loads(admitted.stdout)["result"]["input"]["native_tree"], source)
+
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
         payload = b"read-only owner snapshot"
