@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
-from boot_bundle import boot_bundle
+from boot_bundle import boot_bundle, verify_release_files
 from machine_goal import NATIVE_FAILURE_REPLIES
 from native_tap import tap_name
 
@@ -65,6 +65,8 @@ def archive_and_restore(root, producer, machine, saved):
 
 
 def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None, recover_backup=False):
+    verify_release_files(*first)
+    verify_release_files(*second)
     first_arch, _, _, _, _, left = boot_bundle(*first)
     second_arch, _, _, _, _, right = boot_bundle(*second)
     if {first_arch, second_arch} != {"rv64", "amd64"} or left["revision"] != right["revision"]:
