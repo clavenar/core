@@ -38,3 +38,4 @@ tls tls_alpn_http1
 tls tls_chain_1_fixture_complete
 tls tls_chain_1_other_rejected
 tls tls_chain_2_fixture_complete
+tls tls_chain_2_other_rejected
