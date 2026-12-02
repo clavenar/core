@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 pub const MAX_GOALS: usize = 64;
+pub const MAX_WORKER_SLOTS: u16 = 4;
 const MAX_NAME_BYTES: usize = 48;
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -155,6 +156,7 @@ pub struct Goals {
     definitions: Definitions,
     broker: Option<Broker>,
     publication: Option<PublicationRoot>,
+    worker_slots: u16,
     active_effect: Option<ActiveEffect>,
 }
 
@@ -165,6 +167,7 @@ impl Goals {
         definitions: Definitions,
         broker: Option<Broker>,
         publication: Option<PublicationRoot>,
+        worker_slots: u16,
         owner: libc::uid_t,
     ) -> io::Result<Self> {
         let mut goals = BTreeMap::new();
@@ -236,6 +239,7 @@ impl Goals {
             definitions,
             broker,
             publication,
+            worker_slots,
             active_effect: None,
         })
     }
@@ -1593,7 +1597,11 @@ impl Goals {
                 "the goal has an in-flight provider operation",
             );
         }
-        let already_running = self.goals.values().any(|goal| goal.run.is_some());
+        let running = self
+            .goals
+            .values()
+            .filter(|goal| goal.run.is_some())
+            .count();
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
@@ -1609,11 +1617,8 @@ impl Goals {
                 "issue the input grant again after recovery",
             );
         }
-        if already_running {
-            return Reply::error(
-                ErrorCode::Limit,
-                "the current sandbox supports one active worker",
-            );
+        if running >= usize::from(self.worker_slots) {
+            return Reply::error(ErrorCode::Limit, "all configured worker slots are in use");
         }
         if goal
             .summary

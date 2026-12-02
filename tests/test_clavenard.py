@@ -911,6 +911,14 @@ class ControlPlaneTest(unittest.TestCase):
         self.assertIn(b"orphaned records", rejected.stderr)
         self.assertFalse(snapshot.exists())
 
+    def test_worker_slots_require_delegated_limits_and_are_bounded(self):
+        config = self.runtime / "service.json"
+        for value, expected in ((2, b"require delegated worker limits"), (5, b"between 1 and 4")):
+            config.write_text(json.dumps({"version": 1, "worker_slots": value}))
+            rejected = run([DAEMON, "serve", self.runtime, "--config", config], capture_output=True, timeout=3)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(expected, rejected.stderr)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

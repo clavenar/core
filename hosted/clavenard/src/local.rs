@@ -29,6 +29,7 @@ pub struct ServeSettings {
     pub machine: Option<PathBuf>,
     pub agents: Option<PathBuf>,
     pub broker: Option<PathBuf>,
+    pub worker_slots: Option<u16>,
     pub publish_dir: Option<PathBuf>,
 }
 
@@ -79,6 +80,19 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
             ));
         }
     };
+    let worker_slots = settings.worker_slots.unwrap_or(1);
+    if !(1..=crate::goals::MAX_WORKER_SLOTS).contains(&worker_slots) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "worker_slots must be between 1 and 4",
+        ));
+    }
+    if worker_slots > 1 && sandbox.as_ref().and_then(Backend::limits).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "multiple worker slots require delegated worker limits",
+        ));
+    }
     let definitions = agents
         .map(Definitions::load)
         .transpose()?
@@ -100,6 +114,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
         definitions,
         broker,
         publication,
+        worker_slots,
         effective_uid(),
     )?;
     let endpoint = Endpoint::bind(runtime)?;
