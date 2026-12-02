@@ -11,7 +11,8 @@ import platform
 import re
 import stat
 from shutil import copyfile, copytree
-from subprocess import check_output, run
+from subprocess import DEVNULL, check_output, run
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
@@ -32,7 +33,7 @@ BROKER_FILES = (
 NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in (
     "boot_bundle", "boot_images", "host_bridge", "machine_account",
     "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
-    "machine_resources", "qemu_native", "replay_backend",
+    "machine_resources", "machine_tree_backup", "native_tap", "qemu_native", "replay_backend",
 ))
 BINARIES = {
     "clavenard": [],
@@ -197,6 +198,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
             (bindir / binary).chmod(0o755)
         package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES,
                                     "hosted/systemd/clavenard.service", "hosted/systemd/service.json"))
+        bridge = directory / "platforms/qemu-riscv64-virt/host_bridge.py"
+        run([sys.executable, "-EB", bridge, "--help"], cwd=directory, check=True, stdout=DEVNULL)
         assets = directory / "assets"
         assets.mkdir()
         module = portable_module(assets, "text_rank")
