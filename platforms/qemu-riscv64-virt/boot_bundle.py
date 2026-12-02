@@ -165,6 +165,11 @@ def boot_bundle(directory, expected=None):
         if type(status) is not int or status != 1:
             raise ValueError("unrecognized native checkpoint status version")
         release["native_checkpoint_status"] = status
+    if "protected_wasm_reply" in metadata:
+        support = metadata["protected_wasm_reply"]
+        if type(support) is not int or support != 1:
+            raise ValueError("unrecognized protected Wasm audit representation")
+        release["protected_wasm_reply"] = support
     if "reflex_recipe" in metadata:
         if type(metadata["reflex_recipe"]) is not int or metadata["reflex_recipe"] != 1:
             raise ValueError("unrecognized native reflex recipe version")
