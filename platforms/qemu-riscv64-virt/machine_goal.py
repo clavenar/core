@@ -220,6 +220,13 @@ def native_steps(spec, release):
     operation = NATIVE_GOALS[spec["definition"]]
     wire_reply = reply.encode("ascii") + b"\n"
     reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
+    audit = (
+        rb"(?m)^goal=(?P<network_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
+        rb"request=(?P<network_request>" + HANDLE + rb") child=(?P<network_child>" + HANDLE + rb")"
+        b" operation=" + operation.encode("ascii") + b" peer=" + peer.encode("ascii")
+        + rb" status=complete tx_bytes=(?P<network_tx>[1-9][0-9]*) rx_bytes=(?P<network_rx>[1-9][0-9]*)"
+          rb" elapsed_ms=(?P<network_elapsed>[0-9]+)\r?$"
+    )
     steps = (
         (None, b"Clavenar kernel booted"),
         (f"goal create --reply-bytes {len(wire_reply)} --allow-{operation} --https-peer {peer} "
@@ -229,6 +236,7 @@ def native_steps(spec, release):
         ("recv hello", reply_pattern),
         ("goal budget", rb"(?m)^available=0 reserved=0 spent=" + str(len(wire_reply)).encode("ascii") + rb"\r?$"),
         ("goal close", b"goal closed"),
+        ("goal audit --https --last-closed", audit),
     )
     return steps, sha256(wire_reply).hexdigest()
 
@@ -468,7 +476,12 @@ class MachineGoal:
         if "reflex_goal" in fields and (fields.pop("reflex_goal") != self.receipt["goal_id"]
                                          or int(fields["suppressed"]) != self.receipt["threshold"] - 1):
             raise ValueError("the reflex alert differs from the admitted goal or threshold")
-        for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups", "samples"):
+        if "network_goal" in fields and (fields.pop("network_goal") != self.receipt["goal_id"]
+                                          or fields.pop("network_child") != self.receipt["child_id"]
+                                          or any(not 0 < int(fields[key]) <= 32768 for key in ("network_tx", "network_rx"))):
+            raise ValueError("native HTTPS audit differs from the admitted launch or traffic budget")
+        for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
+                     "samples", "network_tx", "network_rx", "network_elapsed"):
             if name in fields:
                 fields[name] = int(fields[name])
         if ("base_revision" in fields and self.expected_base_revision is not None
