@@ -7,6 +7,7 @@ import re
 from select import select
 import stat
 
+from boot_bundle import read_limited
 from host_json import decode_json
 
 PROMPT = b"\x1b[32mclsh> \x1b[0m"
@@ -19,14 +20,15 @@ BATCH = rb"(?m)^file batch base=(?P<base_revision>[0-9]+) entries=1 sha256=(?P<b
 REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
           + HANDLE + rb").*ready to commit")
 
-def read_goal(path, provenance=None, release=None, tree=None):
+def read_goal(path, provenance=None, release=None, tree=None, bundle=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
         data = source.read(4097)
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
-    return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release, tree=tree)
+    return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release,
+                       tree=tree, bundle=bundle)
 
 
 def publication(spec, existing_tree=False):
@@ -245,7 +247,9 @@ NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call",
                 NATIVE_CHECKPOINT_GOAL: "mcp-call", NATIVE_ORGANIZER_GOAL: "mcp-call"}
 NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
                  "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
-DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
+MEASURE_INPUT_GOAL = "measure-input"
+COUNTER_GUEST_FILE = ".clv-file-counter.wasm"
+DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", MEASURE_INPUT_GOAL, "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
@@ -412,6 +416,44 @@ def inspect_tree(spec, tree):
     )
 
 
+def measure_input_steps(spec, provenance, tree, release, bundle):
+    if set(spec) != {"schema", "definition", "path", "input_sha256"} or provenance is None or tree is None:
+        raise ValueError("measure-input requires a selected file from an approved tree")
+    path = provenance["guest_path"]
+    if (path != spec["path"] or spec["input_sha256"] != provenance["sha256"]
+            or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", path)):
+        raise ValueError("the measurement requires the pinned input filename under /work")
+    value = provenance["bytes"]
+    if not 0 <= value <= 64:
+        raise ValueError("the portable input may contain at most 64 bytes")
+    counter = (release or {}).get("text_bytes")
+    worker = (release or {}).get("local_rank", {}).get("worker_sha256")
+    if bundle is None or counter is None or worker is None:
+        raise ValueError("measure-input requires a native release with the measured file counter")
+    module = read_limited(bundle / counter["name"], 512)
+    if len(module) != counter["bytes"] or sha256(module).hexdigest() != counter["sha256"]:
+        raise ValueError("the portable file counter changed after release admission")
+    write = f"write --hex /work/{COUNTER_GUEST_FILE} {module.hex()}"
+    if len(write) > 511:
+        raise ValueError("the measured file counter exceeds the shell command limit")
+    stdin = path.rsplit("/", 1)[1]
+    pin = provenance["sha256"]
+    steps = (
+        *inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree),
+        (write, rb"(?m)^" + re.escape(write.encode("ascii")) + rb"\r?$"),
+        (f"goal create --read-under /work --read-bytes {len(module) + value} --reply-bytes 4 "
+         f"--agent-sha256 {worker}", CREATED),
+        ("goal grant-file --directory /work", b"file granted"),
+        (f"agent run external --wasm-file {COUNTER_GUEST_FILE} --module-sha256 {counter['sha256']} "
+         f"--wasi-stdin {stdin} --stdin-sha256 {pin}", LAUNCHED),
+        ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
+        ("recv external", rb"(?m)^Wasm result (?P<measured_bytes>[0-9]+)\r?$"),
+        ("goal close", b"goal closed"),
+    )
+    return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
+                   "module_bytes": len(module), "worker_sha256": worker}
+
+
 def reflex_steps(spec):
     if set(spec) - {"threshold", "preview"} != {"schema", "definition"}:
         raise ValueError("unexpected fields for the reflex goal")
@@ -506,7 +548,7 @@ def public_rank_result(record):
     return encoded
 
 
-def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None):
+def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None, bundle=None):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":
         spec.update(name="note.txt", text="approved")
@@ -516,13 +558,15 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], text="updated")
     elif name == "delete-input" and provenance:
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
+    elif name == MEASURE_INPUT_GOAL and provenance:
+        spec.update(path=provenance["guest_path"], input_sha256=provenance["sha256"])
     elif name == "native-probe":
         spec.update(peer="primary", reply="Hello from native HTTPS")
     elif name in ("native-search", NATIVE_CHECKPOINT_GOAL, NATIVE_ORGANIZER_GOAL):
         spec.update(peer="primary", reply="Hello from MCP")
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
-    return MachineGoal(spec, provenance=provenance, release=release, tree=tree)
+    return MachineGoal(spec, provenance=provenance, release=release, tree=tree, bundle=bundle)
 
 
 FILE_UPDATE_KINDS = {"publish-note": "create", "rename-input": "rename",
@@ -542,7 +586,7 @@ def file_update(definition, provenance, output, digest):
 
 
 class MachineGoal:
-    def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None):
+    def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None, bundle=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
@@ -561,6 +605,8 @@ class MachineGoal:
             self.steps = delete_input(spec, provenance)
         elif spec["definition"] == "inspect-tree":
             self.steps = inspect_tree(spec, tree)
+        elif spec["definition"] == MEASURE_INPUT_GOAL:
+            self.steps, measurement = measure_input_steps(spec, provenance, tree, release, bundle)
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
         elif spec["definition"] in NATIVE_GOALS:
@@ -592,8 +638,10 @@ class MachineGoal:
         if change:
             self.receipt["file_update"] = change
 
-        if spec["definition"] == "inspect-tree":
+        if spec["definition"] in ("inspect-tree", MEASURE_INPUT_GOAL):
             self.receipt["tree_sha256"] = tree["sha256"]
+        if spec["definition"] == MEASURE_INPUT_GOAL:
+            self.receipt.update(measurement)
 
         if spec["definition"] == "reflex-revoke":
             self.receipt["threshold"] = spec.get("threshold", 4)
@@ -712,6 +760,10 @@ class MachineGoal:
             raise ValueError("the guest reviewed a different base revision")
         if "read_bytes" in fields and fields["read_bytes"] != self.receipt["module_bytes"]:
             raise ValueError("model read count differs from the admitted module size")
+        if "measured_bytes" in fields:
+            fields["measured_bytes"] = int(fields["measured_bytes"])
+            if fields["measured_bytes"] != self.receipt["input_bytes"]:
+                raise ValueError("the portable result differs from the selected input length")
         if "score" in fields:
             score = int(fields["score"])
             if not -(2**31) <= score < 2**31 or sha256(score.to_bytes(4, "little", signed=True)).hexdigest() != self.receipt["result_sha256"]:

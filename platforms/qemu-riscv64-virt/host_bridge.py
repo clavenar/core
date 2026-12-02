@@ -33,7 +33,7 @@ from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_ba
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import DEFINITIONS, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
+from machine_goal import COUNTER_GUEST_FILE, DEFINITIONS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -874,8 +874,8 @@ def main() -> int:
         if args.machine_dir is None:
             parser.error("a managed goal requires --machine-dir for the result")
         try:
-            goal = read_goal(args.goal_spec, provenance, release, tree=tree_source) if args.goal_spec else default_goal(
-                args.run_goal, provenance, release, args.rank_counts or (4, 1), tree=tree_source)
+            goal = read_goal(args.goal_spec, provenance, release, tree=tree_source, bundle=args.bundle) if args.goal_spec else default_goal(
+                args.run_goal, provenance, release, args.rank_counts or (4, 1), tree=tree_source, bundle=args.bundle)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]
@@ -927,7 +927,10 @@ def main() -> int:
     tree_read_only = tree_source is not None and not (file_update or args.add_to_tree)
     if tree_read_only and goal and goal.output_path:
         parser.error("approved tree handoff is read-only")
-    if args.tree_file and not file_update and definition != "inspect-tree":
+    if definition == MEASURE_INPUT_GOAL and (f"/work/{COUNTER_GUEST_FILE}".encode("ascii") in base.files
+                                             or f"/work/{COUNTER_GUEST_FILE}".encode("ascii") in base.directories):
+        parser.error("the approved tree contains the file counter's ephemeral path")
+    if args.tree_file and not file_update and definition not in ("inspect-tree", MEASURE_INPUT_GOAL):
         parser.error("--tree-file requires an inspection or reviewed tree update")
     if definition in ("replace-input", "delete-input") and not args.tree_file:
         parser.error(f"{definition} requires --tree-file")
