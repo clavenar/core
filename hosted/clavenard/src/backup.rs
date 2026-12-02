@@ -6,8 +6,11 @@ use crate::store::{APPLICATION_ID, SCHEMA_VERSION};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -111,22 +114,46 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<Backup> {
 }
 
 fn write_directory(directory: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {
-    DirBuilder::new().mode(0o700).create(directory)?;
+    let parent = directory
+        .parent()
+        .ok_or_else(|| invalid("expected a snapshot destination"))?;
+    let name = directory
+        .file_name()
+        .ok_or_else(|| invalid("expected a snapshot directory name"))?;
+    let destination = CString::new(name.as_bytes()).map_err(io::Error::other)?;
+    let parent_fd = File::open(parent)?;
+    let pending = format!(".clavenar-snapshot-{}", crate::protocol::random_id()?);
+    let source = CString::new(pending.as_bytes()).map_err(io::Error::other)?;
+    let staging = parent.join(pending);
+    DirBuilder::new().mode(0o700).create(&staging)?;
     let written = (|| {
         for (name, bytes) in files {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(directory.join(name))?;
+                .open(staging.join(name))?;
             file.write_all(bytes)?;
             file.sync_all()?;
         }
-        File::open(directory)?.sync_all()?;
-        File::open(directory.parent().expect("absolute backup destination"))?.sync_all()
+        File::open(&staging)?.sync_all()?;
+        // SAFETY: Both names are terminated and relative to the live parent directory.
+        let renamed = unsafe {
+            libc::renameat2(
+                parent_fd.as_raw_fd(),
+                source.as_ptr(),
+                parent_fd.as_raw_fd(),
+                destination.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if renamed != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        parent_fd.sync_all()
     })();
     if written.is_err() {
-        let _ = fs::remove_dir_all(directory);
+        let _ = fs::remove_dir_all(&staging);
     }
     written
 }

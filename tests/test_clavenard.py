@@ -865,6 +865,21 @@ class ControlPlaneTest(unittest.TestCase):
         refused = run(args, capture_output=True, timeout=3)
         self.assertNotEqual(refused.returncode, 0)
 
+    def test_competing_backups_publish_one_complete_snapshot(self):
+        state = self.runtime / "state"
+        snapshot = self.runtime / "backup"
+        with serve(self.runtime, "--state", state):
+            create(self.runtime)
+        command = [DAEMON, "backup", state, snapshot]
+        with Popen(command, stdout=PIPE, stderr=PIPE) as first, Popen(command, stdout=PIPE, stderr=PIPE) as second:
+            results = [(process, process.communicate(timeout=4)) for process in (first, second)]
+        self.assertEqual(sorted(process.returncode for process, _ in results), [0, 1])
+        receipt, = [json.loads(streams[0]) for process, streams in results if process.returncode == 0]
+        verified = run([DAEMON, "verify-backup", snapshot, "--sha256", receipt["manifest_sha256"]],
+                       capture_output=True, check=True, timeout=3)
+        self.assertEqual(json.loads(verified.stdout), receipt)
+        self.assertEqual(list(self.runtime.glob(".clavenar-snapshot-*")), [])
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
