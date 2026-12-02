@@ -236,3 +236,9 @@ fn first_tool_id_decodes_as_64_bits() {
 fn second_tool_requires_first_tool() {
     assert!(decode_goal_fields(3, 13, &[(12, 0x2_0000_0001)]).is_none());
 }
+
+#[test]
+fn second_tool_must_differ() {
+    let id = 0x2_0000_0001;
+    assert!(decode_goal_fields(3, 13, &[(2, 1 << 4), (4, id), (12, id)]).is_none());
+}
