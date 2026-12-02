@@ -257,7 +257,7 @@ def native_steps(spec, release):
     fields = set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"}
     organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
     if organizer:
-        fields -= {"destination", "text"}
+        fields -= {"destination", "source_name", "text"}
     required = {"schema", "definition", "peer"}
     failure = spec.get("expected_failure")
     if fields == required | {"expected_failure"} and spec["definition"] == NATIVE_CHECKPOINT_GOAL:
@@ -315,14 +315,15 @@ def native_steps(spec, release):
     )
     if organizer:
         destination = spec.get("destination", "final.txt")
-        if (not isinstance(destination, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", destination)
-                or destination == "source.txt"):
-            raise ValueError("the organizer needs a distinct filename under /work")
+        source_name = spec.get("source_name", "source.txt")
+        if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name)
+               for name in (source_name, destination)) or source_name == destination:
+            raise ValueError("the organizer needs distinct source and destination filenames under /work")
         source_text = spec.get("text", ORGANIZER_SOURCE)
         if not isinstance(source_text, str) or not re.fullmatch(r"[ -~]{1,62}", source_text):
             raise ValueError("expected 1 to 62 printable ASCII characters for the organizer source")
         expectation["publication_path"] = "/work/" + destination
-        return native_organizer_steps(network, peer_status, audit, destination, source_text), expectation
+        return native_organizer_steps(network, peer_status, audit, source_name, destination, source_text), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
@@ -339,8 +340,8 @@ def native_steps(spec, release):
     return steps, expectation
 
 
-def native_organizer_steps(network, peer_status, audit, destination, source_text):
-    source = "/work/source.txt"
+def native_organizer_steps(network, peer_status, audit, source_name, destination, source_text):
+    source = "/work/" + source_name
     contents = source_text.encode("ascii") + b"\r\n"
     write = f"write --hex {source} {contents.hex()}"
     return (
@@ -370,7 +371,8 @@ def native_organizer_steps(network, peer_status, audit, destination, source_text
          + rb") outcome=published renames=1 reviewer=(?P<observed_reviewer>" + HANDLE + rb")\r?$"),
         ("goal close", b"goal closed"),
         ("goal audit --publication-digest --last-closed",
-         rb'(?m)^source="/work/source\.txt" new_name="' + re.escape(destination.encode("ascii"))
+         rb'(?m)^source="' + re.escape(source.encode("ascii"))
+         + rb'" new_name="' + re.escape(destination.encode("ascii"))
          + rb'" base=(?P<published_base>[0-9]+)'
          rb" revision=(?P<publication_revision>[0-9]+) outcome=published goal=(?P<published_goal>" + HANDLE
          + rb") reviewer=(?P<published_reviewer>" + HANDLE + rb") staged_by=(?P<published_child>" + HANDLE
