@@ -110,14 +110,16 @@ jobs:
             --receipt "target/native-network/tls-smoke-${CLV_TEST_ARCH}-tcg.json"
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py netd-restart-smoke
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py netd-restart-budget
+          python3 -B tests/verify_native_network.py netd-restart-entropy \
+            --receipt "target/native-network/netd-restart-entropy-${CLV_TEST_ARCH}-tcg.json"
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-call
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-routed
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py mcp-packaged
-      - name: Retain TLS smoke observations
+      - name: Retain native TLS and entropy observations
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-network-tls-smoke-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
-          path: target/native-network/tls-smoke-*.json
+          name: native-network-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: target/native-network/*.json
           if-no-files-found: error
 
   native-pair:
