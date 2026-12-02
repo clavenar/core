@@ -340,6 +340,41 @@ def verify_reviewed_tree_updates(source, target, root):
     assert (original / "tree.img").read_bytes() == initial
 
 
+def verify_pruned_tree(source, target, root):
+    if source.metadata.get("extended_tree_template") is None:
+        return
+    original = root / "prune-origin"
+    producer = managed(source, original, "publish-note", "--extended-tree", "--retain-tree")
+    pin = producer["tree"]["sha256"]
+    assert review_tree(original, pin)["state"] == "approved"
+    deleted = root / "prune-deleted"
+    result = managed(target, deleted, "delete-input", "--tree-from-machine", original, "--tree-sha256", pin,
+                     "--tree-file", "/work/note.txt", "--retain-tree")
+    deleted_pin = result["tree"]["sha256"]
+    inventory = owner_action("--tree-inventory", deleted, "--tree-sha256", deleted_pin)
+    assert inventory["files"] == [] and inventory["previous"]["files"][0]["sha256"] == sha256(b"approved").hexdigest()
+    assert review_tree(deleted, deleted_pin)["state"] == "approved"
+    old = (deleted / "tree.img").read_bytes()
+
+    compact = root / "pruned-tree"
+    copied = owner_action("--prune-tree-history", deleted, "--tree-sha256", deleted_pin, "--machine-dir", compact)
+    tree = copied["tree"]
+    assert tree["state"] == "pending" and tree["generation"] == 2
+    slim = (compact / "tree.img").read_bytes()
+    assert slim[:512] == old[:512] and slim[512:4608] == bytes(4096) and slim[4608:] == old[4608:]
+    assert (deleted / "tree.img").read_bytes() == old
+    assert review_tree(compact, tree["sha256"])["state"] == "approved"
+    archive = root / "pruned-backup.json"
+    backup = owner_action("--backup-tree", compact, "--tree-sha256", tree["sha256"], "--output", archive)
+    summary = owner_action("--verify-tree-backup", archive, "--backup-sha256", backup["backup_sha256"])
+    assert summary["files"] == [] and summary["previous"] is None
+
+    succeeded = managed(source, root / "pruned-successor", "publish-note", "--tree-from-machine", compact,
+                        "--tree-sha256", tree["sha256"], "--add-to-tree", "--retain-tree")
+    assert succeeded["tree"]["generation"] == 3 and succeeded["tree"]["files"] == 1
+    assert (compact / "tree.img").read_bytes() == slim
+
+
 def verify_upgraded_tree(source, target, root):
     if source.metadata.get("extended_tree_template") is None:
         return
@@ -411,6 +446,7 @@ def verify_pair(first, second, revision=None):
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
+            verify_pruned_tree(source, target, Path(directory))
             verify_reviewed_tree_updates(source, target, Path(directory))
             verify_upgraded_tree(source, target, Path(directory))
             verify_extended_tree(source, target, Path(directory))
