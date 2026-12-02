@@ -89,8 +89,8 @@ def verify_tree(source, target, directory):
     assert disk.read_bytes() == frozen
 
 
-def pause_search(guest, *, program="hello", pin=None):
-    goal = "goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36"
+def pause_search(guest, *, program="hello", pin=None, egress="guest-only"):
+    goal = f"goal create --egress {egress} --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36"
     require(guest, goal + (f" --agent-sha256 {pin}" if pin else ""), b"goal created")
     require(guest, "goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
     launch = require(guest, f"agent run --checkpoint {program} --mock find-greeting@2", b"agent=0x")
@@ -160,6 +160,28 @@ def verify_checkpoint_cancel(source, target, directory):
         require(guest, "agent resume", b"no current agent")
         require(guest, "recv --checkpoint hello", b"no completed checkpoint reply")
     assert frozen == disk.read_bytes()
+
+
+def verify_offline_rollback(previous, candidate, directory):
+    disk = directory / "offline-checkpoint.img"
+    candidate.new_checkpoint(disk)
+    with candidate.boot(disk) as guest:
+        guest.read_prompt("offline checkpoint producer")
+        pause_search(guest, egress="offline")
+        require(guest, "goal status", b"egress=offline")
+    saved = disk.read_bytes()
+    with previous.boot(disk, read_only=True) as guest:
+        guest.read_prompt("previous release offline checkpoint inspection")
+        if previous.metadata.get("offline_goal_policy") == 1:
+            require(guest, "agent status", b"checkpoint=paused egress=offline journal_writes=unavailable")
+            mode = "read-only"
+        else:
+            require(guest, "agent resume", b"no current agent")
+            require(guest, "goal status", b"no current goal")
+            require(guest, "recv --checkpoint hello", b"no completed checkpoint reply")
+            mode = "unsupported"
+    assert disk.read_bytes() == saved
+    return mode
 
 
 def verify_executable_pin(source, target, directory):
@@ -467,6 +489,7 @@ def verify_upgrade(previous, candidate, revision=None):
     checks = ["tree", "checkpoint-resume", "checkpoint-cancel"]
     for bundle in (previous, candidate):
         verify_boot(bundle)
+    report = {}
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
         verify_tree(previous, candidate, directory)
@@ -475,7 +498,10 @@ def verify_upgrade(previous, candidate, revision=None):
         if previous.metadata.get("extended_tree_template"):
             verify_extended_tree(previous, candidate, directory)
             checks.append("extended-tree")
-    return {"previous": identity(previous), "candidate": identity(candidate), "checks": checks,
+        if candidate.metadata.get("offline_goal_policy") == 1:
+            report["offline_rollback"] = verify_offline_rollback(previous, candidate, directory)
+            checks.append("offline-rollback")
+    return {**report, "previous": identity(previous), "candidate": identity(candidate), "checks": checks,
             "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg")}
 
 
