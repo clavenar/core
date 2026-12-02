@@ -16,6 +16,15 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE goal_events (
     PRIMARY KEY (goal_id,sequence)
 ) STRICT;";
 
+pub const CREATE_COUNTERS: &str = "CREATE TABLE goal_event_counts (
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    total INTEGER NOT NULL CHECK(total > 0),
+    PRIMARY KEY (goal_id,category,reason)
+) STRICT;
+INSERT INTO goal_event_counts SELECT goal_id,category,reason,count(*) FROM goal_events GROUP BY goal_id,category,reason;";
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EventCategory {
@@ -34,6 +43,14 @@ pub struct DenialEvent {
     pub sequence: i64,
     pub category: EventCategory,
     pub reason: ErrorCode,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventCount {
+    pub category: EventCategory,
+    pub reason: ErrorCode,
+    pub total: i64,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -62,6 +79,8 @@ pub struct EventLog {
     pub overwritten: i64,
     pub next_after: i64,
     pub has_more: bool,
+    pub unclassified: i64,
+    pub counters: Vec<EventCount>,
     pub events: Vec<DenialEvent>,
 }
 
@@ -109,14 +128,17 @@ pub fn record(
     let sequence = latest(&tx, goal)?.checked_add(1).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "goal event sequence exhausted")
     })?;
+    let category = serde_json::to_string(&category)?;
+    let reason = serde_json::to_string(&reason)?;
     tx.execute(
         "INSERT INTO goal_events(goal_id,sequence,category,reason) VALUES (?1,?2,?3,?4)",
-        params![
-            goal.as_str(),
-            sequence,
-            serde_json::to_string(&category)?,
-            serde_json::to_string(&reason)?
-        ],
+        params![goal.as_str(), sequence, category, reason],
+    )
+    .map_err(io::Error::other)?;
+    tx.execute(
+        "INSERT INTO goal_event_counts(goal_id,category,reason,total) VALUES (?1,?2,?3,1)
+        ON CONFLICT(goal_id,category,reason) DO UPDATE SET total=total+1",
+        params![goal.as_str(), category, reason],
     )
     .map_err(io::Error::other)?;
     tx.execute(
@@ -172,13 +194,47 @@ pub fn log(database: &Connection, goal: &GoalId, query: &EventQuery) -> io::Resu
     } else {
         last_sequence.max(query.after)
     };
+    let counts = counts(database, goal)?;
+    let known: i64 = counts.iter().map(|count| count.total).sum();
+    let counters = counts
+        .into_iter()
+        .filter(|count| {
+            query
+                .category
+                .is_none_or(|category| category == count.category)
+                && query.reason.is_none_or(|reason| reason == count.reason)
+        })
+        .collect();
     Ok(EventLog {
         last_sequence,
         overwritten: (last_sequence - RETAINED_EVENTS).max(0),
         next_after,
         has_more,
+        unclassified: (last_sequence - known).max(0),
+        counters,
         events,
     })
+}
+
+fn counts(database: &Connection, goal: &GoalId) -> io::Result<Vec<EventCount>> {
+    let mut statement = database
+        .prepare(
+            "SELECT category,reason,total FROM goal_event_counts
+        WHERE goal_id=?1 ORDER BY category,reason",
+        )
+        .map_err(io::Error::other)?;
+    let mut rows = statement.query([goal.as_str()]).map_err(io::Error::other)?;
+    let mut counts = Vec::new();
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let category: String = row.get(0).map_err(io::Error::other)?;
+        let reason: String = row.get(1).map_err(io::Error::other)?;
+        counts.push(EventCount {
+            category: serde_json::from_str(&category)?,
+            reason: serde_json::from_str(&reason)?,
+            total: row.get(2).map_err(io::Error::other)?,
+        });
+    }
+    Ok(counts)
 }
 
 fn latest(database: &Connection, goal: &GoalId) -> io::Result<i64> {

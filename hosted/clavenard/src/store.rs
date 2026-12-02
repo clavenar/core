@@ -17,7 +17,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -365,7 +365,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=8)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=9)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -406,7 +406,10 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if version < 8 {
         tx.execute_batch(publication::CREATE_LEDGER)?;
     }
-    tx.execute_batch(events::CREATE_LEDGER)?;
+    if version < 9 {
+        tx.execute_batch(events::CREATE_LEDGER)?;
+    }
+    tx.execute_batch(events::CREATE_COUNTERS)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }

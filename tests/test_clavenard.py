@@ -161,7 +161,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 10)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -397,6 +397,8 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=other)["log"]["events"], [])
             audit = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
             self.assertEqual((audit["last_sequence"], audit["overwritten"]), (40, 8))
+            self.assertEqual(audit["unclassified"], 0)
+            self.assertEqual(audit["counters"], [{"category": "input-grant", "reason": "invalid-request", "total": 40}])
             self.assertEqual([row["sequence"] for row in audit["events"]], list(range(9, 41)))
             self.assertTrue(all(row["category"] == "input-grant" and row["reason"] == "invalid-request"
                                 for row in audit["events"]))
@@ -426,6 +428,25 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(json.loads(reply.stdout)["result"]["log"], final)
             self.assertEqual(require(self.runtime, "goal-events", "error", id=goal,
                                      query={"limit": 33})["code"], "invalid-request")
+
+    def test_older_event_rollover_preserves_only_known_class_totals(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            for _ in range(36):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("DROP TABLE goal_event_counts")
+            database.execute("PRAGMA user_version=9")
+        with serve(self.runtime, "--state", state):
+            before = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
+            self.assertEqual((before["last_sequence"], before["unclassified"], before["counters"][0]["total"]),
+                             (36, 4, 32))
+            for _ in range(36):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+            after = require(self.runtime, "goal-events", "goal-events", id=goal)["log"]
+            self.assertEqual((after["last_sequence"], after["unclassified"], after["counters"][0]["total"]),
+                             (72, 4, 68))
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
