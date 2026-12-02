@@ -66,6 +66,7 @@ pub enum GoalState {
     Failed,
     TimedOut,
     CpuLimit,
+    MemoryLimit,
     OutputLimit,
     Cancelled,
     Closed,
@@ -89,6 +90,14 @@ impl Goal {
                     None
                 }
             };
+        }
+        if matches!(state, GoalState::Succeeded | GoalState::Failed)
+            && self.usage.is_some_and(|usage| usage.oom_kills > 0)
+        {
+            self.summary.state = GoalState::MemoryLimit;
+            self.summary.exit_code = None;
+            self.output = None;
+            return;
         }
         self.summary.state = state;
         self.summary.exit_code = exit_code;

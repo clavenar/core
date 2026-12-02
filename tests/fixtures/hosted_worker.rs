@@ -12,6 +12,30 @@ fn main() -> ExitCode {
         Some("burn") => loop {
             std::hint::black_box(());
         },
+        Some("allocate") => {
+            let mut workspace = vec![0u8; 64 * 1024 * 1024];
+            for page in workspace.chunks_mut(4096) {
+                page[0] = 1;
+            }
+            std::hint::black_box(workspace);
+        }
+        Some("children") => {
+            let mut workers = Vec::new();
+            for _ in 0..12 {
+                match Command::new("/worker").arg("child").spawn() {
+                    Ok(child) => workers.push(child),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        println!("Task limit reached");
+                        break;
+                    }
+                    Err(error) => panic!("worker launch failed: {error}"),
+                }
+            }
+            for mut child in workers {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+        }
         Some("binary") => io::stdout().write_all(b"\0\xff\n").unwrap(),
         Some("limit") => io::stdout().write_all(&[b'x'; 4096]).unwrap(),
         Some("flood") => io::stdout().write_all(&[b'x'; 4097]).unwrap(),
