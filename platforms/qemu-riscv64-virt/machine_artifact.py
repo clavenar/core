@@ -657,6 +657,10 @@ def organizer_publication(image, machine):
             or not 0 < network["rx_bytes"] <= network["rx_limit"]):
         raise ValueError("the native publication differs from its approved MCP result or allowance")
     publication["network"] = network
+    launch = {key: goal[key] for key in ("goal_id", "child_id", "search_helper", "reviewer_id", "monitor_id")}
+    if len({launch[key] for key in ("child_id", "search_helper", "reviewer_id", "monitor_id")}) != 4:
+        raise ValueError("the native publication requires distinct observed guest roles")
+    publication["launch"] = launch
     return publication
 
 
