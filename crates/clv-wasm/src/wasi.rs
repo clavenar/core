@@ -35,6 +35,7 @@ pub(crate) enum Import {
     Tell,
     Sync,
     DataSync,
+    Prestat,
     ArgSizes,
     Args,
     EnvSizes,
@@ -52,6 +53,7 @@ impl Import {
             b"fd_tell" => Self::Tell,
             b"fd_sync" => Self::Sync,
             b"fd_datasync" => Self::DataSync,
+            b"fd_prestat_get" => Self::Prestat,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -65,9 +67,13 @@ impl Import {
         match self {
             Self::Read | Self::Write => (4, true),
             Self::Close | Self::Sync | Self::DataSync => (1, true),
-            Self::Stat | Self::Tell | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env => {
-                (2, true)
-            }
+            Self::Stat
+            | Self::Tell
+            | Self::Prestat
+            | Self::ArgSizes
+            | Self::Args
+            | Self::EnvSizes
+            | Self::Env => (2, true),
             Self::Exit => (1, false),
         }
     }
@@ -89,7 +95,12 @@ impl Import {
             Self::Write if bindings.stdout => required.stdout = true,
             Self::Close | Self::Stat | Self::Tell | Self::Sync | Self::DataSync
                 if bindings.stdin || bindings.stdout || entry == EntryKind::Command => {}
-            Self::Exit | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env
+            Self::Exit
+            | Self::ArgSizes
+            | Self::Args
+            | Self::EnvSizes
+            | Self::Env
+            | Self::Prestat
                 if entry == EntryKind::Command => {}
             _ => return Err(Error::UnsupportedModule),
         }
@@ -143,6 +154,8 @@ impl Import {
                 _ => BADF,
             },
             Self::Sync | Self::DataSync => sync_stdout(arguments[0], stdout.as_ref()),
+            // WASI commands only inherit explicitly bound stdio.
+            Self::Prestat => BADF,
             Self::ArgSizes | Self::EnvSizes => {
                 let sizes = if self == Self::ArgSizes {
                     command_arguments.sizes()
