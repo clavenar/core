@@ -27,4 +27,5 @@ syscall_numbers! {
     SYS_SPAWN = 15,
     SYS_WAIT = 16,
     SYS_OPEN_AT = 17,
+    SYS_SPAWN_AT = 18,
 }
