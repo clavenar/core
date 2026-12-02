@@ -8,26 +8,27 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
+from hosted_package import add_package_arguments, checked_package
 from test_clavenard import DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
 
 
 BRIDGE = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
 
 
-def configuration(bundle):
+def configuration(bundle, bridge):
     return {
         "version": 1,
-        "bridge": str(BRIDGE),
-        "bridge_sha256": sha256(BRIDGE.read_bytes()).hexdigest(),
+        "bridge": str(bridge),
+        "bridge_sha256": sha256(bridge.read_bytes()).hexdigest(),
         "bundle": str(bundle),
         "bundle_sha256": sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest(),
         "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75},
     }
 
 
-def cancel_running_machine(runtime, state, profile, config):
+def cancel_running_machine(runtime, state, profile, config, daemon):
     profile.write_text(json.dumps(config | {"limits": config["limits"] | {"cpu_percent": 20}}))
-    with serve(runtime, "--state", state, "--machine", profile):
+    with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
         goal = create(runtime, "Cancel an active machine")
         require(runtime, "goal-start", "goal", id=goal)
         record = state / "machines" / goal / "machine.json"
@@ -48,14 +49,19 @@ def cancel_running_machine(runtime, state, profile, config):
         require(runtime, "goal-close", "goal", id=goal)
 
 
-def verify(bundle):
-    build_daemon()
-    config = configuration(bundle)
+def verify(bundle, hosted_bundle=None):
+    if hosted_bundle:
+        daemon = hosted_bundle / "bin/clavenard"
+        bridge = hosted_bundle / BRIDGE.relative_to(ROOT)
+    else:
+        build_daemon()
+        daemon, bridge = DAEMON, BRIDGE
+    config = configuration(bundle, bridge)
     with TemporaryDirectory(prefix="clv-hosted-machine-") as directory:
         runtime = Path(directory)
         state, profile = runtime / "state", runtime / "machine.json"
         profile.write_text(json.dumps(config))
-        with serve(runtime, "--state", state, "--machine", profile):
+        with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
             features = require(runtime, "features", "features")
             backend = features["sandbox"]
             assert features["backend"] == "kvm" and backend["accelerator"] == "kvm", features
@@ -96,13 +102,13 @@ def verify(bundle):
             pending = create(runtime, "Keep the original execution profile")
             require(runtime, "goal-close", "goal", id=goal)
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
-        with serve(runtime, "--state", state):
+        with serve(runtime, "--state", state, daemon=daemon):
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
-            envelope = run([DAEMON, "goal", runtime, "audit", goal], capture_output=True,
+            envelope = run([daemon, "goal", runtime, "audit", goal], capture_output=True,
                            check=True, timeout=3).stdout
         exported = runtime / "audit.json"
         exported.write_bytes(envelope)
-        verified = run([DAEMON, "verify-audit", exported, "--sha256", audit["sha256"]],
+        verified = run([daemon, "verify-audit", exported, "--sha256", audit["sha256"]],
                        capture_output=True, check=True, timeout=3)
         assert json.loads(verified.stdout)["goal"] == goal
         tampered = json.loads(envelope)
@@ -111,27 +117,27 @@ def verify(bundle):
         body = json.dumps(packet["record"], separators=(",", ":"), ensure_ascii=False).encode()
         packet["sha256"] = sha256(b"clavenar-hosted-audit-v1\0" + body).hexdigest()
         exported.write_text(json.dumps(tampered))
-        refused = run([DAEMON, "verify-audit", exported], capture_output=True, timeout=3)
+        refused = run([daemon, "verify-audit", exported], capture_output=True, timeout=3)
         assert refused.returncode != 0 and b"failed verification" in refused.stderr
         changed = config | {"limits": config["limits"] | {"cpu_percent": 76}}
         profile.write_text(json.dumps(changed))
-        with serve(runtime, "--state", state, "--machine", profile):
+        with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
             denied = require(runtime, "goal-start", "error", id=pending)
             assert denied["code"] == "conflict", denied
             assert not (state / "machines" / pending).exists()
         profile.write_text(json.dumps(config))
-        with serve(runtime, "--state", state, "--machine", profile):
+        with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
             require(runtime, "goal-start", "goal", id=pending)
             assert await_outcome(runtime, pending)["state"] == "succeeded"
         profile.write_text(json.dumps(config | {"counts": [0, 3]}))
-        with serve(runtime, "--state", state, "--machine", profile):
+        with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
             score = create(runtime, "Rank the alternate approved counts")
             require(runtime, "goal-start", "goal", id=score)
             scored = await_outcome(runtime, score)
             assert scored["state"] == "succeeded", scored
             raw = require(runtime, "goal-result", "goal-result", id=score)["stdout_hex"]
             assert int.from_bytes(bytes.fromhex(raw), "little", signed=True) == -9, raw
-        cancel_running_machine(runtime, state, profile, config)
+        cancel_running_machine(runtime, state, profile, config, daemon)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
                 "audit_sha256": audit["sha256"]}
@@ -140,5 +146,6 @@ def verify(bundle):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
+    add_package_arguments(parser)
     args = parser.parse_args()
-    print(json.dumps(verify(args.bundle.resolve())))
+    print(json.dumps(verify(args.bundle.resolve(), checked_package(parser, args))))
