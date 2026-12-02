@@ -354,6 +354,25 @@ impl Store {
         reflex::arm(&self.connection, id, rule, grant_id)
     }
 
+    pub fn recover_reflex(&self, id: &GoalId, input: Option<&InputReceipt>) -> io::Result<()> {
+        let Some(watch) = self.reflex(id)? else {
+            return Ok(());
+        };
+        if watch.action != Some(ActionState::Pending) {
+            return Ok(());
+        }
+        let applied = input.is_some_and(|input| {
+            input.state == crate::sandbox::InputState::Revoked
+                && input.grant_id.as_ref() == watch.grant_id.as_ref()
+        });
+        let result = if applied {
+            ActionState::Applied
+        } else {
+            ActionState::Expired
+        };
+        self.settle_reflex(id, watch.generation, result)
+    }
+
     pub fn settle_reflex(
         &self,
         id: &GoalId,

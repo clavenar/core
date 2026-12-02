@@ -174,6 +174,7 @@ impl Goals {
                 if changed {
                     store.update(owner, &summary, input.as_ref())?;
                 }
+                store.recover_reflex(&summary.id, input.as_ref())?;
                 goals.insert(
                     summary.id.clone(),
                     Goal {

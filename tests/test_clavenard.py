@@ -552,6 +552,28 @@ class ControlPlaneTest(unittest.TestCase):
             receipt = require(self.runtime, "goal-input-status", "goal-input", id=goal)["input"]
             self.assertEqual(receipt, original["input"] | {"state": "revoked"})
 
+    def test_a_pending_reflex_recovers_only_a_proven_grant_revocation(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goals = create(self.runtime), create(self.runtime)
+            rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 1, "mode": "revoke-input"}
+            for goal in goals:
+                require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aa")
+                require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+                self.assertEqual(require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]["action"],
+                                 "applied")
+        # Leave one intent before the revocation and one at the point where it is already recorded.
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("UPDATE goal_reflexes SET watch=json_set(watch,'$.action','pending')")
+            database.execute("UPDATE goals SET input=json_set(input,'$.state','issued') WHERE id=?", (goals[1],))
+        with serve(self.runtime, "--state", state):
+            for goal, action, input_state in zip(goals, ("applied", "expired"), ("revoked", "discarded"), strict=True):
+                recovered = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+                self.assertEqual(recovered["action"], action)
+                granted = require(self.runtime, "goal-input-status", "goal-input", id=goal)["input"]
+                self.assertEqual(granted["state"], input_state)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
