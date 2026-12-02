@@ -223,11 +223,17 @@ def run_experiment(options, report, trials, bundles, module):
         report["report_sha256"] = sha256(encoded).hexdigest()
 
 
-def verify_report(path, expected, report, trials):
+def load_report(path, expected):
     data = read_regular(path, 16384)
     if sha256(data).hexdigest() != expected:
         raise ValueError("rank report SHA-256 differs")
-    confirmed = decode_json(data)
+    record = decode_json(data)
+    if not isinstance(record, dict):
+        raise ValueError("expected a rank report object")
+    return record
+
+
+def verify_report(confirmed, expected, report, trials):
     if (confirmed.get("shard") != report.get("shard")
             or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
@@ -259,6 +265,37 @@ def shard_trials(trials, index, total):
     return trials[index::total]
 
 
+def merge_reports(inputs, report, trials):
+    total = len(inputs)
+    if not 2 <= total <= len(trials):
+        raise ValueError("merge requires one report per shard")
+    pinned = {}
+    seen_machines = set()
+    merged = {}
+    for path, digest in inputs:
+        record = load_report(Path(path), digest)
+        shard = record.get("shard")
+        if (not isinstance(shard, dict) or set(shard) != {"index", "total"}
+                or type(shard["index"]) is not int or type(shard["total"]) is not int
+                or shard["total"] != total):
+            raise ValueError("rank report shard count differs")
+        index = shard["index"]
+        subset = shard_trials(trials, index, total)
+        if index in pinned:
+            raise ValueError("duplicate rank report shard")
+        verify_report(record, digest, report | {"shard": shard}, subset)
+        pinned[index] = digest
+        for result in record["trials"]:
+            machine = result["machine_id"]
+            if machine in seen_machines:
+                raise ValueError("a machine receipt occurs in more than one shard")
+            seen_machines.add(machine)
+            merged[result["name"]] = result
+    entries = [merged[trial.name] for trial in trials]
+    return report | {"source_reports": [pinned[i] for i in range(total)],
+                     "trials": entries, "comparisons": compare(entries)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
@@ -272,16 +309,26 @@ def main():
     parser.add_argument("--report-sha256")
     parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
                         help="run one deterministic zero-based partition of the plan")
+    parser.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
+                        help="verify and merge one report per planned shard")
     options = parser.parse_args()
     if options.resume and options.output is None:
         parser.error("--resume requires the existing --output directory")
     if bool(options.verify_report) != bool(options.report_sha256) or options.verify_report and options.output:
         parser.error("verify a saved report with its SHA-256 and without --output")
+    if options.merge_report and (options.output or options.verify_report or options.shard):
+        parser.error("merge reports independently of local execution")
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
     try:
         plan_sha256, trials, declared = read_plan(options.plan)
+        if options.merge_report:
+            if declared is None:
+                raise ValueError("merging shards requires the approved plan module SHA-256")
+            root = {"plan_sha256": plan_sha256, "module_sha256": declared}
+            print(json.dumps(merge_reports(options.merge_report, root, trials), sort_keys=True))
+            return
         report = {"plan_sha256": plan_sha256}
         if options.shard:
             if declared is None:
@@ -294,7 +341,8 @@ def main():
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module
         if options.verify_report is not None:
-            report = verify_report(options.verify_report, options.report_sha256, report, trials)
+            report = verify_report(load_report(options.verify_report, options.report_sha256),
+                                   options.report_sha256, report, trials)
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
