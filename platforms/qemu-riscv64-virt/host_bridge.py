@@ -460,6 +460,7 @@ def run_qemu(
     restricted: bool = False,
     standalone: bool = False,
     checkpoint_read_only: bool = False,
+    durable_read_only: bool = False,
     on_ready=None,
     session=None,
     initrd: Path | None = None,
@@ -468,11 +469,12 @@ def run_qemu(
     if initrd is not None:
         boot_files.extend(["-initrd", str(initrd)])
     drives = []
-    for drive_id, image in (("rename", durable_disk), ("checkpoint", checkpoint_disk)):
+    for drive_id, image, read_only in (("rename", durable_disk, durable_read_only),
+                                       ("checkpoint", checkpoint_disk, checkpoint_read_only)):
         if image is None:
             continue
         filename = str(image).replace(",", ",,")
-        mode = ",readonly=on" if checkpoint_read_only and drive_id == "checkpoint" else ""
+        mode = ",readonly=on" if read_only else ""
         drives.extend([
             "-drive", f"file={filename},format=raw,if=none,id={drive_id},cache=writeback{mode}",
             "-device", virtio(arch, "blk", f"drive={drive_id}"),
@@ -552,6 +554,8 @@ def validate_launch_options(args, parser):
         parser.error("--initrd-sha256 requires --initrd")
     if args.initrd is not None and not args.initrd.is_file():
         parser.error(f"initial RAM disk does not exist ({args.initrd})")
+    if args.durable_read_only and (not args.standalone or args.durable_disk is None):
+        parser.error("--durable-read-only requires a standalone durable disk")
     if args.durable_disk is not None and not args.durable_disk.is_file():
         parser.error("--durable-disk must be an existing image file")
 
@@ -614,6 +618,7 @@ def main() -> int:
     parser.add_argument("--journal", type=Path, help="SQLite journal for live requests or replay receipts")
     parser.add_argument("--checkpoint-read-only", action="store_true", help="attach a standalone checkpoint without granting writes")
     parser.add_argument("--checkpoint-disk", type=Path, help="local standalone journal or session-bound MCP checkpoint image")
+    parser.add_argument("--durable-read-only", action="store_true", help="attach an existing durable disk without granting writes")
     parser.add_argument("--durable-disk", type=Path, help="existing raw rename journal image")
     parser.add_argument("--replay-journal", type=Path, help="source SQLite journal for offline replay")
     parser.add_argument("--replay-session", help="recorded session ID")
@@ -892,7 +897,8 @@ def main() -> int:
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
                        restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
-                       checkpoint_read_only=args.checkpoint_read_only, on_ready=partial(notify_ready, identity, journal=path))
+                       checkpoint_read_only=args.checkpoint_read_only, durable_read_only=args.durable_read_only,
+                       on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)
         return run_session(args, parser, path, checkpoint_disk, boot, identity)
