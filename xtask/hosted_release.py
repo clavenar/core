@@ -42,6 +42,11 @@ NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in
     "machine_resources", "machine_checkpoint_backup", "machine_tree_backup", "native_tap", "qemu_native",
     "replay_backend", "uefi_media",
 ))
+PORTABLE_ASSETS = {
+    "text_rank": "portable_classifier_sha256",
+    "text_bytes": "portable_file_counter_sha256",
+    "text_words": "portable_word_counter_sha256",
+}
 BINARIES = {
     "clavenard": [],
     "clavenar-wasm-worker": ["-C", "target-feature=+crt-static"],
@@ -117,13 +122,10 @@ def verify_bundle(directory, expected=None):
         abi = metadata["core_abi_version"]
         if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
             raise ValueError("invalid Hosted Core ABI version")
-    module = metadata.get("portable_classifier_sha256")
-    if module is not None and (not isinstance(module, str) or admitted.get("assets/text_rank.wasm") != module):
-        raise ValueError("the packaged classifier differs from the release metadata")
-    if "portable_file_counter_sha256" in metadata:
-        counter = metadata["portable_file_counter_sha256"]
-        if not isinstance(counter, str) or admitted.get("assets/text_bytes.wasm") != counter:
-            raise ValueError("the packaged file counter differs from the release metadata")
+    for asset, field in PORTABLE_ASSETS.items():
+        relative = f"assets/{asset}.wasm"
+        if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]):
+            raise ValueError(f"{relative} differs from its Hosted release metadata")
     if "native_tree_input" in metadata and (type(metadata["native_tree_input"]) is not int
                                             or metadata["native_tree_input"] != 1):
         raise ValueError("unrecognized Hosted native tree input capability")
@@ -254,22 +256,16 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         run([sys.executable, "-EB", bridge, "--help"], cwd=directory, check=True, stdout=DEVNULL)
         assets = directory / "assets"
         assets.mkdir()
-        module = portable_module(assets, "text_rank")
-        module.chmod(0o644)
-        if rebuild_verified:
-            with TemporaryDirectory(prefix="clavenar-hosted-module-") as directory_name:
-                repeated = portable_module(Path(directory_name), "text_rank")
-                if digest(repeated) != digest(module):
-                    raise ValueError("independent build differs for the portable classifier")
-        metadata["portable_classifier_sha256"] = digest(module)
-        counter = portable_module(assets, "text_bytes")
-        counter.chmod(0o644)
-        if rebuild_verified:
-            with TemporaryDirectory(prefix="clavenar-hosted-counter-") as directory_name:
-                repeated_counter = portable_module(Path(directory_name), "text_bytes")
-                if digest(repeated_counter) != digest(counter):
-                    raise ValueError("independent build differs for the portable file counter")
-        metadata["portable_file_counter_sha256"] = digest(counter)
+        for name, field in PORTABLE_ASSETS.items():
+            module = portable_module(assets, name)
+            module.chmod(0o644)
+            checksum = digest(module)
+            if rebuild_verified:
+                with TemporaryDirectory(prefix="clavenar-hosted-module-") as directory_name:
+                    repeated = portable_module(Path(directory_name), name)
+                    if digest(repeated) != checksum:
+                        raise ValueError(f"independent build differs for {module.name}")
+            metadata[field] = checksum
         build_info = directory / "build.json"
         build_info.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         build_info.chmod(0o644)
