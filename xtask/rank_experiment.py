@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 
-from boot_bundle import boot_bundle
+from boot_bundle import boot_bundle, verify_release_files
 from host_json import decode_json
 from machine_goal import public_rank_result
 from machine_record import read_status, sync_directory
@@ -91,11 +91,15 @@ def approve(trials, bundles):
         if bundle is None:
             raise ValueError(f"{trial.arch} trials require a native bundle")
         if trial.arch not in checked:
-            arch, _, _, _, _, release = boot_bundle(bundle, trial.bundle_sha256)
+            pin, _ = verify_release_files(bundle, trial.bundle_sha256)
+            arch, _, _, _, _, release = boot_bundle(bundle, pin)
             if arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
+            model = release.get("local_rank")
+            if model is None:
+                raise ValueError(f"{arch} release lacks the measured ranker")
             checked[arch] = release
-            modules.add(release["local_rank"]["sha256"])
+            modules.add(model["sha256"])
         if trial.bundle_sha256 != checked[trial.arch]["manifest_sha256"]:
             raise ValueError("trials on one platform must use the approved release")
     if len(modules) != 1:
