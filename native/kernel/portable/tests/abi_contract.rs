@@ -242,3 +242,10 @@ fn second_tool_must_differ() {
     let id = 0x2_0000_0001;
     assert!(decode_goal_fields(3, 13, &[(2, 1 << 4), (4, id), (12, id)]).is_none());
 }
+
+#[test]
+fn second_tool_remains_a_distinct_id() {
+    let ids = [0x1_0000_0001, 0x2_0000_0001];
+    let request = decode_goal_fields(3, 13, &[(2, 1 << 4), (4, ids[0]), (12, ids[1])]).unwrap();
+    assert!(request.policy.allowed_tools == ids.map(|id| Some(clv_abi::tool::ToolId(id))));
+}
