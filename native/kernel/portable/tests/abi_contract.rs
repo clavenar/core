@@ -211,3 +211,11 @@ fn helper_read_limit_is_independent() {
     assert_eq!(request.policy.read_limits.goal, None);
     assert_eq!(request.policy.read_limits.helpers, Some(17));
 }
+
+#[test]
+fn helper_program_selector_is_exact() {
+    let request =
+        decode_goal_fields(1, 11, &[(2, 1 << 1), (4, clv_abi::Program::Echo as u64)]).unwrap();
+    assert!(request.policy.options.allowed_helper == Some(clv_abi::Program::Echo));
+    assert!(decode_goal_fields(1, 11, &[(2, 1 << 1), (4, u64::MAX)]).is_none());
+}
