@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
+       clavenard verify-audit FILE [--sha256 HASH]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|pause|cancel|result|usage|input-status|audit> ID
@@ -384,6 +385,41 @@ fn display(response: protocol::Response) -> io::Result<ExitCode> {
     })
 }
 
+fn verify_audit(
+    path: PathBuf,
+    mut options: impl Iterator<Item = OsString>,
+) -> io::Result<ExitCode> {
+    let expected = match (options.next(), options.next(), options.next()) {
+        (None, None, None) => None,
+        (Some(flag), Some(value), None) if flag == "--sha256" => Some(
+            value
+                .into_string()
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid audit digest"))?,
+        ),
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+    };
+    let path = std::env::current_dir()?.join(path);
+    let response: protocol::Response =
+        serde_json::from_slice(&sandbox::read_regular(&path, 32 * 1024)?)?;
+    let Reply::GoalAudit { packet } = response.result else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a Hosted goal audit",
+        ));
+    };
+    if response.version != protocol::VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsupported audit protocol version",
+        ));
+    }
+    let verified = packet.verify(expected.as_deref())?;
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &verified)?;
+    writeln!(output)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
@@ -396,6 +432,7 @@ fn run() -> io::Result<ExitCode> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     };
     let operation = match command.as_deref().and_then(|value| value.to_str()) {
+        Some("verify-audit") => return verify_audit(runtime, args),
         Some("serve") => {
             let mut profile = None;
             let mut state = None;

@@ -773,6 +773,18 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertNotIn(claimed["claim"]["id"].encode(), serialized)
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"], audit)
+            response = run([DAEMON, "goal", self.runtime, "audit", goal], capture_output=True, check=True, timeout=3)
+        path = self.runtime / "audit.json"
+        path.write_bytes(response.stdout)
+        verified = run([DAEMON, "verify-audit", path, "--sha256", audit["sha256"]],
+                       capture_output=True, check=True, timeout=3)
+        self.assertEqual(json.loads(verified.stdout)["goal"], goal)
+        tampered = json.loads(path.read_bytes())
+        tampered["result"]["packet"]["record"]["goal"]["name"] = "Changed goal"
+        path.write_text(json.dumps(tampered))
+        refused = run([DAEMON, "verify-audit", path], capture_output=True, timeout=3)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"failed verification", refused.stderr)
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

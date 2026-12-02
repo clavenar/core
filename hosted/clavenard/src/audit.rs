@@ -2,8 +2,9 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::checkpoint::{Checkpoint, ClaimState};
+use crate::definitions::PlanAction;
 use crate::events::{self, EventLog, EventQuery};
-use crate::goals::GoalSummary;
+use crate::goals::{GoalId, GoalState, GoalSummary};
 use crate::ledger::{self, EffectState, Reservation};
 use crate::publication::{self, Publication};
 use crate::reflex::{self, Watch};
@@ -12,6 +13,7 @@ use crate::tool_ledger::{self, ToolReceipt};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -91,6 +93,119 @@ pub struct Record {
 pub struct Packet {
     pub sha256: String,
     pub record: Record,
+}
+
+#[derive(Serialize)]
+pub struct VerifiedAudit<'a> {
+    pub goal: &'a GoalId,
+    pub audit_sha256: &'a str,
+    pub model_operations: usize,
+    pub tool_operations: usize,
+}
+
+impl Packet {
+    pub fn verify(&self, expected: Option<&str>) -> io::Result<VerifiedAudit<'_>> {
+        let record = &self.record;
+        let publication_valid = match &record.publication {
+            Some(publication) => {
+                publication.validates(&record.goal.id)?
+                    && record.output.as_ref().is_some_and(|output| {
+                        publication.scope.output_sha256 == output.sha256
+                            && usize::from(publication.scope.bytes) == output.bytes
+                    })
+            }
+            None => true,
+        };
+        if record.version != 1
+            || record.goal.state != GoalState::Closed
+            || self.sha256 != digest(record)?
+            || expected.is_some_and(|expected| self.sha256 != expected)
+            || !record.effects_valid()
+            || !publication_valid
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the Hosted audit failed verification",
+            ));
+        }
+        Ok(VerifiedAudit {
+            goal: &record.goal.id,
+            audit_sha256: &self.sha256,
+            model_operations: record.model_operations.len(),
+            tool_operations: record.tool_operations.len(),
+        })
+    }
+}
+
+impl Record {
+    fn effects_valid(&self) -> bool {
+        let pin = self
+            .goal
+            .definition
+            .as_ref()
+            .map(|definition| definition.sha256.as_str());
+        let mut model_ids = BTreeSet::new();
+        let models_valid = self.model_operations.len() <= 8
+            && self.model_operations.iter().all(|effect| {
+                model_ids.insert(effect.request_id.as_str())
+                    && ledger::valid_id(&effect.request_id)
+                    && pin == Some(effect.definition_sha256.as_str())
+                    && effect.reserved_tokens > 0
+                    && match effect.state {
+                        EffectState::Completed | EffectState::Failed => {
+                            effect.result.is_some_and(|result| {
+                                let counted = result.tokens();
+                                result.action.is_some() == (effect.state == EffectState::Completed)
+                                    && counted == effect.charged_tokens
+                                    && counted.is_some_and(|count| count <= effect.reserved_tokens)
+                            })
+                        }
+                        EffectState::Cancelled => {
+                            effect.charged_tokens == Some(0) && effect.result.is_none()
+                        }
+                        EffectState::Unknown => {
+                            effect.charged_tokens.is_none() && effect.result.is_none()
+                        }
+                        _ => false,
+                    }
+            });
+        let mut tool_ids = BTreeSet::new();
+        let mut plan_ids = BTreeSet::new();
+        models_valid
+            && self.tool_operations.len() <= 8
+            && self.tool_operations.iter().all(|effect| {
+                tool_ids.insert(effect.request_id.as_str())
+                    && plan_ids.insert(effect.plan_id.as_str())
+                    && ledger::valid_id(&effect.request_id)
+                    && pin == Some(effect.definition_sha256.as_str())
+                    && self.model_operations.iter().any(|plan| {
+                        plan.request_id == effect.plan_id
+                            && plan.state == EffectState::Completed
+                            && plan.result.and_then(|result| result.action)
+                                == Some(PlanAction::Search)
+                    })
+                    && match effect.state {
+                        EffectState::Completed => {
+                            effect.charged_calls == Some(1)
+                                && effect.result_sha256.as_deref().is_some_and(|hash| {
+                                    hash.len() == 64
+                                        && crate::protocol::decode_hex(hash, 32).is_some()
+                                })
+                        }
+                        EffectState::Failed => {
+                            matches!(effect.charged_calls, Some(0 | 1))
+                                && effect.result_sha256.is_none()
+                        }
+                        EffectState::Cancelled => {
+                            effect.charged_calls == Some(0) && effect.result_sha256.is_none()
+                        }
+                        EffectState::Unknown => {
+                            effect.charged_calls.is_none() && effect.result_sha256.is_none()
+                        }
+                        _ => false,
+                    }
+            })
+    }
 }
 
 pub fn collect(
