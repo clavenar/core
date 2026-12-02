@@ -197,3 +197,10 @@ fn goal_reply_limit_retains_explicit_zero() {
     let unlimited = decode_goal_fields(1, 11, &[(3, 17)]).unwrap();
     assert_eq!(unlimited.policy.options.reply_limit, None);
 }
+
+#[test]
+fn goal_read_limit_is_independent() {
+    let request = decode_goal_fields(1, 11, &[(2, 1 << 2), (6, 12)]).unwrap();
+    assert_eq!(request.policy.read_limits.goal, Some(0));
+    assert_eq!(request.policy.read_limits.helpers, None);
+}
