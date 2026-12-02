@@ -151,7 +151,7 @@ impl GoalAudit {
         if let Some(row) = self.wasm_launch_mut(child) {
             let mut launch = LaunchAudit::decode(row).expect("stored Wasm launch row");
             if let Some(reply) = &mut launch.reply
-                && reply.kind == kind
+                && reply.kind == Some(kind)
                 && reply.queued
             {
                 reply.collected = true;
@@ -264,9 +264,17 @@ impl<const WORDS: usize, const CAPACITY: usize> AuditHistory<[[u8; 8]; WORDS], C
         &self,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
+        self.read_projected(copy, |entry| Some(*entry.first_chunk::<PREFIX>()?))
+    }
+
+    fn read_projected<const PREFIX: usize>(
+        &self,
+        copy: impl FnOnce(&[u8]) -> bool,
+        mut project: impl FnMut(&[[u8; 8]; WORDS]) -> Option<[[u8; 8]; PREFIX]>,
+    ) -> Option<(usize, usize)> {
         let mut rows = [[[0; 8]; PREFIX]; CAPACITY];
         for (row, entry) in rows.iter_mut().zip(&self.entries[..self.len]) {
-            *row = *entry.first_chunk()?;
+            *row = project(entry)?;
         }
         let bytes = rows[..self.len].as_flattened().as_flattened();
         copy(bytes).then_some((self.len, self.overwritten))
@@ -529,13 +537,27 @@ impl Scheduler {
         selector: usize,
         copy: impl FnOnce(&[u8]) -> bool,
     ) -> Option<(usize, usize)> {
-        let history = self
+        let (history, protected) = self
             .shell_goal(handle)
-            .map(|goal| &goal.audit.wasm)
+            .map(|goal| (&goal.audit.wasm, goal.guest_only))
             .or_else(|| {
                 self.shell_closed_goal_audit(handle)
-                    .map(|closed| &closed.audit.wasm)
+                    .map(|closed| (&closed.audit.wasm, closed.guest_only))
             })?;
+        if protected {
+            let redact = |row: &EncodedLaunchAuditWithStdin| {
+                let mut launch = LaunchAuditWithStdin::decode(row).expect("stored Wasm audit row");
+                launch.launch.reply = launch.launch.reply.map(EvaluationReply::redacted);
+                launch.encode()
+            };
+            return match selector {
+                0 => history.read_projected(copy, |row| {
+                    Some(*redact(row).first_chunk::<LAUNCH_AUDIT_WORDS>()?)
+                }),
+                WASM_AUDIT_WITH_STDIN => history.read_projected(copy, |row| Some(redact(row))),
+                _ => None,
+            };
+        }
         match selector {
             0 => history.read_prefix::<LAUNCH_AUDIT_WORDS>(copy),
             WASM_AUDIT_WITH_STDIN => history.read(copy),

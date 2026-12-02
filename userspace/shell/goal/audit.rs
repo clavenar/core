@@ -286,7 +286,9 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
     }
     if let Some(reply) = row.reply {
         use clv_abi::ReplyKind;
-        let label: &[u8] = match reply.kind {
+        line.write(b" reply=");
+        if let Some(kind) = reply.kind {
+            let label: &[u8] = match kind {
             ReplyKind::WasmValue => b"value",
             ReplyKind::WasmOutput => b"stdout",
             ReplyKind::WasmRejected => b"rejected",
@@ -297,11 +299,13 @@ fn print_wasm_launch(record: clv_abi::wasm::LaunchAuditWithStdin) {
             ReplyKind::WasiExited => b"wasi-exit",
             ReplyKind::ReadFailed => b"read-failed",
             _ => b"unknown",
-        };
-        line.write(b" reply=");
-        line.write(label);
-        line.write(b" reply_bytes=");
-        line.write(decimal(usize::from(reply.bytes), &mut [0; DIGITS]));
+            };
+            line.write(label);
+            line.write(b" reply_bytes=");
+            line.write(decimal(usize::from(reply.bytes), &mut [0; DIGITS]));
+        } else {
+            line.write(b"protected");
+        }
         line.write(if reply.queued {
             b" queued=yes"
         } else {

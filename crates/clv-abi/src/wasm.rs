@@ -41,7 +41,7 @@ pub enum ModuleSource {
 
 #[derive(Clone, Copy)]
 pub struct EvaluationReply {
-    pub kind: ReplyKind,
+    pub kind: Option<ReplyKind>,
     pub bytes: u8,
     pub queued: bool,
     pub collected: bool,
@@ -49,6 +49,7 @@ pub struct EvaluationReply {
 
 impl EvaluationReply {
     const QUEUED: u8 = 0x80;
+    const PROTECTED: u8 = 0x7f;
     const COLLECTED: u8 = 0x80;
 
     pub fn new(kind: ReplyKind, bytes: usize, queued: bool) -> Option<Self> {
@@ -66,27 +67,50 @@ impl EvaluationReply {
             _ => false,
         };
         valid.then_some(Self {
-            kind,
+            kind: Some(kind),
             bytes: bytes as u8,
             queued,
             collected: false,
         })
     }
 
+    pub fn redacted(self) -> Self {
+        Self {
+            kind: None,
+            bytes: 0,
+            ..self
+        }
+    }
+
     fn encode(self) -> [u8; 2] {
         [
-            self.kind as u8 | if self.collected { Self::COLLECTED } else { 0 },
+            self.kind.map_or(Self::PROTECTED, |kind| kind as u8)
+                | if self.collected { Self::COLLECTED } else { 0 },
             self.bytes | if self.queued { Self::QUEUED } else { 0 },
         ]
     }
 
     fn decode(tag: u8, data: u8) -> Option<Self> {
-        let kind = ReplyKind::from_raw(usize::from(tag & !Self::COLLECTED))?;
-        let mut reply = Self::new(
-            kind,
-            usize::from(data & !Self::QUEUED),
-            data & Self::QUEUED != 0,
-        )?;
+        let kind = tag & !Self::COLLECTED;
+        let bytes = data & !Self::QUEUED;
+        let queued = data & Self::QUEUED != 0;
+        let mut reply = if kind == Self::PROTECTED {
+            if bytes != 0 {
+                return None;
+            }
+            Self {
+                kind: None,
+                bytes: 0,
+                queued,
+                collected: false,
+            }
+        } else {
+            Self::new(
+                ReplyKind::from_raw(usize::from(kind))?,
+                usize::from(bytes),
+                queued,
+            )?
+        };
         reply.collected = tag & Self::COLLECTED != 0;
         (!reply.collected || reply.queued).then_some(reply)
     }
@@ -186,7 +210,7 @@ impl LaunchAudit {
                 reply.queued
                     && matches!(
                         reply.kind,
-                        ReplyKind::WasmValue | ReplyKind::WasmOutput | ReplyKind::WasiExited
+                        Some(ReplyKind::WasmValue | ReplyKind::WasmOutput | ReplyKind::WasiExited)
                     )
             })
         {
@@ -560,7 +584,7 @@ mod tests {
         assert_eq!(decoded.result_sha256, Some([10; SHA256_BYTES]));
         assert_eq!(decoded.module_sha256, Some([9; SHA256_BYTES]));
         let reply = decoded.reply.unwrap();
-        assert!(reply.queued && !reply.collected && reply.kind == ReplyKind::WasmOutput);
+        assert!(reply.queued && !reply.collected && reply.kind == Some(ReplyKind::WasmOutput));
         assert_eq!(reply.bytes, 5);
         row[2][6] |= EvaluationReply::COLLECTED;
         assert!(LaunchAudit::decode(&row).unwrap().reply.unwrap().collected);

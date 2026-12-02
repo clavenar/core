@@ -183,6 +183,7 @@ pub(crate) struct GoalBudgets {
 
 pub(super) struct ClosedGoalAudit {
     handle: usize,
+    guest_only: bool,
     budgets: GoalBudgets,
     reads: ReadHistory,
     audit: GoalAudit,
@@ -1263,6 +1264,7 @@ impl Scheduler {
                 .expect("a closing goal remains present after cleanup");
             self.last_closed_audit = Some(ClosedGoalAudit {
                 handle,
+                guest_only: goal.guest_only,
                 budgets: goal.budgets(),
                 reads: core::mem::take(&mut goal.reads.history),
                 audit: core::mem::take(&mut goal.audit),

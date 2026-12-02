@@ -460,7 +460,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
             ("wait external", rb"(?m)^external exited \(detail protected\)"),
             ("recv external", rb"(?m)^protected reply pending"),
         )
-        audit = (audit_prefix + rb"reply=value reply_bytes=4 queued=yes collected=no completion=exited "
+        audit = (audit_prefix + rb"reply=(?:protected|value reply_bytes=4) queued=yes collected=no completion=exited "
                  + verified_sizes + rb"stdin=bound" + stdin_size + rb"\r?$")
     else:
         policy = ""

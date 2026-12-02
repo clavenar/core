@@ -869,7 +869,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
 
     def test_closed_wasm_audit_tracks_only_authorized_reply_collection(self):
-        queued = b"reply=value reply_bytes=4 queued=yes collected=no"
+        queued = b"reply=protected queued=yes collected=no"
         with self.boot_shell():
             self.create_goal("--egress guest-only --reply-bytes 4")
             self.launch_agent(f"--wasm {WASM_CONSTANT_MODULE}")
@@ -880,7 +880,8 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertIn(queued, self.shell.command("goal audit --last-closed --wasm"))
             self.expect_line("recv --show-protected hello", b"Wasm result 42")
             audit = self.shell.command("goal audit --last-closed --wasm")
-            self.assertIn(b"reply=value reply_bytes=4 queued=yes collected=yes", audit)
+            self.assertIn(b"reply=protected queued=yes collected=yes", audit)
+            self.assertNotIn(b"reply_bytes=", audit)
             self.expect_line("recv --show-protected hello", b"no message")
 
     def test_wasm_audit_records_cancellation_before_any_reply(self):
