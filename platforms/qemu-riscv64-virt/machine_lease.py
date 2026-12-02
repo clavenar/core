@@ -79,7 +79,7 @@ def record_readiness(events, record):
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
               cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None,
-              retain_checkpoint=False, keep_tree=False, tree_read_only=False):
+              retain_checkpoint=False, keep_tree=False, tree_read_only=False, tree_review_ms=None):
     deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
@@ -231,7 +231,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     code, result = 1, "failed"
                 if keep_tree and result == "finished":
                     try:
-                        record.data["tree"] = retain_tree(disk, record.directory, storage)
+                        record.data["tree"] = retain_tree(disk, record.directory, storage, tree_review_ms)
                     except (OSError, ValueError):
                         code, result = 1, "failed"
                 record.data["storage"] = storage

@@ -592,6 +592,7 @@ def main() -> int:
     lease_options.add_argument("--rename-tree-path", type=artifact_path, help="rename one file from the approved tree")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
+    lease_options.add_argument("--tree-review-ms", type=int, help="time to approve a retained tree")
     lease_options.add_argument("--retain-tree", action="store_true", help="retain the confirmed private RamFS journal for owner review")
     lease_options.add_argument("--retain-checkpoint", action="store_true", help="keep a verified paused search in the private machine directory")
     checkpoints = lease_options.add_mutually_exclusive_group()
@@ -658,12 +659,14 @@ def main() -> int:
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         return 0
+    if args.tree_review_ms is not None and not 1 <= args.tree_review_ms < 2**43:
+        parser.error("--tree-review-ms requires a positive duration below 2^43 ms")
     if args.restore_tree_backup is not None:
         if args.backup_sha256 is None or args.machine_dir is None or args.lease_ms is not None:
             parser.error("tree restore requires --backup-sha256 and a new --machine-dir")
         try:
-            print(json.dumps(restore_tree_backup(args.restore_tree_backup, args.backup_sha256, args.machine_dir),
-                             sort_keys=True))
+            print(json.dumps(restore_tree_backup(args.restore_tree_backup, args.backup_sha256,
+                                                 args.machine_dir, args.tree_review_ms), sort_keys=True))
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         return 0
@@ -830,6 +833,8 @@ def main() -> int:
                                      args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):
         parser.error("--rank-result requires a public rank goal without attached data disks")
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
+    if args.tree_review_ms is not None and not args.retain_tree:
+        parser.error("--tree-review-ms requires --retain-tree or --restore-tree-backup")
     if args.retain_tree and (goal is None or goal.output_path is None):
         parser.error("--retain-tree requires a managed guest publication")
     if args.retain_checkpoint and definition != "pause-search":
@@ -923,6 +928,7 @@ def main() -> int:
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
                              checkpoint=checkpoint, keep_tree=args.retain_tree, tree_read_only=tree_read_only,
+                             tree_review_ms=args.tree_review_ms,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
             if args.rank_result and code == 0:

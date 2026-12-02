@@ -223,10 +223,11 @@ def tree_receipt(image, storage):
     return receipt
 
 
-def retain_tree(path, directory, storage):
+def retain_tree(path, directory, storage, review_ms=None):
     receipt = tree_receipt(tree_image(path), storage)
     retain_read_only(path, directory / "tree.img")
-    return {"state": "pending", **receipt}
+    deadline = review_deadline(review_ms) if review_ms is not None else {}
+    return {"state": "pending", **receipt, **deadline}
 
 
 def verified_tree(path, expected, storage):
@@ -246,6 +247,7 @@ def decide_tree(directory, digest, approve):
         tree = machine.get("tree", {})
         if machine["state"] != "finished" or tree.get("sha256") != digest:
             raise ValueError("tree digest differs from the requested review")
+        expire_tree(directory, machine)
         goal = "approved" if approve else "rejected"
         if tree["state"] not in ("pending", goal):
             raise ValueError("the tree already has a different decision")
@@ -256,8 +258,7 @@ def decide_tree(directory, digest, approve):
             tree.update(state=goal, decision_unix_ns=time_ns())
             write_state(directory, machine)
         if not approve:
-            path.unlink(missing_ok=True)
-            sync_directory(directory)
+            unlink_tree(directory)
         return machine
 
 
@@ -337,15 +338,28 @@ def discard_review(directory, machine, *, revoke=False):
         write_state(directory, machine)
 
 
+def unlink_tree(directory):
+    (directory / "tree.img").unlink(missing_ok=True)
+    sync_directory(directory)
+
+
+def expire_tree(directory, machine):
+    tree = machine.get("tree", {})
+    if tree.get("state") == "pending" and review_due(tree):
+        tree.update(state="expired", decision_unix_ns=time_ns())
+        write_state(directory, machine)
+        unlink_tree(directory)
+
+
 def revoke_tree(directory, machine):
     tree = machine.get("tree", {})
+    expire_tree(directory, machine)
     if tree.get("state") not in ("pending", "approved", "revoked"):
         return
     if tree["state"] != "revoked":
         tree.update(state="revoked", revoked_unix_ns=time_ns())
         write_state(directory, machine)
-    (directory / "tree.img").unlink(missing_ok=True)
-    sync_directory(directory)
+    unlink_tree(directory)
 
 
 def cancel_and_revoke(directory):
@@ -397,14 +411,15 @@ def owner_status(directory):
             flock(lock, LOCK_EX)
             machine = load_state(directory)
             revoke_checkpoint(directory, machine)
-    tree_state = machine.get("tree", {}).get("state")
-    if tree_state in ("rejected", "revoked") and (directory / "tree.img").exists():
+    tree = machine.get("tree", {})
+    if (tree.get("state") == "pending" and review_due(tree)
+            or tree.get("state") in ("rejected", "revoked", "expired") and (directory / "tree.img").exists()):
         with (directory / "lease.lock").open("rb") as lock:
             flock(lock, LOCK_EX)
             machine = load_state(directory)
-            if machine.get("tree", {}).get("state") in ("rejected", "revoked"):
-                (directory / "tree.img").unlink(missing_ok=True)
-                sync_directory(directory)
+            expire_tree(directory, machine)
+            if machine.get("tree", {}).get("state") in ("rejected", "revoked", "expired") and (directory / "tree.img").exists():
+                unlink_tree(directory)
     artifact = machine.get("artifact", {})
     state = artifact.get("state")
     if machine["state"] == "finished" and (state in ("expiring", "revoking") or state == "pending" and "expires_unix_ns" in artifact):
@@ -462,13 +477,14 @@ def export_artifact(directory, digest, destination):
 
 
 def checked_tree(directory, digest, states, requirement):
-    if read_status(directory)["state"] != "finished":
+    if owner_status(directory)["state"] != "finished":
         raise ValueError("a tree receipt requires a finished machine")
     with (directory / "lease.lock").open("rb") as lock:
         flock(lock, LOCK_SH)
         machine = load_state(directory)
         tree = machine.get("tree", {})
-        if machine["state"] != "finished" or tree.get("state") not in states or tree.get("sha256") != digest:
+        if (machine["state"] != "finished" or tree.get("state") not in states or tree.get("sha256") != digest
+                or tree["state"] == "pending" and review_due(tree)):
             raise ValueError(requirement)
         image = verified_tree(directory / "tree.img", tree, machine["storage"])
         return image, machine

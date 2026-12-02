@@ -49,7 +49,7 @@ def verify_tree_backup(path, pin):
             "tree": document["tree"], **image_inventory(image)}
 
 
-def restore_tree_backup(path, pin, directory):
+def restore_tree_backup(path, pin, directory, review_ms=None):
     image, document = load_tree_backup(path, pin)
     record = MachineRecord(directory, None, None, None)
     try:
@@ -60,7 +60,7 @@ def restore_tree_backup(path, pin, directory):
             scratch = record.directory / "runtime" / "scratch-tree.img"
             scratch.write_bytes(image)
             storage = document["storage"]
-            tree = retain_tree(scratch, record.directory, storage)
+            tree = retain_tree(scratch, record.directory, storage, review_ms)
             record.update("starting", storage=storage, tree=tree)
             record.finish("finished", 0)
         return record.data
