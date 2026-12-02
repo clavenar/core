@@ -1526,9 +1526,10 @@ fn print_checkpoint_status() {
         NativeFailed => b"native-failed",
         NativeCancelled => b"native-cancelled",
     };
-    let policy: &[u8] = match status.guest_only {
-        Some(true) => b" egress=guest-only",
-        Some(false) => b" egress=grant-controlled",
+    let policy: &[u8] = match status.egress {
+        Some(goal::EgressPolicy::GuestOnly) => b" egress=guest-only",
+        Some(goal::EgressPolicy::Scoped) => b" egress=grant-controlled",
+        Some(goal::EgressPolicy::Offline) => b" egress=offline",
         None => b"",
     };
     let writes: &[u8] = if status.writable {

@@ -3445,7 +3445,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 receipt = self.expect_durable_commit()
                 self.expect_durable_receipt(b"pair", receipt, writable=True)
                 self.expect_line("goal close", b"goal closed")
-                self.save_guest_only_checkpoint()
+                self.save_local_checkpoint()
             renamed = durable.read_bytes()
             paused = checkpoint.read_bytes()
 
@@ -5624,9 +5624,9 @@ class GuestOnlyShellTest(unittest.TestCase):
             journal.write_bytes(b"CLVCHK01".ljust(1024 * 1024, b"\0"))
             yield journal
 
-    def open_guest_only_checkpoint_goal(self, *, extra_options=""):
+    def open_local_checkpoint_goal(self, *, extra_options="", egress="guest-only"):
         self.create_goal(
-            "--egress guest-only --children 2 --allow-tool text.search@1 "
+            f"--egress {egress} --children 2 --allow-tool text.search@1 "
             f"--read-bytes 18 --reply-bytes 36 {extra_options}"
         )
         self.expect_line("goal grant-file --delegate-to grep --argument Hello /hello.txt", b"file granted")
@@ -5636,7 +5636,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             original = journal.read_bytes()
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
-                self.open_guest_only_checkpoint_goal(extra_options="--helper-read-bytes 17")
+                self.open_local_checkpoint_goal(extra_options="--helper-read-bytes 17")
                 self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
                 self.expect_line("goal status", b"Ready")
                 self.expect_line("wait hello", b"no pending launch")
@@ -5651,7 +5651,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertEqual(journal.read_bytes(), original, "The refused launch wrote to the journal")
                 self.expect_line("goal close", b"goal closed")
 
-                paused = self.save_guest_only_checkpoint(extra_options="--helper-read-bytes 18")
+                paused = self.save_local_checkpoint(extra_options="--helper-read-bytes 18")
                 exact_balance = b"helper_read_bytes=18 helper_read_limit_bytes=18 helper_read_remaining_bytes=0"
                 self.assertIn(exact_balance, paused.splitlines())
 
@@ -5671,7 +5671,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 original = journal.read_bytes()
                 qemu_args = shell_instruction_clock(10)
                 with self.boot_shell(journal, kernel=kernel, qemu_args=qemu_args):
-                    self.open_guest_only_checkpoint_goal(extra_options=option)
+                    self.open_local_checkpoint_goal(extra_options=option)
                     self.agent_child_handle(self.shell.command(LOCAL_CHECKPOINT_COMMAND))
                     self.expect_line(wait, completion)
                     if kernel == KERNEL:
@@ -5683,8 +5683,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 with self.boot_shell(journal):
                     self.expect_checkpoint_unavailable()
 
-    def save_guest_only_checkpoint(self, *, extra_options=""):
-        self.open_guest_only_checkpoint_goal(extra_options=extra_options)
+    def save_local_checkpoint(self, *, extra_options="", egress="guest-only"):
+        self.open_local_checkpoint_goal(extra_options=extra_options, egress=egress)
         launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
         self.assertIn(b"agent=0x", launched)
         # The pause can be reported either before or after the shell prompt.
@@ -5697,7 +5697,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def prepare_paused_checkpoint(self, journal):
         with self.boot_shell(journal) as boot:
             self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
-            self.save_guest_only_checkpoint()
+            self.save_local_checkpoint()
 
     def hold_first_checkpoint_write(self, journal, qmp):
         self.set_journal_write_rate(qmp, 1)
@@ -5731,7 +5731,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def boot_with_held_checkpoint_pause(self, journal):
         trace = journal.with_suffix(".log")
         with self.boot_journal_with_network(journal, trace) as (nic, qmp, _):
-            self.open_guest_only_checkpoint_goal()
+            self.open_local_checkpoint_goal()
             self.hold_first_checkpoint_write(journal, qmp)
             original = journal.read_bytes()
             launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
@@ -5821,7 +5821,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_journal_with_network(journal, trace) as (peer, qmp, boot):
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
                 self.set_journal_write_rate(qmp, 1)
-                self.save_guest_only_checkpoint()
+                self.save_local_checkpoint()
                 pending = journal.read_bytes()
                 self.shell.send(b"agent resume\n")
                 self.expect_checkpoint_waiting_for_storage(trace, peer, qmp, submitted_writes=2)
@@ -5915,7 +5915,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         qemu_args = shell_instruction_clock(10)
         with self.local_checkpoint_journal() as journal:
             with self.boot_shell(journal, qemu_args=qemu_args):
-                before = self.save_guest_only_checkpoint(
+                before = self.save_local_checkpoint(
                     extra_options="--cpu-ms 100 --helper-cpu-ms 20 --helper-read-bytes 20"
                 )
                 self.assertIn(
@@ -6014,6 +6014,24 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.expect_line("goal status", b"no current goal")
                     self.assertEqual(journal.read_bytes(), paused, "The status query changed the journal")
 
+    def test_offline_checkpoint_recovery(self):
+        with self.local_checkpoint_journal() as journal:
+            with self.boot_shell(journal):
+                self.save_local_checkpoint(egress="offline")
+            self.assertEqual(self.local_checkpoint_payload(journal, 1)[0], 0x41)
+            with self.boot_shell(journal):
+                self.expect_checkpoint_status(b"checkpoint=paused egress=offline journal_writes=available")
+                self.expect_line("agent resume", b"agent checkpoint resumed")
+                self.expect_line("goal status", b"egress=offline")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                self.expect_line("recv hello", HELLO_TEXT)
+                self.expect_line("goal close", b"goal closed")
+            completed = journal.read_bytes()
+            self.assertEqual(self.local_checkpoint_payload(journal, 2)[0], 0x43)
+            with self.boot_shell(journal, read_only=True):
+                self.expect_checkpoint_status(b"checkpoint=completed egress=offline journal_writes=unavailable")
+            self.assertEqual(journal.read_bytes(), completed)
+
     def test_guest_only_checkpoint_recovery(self):
         with self.local_checkpoint_journal() as journal:
             self.prepare_paused_checkpoint(journal)
@@ -6086,7 +6104,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         with self.local_checkpoint_journal() as journal:
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
-                self.save_guest_only_checkpoint()
+                self.save_local_checkpoint()
                 self.expect_line("goal cancel", b"goal cancelled")
                 self.expect_line("goal budget", b"available=18 reserved=0 spent=18")
                 reply = self.expect_line("recv --show-protected hello", b"no message")
@@ -6108,7 +6126,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_journal_with_network(journal, trace) as (nic, qmp, boot):
                 self.assertIn(b"agent checkpoint journal ready", boot.splitlines())
                 self.set_journal_write_rate(qmp, 1)
-                self.save_guest_only_checkpoint()
+                self.save_local_checkpoint()
                 paused = journal.read_bytes()
                 self.shell.send(b"goal cancel\n")
                 self.expect_checkpoint_waiting_for_storage(trace, nic, qmp, submitted_writes=2)
@@ -6158,7 +6176,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             trace = journal.with_suffix(".log")
             with self.boot_journal_with_network(journal, trace) as (nic, qmp, _):
                 self.set_journal_write_rate(qmp, 1)
-                self.save_guest_only_checkpoint()
+                self.save_local_checkpoint()
                 before = self.shell.command("agent status")
                 self.assertIn(b"Suspended child=", before)
                 self.shell.send(b"goal cancel\n")
@@ -6213,14 +6231,14 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
-                self.open_guest_only_checkpoint_goal()
+                self.open_local_checkpoint_goal()
                 self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
             self.assertEqual(journal.read_bytes(), cancelled)
 
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
                 self.expect_checkpoint_unavailable()
-                self.save_guest_only_checkpoint()
+                self.save_local_checkpoint()
             paused = journal.read_bytes()
             self.assertEqual(paused[terminal_start:], cancelled[terminal_start:])
             self.assertEqual(int.from_bytes(paused[sector_bytes + 8:sector_bytes + 16], "little"), 3)
@@ -6246,7 +6264,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"agent checkpoint completed", boot.splitlines())
                 self.expect_protected_checkpoint_reply()
                 self.expect_line("agent resume", b"no current agent")
-                self.open_guest_only_checkpoint_goal()
+                self.open_local_checkpoint_goal()
                 self.expect_line(LOCAL_CHECKPOINT_COMMAND, b"cannot start agent")
             self.assertEqual(journal.read_bytes(), completed)
 
@@ -6271,7 +6289,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(f"blkdebug:{config}:{journal}") as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
-                self.open_guest_only_checkpoint_goal()
+                self.open_local_checkpoint_goal()
                 launched = self.shell.command(LOCAL_CHECKPOINT_COMMAND)
                 self.assertIn(b"agent=0x", launched)
                 unconfirmed = b"agent checkpoint storage outcome unknown generation=0x0000000000000003 checksum="
@@ -6291,7 +6309,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(journal) as boot:
                 self.assertIn(b"agent checkpoint cancelled", boot.splitlines())
                 self.expect_checkpoint_unavailable()
-                self.save_guest_only_checkpoint()
+                self.save_local_checkpoint()
 
     def expect_checkpoint_cancellation_unconfirmed(self, journal, event):
         config = journal.with_suffix(".blkdebug")

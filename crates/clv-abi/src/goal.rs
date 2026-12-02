@@ -913,14 +913,6 @@ pub enum EgressPolicy {
 }
 
 impl EgressPolicy {
-    pub const fn from_guest_only(guest_only: bool) -> Self {
-        if guest_only {
-            Self::GuestOnly
-        } else {
-            Self::Scoped
-        }
-    }
-
     pub const fn is_guest_only(self) -> bool {
         matches!(self, Self::GuestOnly)
     }

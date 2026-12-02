@@ -1,4 +1,4 @@
-use crate::goal::GoalStatus;
+use crate::goal::{EgressPolicy, GoalStatus};
 use crate::net::{HttpsPeer, HttpsStatus};
 use crate::tool::ToolId;
 use crate::{MESSAGE_MAX_BYTES, PATH_MAX_BYTES, Program, ReplyKind, RequestKind};
@@ -492,7 +492,7 @@ pub enum CheckpointState {
 pub struct CheckpointStatus {
     pub state: CheckpointState,
     /// The egress policy stored by local paused and completed records.
-    pub guest_only: Option<bool>,
+    pub egress: Option<EgressPolicy>,
     pub writable: bool,
     /// Generation of the journal record backing this status.
     pub generation: u64,
@@ -582,10 +582,11 @@ impl NativeCheckpointStatus {
 
 impl CheckpointStatus {
     pub const fn registers(self) -> (usize, usize, usize, usize) {
-        let policy = match self.guest_only {
-            Some(false) => 0,
-            Some(true) => 1,
+        let policy = match self.egress {
+            Some(EgressPolicy::Scoped) => 0,
+            Some(EgressPolicy::GuestOnly) => 1,
             None => 2,
+            Some(EgressPolicy::Offline) => 3,
         };
         (
             self.state as usize,
@@ -618,10 +619,11 @@ impl CheckpointStatus {
             9 => CheckpointState::NativeCancelled,
             _ => return None,
         };
-        let guest_only = match policy {
-            0 => Some(false),
-            1 => Some(true),
+        let egress = match policy {
+            0 => Some(EgressPolicy::Scoped),
+            1 => Some(EgressPolicy::GuestOnly),
             2 => None,
+            3 => Some(EgressPolicy::Offline),
             _ => return None,
         };
         let writable = match writable {
@@ -631,7 +633,7 @@ impl CheckpointStatus {
         };
         Some(Self {
             state,
-            guest_only,
+            egress,
             writable,
             generation: generation as u64,
         })
