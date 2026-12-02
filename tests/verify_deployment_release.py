@@ -16,9 +16,11 @@ from hosted_release import verify_bundle
 
 
 def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None, *,
-                   rv64_pin=None, amd64_pin=None):
+                   rv64_pin=None, amd64_pin=None, require_reproducible=False):
     hosted_receipt = verify_bundle(hosted, manifest_sha256)
     build = hosted_receipt["build"]
+    if require_reproducible and build.get("rebuild_verified") is not True:
+        raise ValueError("Hosted lacks an independently verified rebuild")
     revision = build["git_revision"]
     version = build["core_kernel_version"]
     if expected_revision is not None and revision != expected_revision:
@@ -33,6 +35,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
         pin, _ = verify_release_files(bundle, approved)
         architecture, _, kernel, _, initrd, release = boot_bundle(bundle, pin)
+        if require_reproducible and release.get("rebuild_verified") is not True:
+            raise ValueError(f"{expected} lacks an independently verified rebuild")
         if architecture != expected:
             raise ValueError(f"{expected} bundle target differs")
         if (release["revision"] != revision or release["version"] != version
@@ -122,6 +126,7 @@ def main():
     parser.add_argument("--amd64-sha256", help="pin the AMD64 checksum manifest")
     parser.add_argument("--hosted-bundle", type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--require-reproducible", action="store_true", help="require independent rebuild evidence from all three packages")
     parser.add_argument("--revision")
     parser.add_argument("--core-version")
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
@@ -142,7 +147,8 @@ def main():
         report = check_identity(options.hosted_bundle.resolve(), options.manifest_sha256,
                                 options.rv64_bundle.resolve(), options.amd64_bundle.resolve(),
                                 options.revision, options.core_version,
-                                rv64_pin=options.rv64_sha256, amd64_pin=options.amd64_sha256)
+                                rv64_pin=options.rv64_sha256, amd64_pin=options.amd64_sha256,
+                                require_reproducible=options.require_reproducible)
         if options.bubblewrap is not None:
             report["acceptance"] = run_acceptance(report, options)
         print(json.dumps(report, sort_keys=True))

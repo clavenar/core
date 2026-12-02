@@ -89,6 +89,10 @@ def boot_bundle(directory, expected=None):
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
+    if "rebuild_verified" in metadata:
+        if type(metadata["rebuild_verified"]) is not bool:
+            raise ValueError("invalid native rebuild verification receipt")
+        release["rebuild_verified"] = metadata["rebuild_verified"]
     if "abi_version" in metadata:
         abi = metadata["abi_version"]
         if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
