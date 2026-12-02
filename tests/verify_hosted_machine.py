@@ -15,23 +15,23 @@ from test_clavenard import DAEMON, ROOT, await_outcome, build_daemon, create, re
 BRIDGE = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
 
 
-def configuration(bundle, bridge):
+def configuration(bundle, bridge, native_pin=None):
     return {
         "version": 1,
         "bridge": str(bridge),
         "bridge_sha256": sha256(bridge.read_bytes()).hexdigest(),
         "bundle": str(bundle),
-        "bundle_sha256": sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest(),
+        "bundle_sha256": native_pin or sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest(),
         "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75},
     }
 
 
-def packaged_configuration(bundle, hosted_bundle, bridge):
+def packaged_configuration(bundle, hosted_bundle, bridge, native_pin=None, hosted_pin=None):
     metadata = json.loads((hosted_bundle / "build.json").read_bytes())
     if "launcher_manifest_sha256" not in metadata:
-        return configuration(bundle, bridge)
-    pin = sha256((hosted_bundle / "SHA256SUMS").read_bytes()).hexdigest()
-    native_pin = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
+        return configuration(bundle, bridge, native_pin)
+    pin = hosted_pin or sha256((hosted_bundle / "SHA256SUMS").read_bytes()).hexdigest()
+    native_pin = native_pin or sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
     generated = run(["python3", "-B", ROOT / "xtask/hosted_release.py", "--machine-profile", hosted_bundle,
                      "--native-bundle", bundle, "--native-sha256", native_pin, "--manifest-sha256", pin],
                     capture_output=True, check=True, timeout=10)
@@ -87,14 +87,17 @@ def reject_changed_legacy_launcher(runtime, state, profile, config, daemon):
         assert not (state / "machines" / goal).exists()
 
 
-def verify(bundle, hosted_bundle=None):
+def verify(bundle, hosted_bundle=None, *, native_pin=None, hosted_pin=None):
+    from boot_bundle import verify_release_files
+    native_pin, _ = verify_release_files(bundle, native_pin)
     if hosted_bundle:
         daemon = hosted_bundle / "bin/clavenard"
         bridge = hosted_bundle / BRIDGE.relative_to(ROOT)
     else:
         build_daemon()
         daemon, bridge = DAEMON, BRIDGE
-    config = packaged_configuration(bundle, hosted_bundle, bridge) if hosted_bundle else configuration(bundle, bridge)
+    config = (packaged_configuration(bundle, hosted_bundle, bridge, native_pin, hosted_pin)
+              if hosted_bundle else configuration(bundle, bridge, native_pin))
     with TemporaryDirectory(prefix="clv-hosted-machine-") as directory:
         runtime = Path(directory)
         exports = runtime / "published"

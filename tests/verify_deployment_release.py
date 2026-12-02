@@ -147,7 +147,8 @@ def run_acceptance(report, options):
         )
     if options.hosted_kvm:
         from verify_hosted_machine import verify as verify_machine
-        machine = verify_machine(options.amd64_bundle.resolve(), hosted)
+        machine = verify_machine(options.amd64_bundle.resolve(), hosted,
+                                 native_pin=native_pins["amd64"], hosted_pin=options.manifest_sha256)
         if (machine["bundle_sha256"] != report["native"]["amd64"]["manifest_sha256"]
                 or machine["result_sha256"] != result_sha256
                 or machine["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]):
