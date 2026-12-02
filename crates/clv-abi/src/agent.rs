@@ -502,13 +502,30 @@ pub struct CheckpointExecutableStatus {
     pub generation: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum NativeCheckpointFailure {
+    ToolFailed = 1,
+    ReplyLimit = 2,
+}
+
+impl NativeCheckpointFailure {
+    pub const fn name(self) -> &'static [u8] {
+        match self {
+            Self::ToolFailed => b"mcp-tool-failed",
+            Self::ReplyLimit => b"checkpoint-reply-limit",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct NativeCheckpointStatus {
     pub peer: HttpsPeer,
     pub fingerprint: [u8; SHA256_BYTES],
     pub peer_policy_matches: bool,
-    /// Transmitted and received Ethernet bytes in a completed exchange.
+    /// Transmitted and received Ethernet bytes in a terminal exchange.
     pub traffic: Option<[u64; 2]>,
+    pub failure: Option<NativeCheckpointFailure>,
     pub generation: u64,
 }
 
@@ -523,7 +540,9 @@ impl NativeCheckpointStatus {
     }
 
     pub fn flags(self) -> usize {
-        usize::from(self.peer_policy_matches) | (usize::from(self.traffic.is_some()) << 1)
+        usize::from(self.peer_policy_matches)
+            | (usize::from(self.traffic.is_some()) << 1)
+            | (self.failure.map_or(0, |failure| failure as usize) << 2)
     }
 
     pub fn decode(
@@ -537,13 +556,20 @@ impl NativeCheckpointStatus {
             return None;
         };
         let traffic = [*tx, *rx].map(u64::from_le_bytes);
-        if generation == 0 || flags > 3 || (flags & 2 == 0 && traffic != [0; 2]) {
+        let failure = match flags >> 2 {
+            0 => None,
+            1 if flags & 2 != 0 => Some(NativeCheckpointFailure::ToolFailed),
+            2 if flags & 2 != 0 => Some(NativeCheckpointFailure::ReplyLimit),
+            _ => return None,
+        };
+        if generation == 0 || (flags & 2 == 0 && traffic != [0; 2]) {
             return None;
         }
         Some(Self {
             peer: HttpsPeer::from_selector(peer as u64)?,
             fingerprint: fingerprint.try_into().ok()?,
             peer_policy_matches: flags & 1 != 0,
+            failure,
             traffic: (flags & 2 != 0).then_some(traffic),
             generation: generation as u64,
         })

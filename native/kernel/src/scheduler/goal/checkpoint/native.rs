@@ -1,4 +1,4 @@
-use clv_abi::agent::{NativeCheckpointStatus, SHA256_BYTES};
+use clv_abi::agent::{NativeCheckpointFailure, NativeCheckpointStatus, SHA256_BYTES};
 use clv_abi::net::{HttpsPeer, HttpsRequest, HttpsStatus, valid_mcp_result_text};
 use clv_abi::{MESSAGE_MAX_BYTES, ReplyKind};
 
@@ -129,10 +129,19 @@ impl NativeCheckpoint {
         outcome: &NativeOutcome,
         generation: u64,
     ) -> NativeCheckpointStatus {
+        let failure = match outcome {
+            NativeOutcome::Completed(receipt) => match receipt.status() {
+                HttpsStatus::McpToolFailed => Some(NativeCheckpointFailure::ToolFailed),
+                HttpsStatus::CheckpointReplyLimit => Some(NativeCheckpointFailure::ReplyLimit),
+                _ => None,
+            },
+            _ => None,
+        };
         NativeCheckpointStatus {
             peer: self.peer,
             fingerprint: self.fingerprint,
             peer_policy_matches: self.peer_matches(),
+            failure,
             traffic: match outcome {
                 NativeOutcome::Completed(receipt) => Some(receipt.traffic),
                 _ => None,

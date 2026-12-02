@@ -516,6 +516,9 @@ class MachineGoal:
         reason = re.escape(NATIVE_FAILURE_REPLIES[status])
         boot, (_, state), _ = INSPECT_NATIVE_SEARCH
         state = state.replace(b"native-completed", rb"native-(?:failed|completed)")
+        traffic = rb".*^checkpoint_https_tx_bytes="
+        state = state.replace(traffic, rb"(?:.*^checkpoint_https_terminal=(?P<checkpoint_failure>[a-z-]+)\r?$)?"
+                              + traffic)
         self.steps = (boot, ("agent status", state),
                       ("recv --checkpoint hello", rb"(?m)^" + reason + rb"\r?\nread_bytes=0 reply_bytes=1\r?$"))
         self.receipt["expected_failure"] = status
@@ -556,7 +559,9 @@ class MachineGoal:
         if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
             raise ValueError("the managed native search was dispatched without a confirmed checkpoint")
-        fields = {key: value.decode("ascii") for key, value in match.groupdict().items()}
+        fields = {key: value.decode("ascii") for key, value in match.groupdict().items() if value is not None}
+        if "checkpoint_failure" in fields and fields["checkpoint_failure"] != self.receipt["expected_failure"]:
+            raise ValueError("the guest reports a different saved native failure")
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
             raise ValueError("guest review did not come from a separate launch in this goal")

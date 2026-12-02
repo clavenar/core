@@ -1567,6 +1567,9 @@ fn print_checkpoint_status() {
                 b"no"
             },
         ]);
+        if let Some(failure) = native.failure {
+            print_line(&[b"checkpoint_https_terminal=", failure.name()]);
+        }
         if let Some([tx, rx]) = native.traffic {
             print_line(&[
                 b"checkpoint_https_tx_bytes=",

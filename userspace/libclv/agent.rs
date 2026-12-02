@@ -543,7 +543,7 @@ pub fn checkpoint_executable() -> Option<CheckpointExecutableStatus> {
     })
 }
 
-/// Reads the native MCP checkpoint's saved peer policy and traffic totals.
+/// Reads the native MCP checkpoint's peer policy, traffic and confirmed failure, if any.
 pub fn checkpoint_native() -> Option<NativeCheckpointStatus> {
     let mut bytes = [0; NATIVE_CHECKPOINT_METADATA_BYTES];
     let (length, peer, flags, generation) = ecall(
