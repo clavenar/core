@@ -81,9 +81,8 @@ def backup_tree(directory, digest, output):
     pin = sha256(encoded).hexdigest()
 
     def confirm(path):
-        with path.open("rb") as source:
-            if source.read(len(encoded) + 1) != encoded:
-                raise ValueError("existing file differs from the requested tree backup")
+        if read_limited(path, len(encoded)) != encoded:
+            raise ValueError("existing file differs from the requested tree backup")
 
     install_verified(output, encoded, confirm, 0o600)
     return {"source_machine_id": machine["machine_id"], "tree_sha256": digest, "backup_sha256": pin}

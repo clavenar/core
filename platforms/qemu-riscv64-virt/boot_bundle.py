@@ -1,7 +1,9 @@
 """Resolve native boot inputs from a release checksum manifest."""
 
 from hashlib import sha256
+import os
 import re
+import stat
 
 from host_json import decode_json
 from machine_checkpoint import EMPTY_CHECKPOINT
@@ -9,7 +11,9 @@ from qemu_native import TARGETS
 
 
 def read_limited(path, limit):
-    with path.open("rb") as source:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError(f"{path.name} must be a regular file")
         data = source.read(limit + 1)
     if len(data) > limit:
         raise ValueError(f"{path.name} exceeds its release format limit")
