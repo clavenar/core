@@ -62,4 +62,5 @@ syscall_numbers! {
     SYS_GOAL_AUDIT = 50,
     SYS_GOAL_REPLY_AUDIT = 51,
     SYS_GOAL_GRANT_FILE_TO = 52,
+    SYS_SPAWN_WITH_FILE_ARG = 53,
 }
