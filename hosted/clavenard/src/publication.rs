@@ -46,6 +46,7 @@ impl ReviewScope {
 #[serde(rename_all = "kebab-case")]
 pub enum PublicationState {
     Staged,
+    Approved,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -105,6 +106,10 @@ impl PublicationRoot {
         })
     }
 
+    pub fn matches(&self, scope: &ReviewScope) -> bool {
+        self.identity == scope.directory
+    }
+
     pub fn exists(&self, target: &str) -> io::Result<bool> {
         let name = CString::new(target).map_err(io::Error::other)?;
         let mut info = MaybeUninit::<libc::stat>::uninit();
@@ -158,6 +163,33 @@ pub fn insert(database: &Connection, receipt: &Publication) -> io::Result<()> {
             params![receipt.scope.id.as_str(), text],
         )
         .map_err(io::Error::other)?;
+    Ok(())
+}
+
+pub fn update(database: &Connection, prior: &Publication, next: &Publication) -> io::Result<()> {
+    if prior.scope != next.scope || prior.review_sha256 != next.review_sha256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "publication scope changed",
+        ));
+    }
+    let previous = serde_json::to_string(prior)?;
+    let changed = database
+        .execute(
+            "UPDATE publications SET receipt=?2 WHERE goal_id=?1 AND receipt=?3",
+            params![
+                next.scope.id.as_str(),
+                serde_json::to_string(next)?,
+                previous
+            ],
+        )
+        .map_err(io::Error::other)?;
+    if changed != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "publication changed since review",
+        ));
+    }
     Ok(())
 }
 

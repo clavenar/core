@@ -5,7 +5,7 @@ use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
-use crate::publication::{Publication, PublicationRoot, valid_target};
+use crate::publication::{Publication, PublicationRoot, PublicationState, valid_target};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
@@ -310,6 +310,9 @@ impl Goals {
             },
             Operation::PublicationStage { id, target } => self.stage_publication(owner, id, target),
             Operation::PublicationDiff { id } => self.publication_diff(owner, id),
+            Operation::PublicationApprove { id, review_sha256 } => {
+                self.approve_publication(owner, id, &review_sha256)
+            }
             Operation::PublicationStatus { id } => self.publication_status(owner, id),
             Operation::ToolReserve {
                 id,
@@ -377,7 +380,7 @@ impl Goals {
             Err(error) => return publication_error(error),
         };
         match store.publication(&receipt.scope.id) {
-            Ok(Some(previous)) if previous == receipt => {
+            Ok(Some(previous)) if previous.scope == receipt.scope => {
                 return Reply::Publication { receipt: previous };
             }
             Ok(Some(_)) => {
@@ -428,6 +431,62 @@ impl Goals {
         match self.owned_publication(owner, &id) {
             Ok((_, receipt)) => Reply::Publication { receipt },
             Err(reply) => reply,
+        }
+    }
+
+    fn approve_publication(&self, owner: libc::uid_t, id: GoalId, digest: &str) -> Reply {
+        let (goal, prior) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
+        };
+        if prior.review_sha256 != digest {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "approval requires the demonstrated review digest",
+            );
+        }
+        let Some(root) = self
+            .publication
+            .as_ref()
+            .filter(|root| root.matches(&prior.scope))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the reviewed publication directory is unavailable",
+            );
+        };
+        if goal.summary.state != GoalState::Succeeded {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal no longer accepts new publication approvals",
+            );
+        }
+        if prior.state == PublicationState::Approved {
+            return Reply::Publication { receipt: prior };
+        }
+        if !goal
+            .output
+            .as_deref()
+            .is_some_and(|output| prior.scope.matches_output(output))
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the captured output differs from the review",
+            );
+        }
+        match root.exists(&prior.scope.target) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Reply::error(ErrorCode::Conflict, "the publication filename exists");
+            }
+            Err(error) => return publication_error(error),
+        }
+        let mut receipt = prior.clone();
+        receipt.state = PublicationState::Approved;
+        let store = self.store.as_ref().expect("loaded review has a store");
+        match store.update_publication(&prior, &receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
         }
     }
 

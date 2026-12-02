@@ -728,6 +728,24 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(diff["receipt"], receipt)
         self.assertFalse((exports / "note.bin").exists())
 
+    def test_review_approval_requires_the_exact_digest(self):
+        exports = self.runtime / "exports"
+        self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
+        goal_id = create(self.runtime)
+        require(self.runtime, "goal-start", "goal", id=goal_id)
+        self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+        staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target="approved.bin")
+        digest = staged["receipt"]["review_sha256"]
+        self.assertEqual(require(self.runtime, "publication-approve", "error", id=goal_id,
+                                 review_sha256="0"*64)["code"], "forbidden")
+        approved = require(self.runtime, "publication-approve", "publication", id=goal_id, review_sha256=digest)
+        self.assertEqual(approved["receipt"], staged["receipt"] | {"state": "approved"})
+        self.assertEqual(require(self.runtime, "publication-approve", "publication", id=goal_id,
+                                 review_sha256=digest), approved)
+        self.assertEqual(require(self.runtime, "publication-stage", "publication", id=goal_id,
+                                 target="approved.bin"), approved)
+        self.assertFalse((exports / "approved.bin").exists())
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

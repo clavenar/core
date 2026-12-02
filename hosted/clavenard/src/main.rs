@@ -36,6 +36,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard tool ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
        clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET
+       clavenard publication ABSOLUTE_RUNTIME_DIR approve GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status> GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
@@ -181,6 +182,10 @@ fn publication_operation(args: impl Iterator<Item = OsString>) -> io::Result<Ope
         [verb, goal, target] if verb == "stage" => Ok(Operation::PublicationStage {
             id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
             target: target.clone(),
+        }),
+        [verb, goal, review] if verb == "approve" => Ok(Operation::PublicationApprove {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+            review_sha256: review.clone(),
         }),
         [verb, goal] => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;

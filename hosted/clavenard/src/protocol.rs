@@ -31,6 +31,10 @@ pub enum Operation {
         id: GoalId,
         target: String,
     },
+    PublicationApprove {
+        id: GoalId,
+        review_sha256: String,
+    },
     PublicationDiff {
         id: GoalId,
     },

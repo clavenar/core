@@ -272,6 +272,10 @@ impl Store {
         publication::insert(&self.connection, receipt)
     }
 
+    pub fn update_publication(&self, prior: &Publication, next: &Publication) -> io::Result<()> {
+        publication::update(&self.connection, prior, next)
+    }
+
     pub fn publication(&self, id: &GoalId) -> io::Result<Option<Publication>> {
         publication::get(&self.connection, id)
     }
