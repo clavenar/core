@@ -9,10 +9,10 @@ from subprocess import run
 import sys
 
 from test_clavenard import ROOT
-from boot_bundle import boot_bundle
+from boot_bundle import boot_bundle, verify_release_files
 
 sys.path.insert(0, str(ROOT / "xtask"))
-from hosted_release import verify_bundle, digest
+from hosted_release import verify_bundle
 
 
 def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None):
@@ -30,8 +30,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     abi = build.get("core_abi_version")
     identities = {}
     for expected, bundle in (("rv64", rv64), ("amd64", amd64)):
-        pin = digest(bundle / "SHA256SUMS")
-        architecture, _, kernel, _, _, release = boot_bundle(bundle, pin)
+        pin, _ = verify_release_files(bundle)
+        architecture, _, kernel, _, initrd, release = boot_bundle(bundle, pin)
         if architecture != expected:
             raise ValueError(f"{expected} bundle target differs")
         if (release["revision"] != revision or release["version"] != version
@@ -39,7 +39,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} bundle source, version or portable module differs")
         if abi is not None and release.get("abi_version") != abi:
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
-        identities[architecture] = {"manifest_sha256": pin, "kernel_sha256": kernel}
+        identities[architecture] = {"manifest_sha256": pin, "kernel_sha256": kernel,
+                                    "initrd_sha256": initrd}
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
@@ -63,6 +64,7 @@ def verify_firmware(report, result_sha256, options):
     observed = json.loads(executed.stdout)
     score = observed["score"].to_bytes(4, "little", signed=True)
     if (observed["manifest_sha256"] != amd64["manifest_sha256"]
+            or observed["initrd_sha256"] != amd64["initrd_sha256"]
             or observed["kernel_sha256"] != amd64["kernel_sha256"]
             or sha256(score).hexdigest() != result_sha256):
         raise ValueError("the UEFI deployment differs from the measured AMD64 release and portable result")
