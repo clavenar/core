@@ -278,3 +278,8 @@ fn goal_timeout_units_are_milliseconds() {
         Some(250)
     );
 }
+
+#[test]
+fn unknown_goal_policy_bits_are_rejected() {
+    assert!(decode_goal_fields(11, 35, &[(2, 1 << 21)]).is_none());
+}
