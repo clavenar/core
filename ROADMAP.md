@@ -122,6 +122,22 @@ the change. The service verifier checks the actual running executable
 and the same retained audit through upgrade and rollback.
 [Hosted release selection](README.md#switch-or-roll-back-an-installed-hosted-release)
 
+## Persistence release qualification
+
+Core 0.6.199 uses the following acceptance checks for the native and
+Hosted persistence paths. The deployment report compares exact release
+manifests, the source revision, the shared ABI and the portable result.
+
+| Deployment | Qualification |
+| --- | --- |
+| RV64 and AMD64 native | Boot the packaged ELF and independent programs. Exchange approved file trees and protected checkpoints in both directions. Recover, cancel and reconcile claims without replaying an external operation. |
+| Native MCP on Linux TAP | Record an authenticated result or typed failure. Back up the journal, revoke the producer and inspect the restore read-only on the other architecture. Observe one tool call per producing VM. |
+| AMD64 UEFI | Measure the kernel, initrd and EFI loaders inside independently built media. Boot optical and USB paths, run the classifier and recover the same read-only journal. |
+| Hosted Linux and Wasm | Install and restart the service. Back up reviewed bytes, carry the original archive into a later ledger backup and resume using the same sealed input approval. Verify both goal audits against the pinned archive. |
+| Hosted KVM | Run the measured offline launcher and worker, review the result and restore its audit without the machine working directory. Upgrade and roll back the Hosted service while preserving its ledger. |
+
+[Paired native recovery](tests/verify_native_pair.py) · [Native TAP qualification](tests/verify_native_tap.py) · [Deployment verifier](tests/verify_deployment_release.py)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
