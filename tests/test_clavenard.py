@@ -113,6 +113,8 @@ class ControlPlaneTest(unittest.TestCase):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
             self.assertEqual(response["code"], "invalid-request")
             self.assertEqual(call(self.runtime, "features", version=2)["code"], "unsupported-version")
+            self.assertEqual(call(self.runtime, "future-operation", version=2)["code"], "unsupported-version")
+            self.assertEqual(call(self.runtime, "future-operation")["code"], "invalid-request")
             oversized = send(self.runtime, b" " * 8192 + b"\n")
             self.assertEqual(oversized["result"]["code"], "invalid-request")
             self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [])

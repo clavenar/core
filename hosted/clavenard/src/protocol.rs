@@ -159,8 +159,25 @@ pub fn decode_hex(encoded: &str, limit: usize) -> Option<Vec<u8>> {
         .collect()
 }
 
-pub fn decode_request(frame: &[u8]) -> serde_json::Result<Request> {
-    serde_json::from_slice(frame)
+pub enum ParseError {
+    Malformed,
+    UnsupportedVersion,
+}
+
+pub fn decode_request(frame: &[u8]) -> Result<Operation, ParseError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope<'a> {
+        version: u16,
+        #[serde(borrow)]
+        request: &'a serde_json::value::RawValue,
+    }
+
+    let wire: Envelope<'_> = serde_json::from_slice(frame).map_err(|_| ParseError::Malformed)?;
+    if wire.version != VERSION {
+        return Err(ParseError::UnsupportedVersion);
+    }
+    serde_json::from_str(wire.request.get()).map_err(|_| ParseError::Malformed)
 }
 
 pub fn read_response(input: &mut impl BufRead) -> io::Result<Response> {

@@ -55,10 +55,8 @@ pub fn serve(runtime: &Path, profile: Option<&Path>) -> io::Result<()> {
                 Ok(inbound) => {
                     let client = clients.swap_remove(index);
                     let result = match inbound {
-                        Inbound::Request(request) if request.version == VERSION => {
-                            goals.handle(client.owner, request.request)
-                        }
-                        Inbound::Request(_) => Reply::error(
+                        Inbound::Request(operation) => goals.handle(client.owner, operation),
+                        Inbound::UnsupportedVersion => Reply::error(
                             ErrorCode::UnsupportedVersion,
                             "expected control protocol version 1",
                         ),
@@ -221,7 +219,8 @@ enum Inbound {
     Pending,
     Closed,
     Malformed,
-    Request(Request),
+    UnsupportedVersion,
+    Request(Operation),
 }
 
 impl Client {
@@ -247,7 +246,10 @@ impl Client {
                         self.input.extend_from_slice(&bytes[..end]);
                         return Ok(match protocol::decode_request(&self.input) {
                             Ok(request) => Inbound::Request(request),
-                            Err(_) => Inbound::Malformed,
+                            Err(protocol::ParseError::Malformed) => Inbound::Malformed,
+                            Err(protocol::ParseError::UnsupportedVersion) => {
+                                Inbound::UnsupportedVersion
+                            }
                         });
                     }
                     self.input.extend_from_slice(&bytes[..read]);
