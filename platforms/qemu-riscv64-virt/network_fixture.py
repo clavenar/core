@@ -35,7 +35,7 @@ target_triple = TARGETS[arch]
 MODES = (
     "ethernet", "http", "rng", "rtc", "tls", "tls-smoke", "mcp", "mcp-list", "mcp-call",
     "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart", "netd-restart-smoke",
-    "netd-restart-budget",
+    "netd-restart-budget", "netd-restart-cleanup",
 )
 
 
@@ -2265,16 +2265,21 @@ def check_netd_https_hang(host, guest, log, *, credentials):
         raise RuntimeError("Expected a restart after the cleanup deadline and no replay")
     check_tls_peer(host, guest, log, credentials=credentials, case="complete")
 
+    # Let the replacement finish the healthy interval before testing a
+    # second recovery. The fault and budget checks exercise refusal.
+    sleep(2.2)
     trace = bytearray()
     check_netd_interrupted_request(host, guest, trace, credentials=credentials, case="netd-hung-expiry",
                                    cached=True)
-    unavailable = b"netd restart unavailable\r\n"
-    if unavailable not in trace:
-        trace.extend(wait_for_serial(guest, unavailable, timeout=2))
-    if cleanup_timeout not in trace:
+    restarted = b"netd restarted\r\n"
+    if restarted not in trace:
+        trace.extend(wait_for_serial(guest, restarted, timeout=2))
+    if cleanup_timeout not in trace or b"netd restart cause=cleanup-timeout\r\n" not in trace:
         raise RuntimeError("The expired goal lost its pending cleanup")
     log.extend(trace)
-    check_netd_offline(host, guest, log, restarts=1)
+    if log.count(restarted) != 2:
+        raise RuntimeError("Expected one restart for each HTTPS cleanup deadline")
+    check_tls_peer(host, guest, log, credentials=credentials, case="complete")
 
 
 def check_netd_claim_timeout(host, guest, log, *, credentials):
@@ -3133,7 +3138,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if mcp_operation == "mcp-call" and not routed:
                 copyfile(build_kernel(target, feature="tls-probe,qemu-organizer-policy-test", ca=ca),
                          organizer_policy_image)
-            if restart and restart != "budget":
+            if restart and restart not in ("budget", "cleanup"):
                 cases = ("claim-timeout",)
                 if restart is True:
                     cases += ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
@@ -3188,6 +3193,17 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             )
             return
 
+        def verify_cleanup():
+            boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_https_hang, credentials=valid))
+            verified(
+                "restart_hung_https_cleanup",
+                "Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
+            )
+
+        if restart == "cleanup":
+            verify_cleanup()
+            return
+
         if restart:
             # The entropy backend expects an independent transport and TLS sample for each start.
             chunks = (bytes(range(8)), bytes(range(32)), bytes(range(8, 16)), bytes(range(32, 64)))
@@ -3228,11 +3244,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 "restart_unclaimed_request_cancellation",
                 "Host verified queued HTTPS cancellation and recovery after an unclaimed request",
             )
-            boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_https_hang, credentials=valid))
-            verified(
-                "restart_hung_https_cleanup",
-                "Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
-            )
+            verify_cleanup()
             for case, observer in (("device-reset", "the timer"), ("device-reset-syscall", "the frame call")):
                 boot(netd_test_images[case], extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_device_reset, credentials=valid))
@@ -3749,6 +3761,8 @@ def run_mode(mode):
         check_tls(restart="smoke")
     elif mode == "netd-restart-budget":
         check_tls(restart="budget")
+    elif mode == "netd-restart-cleanup":
+        check_tls(restart="cleanup")
     elif mode == "netd-restart":
         check_tls(restart=True)
     elif mode == "mcp-routed":
