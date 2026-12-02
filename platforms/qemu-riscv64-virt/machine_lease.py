@@ -74,6 +74,11 @@ def record_readiness(events, record):
         return
     if message:
         receipt = json.loads(message)
+        required = record.data.get("firmware_request")
+        if required is not None:
+            measured = receipt.get("firmware", {})
+            if any(measured.get(key) != value for key, value in required.items()):
+                raise ValueError("the VM firmware differs from the admitted boot inputs")
         # A standalone guest can print its boot prompt before its parent is scheduled to report the VMM.
         if record.data.get("readiness") == "guest-shell":
             receipt["readiness"] = "guest-shell"
@@ -147,7 +152,9 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         if limits.cpu_ms is not None:
                             # Linux reports cumulative CPU usage for all threads in this domain.
                             remaining = min(remaining, 0.01)
-                        if goal and goal.receipt["state"] == "running":
+                        firmware_ready = (record is None or "firmware_request" not in record.data
+                                          or "firmware" in record.data)
+                        if goal and goal.receipt["state"] == "running" and firmware_ready:
                             try:
                                 previous = goal.index
                                 goal.advance(worker, min(remaining, 0.05))

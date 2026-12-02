@@ -1049,6 +1049,11 @@ def main() -> int:
             record.update("starting", transport=transport)
             if args.native_tap:
                 record.update("starting", network={"interface": args.native_tap, **release["native_network"]})
+        if record and args.uefi_boot:
+            record.update("starting", firmware_request={
+                "medium": args.uefi_boot, "image_sha256": release["boot_media"]["sha256"],
+                "code_sha256": args.uefi_code_sha256, "variables_sha256": args.uefi_vars_sha256,
+            })
         if checkpoint_source:
             record.update("starting", checkpoint_source=checkpoint_source)
             if definition in READ_ONLY_RECOVERY_GOALS:
