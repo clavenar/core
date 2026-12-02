@@ -10,4 +10,5 @@ macro_rules! syscall_numbers {
 
 syscall_numbers! {
     SYS_PROBE = 0,
+    SYS_EXIT = 1,
 }
