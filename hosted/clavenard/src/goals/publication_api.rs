@@ -17,6 +17,14 @@ impl Goals {
         review: &str,
         archive: Option<&str>,
     ) -> Reply {
+        if !crate::protocol::valid_sha256(review)
+            || archive.is_some_and(|pin| !crate::protocol::valid_sha256(pin))
+        {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "expected lowercase SHA-256 digests",
+            );
+        }
         let Some(goal) = self.goals.get(&target).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };

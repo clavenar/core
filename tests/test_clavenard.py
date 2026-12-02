@@ -1876,6 +1876,26 @@ class SandboxTest(unittest.TestCase):
             operation = {"id": target, "source_goal": producer, "review_sha256": digest}
             missing = require(self.runtime, "goal-grant-publication-input", "error", **operation)
             self.assertEqual(missing["code"], "unavailable")
+            refused = require(self.runtime, "goal-grant-publication-input", "error",
+                              **operation, archive_manifest_sha256="bad")
+            self.assertEqual(refused["code"], "invalid-request")
+            wrong = require(self.runtime, "goal-grant-publication-input", "error",
+                            **operation, archive_manifest_sha256="0" * 64)
+            self.assertEqual(wrong["code"], "conflict")
+            payload = restored / f"publication-{producer}.bin"
+            original = payload.with_suffix(".original")
+            payload.rename(original)
+            payload.symlink_to(original)
+            symlinked = require(self.runtime, "goal-grant-publication-input", "error",
+                                **operation, archive_manifest_sha256=pin)
+            self.assertEqual(symlinked["code"], "conflict")
+            payload.unlink()
+            payload.write_bytes(b"bad")
+            payload.chmod(0o600)
+            damaged = require(self.runtime, "goal-grant-publication-input", "error",
+                              **operation, archive_manifest_sha256=pin)
+            self.assertEqual(damaged["code"], "conflict")
+            original.replace(payload)
             command = [DAEMON, "goal", self.runtime, "grant-publication-input", target, producer,
                        "--review-sha256", digest, "--archive-sha256"]
             rejected = run([*command, "no-digest"], capture_output=True, timeout=4)
