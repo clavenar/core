@@ -216,6 +216,31 @@ The printed report digest can verify the retained results file using
 `--verify-report "$out/results/report.json" --report-sha256 "$digest"`
 instead of the output and execution options.
 
+### Run independent rank shards
+
+Add the approved `module_sha256` for `text_rank.wasm` to the plan JSON.
+Each operator uses the same plan bytes and runs a distinct shard index
+with `--shard INDEX TOTAL`. The placement follows plan order. Trial
+indices 0 and 2 go to shard 0 when there are two shards. Each worker
+host needs only the bundles used by its assigned trials.
+
+Pass the saved `report.json` and its printed digest from each host to
+the coordinator. The coordinator can merge both shards without QEMU
+or access to the guest disks.
+
+```sh
+python3 -B xtask/rank_experiment.py "$out/plan.json" \
+  --merge-report "$shard0/report.json" "$shard0_digest" \
+  --merge-report "$shard1/report.json" "$shard1_digest" \
+  --merge-output "$out/merged"
+```
+
+The merged receipt covers each planned trial once and records both
+source report digests. The coordinator checks identical results for
+matching inputs. The operator supplies the trusted report digests.
+Verification of the saved merge needs the same plan and the merged
+report digest.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.
