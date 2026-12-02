@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle
 
 
-def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None):
+def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None, expected_version=None, *,
+                   rv64_pin=None, amd64_pin=None):
     hosted_receipt = verify_bundle(hosted, manifest_sha256)
     build = hosted_receipt["build"]
     revision = build["git_revision"]
@@ -29,8 +30,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         raise ValueError("the Hosted release lacks its portable classifier")
     abi = build.get("core_abi_version")
     identities = {}
-    for expected, bundle in (("rv64", rv64), ("amd64", amd64)):
-        pin, _ = verify_release_files(bundle)
+    for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
+        pin, _ = verify_release_files(bundle, approved)
         architecture, _, kernel, _, initrd, release = boot_bundle(bundle, pin)
         if architecture != expected:
             raise ValueError(f"{expected} bundle target differs")
@@ -117,6 +118,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rv64-bundle", type=Path, required=True)
     parser.add_argument("--amd64-bundle", type=Path, required=True)
+    parser.add_argument("--rv64-sha256", help="pin the RV64 checksum manifest")
+    parser.add_argument("--amd64-sha256", help="pin the AMD64 checksum manifest")
     parser.add_argument("--hosted-bundle", type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--revision")
@@ -138,7 +141,8 @@ def main():
     try:
         report = check_identity(options.hosted_bundle.resolve(), options.manifest_sha256,
                                 options.rv64_bundle.resolve(), options.amd64_bundle.resolve(),
-                                options.revision, options.core_version)
+                                options.revision, options.core_version,
+                                rv64_pin=options.rv64_sha256, amd64_pin=options.amd64_sha256)
         if options.bubblewrap is not None:
             report["acceptance"] = run_acceptance(report, options)
         print(json.dumps(report, sort_keys=True))
