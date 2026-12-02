@@ -249,3 +249,15 @@ fn second_tool_remains_a_distinct_id() {
     let request = decode_goal_fields(3, 13, &[(2, 1 << 4), (4, ids[0]), (12, ids[1])]).unwrap();
     assert!(request.policy.allowed_tools == ids.map(|id| Some(clv_abi::tool::ToolId(id))));
 }
+
+#[test]
+fn goal_zero_directory_handle_is_present() {
+    let request = decode_goal_fields(1, 11, &[(7, 0), (8, 41)]).unwrap();
+    assert_eq!(request.files.read_directory, Some(0));
+    assert_eq!(request.files.rename.directory, Some(41));
+    assert!(
+        goal_create_wire(1)[7..=9]
+            .iter()
+            .all(|word| *word == u64::MAX.to_le_bytes())
+    );
+}
