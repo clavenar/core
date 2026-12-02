@@ -340,6 +340,7 @@ def native_organizer_steps(network, peer_status, audit):
          f"--read-under /work --read-bytes 64 --rename-under /work --preserve-file {source} "
          f"--require-rename-review echo {network}", CREATED),
         peer_status,
+        ("goal observe --on-publication echo", rb"(?m)^goal monitor=(?P<monitor_id>" + HANDLE + rb")\r?$"),
         (f"goal grant-file --stage-rename --destination final.txt --delegate-to grep --argument Hello {source}",
          b"file granted"),
         ("agent run hello --plan organize-file@5", LAUNCHED),
@@ -352,6 +353,9 @@ def native_organizer_steps(network, peer_status, audit):
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
         ("goal commit --digest {batch_sha256}", b"rename committed"),
+        ("goal observe --collect",
+         rb"(?m)^publication goal=(?P<observed_goal>" + HANDLE
+         + rb") outcome=published renames=1 reviewer=(?P<observed_reviewer>" + HANDLE + rb")\r?$"),
         ("goal close", b"goal closed"),
     )
 
@@ -619,6 +623,11 @@ class MachineGoal:
         if "search_caller" in fields and (fields.pop("search_caller") != self.receipt["child_id"]
                                           or fields["search_helper"] == self.receipt["child_id"]):
             raise ValueError("local search did not come from a scoped helper of this organizer")
+        if "observed_goal" in fields and (fields.pop("observed_goal") != self.receipt["goal_id"]
+                                          or fields.pop("observed_reviewer") != self.receipt["reviewer_id"]
+                                          or self.receipt["monitor_id"] in
+                                          (self.receipt["child_id"], self.receipt["reviewer_id"])):
+            raise ValueError("the monitor did not observe the independently reviewed publication")
         if "reflex_goal" in fields and (fields.pop("reflex_goal") != self.receipt["goal_id"]
                                          or int(fields["suppressed"]) != self.receipt["threshold"] - 1):
             raise ValueError("the reflex alert differs from the admitted goal or threshold")
