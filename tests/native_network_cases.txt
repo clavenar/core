@@ -195,3 +195,4 @@ mcp-call mcp_invocation_wide_catalog
 mcp-call mcp_invocation_wrong_schema
 mcp-call mcp_organizer_denial_reflex_revokes_grant
 mcp-call mcp_organizer_rejects_early_tool_and_stage
+mcp-call mcp_organizer_requires_both_searches
