@@ -1737,6 +1737,49 @@ class SandboxTest(unittest.TestCase):
         self.assertFalse(missing.exists())
         self.assertEqual(copied.read_bytes(), b"existing")
 
+    def test_feed_a_published_artifact_to_a_new_goal(self):
+        state = self.runtime / "state"
+        exports = self.runtime / "exports"
+        profile = self.runtime / "profile.json"
+
+        def mode(argument):
+            profile.write_text(json.dumps({
+                "version": 1, "launcher": LAUNCHER, "arguments": [argument],
+                "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+            }))
+
+        args = ("--sandbox", profile, "--state", state, "--publish-dir", exports)
+        mode("binary")
+        with serve(self.runtime, *args):
+            producer = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=producer)
+            self.assertEqual(await_outcome(self.runtime, producer)["state"], "succeeded")
+            stage = require(self.runtime, "publication-stage", "publication", id=producer, target="source.bin")["receipt"]
+            digest = stage["review_sha256"]
+            require(self.runtime, "publication-approve", "publication", id=producer, review_sha256=digest)
+            require(self.runtime, "publication-commit", "publication", id=producer, review_sha256=digest)
+            require(self.runtime, "goal-close", "goal", id=producer)
+
+        mode("input")
+        with serve(self.runtime, *args):
+            target = create(self.runtime)
+            options = {"id": target, "source_goal": producer}
+            denied = require(self.runtime, "goal-grant-publication-input", "error", **options, review_sha256="0" * 64)
+            self.assertEqual(denied["code"], "conflict")
+            result = require(self.runtime, "goal-grant-publication-input", "goal-input", **options, review_sha256=digest)
+            evidence = {"goal_id": producer, "review_sha256": digest, "target": "source.bin"}
+            self.assertEqual(result["input"]["publication"], evidence)
+            self.assertEqual(result["input"]["sha256"], stage["scope"]["output_sha256"])
+            self.assertEqual(require(self.runtime, "goal-grant-publication-input", "goal-input",
+                                     **options, review_sha256=digest), result)
+            wrong_origin = require(self.runtime, "goal-grant-input", "error", id=target, data_hex="00ff0a")
+            self.assertEqual(wrong_origin["code"], "invalid-state")
+            (exports / "source.bin").write_bytes(b"changed after admission")
+            require(self.runtime, "goal-start", "goal", id=target)
+            self.assertEqual(await_outcome(self.runtime, target)["state"], "succeeded")
+            output = require(self.runtime, "goal-result", "goal-result", id=target)
+            self.assertEqual(bytes.fromhex(output["stdout_hex"]), b"\0\xff\n")
+
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
         exports = self.runtime / "exports"
         agents = self.runtime / "agents.json"

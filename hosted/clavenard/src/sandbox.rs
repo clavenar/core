@@ -2,6 +2,7 @@
 
 use crate::cgroup::{Delegation, Domain, ResourceLimits, ResourceUsage};
 use crate::linux_elf;
+use crate::publication::PublicationSource;
 use crate::seccomp::SyscallProfile;
 use crate::tool_ledger::ToolEvidence;
 use serde::{Deserialize, Serialize};
@@ -87,15 +88,35 @@ pub struct InputReceipt {
     pub grant_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<PublicationSource>,
+}
+
+pub enum InputOrigin {
+    Direct,
+    Tool(ToolEvidence),
+    Publication(PublicationSource),
 }
 
 impl InputReceipt {
     pub fn same_snapshot(&self, other: &Self) -> bool {
-        self.sha256 == other.sha256 && self.bytes == other.bytes && self.tool == other.tool
+        self.sha256 == other.sha256
+            && self.bytes == other.bytes
+            && self.tool == other.tool
+            && self.publication == other.publication
     }
 
-    pub fn matches_payload(&self, bytes: &[u8], tool: Option<&ToolEvidence>) -> bool {
-        tool == self.tool.as_ref()
+    pub fn matches_payload(&self, bytes: &[u8], origin: &InputOrigin) -> bool {
+        let same_origin = match origin {
+            InputOrigin::Direct => self.tool.is_none() && self.publication.is_none(),
+            InputOrigin::Tool(tool) => {
+                self.tool.as_ref() == Some(tool) && self.publication.is_none()
+            }
+            InputOrigin::Publication(publication) => {
+                self.publication.as_ref() == Some(publication) && self.tool.is_none()
+            }
+        };
+        same_origin
             && usize::from(self.bytes) == bytes.len()
             && self.sha256 == format!("{:x}", Sha256::digest(bytes))
     }
@@ -123,13 +144,18 @@ impl InputGrant {
         }
     }
 
-    pub fn from_bytes(bytes: &[u8], tool: Option<ToolEvidence>) -> io::Result<Self> {
+    pub fn from_bytes(bytes: &[u8], origin: InputOrigin) -> io::Result<Self> {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "goal input is too large",
             ));
         }
+        let (tool, publication) = match origin {
+            InputOrigin::Direct => (None, None),
+            InputOrigin::Tool(tool) => (Some(tool), None),
+            InputOrigin::Publication(publication) => (None, Some(publication)),
+        };
         Ok(Self {
             sealed: Some(seal_bytes(c"clavenar-input", bytes)?),
             receipt: InputReceipt {
@@ -137,6 +163,7 @@ impl InputGrant {
                 bytes: bytes.len() as u16,
                 state: InputState::Issued,
                 grant_id: Some(crate::protocol::random_id()?),
+                publication,
                 tool,
             },
         })

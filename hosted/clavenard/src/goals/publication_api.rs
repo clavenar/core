@@ -3,12 +3,62 @@
 use super::{Goal, GoalId, GoalState, Goals};
 use crate::protocol::{ErrorCode, Reply};
 use crate::publication::{
-    Publication, PublicationRoot, PublicationState, ReviewOrigin, valid_target,
+    Publication, PublicationRoot, PublicationSource, PublicationState, ReviewOrigin, valid_target,
 };
-use crate::sandbox::InputState;
+use crate::sandbox::{InputOrigin, InputState, MAX_INPUT_BYTES};
 use std::io;
 
 impl Goals {
+    pub(super) fn grant_publication_input(
+        &mut self,
+        owner: libc::uid_t,
+        target: GoalId,
+        source: &GoalId,
+        review: &str,
+    ) -> Reply {
+        let Some(goal) = self.goals.get(&target).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if goal.summary.state != GoalState::Ready || &target == source {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the destination goal cannot accept this publication",
+            );
+        }
+        let receipt = match self.owned_publication(owner, source) {
+            Ok((_, receipt)) => receipt,
+            Err(error) => return error,
+        };
+        if receipt.state != PublicationState::Published {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the source result must be published",
+            );
+        }
+        if receipt.review_sha256 != review {
+            return Reply::error(
+                ErrorCode::Conflict,
+                "the source publication differs from the requested review",
+            );
+        }
+        if usize::from(receipt.scope.bytes) > MAX_INPUT_BYTES {
+            return Reply::error(
+                ErrorCode::Limit,
+                "the publication exceeds the goal input limit",
+            );
+        }
+        let root = match self.reviewed_root(&receipt) {
+            Ok(root) => root,
+            Err(error) => return error,
+        };
+        let contents = match root.snapshot(&receipt) {
+            Ok(contents) => contents,
+            Err(error) => return publication_error(error),
+        };
+        let origin = InputOrigin::Publication(PublicationSource::from_receipt(&receipt));
+        self.grant_input_data(owner, target, &contents, origin)
+    }
+
     pub(super) fn stage_publication(
         &self,
         owner: libc::uid_t,

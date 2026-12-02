@@ -120,6 +120,11 @@ pub enum Operation {
         id: GoalId,
         request_id: String,
     },
+    GoalGrantPublicationInput {
+        id: GoalId,
+        source_goal: GoalId,
+        review_sha256: String,
+    },
     GoalGrantInput {
         id: GoalId,
         data_hex: String,

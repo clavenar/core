@@ -15,7 +15,8 @@ use crate::machine::MachineReceipt;
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::publication::PublicationRoot;
 use crate::sandbox::{
-    Completion, InputGrant, InputReceipt, InputState, MAX_INPUT_BYTES, MAX_WALL_MS, Run, WorkerWait,
+    Completion, InputGrant, InputOrigin, InputReceipt, InputState, MAX_INPUT_BYTES, MAX_WALL_MS,
+    Run, WorkerWait,
 };
 use crate::store::Store;
 use crate::tool_ledger::ToolEvidence;
@@ -413,6 +414,11 @@ impl Goals {
             Operation::GoalGrantToolInput { id, request_id } => {
                 self.grant_tool_input(owner, id, &request_id)
             }
+            Operation::GoalGrantPublicationInput {
+                id,
+                source_goal,
+                review_sha256,
+            } => self.grant_publication_input(owner, id, &source_goal, &review_sha256),
             Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::Definitions {} => Reply::Definitions {
@@ -679,7 +685,7 @@ impl Goals {
                 "expected up to 2048 input bytes as lowercase hexadecimal",
             );
         };
-        self.grant_input_data(owner, id, &data, None)
+        self.grant_input_data(owner, id, &data, InputOrigin::Direct)
     }
 
     fn grant_tool_input(&mut self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
@@ -688,7 +694,7 @@ impl Goals {
         };
         match self.approved_tool_text(goal, request) {
             Ok((evidence, text)) => {
-                self.grant_input_data(owner, id, text.as_bytes(), Some(evidence))
+                self.grant_input_data(owner, id, text.as_bytes(), InputOrigin::Tool(evidence))
             }
             Err(reply) => reply,
         }
@@ -699,7 +705,7 @@ impl Goals {
         owner: libc::uid_t,
         id: GoalId,
         data: &[u8],
-        tool: Option<ToolEvidence>,
+        origin: InputOrigin,
     ) -> Reply {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
@@ -731,7 +737,7 @@ impl Goals {
                     checkpoint.manifest.goal.checkpoint_generation == Some(generation)
                 })
                 .and_then(|checkpoint| checkpoint.manifest.required_input())
-                .is_some_and(|expected| !expected.matches_payload(data, tool.as_ref()))
+                .is_some_and(|expected| !expected.matches_payload(data, &origin))
             {
                 return Reply::error(
                     ErrorCode::Forbidden,
@@ -742,7 +748,7 @@ impl Goals {
         if let Some(grant) = &goal.input
             && grant.receipt.state == InputState::Issued
         {
-            return if grant.receipt.matches_payload(data, tool.as_ref()) {
+            return if grant.receipt.matches_payload(data, &origin) {
                 Reply::GoalInput {
                     id,
                     input: grant.receipt.clone(),
@@ -754,7 +760,7 @@ impl Goals {
                 )
             };
         }
-        match InputGrant::from_bytes(data, tool) {
+        match InputGrant::from_bytes(data, origin) {
             Ok(grant) => {
                 let input = grant.receipt.clone();
                 if let Err(error) =

@@ -46,6 +46,24 @@ pub struct ReviewScope {
     pub module_sha256: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationSource {
+    pub goal_id: GoalId,
+    pub target: String,
+    pub review_sha256: String,
+}
+
+impl PublicationSource {
+    pub fn from_receipt(receipt: &Publication) -> Self {
+        Self {
+            goal_id: receipt.scope.id.clone(),
+            target: receipt.scope.target.clone(),
+            review_sha256: receipt.review_sha256.clone(),
+        }
+    }
+}
+
 pub struct ReviewOrigin {
     pub tool: Option<ToolEvidence>,
     pub worker_sha256: Option<String>,
