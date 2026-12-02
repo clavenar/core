@@ -21,6 +21,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 
 from native_release import ROOT, package_version, portable_module, source_revision
+from boot_bundle import boot_bundle
 from boot_bundle import read_limited
 from machine_record import sync_directory
 
@@ -478,6 +479,22 @@ def wasm_profile(bundle, expected, launcher):
             "arguments": ["--fuel", "32", "--module", "run", "4", "1"]}
 
 
+def machine_profile(bundle, expected, native, native_pin):
+    bundle = bundle.resolve()
+    receipt = verify_bundle(bundle, expected)
+    launcher = bundle / LAUNCHER_DIRECTORY / "host_bridge.py"
+    manifest = receipt["build"].get("launcher_manifest_sha256")
+    if manifest is None:
+        raise ValueError("the Hosted package lacks a measured Goal Machine launcher")
+    native = native.resolve()
+    target, _, _, _, _, identity = boot_bundle(native, native_pin)
+    if target != "amd64" or identity.get("local_rank", {}).get("sha256") != receipt["build"].get("portable_classifier_sha256"):
+        raise ValueError("expected an AMD64 native bundle with the same measured classifier")
+    return {"version": 2, "bridge": str(launcher), "bridge_sha256": digest(launcher),
+            "launcher_manifest_sha256": manifest, "bundle": str(native), "bundle_sha256": native_pin,
+            "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/hosted-release")
@@ -488,7 +505,10 @@ def main():
     action.add_argument("--select-installed", action="store_true", help="activate a previously installed measured release")
     action.add_argument("--status", action="store_true", help="verify the selected Hosted release")
     action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
+    action.add_argument("--machine-profile", type=Path, help="print a pinned packaged AMD64 Goal Machine profile")
     action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
+    parser.add_argument("--native-bundle", type=Path)
+    parser.add_argument("--native-sha256")
     parser.add_argument("--launcher", type=Path)
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--state", type=Path, help="verify the stopped goal ledger before selecting a package")
@@ -500,6 +520,17 @@ def main():
     args = parser.parse_args()
     if args.state is not None and not (args.rollback or args.select_installed or args.install is not None and args.activate):
         parser.error("--state requires a release selection")
+    if args.machine_profile is not None:
+        if args.native_bundle is None or args.native_sha256 is None or args.manifest_sha256 is None:
+            parser.error("--machine-profile requires --native-bundle, --native-sha256 and --manifest-sha256")
+        try:
+            print(json.dumps(machine_profile(args.machine_profile, args.manifest_sha256,
+                                             args.native_bundle, args.native_sha256), sort_keys=True))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
+    if args.native_bundle is not None or args.native_sha256 is not None:
+        parser.error("--native-bundle and --native-sha256 require --machine-profile")
     if args.wasm_profile is not None:
         if args.launcher is None or args.manifest_sha256 is None:
             parser.error("--wasm-profile requires --launcher and --manifest-sha256")
