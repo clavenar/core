@@ -46,6 +46,14 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply):
 
 
 def verify_pair(first, second, *, tap, reply, peer, accel, revision):
+    first_arch, _, _, _, _, left = boot_bundle(*first)
+    second_arch, _, _, _, _, right = boot_bundle(*second)
+    if {first_arch, second_arch} != {"rv64", "amd64"} or left["revision"] != right["revision"]:
+        raise ValueError("expected RV64 and AMD64 TLS bundles from the same commit")
+    if revision is not None and left["revision"] != revision:
+        raise ValueError("native TLS bundles differ from the requested commit")
+    if not left.get("native_network") or left["native_network"] != right.get("native_network"):
+        raise ValueError("both native bundles must contain the same measured network profile")
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
         for index, (source, target) in enumerate(((first, second), (second, first))):
@@ -53,10 +61,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision):
             consumer = root / f"inspection-{index}"
             arch, release, source_args = boot_options(*source, accel, producer)
             target_arch, target_release, target_args = boot_options(*target, accel, consumer)
-            if {arch, target_arch} != {"rv64", "amd64"} or release["revision"] != target_release["revision"]:
-                raise ValueError("expected RV64 and AMD64 TLS bundles from the same commit")
-            if revision is not None and release["revision"] != revision:
-                raise ValueError("native TLS bundles differ from the requested commit")
+            assert target_release["native_network"] == release["native_network"]
             spec = root / f"request-{index}.json"
             spec.write_text(json.dumps({"schema": 1, "definition": "native-record-search", "peer": peer, "reply": reply}))
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *source_args, "--native-tap", tap,
