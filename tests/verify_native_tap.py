@@ -100,7 +100,7 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected, public
     assert recovery["restored_from"]["source_machine_id"] == machine["machine_id"]
     assert recovery["publication"] == publication
     assert status("--approve-tree", restored, "--tree-sha256", pin)["tree"]["state"] == "approved"
-    return restored, recovery["machine_id"]
+    return restored, recovery
 
 
 def measure_recovered_file(source, consumer, target_args, tree, artifact, module):
@@ -153,9 +153,10 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert publication["network"]["reply_sha256"] == goal["reply_sha256"]
     approved = status("--approve-tree", producer, "--tree-sha256", pin)
     assert approved["tree"]["state"] == "approved"
-    source, source_id = producer, machine["machine_id"]
+    source, source_record = producer, machine
     if recover_backup:
-        source, source_id = restore_organizer_tree(producer, machine, tree, guest_path, expected, publication)
+        source, source_record = restore_organizer_tree(producer, machine, tree, guest_path, expected, publication)
+    source_id = source_record["machine_id"]
     run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
          "--run-goal", "inspect-tree", "--tree-from-machine", source, "--tree-sha256", pin],
         cwd=ROOT, check=True, timeout=25)
@@ -168,7 +169,10 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     if "text_bytes" in target_release:
         result = measure_recovered_file(source, consumer, target_args, pin, artifact, target_release["text_bytes"])
     assert (source / "tree.img").read_bytes() == saved
-    report = {"publication": publication, "tree_sha256": pin, "file_measurement": result}
+    report = {"publication": publication, "tree_sha256": pin, "file_measurement": result,
+              "approved_source_machine_id": source_id}
+    if recover_backup:
+        report["backup_sha256"] = source_record["restored_from"]["backup_sha256"]
     if hosted is not None:
         from verify_hosted_wasm import verify_file_counter
 
