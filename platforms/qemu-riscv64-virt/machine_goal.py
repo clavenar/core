@@ -328,6 +328,22 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
     return MachineGoal(spec, provenance=provenance, release=release, tree=tree)
 
 
+FILE_UPDATE_KINDS = {"publish-note": "create", "rename-input": "rename",
+                     "replace-input": "replace", "delete-input": "delete"}
+
+
+def file_update(definition, provenance, output, digest):
+    kind = FILE_UPDATE_KINDS.get(definition)
+    if kind is None:
+        return None
+    update = {"operation": kind}
+    if provenance and kind != "create":
+        update.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
+    if output is not None:
+        update.update(destination=output, output_sha256=digest)
+    return update
+
+
 class MachineGoal:
     def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
@@ -362,6 +378,10 @@ class MachineGoal:
             source = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("ascii")
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
+
+        change = file_update(spec["definition"], provenance, self.output_path, self.output_sha256)
+        if change:
+            self.receipt["file_update"] = change
 
         if spec["definition"] == "inspect-tree":
             self.receipt["tree_sha256"] = tree["sha256"]
