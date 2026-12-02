@@ -277,6 +277,7 @@ def run_acceptance(report, options):
             boot = expected[item["architecture"]]
             if (stream["input_sha256"] != boot["wasi_stream_input_sha256"]
                     or item["result_sha256"] != stream["result_sha256"]
+                    or item.get("fuel_exhausted_without_reply") is not True
                     or any(item[key] != boot[key] for key in ("manifest_sha256", "kernel_sha256", "initrd_sha256"))):
                 raise ValueError("the WASI stream proof differs from its release or output")
     if report["publication_backup"] in (2, 3):
