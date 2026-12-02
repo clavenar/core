@@ -7003,8 +7003,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
                     self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
 
-    def create_host_search_goal(self, *, guest_only=False):
-        policy = " --egress guest-only" if guest_only else ""
+    def create_host_search_goal(self, *, egress=None):
+        policy = f" --egress {egress}" if egress else ""
         return self.create_goal(
             f"--children 1 --allow-tool host.text.search@1 --read-bytes 0 --reply-bytes 20{policy}"
         )
@@ -7033,7 +7033,7 @@ class GuestOnlyShellTest(unittest.TestCase):
         with TemporaryDirectory(prefix="clavenar-host-tool-") as directory:
             journal = Path(directory) / "bridge.sqlite3"
             with self.boot_host_search(journal) as db:
-                self.create_host_search_goal(guest_only=True)
+                self.create_host_search_goal(egress="guest-only")
                 child = self.launch_agent("--plan find-greeting@7")
                 self.expect_protected_wait()
                 self.expect_line(
@@ -7054,6 +7054,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("denied", 1, 0)])
                 self.expect_line("goal close", b"goal closed")
 
+    def test_offline_host_checkpoint_and_tool_denial(self):
+        with TemporaryDirectory(prefix="clavenar-offline-tool-") as directory:
+            journal = Path(directory) / "bridge.sqlite3"
+            checkpoint = Path(directory) / "checkpoint.img"
+            with self.boot_host_search(journal, checkpoint=checkpoint) as db:
+                initial = checkpoint.read_bytes()
+                self.create_host_search_goal(egress="offline")
+                self.expect_line(HOST_CHECKPOINT_COMMAND, b"host checkpoint denied by offline egress policy")
+                self.expect_line("goal budget", b"available=20 reserved=0 spent=0")
+                armed = self.shell.command("goal observe --on-egress-denial echo")
+                self.assertRegex(armed, rb"(?m)^goal monitor=0x[0-9a-f]{16}\r?$")
+                child = self.launch_agent("--plan find-greeting@7")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+                self.expect_line("recv hello", b"host tool denied by offline egress policy")
+                tool_denial = b"operation=host-tool denied=offline caller=agent caller_child=" + child
+                self.expect_egress_audit([b"operation=host-checkpoint denied=offline caller=shell", tool_denial],
+                                         overwritten=0)
+                alert = self.shell.command("goal observe --collect")
+                self.assertIn(tool_denial, alert)
+                self.expect_line("goal close", b"goal closed")
+                self.assertEqual(checkpoint.read_bytes(), initial)
+                self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
+
     def test_guest_only_host_checkpoint_denial(self):
         with TemporaryDirectory(prefix="clavenar-host-checkpoint-") as directory:
             journal = Path(directory) / "bridge.sqlite3"
@@ -7061,7 +7084,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_host_search(journal, checkpoint=checkpoint) as db:
                 initial = checkpoint.read_bytes()
                 checkpoint_denial = b"operation=host-checkpoint denied=guest-only caller=shell"
-                goal = self.create_host_search_goal(guest_only=True)
+                goal = self.create_host_search_goal(egress="guest-only")
                 for _ in range(6):
                     self.expect_line(HOST_CHECKPOINT_COMMAND, b"host checkpoint denied by guest-only egress policy")
                 status = self.expect_line("goal status", b"Ready")
@@ -7124,7 +7147,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             checkpoint = Path(directory) / "checkpoint.img"
             with self.boot_host_search(journal, checkpoint=checkpoint) as db:
                 initial = checkpoint.read_bytes()
-                goal = self.create_host_search_goal(guest_only=True)
+                goal = self.create_host_search_goal(egress="guest-only")
                 arm = "goal observe --on-egress-denial echo --after-denials 2"
                 self.assertIn(b"goal monitor=0x", self.shell.command(arm))
                 status = b"egress-denial watch goal=%s state=%s trigger=egress denials=%d/2 action=notify"
@@ -7169,7 +7192,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             checkpoint = Path(directory) / "checkpoint.img"
             with self.boot_host_search(journal, checkpoint=checkpoint) as db:
                 initial = checkpoint.read_bytes()
-                goal = self.create_host_search_goal(guest_only=True)
+                goal = self.create_host_search_goal(egress="guest-only")
                 arm = "goal observe --on-egress-denial echo --operation host-tool"
                 self.assertIn(b"goal monitor=0x", self.shell.command(arm))
                 status = (
