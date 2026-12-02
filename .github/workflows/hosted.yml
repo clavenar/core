@@ -23,3 +23,22 @@ jobs:
           persist-credentials: false
       - name: Check the Hosted wire protocol and local goal lifecycle
         run: python3 -B tests/test_clavenard.py ControlPlaneTest BrokerTest McpTest
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, verify and start the packaged Hosted release
+        run: |
+          bundle=$(python3 -B xtask/hosted_release.py --bundle-dir "$RUNNER_TEMP/hosted" --archive)
+          pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)
+          python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$pin" --direct
+      - name: Retain the checked Hosted archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hosted-linux-amd64
+          path: ${{ runner.temp }}/hosted/*.tar.gz
+          if-no-files-found: error
