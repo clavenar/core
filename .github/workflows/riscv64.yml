@@ -106,6 +106,7 @@ jobs:
             exit 1
           fi
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -B tests/test_native_network.py
           python3 -B tests/verify_native_network.py tls-smoke \
             --receipt "target/native-network/tls-smoke-${CLV_TEST_ARCH}-tcg.json"
           python3 -B platforms/qemu-riscv64-virt/network_fixture.py netd-restart-smoke

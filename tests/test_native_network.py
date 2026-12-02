@@ -51,5 +51,21 @@ class ReceiptTest(unittest.TestCase):
                 network.pinned_observation(path, digest, self.identity, self.roster)
 
 
+    def test_native_service_evidence_requires_the_full_selected_matrix(self):
+        modes = [name for name, cases in self.roster.items() if cases]
+        tcg = [self.observation(mode, arch) for mode in modes for arch in ("rv64", "amd64")]
+        report = network.qualify(tcg, self.identity)
+        self.assertEqual(len(report["profiles"]), len(modes) * 2)
+        with self.assertRaisesRegex(ValueError, "matrix is incomplete"):
+            network.qualify(tcg[:-1], self.identity)
+        with self.assertRaisesRegex(ValueError, "matrix is incomplete"):
+            network.qualify(tcg, self.identity, require_kvm=True)
+        kvm = [self.observation(mode, "amd64", "kvm") for mode in modes]
+        complete = network.qualify(tcg + kvm, self.identity, require_kvm=True)
+        self.assertEqual(len(complete["profiles"]), len(modes) * 3)
+        with self.assertRaisesRegex(ValueError, "appear more than once"):
+            network.qualify(tcg + kvm + tcg[:1], self.identity, require_kvm=True)
+
+
 if __name__ == "__main__":
     unittest.main()
