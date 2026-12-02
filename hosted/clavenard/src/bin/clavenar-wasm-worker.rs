@@ -1,6 +1,9 @@
 //! The Hosted sandbox entry point for the shared bounded Wasm interpreter.
 
-use clv_wasm::{Error, Fuel, MAX_EXECUTION_STEPS, MAX_MODULE_BYTES, MAX_PARAMETERS, Module};
+use clv_wasm::{
+    Error, Fuel, MAX_EXECUTION_STEPS, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDOUT_BYTES, Module,
+    WasiBindings,
+};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -39,23 +42,55 @@ fn fuel_option(arguments: &[String]) -> Result<(Fuel, &[String]), Error> {
     }
 }
 
-fn run() -> Result<i32, Error> {
+struct Outcome {
+    status: u8,
+    bytes: Vec<u8>,
+}
+
+fn run() -> Result<Outcome, Error> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (mut fuel, arguments) = fuel_option(&arguments)?;
     let Some((mode, values)) = arguments.split_first() else {
         return Err(Error::InvalidArgument);
     };
-    if mode != "run" {
-        return Err(Error::InvalidArgument);
-    }
     let bytes = read_bounded("/input", MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
-    Module::parse(&bytes)?.run_i32_metered(&integer_arguments(values)?, &mut fuel)
+    match mode.as_str() {
+        "run" => {
+            let value =
+                Module::parse(&bytes)?.run_i32_metered(&integer_arguments(values)?, &mut fuel)?;
+            Ok(Outcome {
+                status: 0,
+                bytes: value.to_le_bytes().to_vec(),
+            })
+        }
+        "command" => {
+            let arguments: Vec<_> = values.iter().map(|value| value.as_bytes()).collect();
+            let bindings = WasiBindings {
+                stdin: false,
+                stdout: true,
+            };
+            let module = Module::parse_wasi_command(&bytes, bindings)?;
+            let mut stdout = [0; MAX_STDOUT_BYTES];
+            let (status, length) = module.run_wasi_command_with_args(
+                &arguments,
+                &mut fuel,
+                None,
+                Some(&mut stdout),
+            )?;
+            let status = u8::try_from(status).map_err(|_| Error::InvalidArgument)?;
+            Ok(Outcome {
+                status,
+                bytes: stdout[..length].to_vec(),
+            })
+        }
+        _ => Err(Error::InvalidArgument),
+    }
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(value) if io::stdout().lock().write_all(&value.to_le_bytes()).is_ok() => {
-            ExitCode::SUCCESS
+        Ok(outcome) if io::stdout().lock().write_all(&outcome.bytes).is_ok() => {
+            ExitCode::from(outcome.status)
         }
         Err(Error::FuelExhausted) => ExitCode::from(2),
         Ok(_) | Err(_) => ExitCode::FAILURE,

@@ -8,7 +8,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 
 from test_clavenard import BUILD, ROOT, await_outcome, build_daemon, create, require, serve
-from qemu_artifacts import build_wasm_module
+from qemu_artifacts import build_wasm_fixture, build_wasm_module
 
 
 def build_runner():
@@ -48,6 +48,10 @@ def verify(launcher):
         execute(runtime, launcher, worker, module, ["run", "4"], "failed", b"", 1)
         execute(runtime, launcher, worker, module, ["--fuel", "1", "run", "4", "1"], "failed", b"", 2)
         execute(runtime, launcher, worker, module, ["--fuel", "1025", "run", "4", "1"], "failed", b"", 1)
+        command = build_wasm_fixture(runtime, "command").read_bytes()
+        execute(runtime, launcher, worker, command, ["command", "hey"], "failed", b"exit!\n", 116)
+        execute(runtime, launcher, worker, command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
+        execute(runtime, launcher, worker, command, ["command", "a" * 64], "failed", b"", 1)
         return {"module_sha256": sha256(module).hexdigest(), "result": 9}
 
 
