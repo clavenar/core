@@ -598,6 +598,7 @@ def main() -> int:
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
     lease_options.add_argument("--input-metric", choices=INPUT_METRICS, help="select the measure-input result")
+    lease_options.add_argument("--private-input-result", action="store_true", help="keep the input measurement reply in the guest")
     lease_options.add_argument("--rank-counts", nargs=2, type=int, metavar=("GREETINGS", "FAREWELLS"),
                                help="select the two counts for the built-in local-rank goal")
     lease_options.add_argument("--rank-result", action="store_true", help="write the confirmed public rank as four binary bytes")
@@ -690,6 +691,8 @@ def main() -> int:
         parser.error("OVMF options require --uefi-boot")
     if args.input_metric is not None and args.run_goal != MEASURE_INPUT_GOAL:
         parser.error("--input-metric requires --run-goal measure-input")
+    if args.private_input_result and args.run_goal != MEASURE_INPUT_GOAL:
+        parser.error("--private-input-result requires --run-goal measure-input")
     if args.rank_counts and args.run_goal != "local-rank":
         parser.error("--rank-counts requires --run-goal local-rank")
     if args.rank_result and (not args.standalone or not args.bundle_sha256
@@ -908,7 +911,8 @@ def main() -> int:
                 goal = read_goal(args.goal_spec, provenance, release, **goal_inputs)
             else:
                 goal = default_goal(args.run_goal, provenance, release, args.rank_counts or (4, 1),
-                                    input_metric=args.input_metric, **goal_inputs)
+                                    input_metric=args.input_metric, private_input=args.private_input_result,
+                                    **goal_inputs)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]
