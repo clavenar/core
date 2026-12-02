@@ -134,7 +134,7 @@ def reconcile_checkpoint(directory, digest, consumer_directory):
         admitted = consumer.get("checkpoint_source", {})
         completion = consumer.get("checkpoint_completion", {})
         phase = {"resume-search": "completed", "cancel-search": "cancelled"}.get(claim.get("operation"))
-        if (claim.get("state") != "claimed" or claim.get("sha256") != digest
+        if (claim.get("state") not in ("claimed", "revoked") or claim.get("sha256") != digest
                 or claim.get("consumer_id") != consumer["machine_id"]
                 or admitted.get("machine_id") != machine["machine_id"] or admitted.get("sha256") != digest
                 or completion.get("source_sha256") != digest or phase is None or completion.get("phase") != phase):
