@@ -290,6 +290,24 @@ def compare(results):
     return comparisons
 
 
+def repeated_measurements(entries):
+    platforms = {}
+    for entry in entries:
+        key = (entry["architecture"], entry["accelerator"])
+        platforms.setdefault(key, []).append(entry)
+    results = []
+    for (arch, accel), trials in platforms.items():
+        if len(trials) < 2:
+            continue
+        guest = [trial["guest_cpu_ns"] for trial in trials]
+        lease = [trial["lease_elapsed_ns"] for trial in trials]
+        host = [trial["host_usage"]["cpu_usec"] for trial in trials]
+        results.append({"architecture": arch, "accelerator": accel, "trials": [trial["name"] for trial in trials],
+                        "guest_cpu_ns": [min(guest), max(guest)], "lease_elapsed_ns": [min(lease), max(lease)],
+                        "host_cpu_usec": [min(host), max(host)]})
+    return results
+
+
 def complete_trial(trial, bundles, module, directory, resources, boots, source):
     record = directory / trial.name
     if record.exists():
@@ -357,6 +375,8 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
         else:
             write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources, boots, source))
+        if report.get("measured_resources") is True:
+            report["repeated_measurements"] = repeated_measurements(report["trials"])
         encoded = report_bytes(report)
         write_record(directory, "report.json", encoded)
         report["report_sha256"] = sha256(encoded).hexdigest()
@@ -463,6 +483,9 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
         machines.add(machine)
     if confirmed["comparisons"] != compare(entries):
         raise ValueError("rank report comparisons differ")
+    if "repeated_measurements" in confirmed and (report.get("measured_resources") is not True
+            or confirmed["repeated_measurements"] != repeated_measurements(entries)):
+        raise ValueError("the repeated platform measurements differ from their trials")
     return confirmed | {"report_sha256": expected}
 
 
@@ -518,8 +541,11 @@ def merge_reports(inputs, report, trials):
             seen_machines.add(machine)
             merged[result["name"]] = result
     entries = [merged[trial.name] for trial in trials]
-    return report | {"source_reports": [pinned[i] for i in range(total)],
-                     "trials": entries, "comparisons": compare(entries)}
+    result = report | {"source_reports": [pinned[i] for i in range(total)],
+                       "trials": entries, "comparisons": compare(entries)}
+    if report.get("measured_resources") is True:
+        result["repeated_measurements"] = repeated_measurements(entries)
+    return result
 
 
 def main():
