@@ -178,6 +178,12 @@ receipt. The same saved input can be reissued after an offline Hosted
 ledger backup and restore, using a fresh approval of the pinned native
 archive. [Transfer an approved organizer file](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
+The approved file workflow can also run the same bounded word count
+on both native targets and Hosted. The native guest-only variant
+confirms the protected reply while leaving it queued in the guest.
+Hosted binds its 40-byte limit to the measured execution profile and
+the recovered checkpoint. [Portable measurement and approval](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
