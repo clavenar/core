@@ -10,6 +10,10 @@ use std::path::Path;
 pub const OLLAMA_PROMPT_TOKENS: u32 = 2048;
 pub const OLLAMA_GENERATION_TOKENS: u32 = 32;
 
+pub const MCP_TOOL_ID: &str = "text.search@1";
+pub const MCP_PROTOCOL: &str = "2025-11-25";
+const MAX_TOOL_CALLS: u8 = 4;
+
 const MAX_FILE_BYTES: u64 = 8192;
 const MAX_DEFINITIONS: usize = 8;
 const MAX_NAME: usize = 32;
@@ -102,12 +106,32 @@ impl Provider {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct ToolProfile {
+    pub tool: String,
+    pub protocol: String,
+    pub port: u16,
+    pub calls: u8,
+}
+
+impl ToolProfile {
+    fn valid(&self) -> bool {
+        self.tool == MCP_TOOL_ID
+            && self.protocol == MCP_PROTOCOL
+            && self.port > 0
+            && (1..=MAX_TOOL_CALLS).contains(&self.calls)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DefinitionInfo {
     pub pin: DefinitionPin,
     pub workflow: Workflow,
     pub model_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<ToolProfile>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -118,6 +142,8 @@ struct Definition {
     model_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider: Option<Provider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp: Option<ToolProfile>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +181,10 @@ impl Definitions {
                         .required_tokens()
                         .is_none_or(|tokens| !(1..=agent.model_tokens).contains(&tokens))
                 })
+                || agent
+                    .mcp
+                    .as_ref()
+                    .is_some_and(|profile| !profile.valid() || agent.provider.is_none())
             {
                 return Err(invalid_definitions());
             }
@@ -167,6 +197,7 @@ impl Definitions {
                 workflow: agent.workflow,
                 model_tokens: agent.model_tokens,
                 provider: agent.provider,
+                mcp: agent.mcp,
             };
             if entries.insert(agent.name, info).is_some() {
                 return Err(invalid_definitions());

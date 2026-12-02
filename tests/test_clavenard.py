@@ -307,6 +307,32 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
                                      request_id=request), receipt)
 
+    def test_agent_definitions_pin_the_local_search_tool(self):
+        agents = self.runtime / "agents.json"
+        mcp = {"tool": "text.search@1", "protocol": "2025-11-25", "port": 8765, "calls": 2}
+        agent = {
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+            "mcp": mcp,
+        }
+        def configure(mcp):
+            agents.write_text(json.dumps({"version": 1, "agents": [agent | {"mcp": mcp}]}))
+
+        configure(mcp)
+        with serve(self.runtime, "--agents", agents):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            self.assertEqual(definition["mcp"], mcp)
+        configure(mcp | {"port": 12345})
+        with serve(self.runtime, "--agents", agents):
+            changed, = require(self.runtime, "definitions", "definitions")["agents"]
+            self.assertNotEqual(changed["pin"], definition["pin"])
+
+        for change in ({"tool": "text.search@2"}, {"protocol": "2024-11-05"}, {"calls": 0}):
+            configure(mcp | change)
+            failed = run([DAEMON, "serve", self.runtime, "--agents", agents], capture_output=True, timeout=3)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(b"invalid versioned agent definitions", failed.stderr)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
