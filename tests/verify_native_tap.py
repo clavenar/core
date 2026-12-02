@@ -81,7 +81,7 @@ def archive_and_restore(root, producer, machine, saved):
     return restored, recovery
 
 
-def restore_organizer_tree(producer, machine, tree, guest_path, expected):
+def restore_organizer_tree(producer, machine, tree, guest_path, expected, publication):
     pin = tree["sha256"]
     archive = producer.with_suffix(".backup.json")
     receipt = status("--backup-tree", producer, "--tree-sha256", pin, "--output", archive)
@@ -89,6 +89,7 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected):
     assert sha256(archive.read_bytes()).hexdigest() == backup_pin
     verified = status("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
     assert verified["tree"]["batch_sha256"] == tree["batch_sha256"]
+    assert verified["publication"] == publication
     assert verified["files"] == [{"path_hex": guest_path.encode("ascii").hex(),
                                   "sha256": sha256(expected).hexdigest(), "bytes": len(expected)}]
     assert status("--cancel-machine", producer)["tree"]["state"] == "revoked"
@@ -97,6 +98,7 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected):
     recovery = status("--restore-tree-backup", archive, "--backup-sha256", backup_pin, "--machine-dir", restored)
     assert recovery["tree"]["state"] == "pending" and recovery["tree"]["sha256"] == pin
     assert recovery["restored_from"]["source_machine_id"] == machine["machine_id"]
+    assert recovery["publication"] == publication
     assert status("--approve-tree", restored, "--tree-sha256", pin)["tree"]["state"] == "approved"
     return restored, recovery["machine_id"]
 
@@ -131,11 +133,14 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     saved = (producer / "tree.img").read_bytes()
     pin = tree["sha256"]
     assert sha256(saved).hexdigest() == pin
+    publication = status("--tree-inventory", producer, "--tree-sha256", pin)["publication"]
+    assert publication["path"] == guest_path and publication["sha256"] == artifact_pin
+    assert publication["network"]["reply_sha256"] == goal["reply_sha256"]
     approved = status("--approve-tree", producer, "--tree-sha256", pin)
     assert approved["tree"]["state"] == "approved"
     source, source_id = producer, machine["machine_id"]
     if recover_backup:
-        source, source_id = restore_organizer_tree(producer, machine, tree, guest_path, expected)
+        source, source_id = restore_organizer_tree(producer, machine, tree, guest_path, expected, publication)
     run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
          "--run-goal", "inspect-tree", "--tree-from-machine", source, "--tree-sha256", pin],
         cwd=ROOT, check=True, timeout=25)
@@ -143,6 +148,7 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert observed["state"] == "finished" and observed["transport"] == "standalone", observed
     assert observed["broker_session"] is None and observed["storage"]["state"] == "unchanged", observed
     assert observed["goal"]["tree_sha256"] == pin and observed["input_tree"]["machine_id"] == source_id
+    assert observed["input_tree"]["publication"] == publication
     assert (source / "tree.img").read_bytes() == saved
 
 
