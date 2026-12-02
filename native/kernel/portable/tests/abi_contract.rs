@@ -14,4 +14,5 @@ syscall_numbers! {
     SYS_WRITE_CONSOLE = 2,
     SYS_TIMER_FIRED = 3,
     SYS_READ_CONSOLE = 4,
+    SYS_OPEN = 5,
 }
