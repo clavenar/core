@@ -499,6 +499,9 @@ class MachineGoal:
             if (self.receipt["definition"] in NATIVE_GOALS and self.steps[self.index][0] == "wait hello"
                     and b"hello cancelled reason=deadline" in response.splitlines()):
                 self.receipt["failure"] = "goal-deadline"
+            if (self.receipt["definition"] == NATIVE_INSPECT_GOAL
+                    and b"agent native MCP checkpoint peer policy mismatch" in response.splitlines()):
+                self.receipt["failure"] = "peer-policy-mismatch"
             raise ValueError("guest did not confirm the requested goal step")
         # Devices may finish the accepted save on either side of the prompt.
         if (self.receipt["definition"] == "pause-search" and pattern == LAUNCHED
