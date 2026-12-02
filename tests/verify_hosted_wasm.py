@@ -320,8 +320,12 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
             stream = build_wasm_fixture(runtime, "stream").read_bytes()
             payload = b"AB\n"
             output = b"\0" * 4 + payload
-            launch(stream, ["--fuel", "96", "--module", "run-stdio"],
-                   "succeeded", output, 0, pinned=True, stdin=payload)
+            mode = ["--module", "run-stdio"]
+            launch(stream, ["--fuel", "96", *mode], "succeeded", output, 0, pinned=True, stdin=payload)
+            launch(stream, mode, "failed", b"", 1, pinned=True)
+            launch(stream, mode, "failed", b"", 1, pinned=True, stdin=b"A" * 65)
+            launch(stream, ["--fuel", "1", *mode], "failed", b"", 2, pinned=True, stdin=payload)
+            launch(stream, ["--module", "run-stdin"], "failed", b"", 1, pinned=True, stdin=payload)
             hosted["wasi_stream"] = {"module_sha256": sha256(stream).hexdigest(),
                                      "input_sha256": sha256(payload).hexdigest(),
                                      "result_sha256": sha256(output).hexdigest()}
