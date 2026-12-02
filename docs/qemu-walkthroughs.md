@@ -272,8 +272,8 @@ systemd-run --user --wait --pipe --collect --same-dir \
 The report retains the word count, machine record digest, guest CPU
 charge, monotonic lease duration and cgroup counters for each trial.
 Repeating a platform adds minima and maxima for guest CPU, lease
-duration and cgroup CPU. The firmware deployment check runs two trials
-per platform across two shards.
+duration and cgroup CPU. The firmware deployment check runs two trials per
+platform, with each platform assigned to its own executor.
 
 Store the printed `report_sha256` as `report_pin`. Use it to verify the
 report, the approved file and the exact local machine records.
@@ -293,10 +293,16 @@ and `--tree-from-machine`.
 
 ### Transfer measured shard results
 
-Run the measured plan on each worker with its own `--shard INDEX TOTAL`.
+Version 4 plans assign each trial to an `executor`, such as `rv64-tcg` or
+`amd64-kvm`. Use `--executor NAME` for execution, report verification and
+export. Each worker supplies the bundles for its assigned trials. The
+coordinator checks the executor label against the approved plan and
+orders packages by executor name.
+
+For a version 3 plan, select the worker's partition with `--shard INDEX TOTAL`.
 For shard 0 of two, set `results` to its output directory and `report_pin`
-to its printed `report_sha256`. Export the exact report and machine
-records as one package.
+to its printed `report_sha256`. Export the exact report and machine records
+as one package.
 
 ```sh
 python3 -B xtask/rank_experiment.py "$plan" --shard 0 2 \

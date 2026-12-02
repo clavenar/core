@@ -1,6 +1,7 @@
 """Boot a verified AMD64 release through its UEFI boot medium."""
 
 import argparse
+from base64 import b64decode, b64encode
 from hashlib import sha256
 import os
 import json
@@ -222,8 +223,9 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
             if measured:
                 trial["name"] = f"{name}-{sample}"
                 trial["boot"] = {"kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
+                trial["executor"] = name
             trials.append(trial)
-    plan = {"version": 3 if measured else 2, "module_sha256": measurements["module_sha256"],
+    plan = {"version": 4 if measured else 2, "module_sha256": measurements["module_sha256"],
             "input": {"guest_path": "/work/note.txt", "tree_sha256": tree["tree_sha256"],
                       "sha256": measurements["input_sha256"], "backup_sha256": tree["backup_sha256"]},
             "trials": trials}
@@ -245,12 +247,18 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         review_tree(source, tree["tree_sha256"])
         merge = [*command, "--merge-output", output, "--tree-from-machine", source]
         packages = []
-        for index in range(2):
-            shard = scratch / f"file-shard-{index}"
-            executed = check_output([*launch, "--output", shard, "--shard", str(index), "2"], timeout=50)
+        executors = sorted((f"{bundle.arch}-{accel}", bundle) for bundle, accel in platforms)
+        for executor, bundle in executors:
+            shard = scratch / f"file-shard-{executor}"
+            executed = check_output([*command, f"--{bundle.arch}-bundle", bundle.directory,
+                                     "--tree-from-machine", approved, "--workers", "2",
+                                     "--output", shard, "--executor", executor], timeout=50)
             result = json.loads(executed)
-            package = coordinator / f"shard-{index}.json"
-            exported = check_output([*command, "--shard", str(index), "2", "--tree-from-machine", approved,
+            expected = [trial["name"] for trial in trials if trial["executor"] == executor]
+            if [trial["name"] for trial in result["trials"]] != expected:
+                raise ValueError("a worker ran trials outside its assigned shard")
+            package = coordinator / f"shard-{executor}.json"
+            exported = check_output([*command, "--executor", executor, "--tree-from-machine", approved,
                                      "--verify-report", shard / "report.json", "--report-sha256", result["report_sha256"],
                                      "--verify-records", shard, "--export-shard", package], timeout=10)
             pin = json.loads(exported)["shard_sha256"]
@@ -260,6 +268,9 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         report = json.loads(check_output(merge, timeout=10))
         if report["source_shards"] != [pin for _, pin in packages]:
             raise ValueError("the coordinator report differs from the transferred shard packages")
+        other_shards = []
+        for package, pin in packages[1:]:
+            other_shards.extend(("--merge-shard", package, pin))
         malformed = json.loads(packages[0][0].read_bytes())
         malformed["machine_records"].pop(next(iter(malformed["machine_records"])))
         missing_record = coordinator / "missing-record.json"
@@ -267,9 +278,23 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         missing_record.write_bytes(encoded)
         denied = run([*command, "--tree-from-machine", source,
                       "--merge-shard", missing_record, sha256(encoded).hexdigest(),
-                      "--merge-shard", *packages[1]], capture_output=True, timeout=10)
+                      *other_shards],
+                     capture_output=True, timeout=10)
         if denied.returncode == 0 or b"rank shard has missing or extra machine records" not in denied.stderr:
             raise ValueError("the coordinator admitted a shard with a missing machine record")
+        package = json.loads(packages[0][0].read_bytes())
+        relabelled = json.loads(b64decode(package["report"], validate=True))
+        relabelled["shard"]["executor"] = executors[1][0]
+        package["report"] = b64encode(json.dumps(relabelled, sort_keys=True).encode()).decode("ascii")
+        wrong_executor = coordinator / "wrong-executor.json"
+        encoded = json.dumps(package, sort_keys=True).encode()
+        wrong_executor.write_bytes(encoded)
+        denied = run([*command, "--tree-from-machine", source,
+                      "--merge-shard", wrong_executor, sha256(encoded).hexdigest(),
+                      *other_shards],
+                     capture_output=True, timeout=10)
+        if denied.returncode == 0 or b"rank report differs from the approved experiment" not in denied.stderr:
+            raise ValueError("the coordinator admitted a result under a different executor")
     else:
         limits = ("--resources",) if resources else ()
         report = json.loads(check_output([*launch, "--output", output, *limits], timeout=50))

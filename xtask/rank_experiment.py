@@ -60,14 +60,17 @@ class Trial:
     counts: tuple[int, int] | None
     bundle_sha256: str
     boot: dict[str, str] | None = None
+    executor: str | None = None
 
     @classmethod
-    def from_json(cls, value, *, file_input=False, pinned_boot=False):
+    def from_json(cls, value, *, file_input=False, pinned_boot=False, named_executor=False):
         fields = {"name", "arch", "accel", "bundle_sha256"}
         if not file_input:
             fields.add("counts")
         if pinned_boot:
             fields.add("boot")
+        if named_executor:
+            fields.add("executor")
         if not isinstance(value, dict) or set(value) != fields:
             raise ValueError("unexpected rank trial fields")
         name, arch, accel, counts, digest = (
@@ -85,7 +88,10 @@ class Trial:
         if pinned_boot and (not isinstance(boot, dict) or set(boot) != {"kernel_sha256", "initrd_sha256"}
                             or not all(valid_digest(pin) for pin in boot.values())):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
-        return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest, boot)
+        executor = value.get("executor")
+        if named_executor and (not isinstance(executor, str) or not NAME.fullmatch(executor)):
+            raise ValueError("invalid rank trial executor name")
+        return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest, boot, executor)
 
 
 def read_regular(path, limit):
@@ -102,10 +108,11 @@ def read_plan(path):
     data = read_regular(path, MAX_PLAN_BYTES)
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
-    if type(version) is not int or version not in (1, 2, 3):
-        raise ValueError("expected a version 1, 2 or 3 rank experiment plan")
+    if type(version) is not int or version not in (1, 2, 3, 4):
+        raise ValueError("expected a version 1 through 4 rank experiment plan")
     file_input = version >= 2
-    measured = version == 3
+    measured = version >= 3
+    named = version == 4
     fields = {"version", "trials", "module_sha256", "input"} if file_input else {"version", "trials"}
     keys = set(value) if file_input else set(value) - {"module_sha256"}
     if measured:
@@ -127,9 +134,12 @@ def read_plan(path):
     declared = value.get("module_sha256")
     if "module_sha256" in value and not valid_digest(declared):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
-    trials = [Trial.from_json(item, file_input=file_input, pinned_boot=measured) for item in value["trials"]]
+    trials = [Trial.from_json(item, file_input=file_input, pinned_boot=measured, named_executor=named)
+              for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
+    if named and len(executor_names(trials)) < 2:
+        raise ValueError("a worker-assigned plan requires at least two executors")
     if measured:
         admitted = {}
         for trial in trials:
@@ -613,10 +623,21 @@ def verify_machine_records(records, trials, report, source):
             raise ValueError(f"the machine receipt for {trial.name} differs from the pinned report")
 
 
+def executor_names(trials):
+    return sorted({trial.executor for trial in trials if trial.executor is not None})
+
+
 def shard_trials(trials, index, total):
     if not 1 <= total <= len(trials) or not 0 <= index < total:
         raise ValueError("rank shard requires a zero-based index below its shard count")
-    return trials[index::total]
+    executors = executor_names(trials)
+    shard = {"index": index, "total": total}
+    if not executors:
+        return trials[index::total], shard
+    if total != len(executors):
+        raise ValueError("rank shard count differs from the planned executors")
+    executor = executors[index]
+    return [trial for trial in trials if trial.executor == executor], shard | {"executor": executor}
 
 
 def merge_reports(inputs, report, trials, *, packaged=False, source=None):
@@ -633,15 +654,14 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None):
         else:
             record, digest = load_report(Path(path), pin), pin
         shard = record.get("shard")
-        if (not isinstance(shard, dict) or set(shard) != {"index", "total"}
-                or type(shard["index"]) is not int or type(shard["total"]) is not int
+        if (not isinstance(shard, dict) or type(shard.get("index")) is not int or type(shard.get("total")) is not int
                 or shard["total"] != total):
             raise ValueError("rank report shard count differs")
         index = shard["index"]
-        subset = shard_trials(trials, index, total)
+        subset, expected_shard = shard_trials(trials, index, total)
         if index in pinned:
             raise ValueError("duplicate rank report shard")
-        verify_report(record, report | {"shard": shard}, subset, source=source)
+        verify_report(record, report | {"shard": expected_shard}, subset, source=source)
         if packaged:
             verify_machine_records(records, subset, record, source)
             packages[index] = pin
@@ -677,8 +697,10 @@ def main():
     parser.add_argument("--report-sha256")
     parser.add_argument("--verify-records", type=Path, action="append",
                         help="verify the measured machine receipts from this local run directory")
-    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
-                        help="run one deterministic zero-based partition of the plan")
+    partition = parser.add_mutually_exclusive_group()
+    partition.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
+                           help="run one deterministic zero-based partition of the plan")
+    partition.add_argument("--executor", help="select the trials assigned to this executor by a version 4 plan")
     parser.add_argument("--export-shard", type=Path, help="export a verified shard and its machine records")
     merge = parser.add_mutually_exclusive_group()
     merge.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
@@ -693,14 +715,14 @@ def main():
         parser.error("verify a saved report with its SHA-256 and without --output")
     if options.verify_records and (options.verify_report is None or options.tree_from_machine is None):
         parser.error("--verify-records requires a pinned report and approved file input")
-    if options.export_shard and (not options.verify_records or options.shard is None or options.shard[1] < 2):
+    if options.export_shard and (not options.verify_records or (options.shard is None and not options.executor)):
         parser.error("--export-shard requires a verified partition of a multi-shard plan")
     if options.merge_shard and options.tree_from_machine is None:
         parser.error("--merge-shard requires --tree-from-machine to verify the approved input")
     merge_inputs = options.merge_report or options.merge_shard
     if options.merge_output and not merge_inputs:
         parser.error("--merge-output requires --merge-report or --merge-shard")
-    if merge_inputs and (options.output or options.verify_report or options.shard):
+    if merge_inputs and (options.output or options.verify_report or options.shard or options.executor):
         parser.error("merge reports independently of local execution")
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
@@ -717,6 +739,9 @@ def main():
         if selected is not None and (options.output or options.tree_from_machine):
             source = admit_file(options.tree_from_machine, selected)
         report = {"plan_sha256": plan_sha256}
+        executors = executor_names(trials)
+        if executors:
+            report["executors"] = executors
         if measured:
             report["measured_resources"] = True
         if selected is not None:
@@ -735,12 +760,19 @@ def main():
                 merged["report_sha256"] = sha256(encoded).hexdigest()
             print(json.dumps(merged, sort_keys=True))
             return
-        if options.shard:
+        selected_shard = options.shard
+        if options.executor is not None:
+            if options.executor not in executors:
+                raise ValueError("the executor is absent from the approved plan")
+            selected_shard = (executors.index(options.executor), len(executors))
+        elif executors and (options.shard or options.output):
+            raise ValueError("a worker-assigned plan selects trials by --executor")
+        if selected_shard is not None:
             if declared is None:
                 raise ValueError("a distributed shard requires an explicit plan module SHA-256")
-            index, total = options.shard
-            trials = shard_trials(trials, index, total)
-            report["shard"] = {"index": index, "total": total}
+            trials, report["shard"] = shard_trials(trials, *selected_shard)
+            if options.export_shard and report["shard"]["total"] < 2:
+                raise ValueError("--export-shard requires a partition of a multi-shard plan")
         boots = {}
         if options.verify_report is not None and declared is not None and not bundles:
             module = declared
