@@ -980,9 +980,18 @@ class TlsPeer:
                 raise RuntimeError(f"Timed out during TLS exchange waiting for {terminal!r}")
             if self.host in ready:
                 sequence, acknowledged, flags, data = self.receive()
+                if (flags == tcp_syn and not data and not self.guest_received
+                        and sequence == (self.guest_next - 1) & 0xffffffff):
+                    # The SYN-ACK may still be queued while the guest retransmits its SYN.
+                    self.send(self.server_next - 1, self.guest_next, tcp_syn | tcp_ack)
+                    continue
                 if (flags & tcp_syn or (terminal is None and flags & tcp_rst) or
                         acknowledged > self.server_next):
-                    raise RuntimeError("Unexpected TCP control or acknowledgement during TLS")
+                    raise RuntimeError(
+                        f"Unexpected TCP control during TLS flags={flags:#04x} "
+                        f"seq={sequence} expected={self.guest_next} "
+                        f"ack={acknowledged} sent={self.server_next}"
+                    )
                 finished = bool(flags & tcp_fin)
                 if data or finished:
                     if sequence != self.guest_next:
