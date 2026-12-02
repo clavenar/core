@@ -46,4 +46,5 @@ syscall_numbers! {
     SYS_GOAL_RUN = 34,
     SYS_GOAL_STATUS = 35,
     SYS_GOAL_CLOSE = 36,
+    SYS_GOAL_CANCEL = 37,
 }
