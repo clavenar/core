@@ -2075,6 +2075,14 @@ the native reply digest and the reviewed publication revision. Use the
 artifact and tree review commands to export the file or move the tree.
 [Artifact review](#run-a-disposable-goal-from-a-release) · [Approved tree handoff](#back-up-and-recover-an-approved-native-tree)
 
+The tree inventory's `publication` object shows the verified file,
+original machine, reviewed batch, guest roles and MCP result fingerprint.
+After approval, the tree backup includes the same object under the backup's
+SHA-256. Offline restore keeps the original machine identity and requires
+approval of the restored tree before another guest can use it. The next
+guest can inspect the resulting provenance in `input_tree.publication`.
+[Verify and restore a tree backup](#back-up-and-recover-an-approved-native-tree)
+
 ### Call MCP across a Linux route
 
 Run the host commands from `core` in one Linux Bash session. This walkthrough

@@ -160,6 +160,11 @@ two calls across the pair. The verifier also exercises a local miss
 and a transmit allowance denial, owner-approved export, archival and
 read-only recovery on the other architecture. [Native organizer qualification](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
+The organizer's approved tree backup binds the file and batch to the
+original guest, measured release, search helper, reviewer, monitor and
+native MCP result fingerprint. The offline consumer retains that
+provenance when it verifies the restored tree.
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
