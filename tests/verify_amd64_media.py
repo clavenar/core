@@ -223,6 +223,11 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree):
     if (len(report["trials"]) != len(platforms)
             or any(trial["result_sha256"] != measurements["result_sha256"] for trial in report["trials"])):
         raise ValueError("the word-count experiment differs from the restored firmware measurement")
+    saved = output / "report.json"
+    verified = check_output([*command, "--verify-report", saved, "--report-sha256", report["report_sha256"],
+                             "--tree-from-machine", approved], timeout=10)
+    if json.loads(verified) != report:
+        raise ValueError("the saved firmware file experiment differs from its measured report")
     return report
 
 
