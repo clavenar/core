@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from fcntl import LOCK_EX, flock
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -100,6 +101,12 @@ def verify_state_guard(bundle, pin):
         assert refused.returncode != 0 and b"cannot open ledger schema" in refused.stderr
         assert ledger.read_bytes() == foreign and not (prefix / "current").exists()
         ledger.write_bytes(original)
+
+        with (prefix / "install.lock").open("rb") as installing:
+            flock(installing, LOCK_EX)
+            refused = installation_command(*selection)
+            assert refused.returncode != 0 and b"holds the installation lock" in refused.stderr
+            assert ledger.read_bytes() == original and not (prefix / "current").exists()
 
         selected = installation_command(*selection)
         selected.check_returncode()
