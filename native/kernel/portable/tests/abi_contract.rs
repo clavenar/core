@@ -269,3 +269,12 @@ fn goal_preserved_file_order_is_stable() {
     let legacy = decode_goal_fields(1, 11, &[(9, 2)]).unwrap();
     assert_eq!(legacy.files.rename.preserve_files, [Some(2), None]);
 }
+
+#[test]
+fn goal_timeout_units_are_milliseconds() {
+    assert_eq!(decode_goal_fields(1, 11, &[]).unwrap().timeout_ms, None);
+    assert_eq!(
+        decode_goal_fields(1, 11, &[(10, 250)]).unwrap().timeout_ms,
+        Some(250)
+    );
+}
