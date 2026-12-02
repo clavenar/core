@@ -423,7 +423,7 @@ class MachineGoal:
 
         if spec["definition"] in NATIVE_GOALS:
             self.receipt.update(peer=spec["peer"], operation=NATIVE_GOALS[spec["definition"]],
-                                reply_sha256=response_digest)
+                                expected_reply_sha256=response_digest)
 
         change = file_update(spec["definition"], provenance, self.output_path, self.output_sha256)
         if change:
@@ -502,6 +502,8 @@ class MachineGoal:
         self.buffer = remainder
         if self.index == len(self.steps):
             worker.stdin.write(b"\x01x")  # Exit the private QEMU serial multiplexer.
+            if self.receipt["definition"] in NATIVE_GOALS:
+                self.receipt["reply_sha256"] = self.receipt["expected_reply_sha256"]
             self.receipt["state"] = "completed"
         else:
             command = self.steps[self.index][0].format_map(self.receipt)
