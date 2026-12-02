@@ -20,10 +20,17 @@ EMPTY_TREE = b"CLVRNM07".ljust(9 * 512, b"\0")
 
 
 
+class TreeContents(NamedTuple):
+    revision: int
+    batch_digest: str
+    files: dict
+    directories: frozenset
+
+
 class Record(NamedTuple):
     generation: int
     checksum: int
-    payload: bytes
+    contents: TreeContents
 
 
 def latest_tree(image):
@@ -40,7 +47,7 @@ def latest_tree(image):
         if (version != 4 or not generation or generation % 2 == index or end > 2036
                 or any(slot[end:2036]) or footer != generation or checksum != crc32(slot[:-4])):
             raise ValueError("unconfirmed full-tree journal slot")
-        slots.append(Record(generation, checksum, slot[16:end]))
+        slots.append(Record(generation, checksum, published_tree(slot[16:end])))
     slots.sort(key=lambda slot: slot.generation)
     if len(slots) == 2 and slots[0].generation + 1 != slots[1].generation:
         raise ValueError("inconsistent full-tree journal history")
@@ -80,7 +87,7 @@ def tree_base(image, expected=None):
     latest = latest_tree(image)
     if latest is None:
         return TreeBase(image, digest, 0, {}, frozenset())
-    _, _, files, directories = published_tree(latest.payload)
+    _, _, files, directories = latest.contents
     return TreeBase(image, digest, latest.generation, files, directories)
 
 
@@ -143,7 +150,7 @@ def published_tree(payload):
         files[path] = reader.take(size)
     if reader.rest:
         raise ValueError("trailing durable publication data")
-    return revision, digest, files, frozenset(occupied)
+    return TreeContents(revision, digest, files, frozenset(occupied))
 
 
 def renamed_files(base, source, destination):
@@ -175,7 +182,7 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
     latest = latest_tree(image)
     if latest is None:
         return {"state": "empty"}, None
-    revision, digest, files, directories = published_tree(latest.payload)
+    revision, digest, files, directories = latest.contents
     if expected_batch is not None and digest != expected_batch:
         raise ValueError("durable batch differs from the reviewed guest transaction")
     receipt = {"state": "committed", "generation": latest.generation,
@@ -214,7 +221,7 @@ def tree_receipt(image, storage):
     latest = latest_tree(image)
     if latest is None or storage.get("state") != "committed":
         raise ValueError("the retained tree requires a confirmed guest commit")
-    revision, batch, files, _ = published_tree(latest.payload)
+    revision, batch, files, _ = latest.contents
     receipt = {"generation": latest.generation, "checksum": f"{latest.checksum:08x}",
                "revision": revision, "batch_sha256": batch, "bytes": len(image),
                "sha256": sha256(image).hexdigest(), "files": len(files)}
