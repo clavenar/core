@@ -430,6 +430,9 @@ def verify_pair(first, second, revision=None):
     if "local_rank_model" in first.metadata or "local_rank_model" in second.metadata:
         if first.metadata.get("local_rank_model_sha256") != second.metadata.get("local_rank_model_sha256"):
             raise ValueError("the packaged local model differs across architectures")
+    for field in ("text_bytes_module_sha256", "text_words_module_sha256"):
+        if first.metadata.get(field) != second.metadata.get(field):
+            raise ValueError(f"portable release bytes differ for {field}")
     if first.metadata.get("extended_tree_template") != second.metadata.get("extended_tree_template"):
         raise ValueError("the extended tree template is missing from one native release")
     if first.metadata["portable_worker_sha256"] == second.metadata["portable_worker_sha256"]:
