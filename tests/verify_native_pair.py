@@ -515,6 +515,8 @@ def verify_upgrade(previous, candidate, revision=None):
         checks.append("managed-publication")
         report["tree_backup"] = verify_managed_tree_backup(previous, candidate, directory)
         checks.append("tree-backup")
+        report["checkpoint"] = verify_managed_checkpoint(previous, candidate, directory)
+        checks.append("managed-checkpoint")
     return {**report, "previous": identity(previous), "candidate": identity(candidate), "checks": checks,
             "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg")}
 
