@@ -104,8 +104,10 @@ def run_acceptance(report, options):
     from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
     hosted = options.hosted_bundle.resolve()
+    native_pins = {arch: entry["manifest_sha256"] for arch, entry in report["native"].items()}
     portable = verify_wasm(options.bubblewrap.resolve(), amd64=options.amd64_bundle,
-                           rv64=options.rv64_bundle, kvm=options.kvm, hosted_bundle=hosted)
+                           rv64=options.rv64_bundle, kvm=options.kvm, hosted_bundle=hosted,
+                           native_pins=native_pins)
     native = {result["architecture"]: result for result in portable["native"]}
     if (portable["module_sha256"] != report["module_sha256"]
             or len(native) != len(portable["native"]) or native.keys() != report["native"].keys()):
@@ -113,6 +115,7 @@ def run_acceptance(report, options):
     result_sha256 = sha256(portable["result"].to_bytes(4, "little", signed=True)).hexdigest()
     for architecture, result in native.items():
         if (result["kernel_sha256"] != report["native"][architecture]["kernel_sha256"]
+                or result["manifest_sha256"] != native_pins[architecture]
                 or result["result_sha256"] != result_sha256):
             raise ValueError(f"{architecture} execution differs from the approved kernel or portable result")
     if report["publication_backup"] in (2, 3):

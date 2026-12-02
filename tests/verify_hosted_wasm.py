@@ -242,9 +242,9 @@ def confirm_portable_audit(runtime, goal, summary):
     return packet
 
 
-def compare_native(runtime, architecture, accelerator, bundle, module, score):
+def compare_native(runtime, architecture, accelerator, bundle, module, score, *, manifest=None):
     bundle = bundle.resolve()
-    manifest = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
+    manifest = manifest or sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
     directory = runtime / architecture
     result = run(["python3", "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
          "--arch", architecture, "--accel", accelerator, "--standalone",
@@ -265,10 +265,11 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score):
     assert goal["read_bytes"] == len(module) and goal["reply_bytes"] == 4 and goal["cpu_ns"] > 0, goal
     return {"architecture": architecture, "accelerator": accelerator,
             "release": release["version"], "kernel_sha256": record["kernel_sha256"],
+            "manifest_sha256": manifest,
             "result_sha256": goal["result_sha256"], "cpu_ns": goal["cpu_ns"]}
 
 
-def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
+def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None, native_pins=None):
     archive = handoff_supported = preserve_archive = hosted_bundle is None
     if hosted_bundle:
         metadata = json.loads((hosted_bundle / "build.json").read_bytes())
@@ -311,7 +312,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
         if archived is not None:
             hosted["publication_archive"] = archived
         hosted["native"] = [
-            compare_native(runtime, architecture, accelerator, bundle, module, hosted["result"])
+            compare_native(runtime, architecture, accelerator, bundle, module, hosted["result"],
+                           manifest=(native_pins or {}).get(architecture))
             for architecture, accelerator, bundle in (
                 ("rv64", "tcg", rv64), ("amd64", "kvm" if kvm else "tcg", amd64),
             ) if bundle
