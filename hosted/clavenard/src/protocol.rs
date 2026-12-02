@@ -334,6 +334,13 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     encoded
 }
 
+pub fn valid_sha256(encoded: &str) -> bool {
+    encoded.len() == 64
+        && encoded
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub fn decode_hex(encoded: &str, limit: usize) -> Option<Vec<u8>> {
     fn digit(byte: u8) -> Option<u8> {
         match byte {

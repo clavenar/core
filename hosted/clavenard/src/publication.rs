@@ -57,6 +57,12 @@ pub struct PublicationSource {
 }
 
 impl PublicationSource {
+    pub fn valid_for(&self, destination: &GoalId) -> bool {
+        &self.goal_id != destination
+            && valid_target(&self.target)
+            && crate::protocol::valid_sha256(&self.review_sha256)
+    }
+
     pub fn from_receipt(receipt: &Publication) -> Self {
         Self {
             goal_id: receipt.scope.id.clone(),

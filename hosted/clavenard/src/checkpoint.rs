@@ -101,6 +101,10 @@ impl Checkpoint {
                 .goal
                 .checkpoint_generation
                 .is_some_and(|generation| generation > 0)
+            && manifest
+                .input
+                .as_ref()
+                .is_none_or(|input| input.valid_for(id))
             && manifest.event_sequence >= 0
             && manifest
                 .model_operations

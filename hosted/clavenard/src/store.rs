@@ -11,7 +11,7 @@ use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::protocol::ErrorCode;
 use crate::publication::{self, Publication, PublicationRoot, PublicationState};
 use crate::reflex::{self, ActionState, GrantObservation, Metrics, Rule, Watch, WatchChange};
-use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
+use crate::sandbox::{InputReceipt, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::fs::File;
@@ -105,15 +105,10 @@ impl Store {
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()?;
-            if input.as_ref().is_some_and(|receipt| {
-                usize::from(receipt.bytes) > MAX_INPUT_BYTES
-                    || receipt.sha256.len() != 64
-                    || crate::protocol::decode_hex(&receipt.sha256, 32).is_none()
-                    || receipt
-                        .grant_id
-                        .as_deref()
-                        .is_some_and(|id| !ledger::valid_id(id))
-            }) {
+            if input
+                .as_ref()
+                .is_some_and(|receipt| !receipt.valid_for(&summary.id))
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid stored input receipt",

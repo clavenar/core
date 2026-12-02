@@ -99,6 +99,16 @@ pub enum InputOrigin {
 }
 
 impl InputReceipt {
+    pub fn valid_for(&self, goal: &crate::goals::GoalId) -> bool {
+        usize::from(self.bytes) <= MAX_INPUT_BYTES
+            && crate::protocol::valid_sha256(&self.sha256)
+            && self.grant_id.as_deref().is_none_or(crate::ledger::valid_id)
+            && self
+                .publication
+                .as_ref()
+                .is_none_or(|source| self.tool.is_none() && source.valid_for(goal))
+    }
+
     pub fn same_snapshot(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.bytes == other.bytes
