@@ -171,3 +171,4 @@ mcp-call mcp_invocation_rate_limited_list
 mcp-call mcp_invocation_redirected_call
 mcp-call mcp_invocation_rpc_error_call
 mcp-call mcp_invocation_rpc_error_list
+mcp-call mcp_invocation_rpc_error_malformed
