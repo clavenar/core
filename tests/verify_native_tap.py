@@ -119,7 +119,7 @@ def measure_recovered_file(source, consumer, target_args, tree, artifact, module
 
 
 def recover_organizer(producer, machine, consumer, target_args, recover_backup, workload,
-                      target_release, hosted, hosted_native_tree):
+                      target_release, hosted, hosted_identity):
     artifact, tree, goal = machine["artifact"], machine["tree"], machine["goal"]
     expected = workload["text"].encode("ascii") + b"\r\n"
     guest_path = "/work/" + workload["destination"]
@@ -191,7 +191,7 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
         assert selected["machine_id"] == source_id and selected["publication"] == publication
         recovered_data = recovered.read_bytes()
         assert recovered_data == approved_data
-        native_tree = selected["native_tree"] if hosted_native_tree else None
+        native_tree = selected["native_tree"] if hosted_identity["native_tree_input"] == 1 else None
         hosted_result = verify_file_counter(*hosted, recovered_data, native_tree=native_tree)
         if native_tree is not None:
             if (native_tree["source_machine_id"] != publication["machine_id"]
@@ -202,6 +202,11 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
             report["hosted_input_source"] = native_tree
         if hosted_result != result:
             raise ValueError("the Hosted measurement differs from the offline native result")
+        if hosted_identity["word_counter_sha256"] is not None:
+            hosted_words = verify_file_counter(*hosted, recovered_data, native_tree=native_tree, metric="words")
+            if hosted_words != words:
+                raise ValueError("the Hosted word count differs from the offline native result")
+            report["hosted_word_measurement"] = hosted_words
         report["hosted_file_measurement"] = hosted_result
     return report
 
@@ -210,7 +215,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 recover_backup=False, organizer=False, hosted=None, progress=True):
     if organizer and failure:
         raise ValueError("the organizer check expects a successful publication")
-    hosted_native_tree = False
+    hosted_identity = None
     if hosted is not None:
         if not organizer:
             raise ValueError("Hosted measurement requires the native organizer check")
@@ -218,11 +223,10 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
 
         bundle, pin, _ = hosted
         natives = {"rv64": first, "amd64": second}
-        identity = check_identity(bundle, pin, natives["rv64"][0], natives["amd64"][0], revision,
-                                  rv64_pin=natives["rv64"][1], amd64_pin=natives["amd64"][1])
-        if identity["file_counter_sha256"] is None:
+        hosted_identity = check_identity(bundle, pin, natives["rv64"][0], natives["amd64"][0], revision,
+                                         rv64_pin=natives["rv64"][1], amd64_pin=natives["amd64"][1])
+        if hosted_identity["file_counter_sha256"] is None:
             raise ValueError("the paired deployment lacks a measured file counter")
-        hosted_native_tree = identity["native_tree_input"] == 1
     verify_release_files(*first)
     verify_release_files(*second)
     first_arch, _, _, _, _, left = boot_bundle(*first)
@@ -269,7 +273,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
             if organizer:
                 report = recover_organizer(producer, machine, consumer, target_args,
-                                           recover_backup, workload, target_release, hosted, hosted_native_tree)
+                                           recover_backup, workload, target_release, hosted, hosted_identity)
                 reports.append({"producer": arch, "consumer": target_arch, **report})
                 verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                       tap, peer, reply, definition, persistence)
