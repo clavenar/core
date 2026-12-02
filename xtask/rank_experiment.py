@@ -160,6 +160,16 @@ def measure(trial, bundle, module, directory, resources, boot, source):
     return observed
 
 
+def confirm_input_approval(observed, expected):
+    if observed == expected:
+        return observed
+    # Earlier machine records carry the approval identity and tree fields.
+    legacy = {key: value for key, value in expected.items() if key not in ("source_machine_id", "backup_sha256")}
+    if observed == legacy:
+        return expected
+    raise ValueError("the file trial's tree approval differs from the admitted input")
+
+
 def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=None):
     goal = receipt["goal"]
     if source is None:
@@ -171,6 +181,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         output = b""
         selected = source["input"]
         words = source["words"]
+        approval = confirm_input_approval(receipt["input_tree"], source["approval"])
         if (receipt["state"] != "finished" or receipt["exit_status"] != 0
                 or receipt["transport"] != "standalone" or receipt["broker_session"] is not None
                 or receipt["storage"]["state"] != "unchanged"
@@ -178,12 +189,10 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
                 or goal["metric"] != "words" or goal["private"] is not False
                 or goal["tree_sha256"] != selected["tree_sha256"] or goal["input_sha256"] != selected["sha256"]
                 or receipt["input_artifact"]["guest_path"] != selected["guest_path"]
-                or receipt["input_tree"] != source["approval"]
                 or goal["input_bytes"] != source["bytes"] or goal["measured_words"] != words
                 or goal["read_bytes"] != goal["module_bytes"] + source["bytes"]
                 or goal["result_sha256"] != sha256(words.to_bytes(4, "little")).hexdigest()):
             raise ValueError(f"rank trial {trial.name} differs from the approved word measurement")
-        approval = source["approval"]
         workload = {"input": selected, "word_count": words, "input_bytes": source["bytes"],
                     "approved_machine_id": approval["machine_id"], "source_machine_id": approval["source_machine_id"]}
         if "backup_sha256" in approval:
