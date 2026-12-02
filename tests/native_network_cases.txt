@@ -73,3 +73,4 @@ mcp-list mcp_discovery_complete
 mcp-list mcp_discovery_invalid_cursor
 mcp-list mcp_discovery_list_wrong_id
 mcp-list mcp_discovery_missing_grant
+mcp-list mcp_discovery_missing_search
