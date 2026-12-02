@@ -107,7 +107,7 @@ def run_acceptance(report, options):
     native_pins = {arch: entry["manifest_sha256"] for arch, entry in report["native"].items()}
     portable = verify_wasm(options.bubblewrap.resolve(), amd64=options.amd64_bundle,
                            rv64=options.rv64_bundle, kvm=options.kvm, hosted_bundle=hosted,
-                           native_pins=native_pins)
+                           native_pins=native_pins, hosted_pin=options.manifest_sha256)
     native = {result["architecture"]: result for result in portable["native"]}
     if (portable["module_sha256"] != report["module_sha256"]
             or len(native) != len(portable["native"]) or native.keys() != report["native"].keys()):

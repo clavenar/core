@@ -3,6 +3,7 @@
 import argparse
 from hashlib import sha256
 import json
+import sys
 import re
 from pathlib import Path
 from subprocess import run
@@ -269,10 +270,14 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score, *,
             "result_sha256": goal["result_sha256"], "cpu_ns": goal["cpu_ns"]}
 
 
-def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None, native_pins=None):
+def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
+           native_pins=None, hosted_pin=None):
     archive = handoff_supported = preserve_archive = hosted_bundle is None
     if hosted_bundle:
-        metadata = json.loads((hosted_bundle / "build.json").read_bytes())
+        sys.path.insert(0, str(ROOT / "xtask"))
+        from hosted_release import verify_bundle
+
+        metadata = verify_bundle(hosted_bundle, hosted_pin)["build"]
         archive = metadata.get("publication_backup") in (2, 3)
         preserve_archive = metadata.get("publication_backup") == 3
         handoff_supported = metadata.get("publication_input") == 1
@@ -287,6 +292,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None, na
         module_path = (hosted_bundle / "assets/text_rank.wasm" if hosted_bundle else
                        build_wasm_module(runtime, "text_rank", ROOT / "userspace/portable/text_rank.rs"))
         module = module_path.read_bytes()
+        if hosted_bundle and sha256(module).hexdigest() != metadata.get("portable_classifier_sha256"):
+            raise ValueError("the Hosted classifier changed after bundle admission")
         from functools import partial
         launch = partial(execute, runtime, launcher, worker, daemon=daemon)
         launch(module, ["run", "4", "1"], "succeeded", b"\x09\x00\x00\x00", 0)
@@ -332,4 +339,5 @@ if __name__ == "__main__":
     if args.kvm and args.amd64_bundle is None:
         parser.error("--kvm requires --amd64-bundle")
     print(json.dumps(verify(args.bubblewrap, amd64=args.amd64_bundle, rv64=args.rv64_bundle,
-                            kvm=args.kvm, hosted_bundle=checked_package(parser, args))))
+                            kvm=args.kvm, hosted_bundle=checked_package(parser, args),
+                            hosted_pin=args.manifest_sha256)))
