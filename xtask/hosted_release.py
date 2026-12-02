@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
+import stat
 from shutil import copyfile
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
@@ -36,6 +38,57 @@ BINARIES = {
 def digest(path):
     with path.open("rb") as source:
         return file_digest(source, "sha256").hexdigest()
+
+
+def package_files(directory):
+    if not directory.is_dir():
+        raise ValueError("expected an extracted Hosted release directory")
+    entries = {}
+    for path in directory.rglob("*"):
+        relative = path.relative_to(directory).as_posix()
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024:
+            raise ValueError(f"invalid Hosted package entry {relative}")
+        entries[relative] = path
+    return entries
+
+
+def verify_bundle(directory, expected=None):
+    files = package_files(directory)
+    manifest_path = files.pop("SHA256SUMS", None)
+    if manifest_path is None or manifest_path.stat().st_size > 16384:
+        raise ValueError("missing or oversized Hosted checksum manifest")
+    manifest = manifest_path.read_text(encoding="ascii")
+    manifest_sha256 = digest(manifest_path)
+    if expected is not None and manifest_sha256 != expected:
+        raise ValueError("Hosted checksum manifest SHA-256 differs")
+    admitted = {}
+    for line in manifest.splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_./-]+)", line)
+        if not match:
+            raise ValueError("invalid Hosted checksum manifest entry")
+        checksum, name = match.groups()
+        if any(part in ("", ".", "..") for part in name.split("/")) or name in admitted:
+            raise ValueError("ambiguous Hosted checksum path")
+        admitted[name] = checksum
+    if set(admitted) != set(files):
+        raise ValueError("Hosted package entries differ from the manifest")
+    for name, path in files.items():
+        if digest(path) != admitted[name]:
+            raise ValueError(f"Hosted checksum differs for {name}")
+    if ("build.json" not in files or files["build.json"].stat().st_size > 4096
+            or any(f"bin/{name}" not in admitted for name in BINARIES)):
+        raise ValueError("Hosted package lacks release metadata or a required binary")
+    metadata = json.loads(files["build.json"].read_bytes())
+    if (not isinstance(metadata, dict) or type(metadata.get("schema")) is not int
+            or metadata["schema"] != 1 or metadata.get("target") != TARGET
+            or not re.fullmatch(r"[a-f0-9]{40}", metadata.get("git_revision", ""))
+            or any(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", metadata.get(key, ""))
+                   for key in ("hosted_version", "core_kernel_version", "rust_toolchain"))):
+        raise ValueError("invalid Hosted release metadata")
+    return {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
 
 
 def build(target):
@@ -103,8 +156,19 @@ def assemble(parent, revision, binaries):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/hosted-release")
-    parser.add_argument("--bundle-dir", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--bundle-dir", type=Path)
+    action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
+    parser.add_argument("--manifest-sha256")
     args = parser.parse_args()
+    if args.verify is not None:
+        try:
+            print(json.dumps(verify_bundle(args.verify, args.manifest_sha256), sort_keys=True))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
+    if args.manifest_sha256 is not None:
+        parser.error("--manifest-sha256 applies to verification")
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         parser.error("build the Hosted prototype on AMD64 Linux")
     bundle_dir = args.bundle_dir.resolve()
