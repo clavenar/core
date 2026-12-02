@@ -2315,8 +2315,14 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
 
     def test_worker_reads_only_the_sealed_input(self):
+        self.check_sealed_input()
+
+    def test_offline_worker_uses_the_same_sealed_input_contract(self):
+        self.check_sealed_input(egress="offline")
+
+    def check_sealed_input(self, **options):
         self.start_profile("input")
-        goal_id = create(self.runtime)
+        goal_id = create(self.runtime, **options)
         original = b"Hello from Hosted\0\xff"
         received = require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=original.hex())
         self.assertEqual(received["input"]["sha256"], sha256(original).hexdigest())
