@@ -33,6 +33,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         raise ValueError("the Hosted release lacks its portable classifier")
     counter = build.get("portable_file_counter_sha256")
     words = build.get("portable_word_counter_sha256")
+    stream = build.get("portable_stream_sha256")
     abi = build.get("core_abi_version")
     abi_source = build.get("core_abi_source_sha256")
     case_set = build.get("native_policy_cases_sha256")
@@ -51,6 +52,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} portable file counter differs from the Hosted release")
         if words is not None and release.get("text_words", {}).get("sha256") != words:
             raise ValueError(f"{expected} portable word counter differs from the Hosted release")
+        if stream is not None and release.get("wasi_stream", {}).get("sha256") != stream:
+            raise ValueError(f"{expected} portable stdio module differs from the Hosted release")
         if abi is not None and release.get("abi_version") != abi:
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
         if abi_source is not None and release.get("abi_source_sha256") != abi_source:
@@ -59,18 +62,22 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} policy case roster differs from the Hosted release")
         identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
                     "initrd_sha256": native.initrd_sha256}
+        if stream is not None:
+            identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
         if "native_network" in release:
             identity["network"] = release["native_network"]
         if "native_organizer" in release:
             identity["organizer_plan_sha256"] = release["native_organizer"]["plan_sha256"]
         identities[native.arch] = identity
+    if stream is not None and len({item["wasi_stream_input_sha256"] for item in identities.values()}) != 1:
+        raise ValueError("the native releases have different sealed stdio inputs")
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
             "core_abi_version": abi, "abi_source_sha256": abi_source,
             "native_policy_cases_sha256": case_set, "file_counter_sha256": counter, "word_counter_sha256": words,
-            "launcher_manifest_sha256": launcher_manifest,
+            "launcher_manifest_sha256": launcher_manifest, "wasi_stream_sha256": stream,
             "publication_input": build.get("publication_input"),
             "native_tree_input": build.get("native_tree_input"),
             "publication_backup": publication_backup, "native": identities}
