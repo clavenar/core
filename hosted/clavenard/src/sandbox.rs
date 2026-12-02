@@ -20,6 +20,7 @@ pub const MAX_INPUT_BYTES: usize = 2048;
 const WORKSPACE_BYTES: u32 = 64 * 1024;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PORTABLE_MODULE_BYTES: u64 = clv_wasm::MAX_MODULE_BYTES as u64;
 const MAX_ARGUMENTS: usize = 16;
 const MAX_ARG_BYTES: usize = 256;
 pub const OUTPUT_LIMIT: usize = 4096;
@@ -31,7 +32,8 @@ pub const MAX_WALL_MS: u32 = 3000;
 struct Profile {
     version: u16,
     launcher: PathBuf,
-    worker: Worker,
+    worker: Image,
+    module: Option<Image>,
     limits: Option<ResourceLimits>,
     #[serde(default)]
     syscalls: SyscallProfile,
@@ -41,9 +43,22 @@ struct Profile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Worker {
+struct Image {
     file: PathBuf,
     sha256: String,
+}
+
+impl Image {
+    fn read_checked(&self, limit: u64) -> io::Result<Vec<u8>> {
+        let bytes = read_regular(&self.file, limit)?;
+        if format!("{:x}", Sha256::digest(&bytes)) != self.sha256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "image SHA-256 differs from the profile",
+            ));
+        }
+        Ok(bytes)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -51,6 +66,8 @@ struct Worker {
 pub struct SandboxInfo {
     profile: String,
     worker_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    module_sha256: Option<String>,
     #[serde(default)]
     policy_sha256: String,
     #[serde(default)]
@@ -150,6 +167,7 @@ impl InputGrant {
 pub struct Sandbox {
     launcher: PathBuf,
     image: File,
+    module: Option<File>,
     filter: File,
     arguments: Vec<String>,
     delegation: Option<Delegation>,
@@ -181,14 +199,16 @@ impl Sandbox {
             ));
         }
 
-        let bytes = read_regular(&profile.worker.file, MAX_IMAGE_BYTES)?;
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        if digest != profile.worker.sha256 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "worker SHA-256 differs from the profile",
-            ));
-        }
+        let bytes = profile.worker.read_checked(MAX_IMAGE_BYTES)?;
+        let digest = profile.worker.sha256;
+        let module = profile
+            .module
+            .as_ref()
+            .map(|image| {
+                let bytes = image.read_checked(MAX_PORTABLE_MODULE_BYTES)?;
+                seal_bytes(c"clavenar-wasm-module", &bytes)
+            })
+            .transpose()?;
         if !linux_elf::is_static_executable(&bytes) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -204,17 +224,23 @@ impl Sandbox {
             profile.syscalls,
             WORKSPACE_BYTES,
         ))?);
+        if let Some(module) = &profile.module {
+            policy.update(b"\0wasm-module-sha256\0");
+            policy.update(module.sha256.as_bytes());
+        }
         let policy_sha256 = format!("{:x}", policy.finalize());
         let filter = seal_bytes(c"clavenar-syscalls", &profile.syscalls.filter()?)?;
         Ok(Self {
             launcher: profile.launcher,
             image: seal_bytes(c"clavenar-worker", &bytes)?,
+            module,
             filter,
             arguments: profile.arguments,
             delegation: profile.limits.map(Delegation::discover).transpose()?,
             info: SandboxInfo {
                 profile: "linux-static-v1".into(),
                 worker_sha256: digest,
+                module_sha256: profile.module.map(|image| image.sha256),
                 policy_sha256,
                 workspace_bytes: WORKSPACE_BYTES,
                 limits: profile.limits,
@@ -275,6 +301,8 @@ impl Sandbox {
             .map(reopen)
             .transpose()?;
         let input_fd = input.as_ref().map(AsRawFd::as_raw_fd);
+        let module = self.module.as_ref().map(reopen).transpose()?;
+        let module_fd = module.as_ref().map(AsRawFd::as_raw_fd);
         let image_fd = image.as_raw_fd();
         let mut command = Command::new(&self.launcher);
         command
@@ -310,6 +338,12 @@ impl Sandbox {
                 .arg(fd.to_string())
                 .arg("/input");
         }
+        if let Some(fd) = module_fd {
+            command
+                .args(["--perms", "0444", "--ro-bind-data"])
+                .arg(fd.to_string())
+                .arg("/module");
+        }
         command.args(["--", "/worker"]).args(&self.arguments);
 
         // SAFETY: The child uses only fcntl and write on descriptors held until spawn returns.
@@ -320,7 +354,7 @@ impl Sandbox {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                for fd in [Some(image_fd), Some(filter_fd), input_fd]
+                for fd in [Some(image_fd), Some(filter_fd), input_fd, module_fd]
                     .into_iter()
                     .flatten()
                 {

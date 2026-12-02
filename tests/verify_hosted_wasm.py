@@ -18,18 +18,29 @@ def build_runner():
     return BUILD / "release" / "clavenar-wasm-worker"
 
 
-def execute(runtime, launcher, worker, module, arguments, state, output, exit_code):
+def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *, pinned=False):
     profile = runtime / "profile.json"
     worker_sha256 = sha256(worker.read_bytes()).hexdigest()
-    profile.write_text(json.dumps({
+    config = {
         "version": 1, "launcher": str(launcher), "arguments": arguments,
         "worker": {"file": str(worker), "sha256": worker_sha256},
-    }))
+    }
+    module_sha256 = sha256(module).hexdigest()
+    if pinned:
+        path = runtime / "pinned.wasm"
+        path.write_bytes(module)
+        config["module"] = {"file": str(path), "sha256": module_sha256}
+    profile.write_text(json.dumps(config))
     with serve(runtime, "--sandbox", profile):
+        if pinned:
+            sandbox = require(runtime, "features", "features")["sandbox"]
+            assert sandbox["module_sha256"] == module_sha256, sandbox
+            path.write_bytes(b"changed after daemon startup")
         goal = create(runtime)
-        grant = require(runtime, "goal-grant-input", "goal-input", id=goal,
-                        data_hex=module.hex())["input"]
-        assert grant["sha256"] == sha256(module).hexdigest()
+        if not pinned:
+            grant = require(runtime, "goal-grant-input", "goal-input", id=goal,
+                            data_hex=module.hex())["input"]
+            assert grant["sha256"] == module_sha256
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
         assert summary["state"] == state and summary["exit_code"] == exit_code, summary
@@ -52,6 +63,8 @@ def verify(launcher):
         execute(runtime, launcher, worker, command, ["command", "hey"], "failed", b"exit!\n", 116)
         execute(runtime, launcher, worker, command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
         execute(runtime, launcher, worker, command, ["command", "a" * 64], "failed", b"", 1)
+        execute(runtime, launcher, worker, module, ["--module", "run", "4", "1"],
+                "succeeded", b"\x09\x00\x00\x00", 0, pinned=True)
         return {"module_sha256": sha256(module).hexdigest(), "result": 9}
 
 

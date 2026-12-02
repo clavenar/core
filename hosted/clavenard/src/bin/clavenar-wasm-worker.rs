@@ -50,10 +50,14 @@ struct Outcome {
 fn run() -> Result<Outcome, Error> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (mut fuel, arguments) = fuel_option(&arguments)?;
+    let (module, arguments) = match arguments {
+        [flag, remaining @ ..] if flag == "--module" => ("/module", remaining),
+        _ => ("/input", arguments),
+    };
     let Some((mode, values)) = arguments.split_first() else {
         return Err(Error::InvalidArgument);
     };
-    let bytes = read_bounded("/input", MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
+    let bytes = read_bounded(module, MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
     match mode.as_str() {
         "run" => {
             let value =
