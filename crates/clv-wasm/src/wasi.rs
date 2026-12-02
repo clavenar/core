@@ -8,6 +8,7 @@ pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 64;
 const MAX_IOVECS: usize = 4;
 const IOVEC_BYTES: usize = 8;
 const FDSTAT_BYTES: usize = 24;
+const FD_DATASYNC: u64 = 1 << 0;
 const FD_READ: u64 = 1 << 1;
 const FD_SYNC: u64 = 1 << 4;
 const FD_TELL: u64 = 1 << 5;
@@ -33,6 +34,7 @@ pub(crate) enum Import {
     Stat,
     Tell,
     Sync,
+    DataSync,
     ArgSizes,
     Args,
     EnvSizes,
@@ -49,6 +51,7 @@ impl Import {
             b"fd_fdstat_get" => Self::Stat,
             b"fd_tell" => Self::Tell,
             b"fd_sync" => Self::Sync,
+            b"fd_datasync" => Self::DataSync,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -61,7 +64,7 @@ impl Import {
     pub(crate) fn signature(self) -> (u8, bool) {
         match self {
             Self::Read | Self::Write => (4, true),
-            Self::Close | Self::Sync => (1, true),
+            Self::Close | Self::Sync | Self::DataSync => (1, true),
             Self::Stat | Self::Tell | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env => {
                 (2, true)
             }
@@ -70,7 +73,7 @@ impl Import {
     }
 
     pub(crate) fn requires_memory(self) -> bool {
-        !matches!(self, Self::Close | Self::Sync | Self::Exit)
+        !matches!(self, Self::Close | Self::Sync | Self::DataSync | Self::Exit)
     }
 
     pub(crate) fn check_bindings(
@@ -84,7 +87,7 @@ impl Import {
         match self {
             Self::Read if bindings.stdin => required.stdin = true,
             Self::Write if bindings.stdout => required.stdout = true,
-            Self::Close | Self::Stat | Self::Tell | Self::Sync
+            Self::Close | Self::Stat | Self::Tell | Self::Sync | Self::DataSync
                 if bindings.stdin || bindings.stdout || entry == EntryKind::Command => {}
             Self::Exit | Self::ArgSizes | Self::Args | Self::EnvSizes | Self::Env
                 if entry == EntryKind::Command => {}
@@ -139,7 +142,7 @@ impl Import {
                 )?,
                 _ => BADF,
             },
-            Self::Sync => sync_stdout(arguments[0], stdout.as_ref()),
+            Self::Sync | Self::DataSync => sync_stdout(arguments[0], stdout.as_ref()),
             Self::ArgSizes | Self::EnvSizes => {
                 let sizes = if self == Self::ArgSizes {
                     command_arguments.sizes()
@@ -268,7 +271,7 @@ fn fdstat(
 ) -> Result<i32, Error> {
     let rights = match fd {
         0 if stdin.is_some_and(|input| !input.closed) => FD_READ | FD_TELL,
-        1 if stdout.is_some_and(|output| !output.closed) => FD_WRITE | FD_SYNC,
+        1 if stdout.is_some_and(|output| !output.closed) => FD_WRITE | FD_SYNC | FD_DATASYNC,
         _ => return Ok(BADF),
     };
     // Unknown file type, zero flags and no inheriting rights for in-memory streams.
