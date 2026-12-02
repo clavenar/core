@@ -3,6 +3,7 @@
 from fcntl import LOCK_EX, LOCK_SH, flock
 from hashlib import sha256
 import os
+import re
 import stat
 from struct import Struct, pack_into, unpack_from
 from zlib import crc32
@@ -118,6 +119,41 @@ def confirm_terminal(image, original, phase):
     receipt = {"state": "confirmed", "phase": phase, "generation": 2,
                "source_sha256": sha256(original).hexdigest(), "checksum": f"{checksum:08x}"}
     return disposition, receipt
+
+
+def reconcile_checkpoint(directory, digest, consumer_directory):
+    consumer = read_status(consumer_directory)
+    if consumer["state"] in ("starting", "booting", "running"):
+        raise ValueError("the checkpoint consumer has not finished")
+    if read_status(directory)["state"] != "finished":
+        raise ValueError("the checkpoint producer must have finished")
+    with (directory / "lease.lock").open("rb") as lock:
+        flock(lock, LOCK_EX)
+        machine = load_state(directory)
+        claim = machine.get("checkpoint", {})
+        admitted = consumer.get("checkpoint_source", {})
+        completion = consumer.get("checkpoint_completion", {})
+        phase = {"resume-search": "completed", "cancel-search": "cancelled"}.get(claim.get("operation"))
+        if (claim.get("state") != "claimed" or claim.get("sha256") != digest
+                or claim.get("consumer_id") != consumer["machine_id"]
+                or admitted.get("machine_id") != machine["machine_id"] or admitted.get("sha256") != digest
+                or completion.get("source_sha256") != digest or phase is None or completion.get("phase") != phase):
+            raise ValueError("the consumer does not match the recorded checkpoint claim")
+        state = completion.get("state")
+        if state == "confirmed":
+            checksum = completion.get("checksum")
+            if (consumer["state"] != "finished" or consumer.get("exit_status") != 0
+                    or completion.get("generation") != 2 or not isinstance(checksum, str)
+                    or not re.fullmatch(r"[a-f0-9]{8}", checksum)):
+                raise ValueError("the consumer has an invalid terminal checkpoint receipt")
+        elif state != "unconfirmed" or consumer["state"] == "finished":
+            raise ValueError("the consumer has no terminal checkpoint disposition")
+        if "completion" in claim and claim["completion"] != completion:
+            raise ValueError("the checkpoint claim already has a different terminal receipt")
+        if "completion" not in claim:
+            claim["completion"] = completion
+            write_state(directory, machine)
+        return machine
 
 
 def revoke_checkpoint(directory, machine):
