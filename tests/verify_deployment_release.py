@@ -253,6 +253,19 @@ def run_acceptance(report, options):
                 or result["manifest_sha256"] != native_pins[architecture]
                 or result["result_sha256"] != result_sha256):
             raise ValueError(f"{architecture} execution differs from the approved kernel or portable result")
+    stream = portable.get("wasi_stream")
+    if report["wasi_stream_sha256"] is not None:
+        expected = report["native"]
+        if (stream is None or stream["module_sha256"] != report["wasi_stream_sha256"]
+                or len(stream["native"]) != len(expected)
+                or {item["architecture"] for item in stream["native"]} != expected.keys()):
+            raise ValueError("the WASI stream did not run on the approved deployment")
+        for item in stream["native"]:
+            boot = expected[item["architecture"]]
+            if (stream["input_sha256"] != boot["wasi_stream_input_sha256"]
+                    or item["result_sha256"] != stream["result_sha256"]
+                    or any(item[key] != boot[key] for key in ("manifest_sha256", "kernel_sha256", "initrd_sha256"))):
+                raise ValueError("the WASI stream proof differs from its release or output")
     if report["publication_backup"] in (2, 3):
         archived = portable.get("publication_archive", {})
         if archived.get("output_sha256") != result_sha256:
