@@ -76,8 +76,32 @@ def verify_managed_goal(bundle, directory):
         assert not (local / "broker.sqlite3").exists()
         assert goal["score"] == 9 and goal["result_sha256"] == sha256(pack("<i", 9)).hexdigest()
         assert goal["reply_bytes"] == 4 and goal["cpu_ns"] > 0
+    if machine["release"].get("reflex_recipe") == 1:
+        verify_managed_reflex(pins, directory, host)
     verify_revoked_machine(pins, directory, host)
     print("Verified a pinned disposable machine, owner review, artifact export and teardown.")
+
+
+def verify_managed_reflex(pins, directory, host):
+    for preview in (False, True):
+        scenario = "preview" if preview else "revoke"
+        machine = directory / f"reflex-{scenario}"
+        spec = directory / f"reflex-{scenario}.json"
+        data = json.dumps({"schema": 1, "definition": "reflex-revoke", "threshold": 16, "preview": preview})
+        spec.write_text(data)
+        command = [sys.executable, "-B", host, *pins, "--machine-dir", machine, "--lease-ms", "15000",
+                   "--standalone", "--goal-spec", spec]
+        if ARCH == "amd64":
+            command.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
+        run(command, check=True, timeout=20)
+        record = json.loads((machine / "machine.json").read_bytes())
+        assert record["state"] == "finished" and record["readiness"] == "guest-shell", record
+        assert record["transport"] == "standalone" and record["broker_session"] is None, record
+        goal = record["goal"]
+        assert goal["spec_sha256"] == sha256(data.encode("ascii")).hexdigest(), goal
+        assert (goal["threshold"], goal["preview"], goal["suppressed"]) == (16, preview, 15), goal
+        assert (goal["wakeups"], goal["samples"]) == (1, 1) and goal["state"] == "completed", goal
+        assert not (machine / "broker.sqlite3").exists() and not (machine / "runtime").exists()
 
 
 def verify_revoked_machine(pins, directory, host):
