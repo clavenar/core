@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import stat
 from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired, run
 from tempfile import TemporaryDirectory
@@ -131,6 +132,23 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertIn(b"already in use", other.stderr)
             self.assertEqual(stat.S_IMODE((state / "goals.sqlite3").stat().st_mode), 0o600)
 
+    def test_migrate_version_one_state(self):
+        state = self.runtime / "state"
+        state.mkdir(mode=0o700)
+        path = state / "goals.sqlite3"
+        goal_id = "1" * 32
+        summary = {"id": goal_id, "name": "Earlier goal", "state": "ready", "timeout_ms": 3000}
+        with sqlite3.connect(path) as database:
+            database.execute("PRAGMA application_id = 1129076273")
+            database.execute("PRAGMA user_version = 1")
+            database.execute("CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, owner INTEGER NOT NULL, summary TEXT NOT NULL) STRICT")
+            database.execute("INSERT INTO goals VALUES (?, ?, ?)", (goal_id, os.geteuid(), json.dumps(summary)))
+        path.chmod(0o600)
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
+        with sqlite3.connect(path) as database:
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 2)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
@@ -201,6 +219,26 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(bytes.fromhex(result["stdout_hex"]), original)
         received = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)
         self.assertEqual(received["input"]["state"], "dispatched")
+
+    def test_worker_result_survives_restart(self):
+        state = self.runtime / "state"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        with serve(self.runtime, "--sandbox", profile, "--state", state) as process:
+            goal_id = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+            result = require(self.runtime, "goal-result", "goal-result", id=goal_id)
+            self.assertEqual(bytes.fromhex(result["stdout_hex"]), b"\0\xff\n")
+            process.kill()
+            process.wait(timeout=3)
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=goal_id), result)
+            require(self.runtime, "goal-close", "goal", id=goal_id)
+            self.assertEqual(require(self.runtime, "goal-result", "goal-result", id=goal_id), result)
 
     def test_interrupted_worker_is_never_relaunched(self):
         state = self.runtime / "state"

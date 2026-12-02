@@ -1,7 +1,9 @@
 //! Durable owner-bound goal records in a private local SQLite database.
 
-use crate::goals::{GoalId, GoalSummary, MAX_GOALS};
+use crate::cgroup::ResourceUsage;
+use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
+use crate::sandbox::OUTPUT_LIMIT;
 use rusqlite::{Connection, OpenFlags, params};
 use std::fs::File;
 use std::io;
@@ -9,7 +11,13 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
+
+pub struct StoredGoal {
+    pub summary: GoalSummary,
+    pub output: Option<Vec<u8>>,
+    pub usage: Option<ResourceUsage>,
+}
 
 pub struct Store {
     connection: Connection,
@@ -39,10 +47,10 @@ impl Store {
         })
     }
 
-    pub fn load(&self, owner: libc::uid_t) -> io::Result<Vec<GoalSummary>> {
+    pub fn load(&self, owner: libc::uid_t) -> io::Result<Vec<StoredGoal>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, owner, summary FROM goals ORDER BY id LIMIT ?1")
+            .prepare("SELECT id, owner, summary, output, usage FROM goals ORDER BY id LIMIT ?1")
             .map_err(io::Error::other)?;
         let mut rows = statement
             .query(params![(MAX_GOALS + 1) as i64])
@@ -59,7 +67,28 @@ impl Store {
                     "invalid owner or goal record in Hosted state",
                 ));
             }
-            goals.push(summary);
+            let output: Option<Vec<u8>> = row.get(3).map_err(io::Error::other)?;
+            let usage_json: Option<String> = row.get(4).map_err(io::Error::other)?;
+            let usage = usage_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?;
+            if output
+                .as_ref()
+                .is_some_and(|bytes| bytes.len() > OUTPUT_LIMIT)
+                || matches!(summary.state, GoalState::Ready | GoalState::Running)
+                    && (output.is_some() || usage.is_some())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid stored worker outcome",
+                ));
+            }
+            goals.push(StoredGoal {
+                summary,
+                output,
+                usage,
+            });
         }
         Ok(goals)
     }
@@ -78,6 +107,25 @@ impl Store {
             owner,
             summary,
         )
+    }
+
+    pub fn finish(
+        &self,
+        owner: libc::uid_t,
+        summary: &GoalSummary,
+        stdout: Option<&[u8]>,
+        usage: Option<ResourceUsage>,
+    ) -> io::Result<()> {
+        let text = serde_json::to_string(summary)?;
+        let usage = usage.as_ref().map(serde_json::to_string).transpose()?;
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE goals SET summary=?3, output=?4, usage=?5 WHERE id=?1 AND owner=?2",
+                params![summary.id.as_str(), owner, text, stdout, usage],
+            )
+            .map_err(io::Error::other)?;
+        verify_change(changed)
     }
 
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {
@@ -106,6 +154,12 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match (identity, version) {
         (APPLICATION_ID, SCHEMA_VERSION) => Ok(()),
+        (APPLICATION_ID, 1) => {
+            let tx = connection.transaction()?;
+            tx.execute_batch("ALTER TABLE goals ADD COLUMN output BLOB; ALTER TABLE goals ADD COLUMN usage TEXT;")?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()
+        }
         (0, 0) => {
             let objects: u32 =
                 connection.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
@@ -117,7 +171,9 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
                 "CREATE TABLE goals (
                 id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
                 owner INTEGER NOT NULL,
-                summary TEXT NOT NULL
+                summary TEXT NOT NULL,
+                output BLOB,
+                usage TEXT
             ) STRICT;",
             )?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;

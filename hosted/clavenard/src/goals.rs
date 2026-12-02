@@ -134,7 +134,8 @@ impl Goals {
     ) -> io::Result<Self> {
         let mut goals = BTreeMap::new();
         if let Some(store) = &store {
-            for mut summary in store.load(owner)? {
+            for stored in store.load(owner)? {
+                let mut summary = stored.summary;
                 if summary.state == GoalState::Running {
                     summary.state = GoalState::Interrupted;
                     summary.outcome = Some(GoalState::Interrupted);
@@ -147,9 +148,9 @@ impl Goals {
                         owner,
                         summary,
                         run: None,
-                        output: None,
+                        output: stored.output,
                         input: None,
-                        usage: None,
+                        usage: stored.usage,
                     },
                 );
             }
@@ -192,7 +193,7 @@ impl Goals {
                 }
             };
             goal.finish(state, exit_code, output);
-            if let Err(error) = persist_summary(self.store.as_ref(), goal.owner, &goal.summary) {
+            if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
                 let _ = persistence_error(error);
             }
         }
@@ -333,7 +334,7 @@ impl Goals {
         let receipt = input.receipt.clone();
         if was_running {
             goal.finish(GoalState::Revoked, None, None);
-            if let Err(error) = persist_summary(self.store.as_ref(), owner, &goal.summary) {
+            if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
                 return persistence_error(error);
             }
         }
@@ -467,7 +468,7 @@ impl Goals {
             _ => return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome"),
         }
         goal.finish(GoalState::Cancelled, None, None);
-        if let Err(error) = persist_summary(self.store.as_ref(), owner, &goal.summary) {
+        if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
             return persistence_error(error);
         }
         Reply::Goal {
@@ -580,6 +581,17 @@ fn persist_summary(
     summary: &GoalSummary,
 ) -> io::Result<()> {
     store.map_or(Ok(()), |store| store.update(owner, summary))
+}
+
+fn persist_outcome(store: Option<&Store>, goal: &Goal) -> io::Result<()> {
+    store.map_or(Ok(()), |store| {
+        store.finish(
+            goal.owner,
+            &goal.summary,
+            goal.output.as_deref(),
+            goal.usage,
+        )
+    })
 }
 
 fn persistence_error(error: io::Error) -> Reply {

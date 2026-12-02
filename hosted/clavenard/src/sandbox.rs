@@ -20,7 +20,7 @@ const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARGUMENTS: usize = 16;
 const MAX_ARG_BYTES: usize = 256;
-const OUTPUT_LIMIT: usize = 4096;
+pub const OUTPUT_LIMIT: usize = 4096;
 const CPU_SAMPLE_INTERVAL: Duration = Duration::from_millis(10);
 pub const MAX_WALL_MS: u32 = 3000;
 
