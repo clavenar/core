@@ -69,6 +69,23 @@ def verify_release_files(directory, expected=None):
     return manifest, sums
 
 
+AMD64_UEFI_IMAGE = "clavenar-amd64-uefi.iso"
+
+
+def boot_media_metadata(arch, metadata, sums):
+    media = metadata.get("boot_media")
+    digest = sums.get(AMD64_UEFI_IMAGE)
+    if "boot_media" not in metadata and digest is None:
+        return None
+    if (arch != "amd64" or digest is None
+            or media != {"file": AMD64_UEFI_IMAGE, "firmware": "uefi", "sha256": digest}):
+        raise ValueError("the UEFI image differs from its measured release metadata")
+    rebuilt = metadata.get("boot_media_rebuild_verified", False)
+    if type(rebuilt) is not bool:
+        raise ValueError("invalid UEFI media rebuild verification receipt")
+    return media | {"rebuild_verified": rebuilt}
+
+
 def boot_bundle(directory, expected=None):
     manifest, sums = release_measurements(directory, expected)
     raw = read_limited(directory / "build.json", 65536)
@@ -89,6 +106,9 @@ def boot_bundle(directory, expected=None):
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("missing release source revision")
     release = {"manifest_sha256": manifest, "revision": revision, "version": metadata["kernel_version"]}
+    media = boot_media_metadata(arch, metadata, sums)
+    if media is not None:
+        release["boot_media"] = media
     if "rebuild_verified" in metadata:
         if type(metadata["rebuild_verified"]) is not bool:
             raise ValueError("invalid native rebuild verification receipt")
