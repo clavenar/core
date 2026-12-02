@@ -1320,6 +1320,46 @@ class SandboxTest(unittest.TestCase):
         with sqlite3.connect(state / "goals.sqlite3") as database:
             self.assertEqual(database.execute("SELECT count(*) FROM worker_domains").fetchone()[0], 0)
 
+    def delegated_profile(self, argument, slots=2):
+        profile = self.runtime / "worker.json"
+        config = self.runtime / "service.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": [argument],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+            "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 100},
+        }))
+        config.write_text(json.dumps({"version": 1, "sandbox": str(profile), "worker_slots": slots}))
+        membership = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
+        parent = (Path("/sys/fs/cgroup") / membership).parent
+        return config, parent
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_concurrent_workers_have_independent_cpu_and_admission_limits(self):
+        config, parent = self.delegated_profile("burn")
+        with serve(self.runtime, "--config", config):
+            longer = create(self.runtime, "Keep running", cpu_ms=1000)
+            shorter = create(self.runtime, "Exhaust a smaller budget", cpu_ms=100)
+            queued = create(self.runtime, "Needs a free worker slot")
+            for goal in (longer, shorter):
+                require(self.runtime, "goal-start", "goal", id=goal)
+            features = require(self.runtime, "features", "features")
+            self.assertEqual((features["worker_slots"], features["active_workers"]), (2, 2))
+            self.assertEqual(require(self.runtime, "goal-start", "error", id=queued)["code"], "limit")
+            domains = {goal: parent / f"clv-goal-{goal}" for goal in (longer, shorter)}
+            for group in domains.values():
+                self.assertIn("populated 1", (group / "cgroup.events").read_text())
+                self.assertEqual((group / "memory.max").read_text().strip(), str(64 * 1024**2))
+            self.assertEqual(await_outcome(self.runtime, shorter)["state"], "cpu-limit")
+            self.assertFalse(domains[shorter].exists())
+            self.assertTrue(domains[longer].exists())
+            usage = require(self.runtime, "goal-usage", "goal-usage", id=shorter)
+            self.assertTrue(usage["complete"])
+            self.assertGreaterEqual(usage["usage"]["cpu_usec"], 100000)
+            require(self.runtime, "goal-start", "goal", id=queued)
+            require(self.runtime, "goal-cancel", "goal", id=longer)
+            require(self.runtime, "goal-cancel", "goal", id=queued)
+            self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 0)
+
     def test_staged_publication_binds_output_and_keeps_the_destination_empty(self):
         exports = self.runtime / "exports"
         self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
