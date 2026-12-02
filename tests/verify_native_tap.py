@@ -103,18 +103,27 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected, public
     return restored, recovery
 
 
-def measure_recovered_file(source, consumer, target_args, tree, artifact, module, metric, value):
-    machine = consumer.with_name(f"{consumer.name}-wasm-{metric}")
+def measure_recovered_file(source, consumer, target_args, tree, artifact, module, metric, value, *, private=False):
+    mode = f"{metric}-private" if private else metric
+    machine = consumer.with_name(f"{consumer.name}-wasm-{mode}")
+    protection = ("--private-input-result",) if private else ()
     run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args[:-1], machine,
          "--run-goal", "measure-input", "--tree-from-machine", source, "--tree-sha256", tree,
-         "--tree-file", artifact["guest_path"], "--input-metric", metric], cwd=ROOT, check=True, timeout=25)
+         "--tree-file", artifact["guest_path"], "--input-metric", metric, *protection],
+        cwd=ROOT, check=True, timeout=25)
     record = status("--machine-status", machine)
     result = record["goal"]
     assert record["state"] == "finished" and record["transport"] == "standalone", record
     assert record["storage"]["state"] == "unchanged" and record["broker_session"] is None, record
-    assert result["input_sha256"] == artifact["sha256"] and result[f"measured_{metric}"] == value
-    assert result["result_sha256"] == sha256(value.to_bytes(4, "little")).hexdigest()
+    assert result["input_sha256"] == artifact["sha256"]
     assert result["module_sha256"] == module["sha256"] and result["module_bytes"] == module["bytes"]
+    if private:
+        assert result["result_visibility"] == "guest-only"
+        assert not {"expected_value", "measured_bytes", "measured_words",
+                    "expected_result_sha256", "result_sha256"} & result.keys(), result
+        return {key: result[key] for key in ("input_sha256", "module_sha256", "result_visibility")}
+    assert result[f"measured_{metric}"] == value
+    assert result["result_sha256"] == sha256(value.to_bytes(4, "little")).hexdigest()
     return {key: result[key] for key in ("input_sha256", "input_bytes", "module_sha256", "result_sha256")}
 
 
@@ -180,6 +189,9 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
               "approved_source_machine_id": source_id}
     if words is not None:
         report["file_word_measurement"] = words
+        report["private_word_measurement"] = measure_recovered_file(
+            source, consumer, target_args, pin, artifact, target_release["text_words"], "words", None, private=True,
+        )
     if recover_backup:
         report["backup_sha256"] = source_record["restored_from"]["backup_sha256"]
     if hosted is not None:
