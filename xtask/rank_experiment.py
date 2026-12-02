@@ -114,6 +114,11 @@ def read_plan(path):
     trials = [Trial.from_json(item, file_input=file_input, pinned_boot=measured) for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
+    if measured:
+        for arch in {trial.arch for trial in trials}:
+            inputs = {(trial.bundle_sha256, trial.boot["kernel_sha256"], trial.boot["initrd_sha256"]) for trial in trials if trial.arch == arch}
+            if len(inputs) != 1:
+                raise ValueError("measured trials on one architecture require identical boot pins")
     return sha256(data).hexdigest(), trials, declared, selected, measured
 
 
