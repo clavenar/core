@@ -8,7 +8,10 @@ import re
 from boot_bundle import read_limited
 from host_json import decode_json
 
-from machine_artifact import TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, retain_tree, tree_receipt
+from machine_artifact import (
+    TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, latest_tree, retain_tree,
+    tree_receipt, upgraded_tree_image,
+)
 from machine_record import MachineRecord, runtime_directory
 
 
@@ -50,23 +53,34 @@ def verify_tree_backup(path, pin):
             "tree": document["tree"], **image_inventory(image)}
 
 
-def restore_tree_backup(path, pin, directory, review_ms=None):
-    image, document = load_tree_backup(path, pin)
+def retain_offline_tree(directory, image, storage, transport, review_ms, **provenance):
     record = MachineRecord(directory, None, None, None)
     try:
-        record.update("starting", transport="offline-restore", restored_from={
-            "source_machine_id": document["source_machine_id"], "backup_sha256": pin,
-        })
+        record.update("starting", transport=transport, **provenance)
         with runtime_directory(record):
             scratch = record.directory / "runtime" / "scratch-tree.img"
             scratch.write_bytes(image)
-            storage = document["storage"]
             tree = retain_tree(scratch, record.directory, storage, review_ms)
             record.update("starting", storage=storage, tree=tree)
             record.finish("finished", 0)
         return record.data
     finally:
         record.close()
+
+
+def restore_tree_backup(path, pin, directory, review_ms=None):
+    image, document = load_tree_backup(path, pin)
+    return retain_offline_tree(directory, image, document["storage"], "offline-restore", review_ms,
+                               restored_from={"source_machine_id": document["source_machine_id"], "backup_sha256": pin})
+
+
+def upgrade_tree(directory, digest, target, review_ms=None):
+    original, machine = approved_tree(directory, digest)
+    image = upgraded_tree_image(original)
+    latest = latest_tree(image)
+    storage = {**machine["storage"], "checksum": f"{latest.checksum:08x}"}
+    return retain_offline_tree(target, image, storage, "offline-format-upgrade", review_ms,
+                               upgraded_from={"source_machine_id": machine["machine_id"], "tree_sha256": digest})
 
 
 def backup_tree(directory, digest, output):
