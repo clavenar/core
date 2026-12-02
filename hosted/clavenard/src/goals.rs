@@ -183,6 +183,9 @@ impl Goals {
                     store.update(owner, &summary, input.as_ref())?;
                 }
                 store.recover_reflex(&summary.id, input.as_ref())?;
+                if summary.state == GoalState::Paused && store.checkpoint(&summary.id)?.is_none() {
+                    store.checkpoint_pause(owner, &summary, input.as_ref(), None)?;
+                }
                 goals.insert(
                     summary.id.clone(),
                     Goal {
@@ -333,6 +336,7 @@ impl Goals {
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalResume { id, generation } => self.resume_goal(owner, id, generation),
+            Operation::CheckpointInspect { id } => self.inspect_checkpoint(owner, id),
             Operation::GoalPause { id } => self.pause_goal(owner, id),
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::ReflexArm { id, rule } => self.arm_reflex(owner, id, rule),

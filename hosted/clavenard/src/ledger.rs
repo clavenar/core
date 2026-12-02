@@ -288,6 +288,27 @@ pub fn recover_unconfirmed(database: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+pub fn list(database: &Connection, goal: &GoalId) -> io::Result<Vec<Reservation>> {
+    let mut statement = database
+        .prepare(
+            "SELECT request_id,definition_sha256,reserved_tokens,charged_tokens,state,result
+         FROM model_operations WHERE goal_id=?1 ORDER BY request_id LIMIT ?2",
+        )
+        .map_err(io::Error::other)?;
+    let operations = statement
+        .query_map(params![goal.as_str(), MAX_OPERATIONS + 1], decode)
+        .map_err(io::Error::other)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io::Error::other)?;
+    if operations.len() > MAX_OPERATIONS as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "too many stored model operations",
+        ));
+    }
+    Ok(operations)
+}
+
 pub fn has_operations(database: &Connection, goal: &GoalId) -> io::Result<bool> {
     database
         .query_row(

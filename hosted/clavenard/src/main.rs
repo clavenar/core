@@ -1,5 +1,6 @@
 mod broker;
 mod cgroup;
+mod checkpoint;
 mod definitions;
 mod events;
 mod goals;
@@ -33,6 +34,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|pause|cancel|result|usage|input-status> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
+       clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID
        clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
@@ -102,6 +104,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 "usage" => Ok(Operation::GoalUsage { id }),
                 "result" => Ok(Operation::GoalResult { id }),
                 "input-status" => Ok(Operation::GoalInputStatus { id }),
+                "checkpoint" => Ok(Operation::CheckpointInspect { id }),
                 "pause" => Ok(Operation::GoalPause { id }),
                 "start" => Ok(Operation::GoalStart { id }),
                 "status" => Ok(Operation::GoalStatus { id }),

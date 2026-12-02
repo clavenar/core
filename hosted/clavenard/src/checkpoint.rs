@@ -1,0 +1,130 @@
+//! Measured logical checkpoints for paused Hosted goals.
+
+use crate::events;
+use crate::goals::{GoalId, GoalState, GoalSummary};
+use crate::ledger::{self, EffectState, Reservation};
+use crate::sandbox::InputReceipt;
+use crate::tool_ledger::{self, ToolReceipt};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io;
+
+pub const CREATE_LEDGER: &str = "CREATE TABLE goal_checkpoints (
+    goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    checkpoint TEXT NOT NULL
+) STRICT;";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub version: u16,
+    pub goal: GoalSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<InputReceipt>,
+    pub model_operations: Vec<Reservation>,
+    pub tool_operations: Vec<ToolReceipt>,
+    pub event_sequence: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    pub sha256: String,
+    pub manifest: Manifest,
+}
+
+pub fn capture(
+    database: &Connection,
+    goal: &GoalSummary,
+    input: Option<&InputReceipt>,
+    sandbox_sha256: Option<&str>,
+) -> io::Result<Checkpoint> {
+    let manifest = Manifest {
+        version: 1,
+        goal: goal.clone(),
+        sandbox_sha256: sandbox_sha256.map(str::to_owned),
+        input: input.cloned(),
+        model_operations: ledger::list(database, &goal.id)?,
+        tool_operations: tool_ledger::list(database, &goal.id)?,
+        event_sequence: events::latest(database, &goal.id)?,
+    };
+    let checkpoint = Checkpoint {
+        sha256: digest(&manifest)?,
+        manifest,
+    };
+    if !checkpoint.valid(&goal.id)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the current goal cannot be checkpointed",
+        ));
+    }
+    Ok(checkpoint)
+}
+
+impl Checkpoint {
+    fn valid(&self, id: &GoalId) -> io::Result<bool> {
+        let manifest = &self.manifest;
+        Ok(manifest.version == 1
+            && &manifest.goal.id == id
+            && manifest.goal.state == GoalState::Paused
+            && manifest
+                .goal
+                .checkpoint_generation
+                .is_some_and(|generation| generation > 0)
+            && manifest.event_sequence >= 0
+            && manifest
+                .model_operations
+                .iter()
+                .all(|effect| effect.state != EffectState::Dispatched)
+            && manifest
+                .tool_operations
+                .iter()
+                .all(|effect| effect.state != EffectState::Dispatched)
+            && self.sha256 == digest(manifest)?)
+    }
+}
+
+fn digest(manifest: &Manifest) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(b"clavenar-hosted-checkpoint-v1\0");
+    hash.update(serde_json::to_vec(manifest)?);
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+pub fn save(database: &Connection, checkpoint: &Checkpoint) -> io::Result<()> {
+    database
+        .execute(
+            "INSERT INTO goal_checkpoints(goal_id,checkpoint) VALUES (?1,?2)
+        ON CONFLICT(goal_id) DO UPDATE SET checkpoint=excluded.checkpoint",
+            params![
+                checkpoint.manifest.goal.id.as_str(),
+                serde_json::to_string(checkpoint)?
+            ],
+        )
+        .map_err(io::Error::other)?;
+    Ok(())
+}
+
+pub fn get(database: &Connection, goal: &GoalId) -> io::Result<Option<Checkpoint>> {
+    let text: Option<String> = database
+        .query_row(
+            "SELECT checkpoint FROM goal_checkpoints WHERE goal_id=?1",
+            [goal.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    let checkpoint: Option<Checkpoint> = text.as_deref().map(serde_json::from_str).transpose()?;
+    if let Some(checkpoint) = &checkpoint
+        && !checkpoint.valid(goal)?
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stored checkpoint digest differs",
+        ));
+    }
+    Ok(checkpoint)
+}

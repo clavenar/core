@@ -1,6 +1,7 @@
 //! Versioned requests and replies on the local control socket.
 
 use crate::cgroup::ResourceUsage;
+use crate::checkpoint::Checkpoint;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::events::{EventLog, EventQuery};
 use crate::goals::{GoalId, GoalSummary};
@@ -124,6 +125,9 @@ pub enum Operation {
         id: GoalId,
         generation: u32,
     },
+    CheckpointInspect {
+        id: GoalId,
+    },
     GoalPause {
         id: GoalId,
     },
@@ -222,6 +226,9 @@ pub enum Reply {
     ReflexMetrics {
         id: GoalId,
         metrics: Metrics,
+    },
+    Checkpoint {
+        checkpoint: Checkpoint,
     },
     ReflexWatch {
         id: GoalId,

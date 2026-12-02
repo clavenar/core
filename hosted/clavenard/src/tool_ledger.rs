@@ -26,6 +26,8 @@ impl ToolEvidence {
     }
 }
 
+const MAX_OPERATIONS: u32 = 8;
+
 pub const CREATE_LEDGER: &str = "CREATE TABLE tool_operations (
     goal_id TEXT NOT NULL,
     request_id TEXT NOT NULL CHECK(length(request_id) = 32),
@@ -145,7 +147,7 @@ pub fn reserve(
     }
 
     let available = budget(&tx, goal, Some(limit)).map_err(ReserveError::Storage)?;
-    if available.operations >= 8 || available.available_calls == Some(0) {
+    if available.operations >= MAX_OPERATIONS || available.available_calls == Some(0) {
         return Err(ReserveError::Limit);
     }
 
@@ -275,6 +277,27 @@ pub fn recover_unconfirmed(database: &Connection) -> rusqlite::Result<()> {
         [],
     )?;
     Ok(())
+}
+
+pub fn list(database: &Connection, goal: &GoalId) -> io::Result<Vec<ToolReceipt>> {
+    let mut statement = database
+        .prepare(
+            "SELECT request_id,plan_id,definition_sha256,charged_calls,state,result
+         FROM tool_operations WHERE goal_id=?1 ORDER BY request_id LIMIT ?2",
+        )
+        .map_err(io::Error::other)?;
+    let operations = statement
+        .query_map(params![goal.as_str(), MAX_OPERATIONS + 1], decode)
+        .map_err(io::Error::other)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io::Error::other)?;
+    if operations.len() > MAX_OPERATIONS as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "too many stored tool operations",
+        ));
+    }
+    Ok(operations)
 }
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<ToolReceipt> {

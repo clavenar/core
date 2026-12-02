@@ -1,7 +1,25 @@
 use super::{GoalId, GoalState, Goals, persistence_error};
 use crate::protocol::{ErrorCode, Reply};
+use crate::sandbox::Sandbox;
 
 impl Goals {
+    pub(super) fn inspect_checkpoint(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "a logical checkpoint needs durable state",
+            );
+        };
+        match store.checkpoint(&id) {
+            Ok(Some(checkpoint)) => Reply::Checkpoint { checkpoint },
+            Ok(None) => Reply::error(ErrorCode::NotFound, "the goal has no logical checkpoint"),
+            Err(error) => persistence_error(error),
+        }
+    }
+
     pub(super) fn resume_goal(&mut self, owner: libc::uid_t, id: GoalId, generation: u32) -> Reply {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
@@ -91,7 +109,8 @@ impl Goals {
         let mut next = goal.summary.clone();
         next.state = GoalState::Paused;
         next.checkpoint_generation = Some(generation);
-        if let Err(error) = store.update(owner, &next, goal.input_receipt()) {
+        let policy = self.sandbox.as_ref().map(Sandbox::policy_sha256);
+        if let Err(error) = store.checkpoint_pause(owner, &next, goal.input_receipt(), policy) {
             return persistence_error(error);
         }
         goal.summary = next;

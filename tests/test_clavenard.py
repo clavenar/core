@@ -161,7 +161,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 12)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -440,6 +440,7 @@ class ControlPlaneTest(unittest.TestCase):
                 require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
         with sqlite3.connect(state / "goals.sqlite3") as database:
             database.execute("DROP TABLE goal_event_counts")
+            database.execute("DROP TABLE goal_checkpoints")
             database.execute("DROP TABLE goal_reflexes")
             database.execute("PRAGMA user_version=9")
         with serve(self.runtime, "--state", state):
@@ -650,6 +651,36 @@ class ControlPlaneTest(unittest.TestCase):
             denied = require(self.runtime, "goal-resume", "error", id=goal, generation=1)
             self.assertEqual(denied["code"], "unavailable")
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "paused")
+
+    def test_checkpoint_retains_the_exact_reserved_work_and_goal_identity(self):
+        state = self.runtime / "state"
+        agents = self.runtime / "agents.json"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+        }]}))
+        args = "--state", state, "--agents", agents
+        reservation = "4" * 32
+        with serve(self.runtime, *args):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal = create(self.runtime, definition=definition["pin"])
+            expected = require(self.runtime, "model-reserve", "model-operation", id=goal,
+                               request_id=reservation, tokens=50)["operation"]
+            grant = require(self.runtime, "goal-grant-input", "goal-input", id=goal, data_hex="aacc")["input"]
+            paused = require(self.runtime, "goal-pause", "goal", id=goal)["goal"]
+            snapshot = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            self.assertEqual(len(snapshot["sha256"]), 64)
+            manifest = snapshot["manifest"]
+            self.assertEqual(manifest["version"], 1)
+            self.assertEqual(manifest["goal"], paused)
+            self.assertEqual(manifest["model_operations"], [expected])
+            self.assertEqual(manifest["input"], grant)
+            self.assertNotIn("data_hex", manifest["input"])
+        with serve(self.runtime, *args):
+            self.assertEqual(require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"],
+                             snapshot)
+            self.assertEqual(require(self.runtime, "goal-input-status", "goal-input", id=goal)["input"]["state"],
+                             "discarded")
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

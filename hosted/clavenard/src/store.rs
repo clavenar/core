@@ -1,6 +1,7 @@
 //! Durable owner-bound goal records in a private local SQLite database.
 
 use crate::cgroup::ResourceUsage;
+use crate::checkpoint::{self, Checkpoint};
 use crate::definitions::ModelResult;
 use crate::events::{self, EventCategory, EventLog, EventQuery};
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
@@ -18,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 11;
+const SCHEMA_VERSION: u32 = 12;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -141,19 +142,11 @@ impl Store {
         summary: &GoalSummary,
         input: Option<&InputReceipt>,
     ) -> io::Result<()> {
-        let text = serde_json::to_string(summary)?;
-        let input = input.map(serde_json::to_string).transpose()?;
         let tx = self
             .connection
             .unchecked_transaction()
             .map_err(io::Error::other)?;
-        let changed = tx
-            .execute(
-                "UPDATE goals SET summary=?3, input=?4 WHERE id=?1 AND owner=?2",
-                params![summary.id.as_str(), owner, text, input],
-            )
-            .map_err(io::Error::other)?;
-        verify_change(changed)?;
+        update_summary(&tx, owner, summary, input)?;
         if !matches!(
             summary.state,
             GoalState::Ready | GoalState::Paused | GoalState::Running
@@ -168,6 +161,28 @@ impl Store {
             publication::discard_pending(&tx, &summary.id)?;
         }
         tx.commit().map_err(io::Error::other)
+    }
+
+    pub fn checkpoint_pause(
+        &self,
+        owner: libc::uid_t,
+        summary: &GoalSummary,
+        input: Option<&InputReceipt>,
+        sandbox_sha256: Option<&str>,
+    ) -> io::Result<()> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let checkpoint = checkpoint::capture(&tx, summary, input, sandbox_sha256)?;
+        update_summary(&tx, owner, summary, input)?;
+        reflex::disarm_pending(&tx, &summary.id)?;
+        checkpoint::save(&tx, &checkpoint)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    pub fn checkpoint(&self, id: &GoalId) -> io::Result<Option<Checkpoint>> {
+        checkpoint::get(&self.connection, id)
     }
 
     pub fn finish(
@@ -431,7 +446,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=10)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=11)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -478,9 +493,29 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if version < 10 {
         tx.execute_batch(events::CREATE_COUNTERS)?;
     }
-    tx.execute_batch(reflex::CREATE_LEDGER)?;
+    if version < 11 {
+        tx.execute_batch(reflex::CREATE_LEDGER)?;
+    }
+    tx.execute_batch(checkpoint::CREATE_LEDGER)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
+}
+
+fn update_summary(
+    database: &Connection,
+    owner: libc::uid_t,
+    summary: &GoalSummary,
+    input: Option<&InputReceipt>,
+) -> io::Result<()> {
+    let text = serde_json::to_string(summary)?;
+    let input = input.map(serde_json::to_string).transpose()?;
+    let changed = database
+        .execute(
+            "UPDATE goals SET summary=?3, input=?4 WHERE id=?1 AND owner=?2",
+            params![summary.id.as_str(), owner, text, input],
+        )
+        .map_err(io::Error::other)?;
+    verify_change(changed)
 }
 
 fn verify_change(changed: usize) -> io::Result<()> {
