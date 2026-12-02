@@ -1,18 +1,18 @@
 """Boot a verified AMD64 release through its UEFI boot medium."""
 
 import argparse
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import os
 import json
 from pathlib import Path
 import re
 from shutil import copyfile
-from subprocess import run
 from tempfile import TemporaryDirectory
 
 from test_amd64 import boot_until, pci_disk
 from boot_bundle import boot_bundle, verify_release_files
 from boot_images import snapshot
+from uefi_media import verify_payloads
 from qemu_native import uefi_arguments
 
 
@@ -29,23 +29,6 @@ def boot_media(image, code, initial_variables, directory, banner, *, commands, d
             interactions.append((marker, None))
     return boot_until(None, b"clsh> ", kernel=None, qemu_args=args, timeout=40, interactions=interactions,
                       required=[banner, b"Multiboot2 usable RAM=", b"W^X enabled"])
-
-
-def checked_media_contents(image, directory, kernel_pin, initrd_pin):
-    files = ("boot/clavenar.elf", "boot/portable.cpio", "boot/efi.img", "EFI/BOOT/BOOTX64.EFI")
-    arguments = []
-    for name in files:
-        arguments.extend(("-extract", "/" + name, directory / Path(name).name))
-    run(["xorriso", "-osirrox", "on", "-indev", image, *arguments], check=True, capture_output=True, timeout=30)
-    for name, expected in zip(files, (kernel_pin, initrd_pin)):
-        with (directory / Path(name).name).open("rb") as extracted:
-            if file_digest(extracted, "sha256").hexdigest() != expected:
-                raise ValueError(f"the UEFI image contains a different {name}")
-    loader = directory / "esp-bootx64.efi"
-    run(["mcopy", "-i", directory / "efi.img", "::/EFI/BOOT/BOOTX64.EFI", loader],
-        check=True, capture_output=True, timeout=15)
-    if loader.read_bytes() != (directory / "BOOTX64.EFI").read_bytes():
-        raise ValueError("the EFI partition loader differs from the ISO boot loader")
 
 
 def verify_journal(image, code, initial_variables, directory, banner, template, *, usb_recovery=False):
@@ -100,8 +83,7 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         firmware = snapshot(code, scratch / "code.fd", None, maximum=8 * 1024 * 1024)
         variables = snapshot(initial_variables, scratch / "initial-vars.fd", None, maximum=8 * 1024 * 1024)
         code, initial_variables = firmware.path, variables.path
-        if check_contents:
-            checked_media_contents(image, scratch, kernel_pin, initrd_pin)
+        loader = verify_payloads(image, scratch, kernel_pin, initrd_pin) if check_contents else None
         model_size = (directory / "text_rank.wasm").stat().st_size
         launch = (
             f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
@@ -126,6 +108,7 @@ def verify_media(directory, code, initial_variables, revision=None, *,
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
+            "efi_loader_sha256": loader,
             "accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "usb": usb, "checked_contents": check_contents,
             "score": 9, "journal": journal}
 
