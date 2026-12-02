@@ -1,12 +1,12 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
 use crate::protocol::{self, Operation, Reply, Request, Response, VERSION};
-use std::fs::{self, DirBuilder, Permissions};
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, BufReader};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SOCKET_NAME: &str = "clavenard.sock";
@@ -25,17 +25,98 @@ pub fn serve(runtime: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     }
     verify_runtime(runtime)?;
-    let socket = runtime.join(SOCKET_NAME);
-    let listener = UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, Permissions::from_mode(0o600))?;
+    let endpoint = Endpoint::bind(runtime)?;
 
-    for connection in listener.incoming() {
+    for connection in endpoint.listener.incoming() {
         let connection = connection?;
         if let Err(error) = serve_connection(connection) {
             eprintln!("clavenard control connection: {error}");
         }
     }
     Ok(())
+}
+
+struct Endpoint {
+    listener: UnixListener,
+    socket: PathBuf,
+    identity: (u64, u64),
+    _lock: File,
+}
+
+impl Endpoint {
+    fn bind(runtime: &Path) -> io::Result<Self> {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(runtime.join("clavenard.lock"))?;
+        let info = lock.metadata()?;
+        if !info.is_file() || info.uid() != effective_uid() || info.mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invalid runtime lock file",
+            ));
+        }
+        // SAFETY: The open descriptor remains owned by Endpoint until shutdown.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::WouldBlock {
+                Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "runtime directory is already in use",
+                ))
+            } else {
+                Err(error)
+            };
+        }
+
+        let socket = runtime.join(SOCKET_NAME);
+        remove_stale_socket(&socket)?;
+        let listener = UnixListener::bind(&socket)?;
+        let info = fs::symlink_metadata(&socket)?;
+        let endpoint = Self {
+            listener,
+            socket,
+            identity: (info.dev(), info.ino()),
+            _lock: lock,
+        };
+        fs::set_permissions(&endpoint.socket, Permissions::from_mode(0o600))?;
+        Ok(endpoint)
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        if let Ok(info) = fs::symlink_metadata(&self.socket)
+            && (info.dev(), info.ino()) == self.identity
+        {
+            let _ = fs::remove_file(&self.socket);
+        }
+    }
+}
+
+fn remove_stale_socket(socket: &Path) -> io::Result<()> {
+    let info = match fs::symlink_metadata(socket) {
+        Ok(info) => info,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !info.file_type().is_socket() || info.uid() != effective_uid() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "runtime socket path is occupied",
+        ));
+    }
+    match UnixStream::connect(socket) {
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(socket),
+        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "runtime socket is accepting connections",
+        )),
+    }
 }
 
 pub fn call(runtime: &Path, operation: Operation) -> io::Result<Response> {
