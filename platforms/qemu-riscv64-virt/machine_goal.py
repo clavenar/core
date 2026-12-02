@@ -255,6 +255,9 @@ NATIVE_MAX_TRAFFIC = 32768
 
 def native_steps(spec, release):
     fields = set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"}
+    organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
+    if organizer:
+        fields.discard("destination")
     required = {"schema", "definition", "peer"}
     failure = spec.get("expected_failure")
     if fields == required | {"expected_failure"} and spec["definition"] == NATIVE_CHECKPOINT_GOAL:
@@ -310,8 +313,13 @@ def native_steps(spec, release):
         + rb"\r?\nhttps_timeout_ms=(?P<peer_timeout>[0-9]+)\r?\n"
           rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$",
     )
-    if spec["definition"] == NATIVE_ORGANIZER_GOAL:
-        return native_organizer_steps(network, peer_status, audit), expectation
+    if organizer:
+        destination = spec.get("destination", "final.txt")
+        if (not isinstance(destination, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", destination)
+                or destination == "source.txt"):
+            raise ValueError("the organizer needs a distinct filename under /work")
+        expectation["publication_path"] = "/work/" + destination
+        return native_organizer_steps(network, peer_status, audit, destination), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
@@ -328,7 +336,7 @@ def native_steps(spec, release):
     return steps, expectation
 
 
-def native_organizer_steps(network, peer_status, audit):
+def native_organizer_steps(network, peer_status, audit, destination):
     source = "/work/source.txt"
     write = f"write {source} {ORGANIZER_SOURCE}"
     return (
@@ -341,7 +349,7 @@ def native_organizer_steps(network, peer_status, audit):
          f"--require-rename-review echo {network}", CREATED),
         peer_status,
         ("goal observe --on-publication echo", rb"(?m)^goal monitor=(?P<monitor_id>" + HANDLE + rb")\r?$"),
-        (f"goal grant-file --stage-rename --destination final.txt --delegate-to grep --argument Hello {source}",
+        (f"goal grant-file --stage-rename --destination {destination} --delegate-to grep --argument Hello {source}",
          b"file granted"),
         ("agent run hello --plan organize-file@5", LAUNCHED),
         ("wait hello", rb"(?m)^hello exited 0x0000000000000000\r?$"),
@@ -358,7 +366,8 @@ def native_organizer_steps(network, peer_status, audit):
          + rb") outcome=published renames=1 reviewer=(?P<observed_reviewer>" + HANDLE + rb")\r?$"),
         ("goal close", b"goal closed"),
         ("goal audit --publication-digest --last-closed",
-         rb'(?m)^source="/work/source\.txt" new_name="final\.txt" base=(?P<published_base>[0-9]+)'
+         rb'(?m)^source="/work/source\.txt" new_name="' + re.escape(destination.encode("ascii"))
+         + rb'" base=(?P<published_base>[0-9]+)'
          rb" revision=(?P<publication_revision>[0-9]+) outcome=published goal=(?P<published_goal>" + HANDLE
          + rb") reviewer=(?P<published_reviewer>" + HANDLE + rb") staged_by=(?P<published_child>" + HANDLE
          + rb") batch_sha256=(?P<published_batch>[0-9a-f]{64})\r?$"),
@@ -533,7 +542,7 @@ class MachineGoal:
         elif spec["definition"] in NATIVE_GOALS:
             self.steps, network_expectation = native_steps(spec, release)
             if spec["definition"] == NATIVE_ORGANIZER_GOAL:
-                self.output_path = ORGANIZER_OUTPUT
+                self.output_path = network_expectation["publication_path"]
                 self.output_data = ORGANIZER_SOURCE.encode("ascii") + b"\r\n"
                 self.output_sha256 = sha256(self.output_data).hexdigest()
         elif spec["definition"] == "reflex-revoke":
