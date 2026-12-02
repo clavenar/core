@@ -28,3 +28,4 @@ tls https_response_redirect_denied
 tls https_response_reply_budget
 tls https_response_too_many_informational
 tls https_response_truncated
+tls https_response_unexpected_upgrade
