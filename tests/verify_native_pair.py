@@ -447,6 +447,32 @@ def verify_interrupted_checkpoint(source, target, root):
             "source_sha256": digest, "state": "unconfirmed", "claim": "revoked"}
 
 
+def verify_boot(bundle):
+    with bundle.boot() as guest:
+        banner = f"Clavenar kernel booted (v{bundle.metadata['kernel_version']})".encode()
+        assert banner in guest.read_prompt("release boot").splitlines()
+        require(guest, "cat /hello.txt", b"Hello from RamFS")
+
+
+def verify_upgrade(previous, candidate, revision=None):
+    if previous.metadata["git_revision"] == candidate.metadata["git_revision"]:
+        raise ValueError("a native upgrade requires distinct release revisions")
+    if revision is not None and candidate.metadata["git_revision"] != revision:
+        raise ValueError("native upgrade differs from the requested candidate revision")
+
+    def identity(bundle):
+        return {"architecture": bundle.arch, "revision": bundle.metadata["git_revision"],
+                "core_version": bundle.metadata["kernel_version"], "manifest_sha256": bundle.manifest_sha256}
+
+    for bundle in (previous, candidate):
+        verify_boot(bundle)
+    with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
+        directory = Path(temporary)
+        verify_tree(previous, candidate, directory)
+    return {"previous": identity(previous), "candidate": identity(candidate), "checks": ["tree"],
+            "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg")}
+
+
 def verify_pair(first, second, revision=None):
     if {first.arch, second.arch} != {"rv64", "amd64"}:
         raise ValueError("the pair requires one RV64 bundle and one AMD64 bundle")
@@ -471,10 +497,7 @@ def verify_pair(first, second, revision=None):
         raise ValueError("release pair differs from the requested revision")
     directions = []
     for source, target in ((first, second), (second, first)):
-        with source.boot() as guest:
-            banner = f"Clavenar kernel booted (v{source.metadata['kernel_version']})".encode()
-            assert banner in guest.read_prompt("paired release boot").splitlines()
-            require(guest, "cat /hello.txt", b"Hello from RamFS")
+        verify_boot(source)
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
             publication = verify_managed_tree(source, target, Path(directory))
             backup = verify_managed_tree_backup(source, target, Path(directory))
@@ -503,11 +526,20 @@ if __name__ == "__main__":
     parser.add_argument("--first-sha256", help="pin the first release checksum manifest")
     parser.add_argument("--second-sha256", help="pin the second release checksum manifest")
     parser.add_argument("--revision", help="expected full source revision for both releases")
+    parser.add_argument("--upgrade", action="store_true", help="verify the first release as the previous native version")
     parser.add_argument("--json", action="store_true", help="print the measured native recovery evidence")
     args = parser.parse_args()
-    report = verify_pair(release(args.first.resolve(), args.first_sha256),
-                         release(args.second.resolve(), args.second_sha256), args.revision)
+    if args.upgrade and (args.first_sha256 is None or args.second_sha256 is None):
+        parser.error("native upgrade verification requires both release pins")
+    first = release(args.first.resolve(), args.first_sha256)
+    second = release(args.second.resolve(), args.second_sha256)
+    if args.upgrade:
+        report = verify_upgrade(first, second, args.revision)
+    else:
+        report = verify_pair(first, second, args.revision)
     if args.json:
         print(json.dumps(report, sort_keys=True))
+    elif args.upgrade:
+        print("Verified native upgrade to", report["candidate"]["core_version"])
     else:
         print("Verified both native releases at", report["revision"])
