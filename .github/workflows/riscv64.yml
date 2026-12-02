@@ -137,6 +137,17 @@ jobs:
           python3 -B tests/verify_native_pair.py "$rv" "$pc" --revision "$GITHUB_SHA" \
             --first-sha256 "$rv_pin" --second-sha256 "$pc_pin" --json > target/native-recovery.json
           cat target/native-recovery.json
+      - name: Verify the shared native policy contract
+        run: |
+          CLV_TEST_ARCH=rv64 CLV_NATIVE_POLICY_REPORT=target/policy-rv64.json \
+            python3 -B tests/test_qemu_guest_only.py --native-policy
+          CLV_TEST_ARCH=amd64 CLV_NATIVE_POLICY_REPORT=target/policy-amd64.json \
+            python3 -B tests/test_qemu_guest_only.py --native-policy
+          rv_policy=$(sha256sum target/policy-rv64.json | cut -d ' ' -f 1)
+          pc_policy=$(sha256sum target/policy-amd64.json | cut -d ' ' -f 1)
+          python3 -B tests/verify_native_policy.py --revision "$GITHUB_SHA" \
+            --receipt target/policy-rv64.json "$rv_policy" \
+            --receipt target/policy-amd64.json "$pc_policy" > target/native-policy.json
       - name: Retain the verified native recovery evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
