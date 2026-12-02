@@ -168,3 +168,4 @@ mcp-call mcp_invocation_oversized
 mcp-call mcp_invocation_paginated
 mcp-call mcp_invocation_rate_limited_call
 mcp-call mcp_invocation_rate_limited_list
+mcp-call mcp_invocation_redirected_call
