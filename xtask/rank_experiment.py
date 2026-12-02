@@ -553,6 +553,7 @@ def merge_reports(inputs, report, trials):
                        "trials": entries, "comparisons": compare(entries)}
     if report.get("measured_resources") is True:
         result["repeated_measurements"] = repeated_measurements(entries)
+    verify_report(result, sha256(report_bytes(result)).hexdigest(), report, trials)
     return result
 
 
