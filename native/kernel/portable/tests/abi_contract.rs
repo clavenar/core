@@ -177,3 +177,23 @@ fn reads_sparse_goal_creation_capabilities() {
     assert!(support.supports_egress(EgressPolicy::Offline));
     assert!(!support.supports_egress(EgressPolicy::GuestOnly));
 }
+
+fn decode_goal_fields(
+    version: u64,
+    words: usize,
+    fields: &[(usize, u64)],
+) -> Option<GoalCreateRequest> {
+    let mut wire = goal_create_wire(version);
+    for &(offset, value) in fields {
+        wire[offset] = value.to_le_bytes();
+    }
+    GoalCreateRequest::decode(&wire[..words])
+}
+
+#[test]
+fn goal_reply_limit_retains_explicit_zero() {
+    let denied = decode_goal_fields(1, 11, &[(2, 1)]).unwrap();
+    assert_eq!(denied.policy.options.reply_limit, Some(0));
+    let unlimited = decode_goal_fields(1, 11, &[(3, 17)]).unwrap();
+    assert_eq!(unlimited.policy.options.reply_limit, None);
+}
