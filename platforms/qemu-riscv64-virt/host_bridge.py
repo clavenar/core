@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
 from machine_artifact import (
-    approved_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status,
+    approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status,
 )
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -581,6 +581,8 @@ def main() -> int:
     seeds = lease_options.add_mutually_exclusive_group()
     seeds.add_argument("--input-from-machine", type=Path, help="seed private scratch with a reviewed machine output")
     lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
+    seeds.add_argument("--tree-from-machine", type=Path, help="seed private scratch with an approved tree snapshot")
+    lease_options.add_argument("--tree-sha256", type=digest_argument, help="pin the retained RamFS journal")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
     lease_options.add_argument("--retain-tree", action="store_true", help="retain the confirmed private RamFS journal for owner review")
@@ -599,7 +601,6 @@ def main() -> int:
     actions.add_argument("--export-tree", type=Path, help="copy an approved RamFS journal")
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
     actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
-    parser.add_argument("--tree-sha256", type=digest_argument, help="pin the retained RamFS journal")
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
     actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
@@ -653,8 +654,8 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         return 0
-    if args.tree_sha256 is not None:
-        parser.error("--tree-sha256 requires a tree decision")
+    if bool(args.tree_from_machine) != bool(args.tree_sha256):
+        parser.error("tree handoff requires --tree-from-machine and --tree-sha256")
     if args.export_artifact is not None:
         if args.artifact_sha256 is None or args.output is None:
             parser.error("artifact export requires --artifact-sha256 and --output")
@@ -699,6 +700,13 @@ def main() -> int:
     if args.input_from_machine:
         try:
             base, provenance = approved_seed(args.input_from_machine, args.input_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        args.scratch_tree = True
+    tree_source = None
+    if args.tree_from_machine:
+        try:
+            base, tree_source = approved_tree_seed(args.tree_from_machine, args.tree_sha256)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
@@ -817,6 +825,8 @@ def main() -> int:
                 worker_args.append("--checkpoint-read-only")
         if record and provenance:
             record.update("starting", input_artifact=provenance)
+        if record and tree_source:
+            record.update("starting", input_tree=tree_source)
         if record and release:
             record.update("starting", release=release)
         journal = None

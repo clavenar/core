@@ -421,6 +421,15 @@ def approved_tree(directory, digest):
         return image, machine
 
 
+def approved_tree_seed(directory, digest):
+    image, machine = approved_tree(directory, digest)
+    tree = machine["tree"]
+    return tree_base(image, digest), {
+        "machine_id": machine["machine_id"], "sha256": digest, "generation": tree["generation"],
+        "revision": tree["revision"], "batch_sha256": tree["batch_sha256"],
+    }
+
+
 def export_tree(directory, digest, destination):
     image, machine = approved_tree(directory, digest)
     tree = machine["tree"]
