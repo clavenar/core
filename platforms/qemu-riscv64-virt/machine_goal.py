@@ -507,7 +507,7 @@ class MachineGoal:
                 self.receipt["module_sha256"] = release["local_rank"]["sha256"]
             self.receipt["fuel_limit"] = spec.get("fuel", 32)
 
-    def expect_native_inspection(self, receipt):
+    def expect_native_inspection(self, receipt, *, require_failure_status=False):
         status = receipt.get("terminal_status")
         if status is None:
             return
@@ -515,10 +515,12 @@ class MachineGoal:
             raise ValueError("unknown retained native checkpoint outcome")
         reason = re.escape(NATIVE_FAILURE_REPLIES[status])
         boot, (_, state), _ = INSPECT_NATIVE_SEARCH
-        state = state.replace(b"native-completed", rb"native-(?:failed|completed)")
+        state = state.replace(b"native-completed", b"native-failed" if require_failure_status else rb"native-(?:failed|completed)")
         traffic = rb".*^checkpoint_https_tx_bytes="
-        state = state.replace(traffic, rb"(?:.*^checkpoint_https_terminal=(?P<checkpoint_failure>[a-z-]+)\r?$)?"
-                              + traffic)
+        reason_line = rb".*^checkpoint_https_terminal=(?P<checkpoint_failure>[a-z-]+)\r?$"
+        if not require_failure_status:
+            reason_line = b"(?:" + reason_line + b")?"
+        state = state.replace(traffic, reason_line + traffic)
         self.steps = (boot, ("agent status", state),
                       ("recv --checkpoint hello", rb"(?m)^" + reason + rb"\r?\nread_bytes=0 reply_bytes=1\r?$"))
         self.receipt["expected_failure"] = status

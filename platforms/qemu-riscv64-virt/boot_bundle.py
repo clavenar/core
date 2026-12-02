@@ -85,6 +85,11 @@ def boot_bundle(directory, expected=None):
                 or read_limited(directory / name, len(EMPTY_EXTENDED_TREE)) != EMPTY_EXTENDED_TREE):
             raise ValueError("the packaged extended tree template must be an empty native journal")
         release["extended_tree_template"] = name
+    if "native_checkpoint_status" in metadata:
+        status = metadata["native_checkpoint_status"]
+        if type(status) is not int or status != 1:
+            raise ValueError("unrecognized native checkpoint status version")
+        release["native_checkpoint_status"] = status
     if "reflex_recipe" in metadata:
         if type(metadata["reflex_recipe"]) is not int or metadata["reflex_recipe"] != 1:
             raise ValueError("unrecognized native reflex recipe version")

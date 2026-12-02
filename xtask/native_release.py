@@ -114,6 +114,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
         "ramfs_journal_template": "ramfs-tree.img",
+        "native_checkpoint_status": 1,
         "reflex_recipe": 1,
         "extended_tree_template": "ramfs-extended.img",
         "local_checkpoint_template": "local-checkpoint.img",

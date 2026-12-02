@@ -116,6 +116,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 assert inspected["checkpoint_source"]["restored_from"] == source_record["restored_from"]
             assert inspected["goal"].get("reply_sha256") == checkpoint.get("reply_sha256")
             assert inspected["goal"].get("terminal_status") == checkpoint.get("terminal_status")
+            if failure and target_release.get("native_checkpoint_status") == 1:
+                assert inspected["goal"]["checkpoint_failure"] == failure
             assert inspected["goal"]["checkpoint_policy"] == checkpoint["peer_policy_sha256"]
             assert (source_directory / "checkpoint.img").read_bytes() == saved
             assert status("--cancel-machine", source_directory)["checkpoint"]["state"] == "revoked"
