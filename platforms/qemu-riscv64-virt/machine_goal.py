@@ -448,6 +448,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle):
          f"--wasi-stdin {stdin} --stdin-sha256 {pin}", LAUNCHED),
         ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
         ("recv external", rb"(?m)^Wasm result (?P<measured_bytes>[0-9]+)\r?$"),
+        ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal close", b"goal closed"),
     )
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
@@ -758,8 +759,10 @@ class MachineGoal:
         if ("base_revision" in fields and self.expected_base_revision is not None
                 and fields["base_revision"] != self.expected_base_revision):
             raise ValueError("the guest reviewed a different base revision")
-        if "read_bytes" in fields and fields["read_bytes"] != self.receipt["module_bytes"]:
-            raise ValueError("model read count differs from the admitted module size")
+        if "read_bytes" in fields:
+            expected_reads = self.receipt["module_bytes"] + self.receipt.get("input_bytes", 0)
+            if fields["read_bytes"] != expected_reads:
+                raise ValueError("Wasm read count differs from the admitted module and input sizes")
         if "measured_bytes" in fields:
             fields["measured_bytes"] = int(fields["measured_bytes"])
             if fields["measured_bytes"] != self.receipt["input_bytes"]:
