@@ -111,6 +111,9 @@ def verify_bundle(directory, expected=None):
                                                or metadata["publication_input"] != 1
                                                or metadata.get("publication_backup") not in (2, 3)):
         raise ValueError("unrecognized Hosted publication input capability")
+    if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
+                                        or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
+        raise ValueError("invalid Hosted ledger schema capability")
     return {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
 
 
@@ -182,9 +185,11 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     version = check_output([binaries["clavenard"], "--version"], text=True).strip()
     if not version.startswith(f"clavenard {hosted_version} (protocol "):
         raise ValueError("the Hosted binary version differs from its manifest")
+    schema = int(check_output([binaries["clavenard"], "--ledger-schema"], text=True).strip())
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
+                "ledger_schema": schema,
                 "publication_backup": 3,
                 "publication_input": 1}
     if rebuild_verified:
