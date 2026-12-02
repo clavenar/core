@@ -83,6 +83,12 @@ operator-configured TAP interface. A managed native MCP call records
 its traffic and a durable result. Either architecture can inspect the
 checkpoint offline with the same measured peer policy. [Native MCP with offline recovery](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
 
+A settled native MCP result can be backed up, restored, and inspected
+after revoking its producer. RV64 and AMD64 verify successful replies
+and both typed failures. Inspection attaches a read-only journal to an
+offline guest and confirms the same peer policy and traffic totals.
+[Archive and inspect a native result](docs/qemu-walkthroughs.md#run-and-recover-a-managed-native-mcp-call)
+
 ## Hosted
 
 - An approved static AMD64 worker runs in Bubblewrap with syscall filtering. A delegated profile gives each active goal its own CPU, memory and task limits. The daemon supports up to four configured worker slots and can recover interrupted usage when the original cgroup is available. [Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)

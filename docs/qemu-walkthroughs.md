@@ -1966,6 +1966,29 @@ profile's measured trust anchor. Its machine record reports the recovered
 reply digest and traffic counts. Keep the retained checkpoint private.
 Use `--cancel-machine "$out/native-producer"` to revoke it.
 
+A settled native checkpoint can also be backed up and restored after the
+original producer is revoked. Save the archive in a private local
+directory and record its SHA-256 separately.
+
+```sh
+python3 -B "$host" --backup-native-checkpoint "$out/native-producer" \
+  --checkpoint-sha256 "$checkpoint_pin" --output "$out/native-backup.json"
+backup_pin=$(sha256sum "$out/native-backup.json" | cut -d ' ' -f 1)
+python3 -B "$host" --verify-native-checkpoint-backup "$out/native-backup.json" \
+  --backup-sha256 "$backup_pin"
+python3 -B "$host" --cancel-machine "$out/native-producer"
+python3 -B "$host" --restore-native-checkpoint-backup "$out/native-backup.json" \
+  --backup-sha256 "$backup_pin" --machine-dir "$out/native-restored"
+python3 -B "$host" --bundle "$to_bundle" --bundle-sha256 "$to_pin" \
+  --standalone --lease-ms 15000 --run-goal inspect-native-search \
+  --checkpoint-from-machine "$out/native-restored" --checkpoint-sha256 "$checkpoint_pin" \
+  --machine-dir "$out/native-archive-inspection"
+```
+
+Append `--recover-backup` to the paired verifier to exercise this
+recovery after revoking the producers. For a tool-error fixture also add
+`--expected-failure mcp-tool-failed`.
+
 The `native-probe` and `native-search` goals check an HTTPS response
 without retaining a checkpoint. To set the peer, expected text and
 limits for a native goal, use `--goal-spec` with these fields.
