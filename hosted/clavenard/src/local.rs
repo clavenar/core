@@ -2,12 +2,12 @@
 
 use crate::protocol::{self, Operation, Reply, Request, Response, VERSION};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SOCKET_NAME: &str = "clavenard.sock";
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -123,7 +123,6 @@ pub fn call(runtime: &Path, operation: Operation) -> io::Result<Response> {
     verify_runtime(runtime)?;
     let mut stream = UnixStream::connect(runtime.join(SOCKET_NAME))?;
     verify_peer(&stream)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     protocol::write_request(
         &mut stream,
@@ -132,7 +131,7 @@ pub fn call(runtime: &Path, operation: Operation) -> io::Result<Response> {
             request: operation,
         },
     )?;
-    let response = protocol::read_response(&mut BufReader::new(stream))?;
+    let response = protocol::read_response(&mut frame_reader(&stream))?;
     if response.version != VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -146,9 +145,8 @@ fn serve_connection(mut stream: UnixStream) -> io::Result<()> {
     use protocol::ErrorCode;
 
     verify_peer(&stream)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    let result = match protocol::read_request(&mut BufReader::new(&stream)) {
+    let result = match protocol::read_request(&mut frame_reader(&stream)) {
         Err(_) => Reply::Error {
             code: ErrorCode::InvalidRequest,
             message: "expected a supported request within the frame limit".into(),
@@ -165,6 +163,32 @@ fn serve_connection(mut stream: UnixStream) -> io::Result<()> {
         },
     };
     protocol::write_response(&mut stream, &result.into())
+}
+
+struct TimedRead<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl Read for TimedRead<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "control frame deadline exceeded",
+            ));
+        }
+        self.stream.set_read_timeout(Some(self.deadline - now))?;
+        self.stream.read(buffer)
+    }
+}
+
+fn frame_reader(stream: &UnixStream) -> BufReader<TimedRead<'_>> {
+    BufReader::new(TimedRead {
+        stream,
+        deadline: Instant::now() + TIMEOUT,
+    })
 }
 
 fn verify_runtime(runtime: &Path) -> io::Result<()> {
