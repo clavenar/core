@@ -1,6 +1,6 @@
 //! PCI configuration mechanism one on the reference PC's root bus.
 use super::io::{read_u32, write_u16, write_u32};
-use super::{pvh::BootInfo, serial};
+use super::{boot::BootInfo, serial};
 use crate::drivers::virtio::control::Control;
 use clavenar_kernel_portable::frame::FRAME_SIZE;
 use clavenar_kernel_portable::virtio_pci::Region;

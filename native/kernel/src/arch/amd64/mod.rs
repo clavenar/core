@@ -1,4 +1,5 @@
 mod apic;
+mod boot;
 pub(crate) mod fpu;
 mod images;
 mod io;
@@ -30,7 +31,7 @@ extern "C" fn amd64_main(start_info: usize) -> ! {
     let _ = write!(serial::Writer, "AMD64 task register={selector:#x}\r\n");
     unsafe { trap::install() };
     // SAFETY: The assembly entry preserves EBX until Rust takes ownership.
-    let map = unsafe { pvh::BootInfo::from_loader(start_info) }.expect("invalid PVH memory map");
+    let map = unsafe { pvh::from_loader(start_info) }.expect("invalid PVH memory map");
     let bytes = map.usable_bytes().expect("invalid PVH RAM size");
     let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
     let devices = pci::Devices::discover(&map);

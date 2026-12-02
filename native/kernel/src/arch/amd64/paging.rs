@@ -1,4 +1,4 @@
-use super::pvh::BootInfo;
+use super::boot::BootInfo;
 use crate::memory::address_space::AddressSpace;
 use crate::memory::usercopy::{UserMemory, UserRange};
 use clavenar_kernel_portable::elf;

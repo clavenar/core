@@ -1,5 +1,5 @@
 //! Local xAPIC on the single-CPU QEMU PC.
-use super::{pci::Devices, pvh::BootInfo};
+use super::{boot::BootInfo, pci::Devices};
 use clavenar_kernel_portable::frame::FRAME_SIZE;
 use core::arch::{asm, x86_64::__cpuid};
 use core::sync::atomic::{AtomicUsize, Ordering};
