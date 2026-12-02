@@ -1,6 +1,7 @@
 """Validate a bounded standalone rank experiment against measured native releases."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -10,6 +11,7 @@ from subprocess import TimeoutExpired, run
 import re
 import stat
 import sys
+from time import monotonic_ns
 
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
@@ -99,7 +101,9 @@ def measure(trial, bundle, module, directory):
                "--run-goal", "local-rank", "--rank-result",
                "--rank-counts", *map(str, trial.counts), "--lease-ms", "12000",
                "--machine-dir", record]
+    started = monotonic_ns()
     result = run(command, stdout=-1, stderr=-1, timeout=16, check=False)
+    elapsed = monotonic_ns() - started
     if result.returncode:
         raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
     receipt = decode_json((record / "machine.json").read_bytes())
@@ -114,7 +118,17 @@ def measure(trial, bundle, module, directory):
     return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel,
             "counts": goal["counts"], "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
-            "guest_cpu_ns": goal["cpu_ns"], "score": goal["score"], "result_sha256": goal["result_sha256"]}
+            "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "score": goal["score"], "result_sha256": goal["result_sha256"]}
+
+
+def execute(trials, bundles, module, directory, workers):
+    def launch(trial):
+        return measure(trial, bundles[trial.arch], module, directory)
+
+    started = monotonic_ns()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(launch, trials))
+    return {"workers": workers, "elapsed_ns": monotonic_ns() - started, "trials": results}
 
 
 def main():
@@ -123,6 +137,7 @@ def main():
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
+    parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     options = parser.parse_args()
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
@@ -136,7 +151,7 @@ def main():
         else:
             directory = options.output.resolve()
             directory.mkdir(mode=0o700)
-            report["trials"] = [measure(trial, bundles[trial.arch], module, directory) for trial in trials]
+            report.update(execute(trials, bundles, module, directory, options.workers))
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
