@@ -37,7 +37,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
        clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET
        clavenard publication ABSOLUTE_RUNTIME_DIR approve GOAL REVIEW_SHA256
-       clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status> GOAL
+       clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -190,6 +190,7 @@ fn publication_operation(args: impl Iterator<Item = OsString>) -> io::Result<Ope
         [verb, goal] => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
             match verb.as_str() {
+                "discard" => Ok(Operation::PublicationDiscard { id }),
                 "diff" => Ok(Operation::PublicationDiff { id }),
                 "status" => Ok(Operation::PublicationStatus { id }),
                 _ => Err(invalid()),

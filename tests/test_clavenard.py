@@ -746,6 +746,28 @@ class SandboxTest(unittest.TestCase):
                                  target="approved.bin"), approved)
         self.assertFalse((exports / "approved.bin").exists())
 
+    def test_closing_or_discarding_a_review_leaves_no_publication(self):
+        exports = self.runtime / "exports"
+        self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
+        for action in ("close", "discard"):
+            goal_id = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+            name = action + ".bin"
+            staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target=name)
+            digest = staged["receipt"]["review_sha256"]
+            require(self.runtime, "publication-approve", "publication", id=goal_id, review_sha256=digest)
+            if action == "close":
+                require(self.runtime, "goal-close", "goal", id=goal_id)
+            else:
+                require(self.runtime, "publication-discard", "publication", id=goal_id)
+            discarded = require(self.runtime, "publication-status", "publication", id=goal_id)
+            self.assertEqual(discarded["receipt"]["state"], "discarded")
+            self.assertEqual(require(self.runtime, "publication-discard", "publication", id=goal_id), discarded)
+            self.assertEqual(require(self.runtime, "publication-approve", "error", id=goal_id,
+                                     review_sha256=digest)["code"], "invalid-state")
+            self.assertFalse((exports / name).exists())
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

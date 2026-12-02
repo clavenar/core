@@ -47,6 +47,7 @@ impl ReviewScope {
 pub enum PublicationState {
     Staged,
     Approved,
+    Discarded,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -153,6 +154,21 @@ fn review_sha256(scope: &ReviewScope) -> io::Result<String> {
     digest.update(b"clavenar-publication-create-v1\0");
     digest.update(serde_json::to_vec(scope)?);
     Ok(format!("{:x}", digest.finalize()))
+}
+
+pub fn discard_pending(database: &Connection, id: &GoalId) -> io::Result<()> {
+    let Some(prior) = get(database, id)? else {
+        return Ok(());
+    };
+    if matches!(
+        prior.state,
+        PublicationState::Staged | PublicationState::Approved
+    ) {
+        let mut discarded = prior.clone();
+        discarded.state = PublicationState::Discarded;
+        update(database, &prior, &discarded)?;
+    }
+    Ok(())
 }
 
 pub fn insert(database: &Connection, receipt: &Publication) -> io::Result<()> {

@@ -313,6 +313,7 @@ impl Goals {
             Operation::PublicationApprove { id, review_sha256 } => {
                 self.approve_publication(owner, id, &review_sha256)
             }
+            Operation::PublicationDiscard { id } => self.discard_publication(owner, id),
             Operation::PublicationStatus { id } => self.publication_status(owner, id),
             Operation::ToolReserve {
                 id,
@@ -461,6 +462,12 @@ impl Goals {
                 "the goal no longer accepts new publication approvals",
             );
         }
+        if prior.state == PublicationState::Discarded {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the staged publication has been discarded",
+            );
+        }
         if prior.state == PublicationState::Approved {
             return Reply::Publication { receipt: prior };
         }
@@ -483,6 +490,23 @@ impl Goals {
         }
         let mut receipt = prior.clone();
         receipt.state = PublicationState::Approved;
+        let store = self.store.as_ref().expect("loaded review has a store");
+        match store.update_publication(&prior, &receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
+        }
+    }
+
+    fn discard_publication(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let (_, prior) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
+        };
+        if prior.state == PublicationState::Discarded {
+            return Reply::Publication { receipt: prior };
+        }
+        let mut receipt = prior.clone();
+        receipt.state = PublicationState::Discarded;
         let store = self.store.as_ref().expect("loaded review has a store");
         match store.update_publication(&prior, &receipt) {
             Ok(()) => Reply::Publication { receipt },

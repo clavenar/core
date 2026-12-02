@@ -38,6 +38,9 @@ pub enum Operation {
     PublicationDiff {
         id: GoalId,
     },
+    PublicationDiscard {
+        id: GoalId,
+    },
     PublicationStatus {
         id: GoalId,
     },

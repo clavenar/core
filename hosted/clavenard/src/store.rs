@@ -151,6 +151,9 @@ impl Store {
             ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
             tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         }
+        if summary.state == GoalState::Closed {
+            publication::discard_pending(&tx, &summary.id)?;
+        }
         tx.commit().map_err(io::Error::other)
     }
 
