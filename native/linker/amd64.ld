@@ -11,7 +11,7 @@ SECTIONS {
     /* Keep identity-mapped kernel frames above user text and the user stack. */
     . = 0x01000000;
     __kernel_start = .;
-    .text : { KEEP(*(.text.entry)) *(.text .text.*) } :text
+    .text : { KEEP(*(.multiboot2)) KEEP(*(.text.entry)) *(.text .text.*) } :text
     . = ALIGN(0x1000);
     __rodata_start = .;
     .rodata : { *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*) } :rodata

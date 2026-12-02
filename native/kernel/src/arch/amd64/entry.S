@@ -5,10 +5,38 @@
 .asciz "Xen"
 .long pvh_entry
 
+// Multiboot2 searches the first 32 KiB of the ELF for an aligned header.
+.section .multiboot2,"a",@progbits
+.balign 8
+multiboot_header:
+    .long 0xe85250d6, 0, multiboot_header_end - multiboot_header
+    .long -(0xe85250d6 + multiboot_header_end - multiboot_header)
+    // The alternate physical entry is distinct from the PVH ELF entry.
+    .short 3, 0
+    .long 12, multiboot_entry
+    .balign 8
+    // Require the boot loader's E820-style memory map.
+    .short 1, 0
+    .long 12, 6
+    .balign 8
+    .short 0, 0
+    .long 8
+multiboot_header_end:
+
 .section .text.entry,"ax"
 .code32
 .global pvh_entry
 pvh_entry:
+    xor esi, esi
+    jmp enter_long_mode
+
+multiboot_entry:
+    cli
+    cmp eax, 0x36d76289
+    jne invalid_boot
+    mov esi, eax
+
+enter_long_mode:
     cli
     cld
     mov edi, ebx
@@ -30,6 +58,10 @@ pvh_entry:
     .byte 0xea
     .long long_mode
     .short 8
+
+invalid_boot:
+    hlt
+    jmp invalid_boot
 
 .code64
 long_mode:

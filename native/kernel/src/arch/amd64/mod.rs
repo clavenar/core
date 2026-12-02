@@ -3,6 +3,7 @@ mod boot;
 pub(crate) mod fpu;
 mod images;
 mod io;
+mod multiboot;
 pub(super) mod paging;
 pub(crate) mod pci;
 pub(crate) mod pic;
@@ -21,19 +22,24 @@ use core::panic::PanicInfo;
 
 global_asm!(include_str!("entry.S"));
 
-// SAFETY: The PVH stub calls this symbol with paging and a SysV stack.
+// SAFETY: The firmware entry stubs call here with paging and a SysV stack.
 #[unsafe(no_mangle)]
-extern "C" fn amd64_main(start_info: usize) -> ! {
+extern "C" fn amd64_main(start_info: usize, protocol: u32) -> ! {
     serial::initialize();
     serial::write(crate::BOOT_BANNER.as_bytes());
     // SAFETY: The boot CPU is the sole owner of its GDT, TSS and IDT.
     let selector = unsafe { segments::install() };
     let _ = write!(serial::Writer, "AMD64 task register={selector:#x}\r\n");
     unsafe { trap::install() };
-    // SAFETY: The assembly entry preserves EBX until Rust takes ownership.
-    let map = unsafe { pvh::from_loader(start_info) }.expect("invalid PVH memory map");
-    let bytes = map.usable_bytes().expect("invalid PVH RAM size");
-    let _ = write!(serial::Writer, "PVH usable RAM={bytes:#x} bytes\r\n");
+    // SAFETY: Both entry stubs preserve the loader's mapped information pointer.
+    let (source, map) = match protocol {
+        0 => ("PVH", unsafe { pvh::from_loader(start_info) }),
+        multiboot::MAGIC => ("Multiboot2", unsafe { multiboot::from_loader(start_info) }),
+        _ => panic!("unsupported AMD64 boot protocol"),
+    };
+    let map = map.expect("invalid AMD64 boot memory map");
+    let bytes = map.usable_bytes().expect("invalid AMD64 RAM size");
+    let _ = write!(serial::Writer, "{source} usable RAM={bytes:#x} bytes\r\n");
     let devices = pci::Devices::discover(&map);
     apic::discover(&map, &devices);
     // SAFETY: Only this CPU enters here, before any tasks start.
