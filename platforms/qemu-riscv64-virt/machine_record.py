@@ -130,7 +130,7 @@ def read_status(directory):
                 except (OSError, sqlite3.Error, ValueError):
                     data["accounting"] = {"state": "unconfirmed"}
             if data.get("checkpoint", {}).get("state") == "scratch":
-                data["checkpoint"] = {"state": "discarded"}
+                data["checkpoint"]["state"] = "discarded"
             if "goal" in data:
                 data["goal"]["state"] = "interrupted"
             data.update(state="interrupted", exit_status=None, reconciled_unix_ns=time_ns())

@@ -104,7 +104,10 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
             if checkpoint is not None:
                 checkpoint_disk = Path(directory) / "checkpoint.img"
                 if record:
-                    record.update(record.data["state"], checkpoint={"state": "scratch"})
+                    scratch_state = {"state": "scratch"}
+                    if goal and goal.receipt["definition"] == NATIVE_CHECKPOINT_GOAL:
+                        scratch_state["phase"] = "native-unconfirmed"
+                    record.update(record.data["state"], checkpoint=scratch_state)
                 checkpoint_disk.write_bytes(checkpoint)
                 command = [*command, "--checkpoint-disk", checkpoint_disk]
             if scratch:
@@ -202,6 +205,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         code, result = 1, "failed"
             if checkpoint is not None and record:
                 disposition = {"state": "discarded"}
+                if record.data["checkpoint"].get("phase") == "native-unconfirmed":
+                    disposition.update(phase="native-unconfirmed")
                 if result == "finished" and goal and goal.receipt["definition"] == NATIVE_CHECKPOINT_GOAL:
                     try:
                         evidence = confirm_native_checkpoint(checkpoint_disk, goal.receipt)
