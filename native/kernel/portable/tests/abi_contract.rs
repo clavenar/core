@@ -53,4 +53,5 @@ syscall_numbers! {
     SYS_AGENT_RESUME = 41,
     SYS_AGENT_RUN_SUSPENDED = 42,
     SYS_GOAL_BUDGET = 43,
+    SYS_GOAL_RUN_WITH_REPLY_BUDGET = 44,
 }
