@@ -741,6 +741,9 @@ def export_tree_file(directory, digest, path, destination, expected=None):
     receipt = select_tree_file(base, path, machine["tree"] | {"machine_id": machine["machine_id"]})
     if expected is not None and receipt["sha256"] != expected:
         raise ValueError("the approved tree file differs from the requested digest")
+    publication = organizer_publication(image, machine)
+    if publication is not None and publication["path"] == path:
+        receipt["publication"] = publication
     data = base.files[path.encode("utf-8")]
     install_verified(destination, data, lambda file: verified_bytes(file, receipt), 0o600)
     return receipt
