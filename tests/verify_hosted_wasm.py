@@ -293,17 +293,20 @@ def compare_native_stream(runtime, bundle, architecture, accelerator, manifest, 
     reply_bytes = 4 + stdin["bytes"]
     launch = (
         f"agent run external --wasm-file {stream['name']} --module-sha256 {stream['sha256']} "
-        f"--wasi-stdin {stdin['name']} --stdin-sha256 {stdin['sha256']} --wasi-stdout --fuel 96"
+        f"--wasi-stdin {stdin['name']} --stdin-sha256 {stdin['sha256']} --wasi-stdout"
     )
     with closing(QemuShell(kernel=kernel.path, qemu_args=("-initrd", str(initrd.path)),
                            arch=architecture, accel=accelerator)) as guest:
         guest.read_prompt("packaged WASI stream boot")
-        assert b"goal created 0x" in guest.command(
-            f"goal create --egress offline --agent-sha256 {worker} --read-under /initrd "
-            f"--read-bytes {read_bytes} --reply-bytes {reply_bytes}")
-        assert b"egress=offline" in guest.command("goal status").splitlines()
-        assert b"file granted" in guest.command("goal grant-file --directory /initrd").splitlines()
-        assert b"agent=0x" in guest.command(launch)
+        def start(fuel):
+            assert b"goal created 0x" in guest.command(
+                f"goal create --egress offline --agent-sha256 {worker} --read-under /initrd "
+                f"--read-bytes {read_bytes} --reply-bytes {reply_bytes}")
+            assert b"egress=offline" in guest.command("goal status").splitlines()
+            assert b"file granted" in guest.command("goal grant-file --directory /initrd").splitlines()
+            assert b"agent=0x" in guest.command(f"{launch} --fuel {fuel}")
+
+        start(96)
         assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
         reply = guest.command("recv external").splitlines()
         assert b"Wasm result 0" in reply and b'Wasm stdout "AB\\n"' in reply, reply
@@ -320,10 +323,21 @@ def compare_native_stream(runtime, bundle, architecture, accelerator, manifest, 
         cpu = guest.command("goal budget --last-closed --cpu-ns")
         measured = re.search(rb"(?m)^cpu_ns=([1-9][0-9]*) ", cpu)
         assert measured, cpu
+        start(1)
+        assert b"external exited 0x0000000000000001" in guest.command("wait external").splitlines()
+        denied = guest.command("recv external").splitlines()
+        assert b"Wasm execution limit reached" in denied, denied
+        assert not any(line.startswith(b"Wasm stdout") for line in denied), denied
+        assert b"goal closed" in guest.command("goal close").splitlines()
+        limit = guest.command("goal audit --last-closed --wasm")
+        assert b"reply=fuel-exhausted reply_bytes=0" in limit, limit
+        balance = guest.command("goal budget --last-closed").splitlines()
+        assert f"available={reply_bytes} reserved=0 spent=0".encode() in balance, balance
     return {"architecture": architecture, "accelerator": accelerator,
             "manifest_sha256": release.identity["manifest_sha256"], "kernel_sha256": kernel.digest,
             "initrd_sha256": initrd.digest, "result_sha256": expected["result_sha256"],
-            "read_bytes": read_bytes, "reply_bytes": reply_bytes, "guest_cpu_ns": int(measured[1])}
+            "read_bytes": read_bytes, "reply_bytes": reply_bytes, "guest_cpu_ns": int(measured[1]),
+            "fuel_exhausted_without_reply": True}
 
 
 def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
