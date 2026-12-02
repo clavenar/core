@@ -37,6 +37,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
+            "publication_input": build.get("publication_input"),
             "publication_backup": publication_backup, "native": identities}
 
 
@@ -50,9 +51,15 @@ def run_acceptance(report, options):
         raise ValueError("portable result does not cover the approved deployment")
     if report["publication_backup"] == 2:
         archived = portable.get("publication_archive", {})
-        result_sha256 = portable["native"][0]["result_sha256"]
-        if archived.get("output_sha256") != result_sha256:
-            raise ValueError("the restored Hosted publication differs from the native portable result")
+        result_sha256 = archived.get("output_sha256")
+        if any(result["result_sha256"] != result_sha256 for result in portable["native"]):
+            raise ValueError("the restored Hosted publication differs from the native portable results")
+        if report["publication_input"] == 1:
+            handoff = archived.get("handoff", {})
+            if (handoff.get("input_sha256") != result_sha256
+                    or handoff.get("source_review_sha256") != archived["review_sha256"]
+                    or handoff.get("archive_manifest_sha256") != archived["manifest_sha256"]):
+                raise ValueError("the Hosted Wasm handoff differs from the approved recovered result")
     installed = verify_direct(hosted, options.manifest_sha256)
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")
