@@ -23,10 +23,9 @@ from boot_bundle import verify_release_files
 from qemu_artifacts import newc_archive
 
 
-def verify_managed_goal(bundle, directory):
+def verify_managed_goal(bundle, directory, manifest):
     host = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
     record = directory / "managed-machine"
-    manifest = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
     pins = ["--bundle", bundle, "--bundle-sha256", manifest]
     launch = [sys.executable, host, *pins,
               "--lease-ms", "15000", "--machine-dir", record, "--run-goal", "publish-note"]
@@ -136,8 +135,8 @@ def verify_revoked_machine(pins, directory, host):
     print("Verified a guest deadline and host revocation after review, before publication.")
 
 
-def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None):
-    verify_release_files(bundle)
+def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None, *, manifest_sha256=None):
+    manifest, _ = verify_release_files(bundle, manifest_sha256)
     metadata = json.loads((bundle / "build.json").read_text())
     if metadata["target"] != TARGET or (revision and metadata["git_revision"] != revision):
         raise SystemExit("The bundle target or Git revision differs from the requested build.")
@@ -184,7 +183,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
                 result = guest.command("wait external").splitlines()
                 assert b"external exited 0x000000000000002a" in result, result
 
-        verify_managed_goal(bundle, Path(directory))
+        verify_managed_goal(bundle, Path(directory), manifest)
         target_dir = Path(directory) / "cargo"
         template = bundle / metadata["ramfs_journal_template"]
         journal = Path(directory) / "ramfs-work.img"
@@ -1001,12 +1000,14 @@ def verify_brokered_review(kernel, archive, reviewer_digest, stager_digest, jour
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
+    parser.add_argument("--manifest-sha256", help="pin the exact release checksum manifest")
     parser.add_argument("--revision", help="expected full Git commit ID")
     parser.add_argument("--ollama-model", help="use an installed local Ollama model for the combined run")
     parser.add_argument("--ollama-port", type=int, default=11434, help="Ollama port on 127.0.0.1")
     parser.add_argument("--mcp-port", type=int, help="use a local MCP endpoint for the combined run")
     args = parser.parse_args()
-    verify(args.bundle.resolve(), args.revision, args.ollama_model, args.ollama_port, args.mcp_port)
+    verify(args.bundle.resolve(), args.revision, args.ollama_model, args.ollama_port, args.mcp_port,
+           manifest_sha256=args.manifest_sha256)
 
 
 if __name__ == "__main__":
