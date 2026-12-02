@@ -823,7 +823,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             empty_pin = sha256(b"").hexdigest()
             with self.boot_shell(qemu_args=("-initrd", str(archive))):
                 for bindings, fd, rights in (
-                    ("--wasi-stdout", 1, 64),
+                    ("--wasi-stdout", 1, 80),
                     ("--wasi-stdout", 0, -8),
                     (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 34),
                     ("--wasi-stdin empty.bin", 1, -8),
