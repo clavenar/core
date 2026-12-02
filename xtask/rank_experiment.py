@@ -93,7 +93,7 @@ def approve(trials, bundles):
     return module
 
 
-def measure(trial, bundle, module, directory):
+def measure(trial, bundle, module, directory, resources):
     record = directory / trial.name
     command = [sys.executable, "-B", PLATFORM / "host_bridge.py",
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
@@ -101,8 +101,10 @@ def measure(trial, bundle, module, directory):
                "--run-goal", "local-rank", "--rank-result",
                "--rank-counts", *map(str, trial.counts), "--lease-ms", "12000",
                "--machine-dir", record]
+    if resources:
+        command.extend(["--systemd-resources", "--max-tasks", "32", "--memory-mib", "384", "--cpu-percent", "100"])
     started = monotonic_ns()
-    result = run(command, stdout=-1, stderr=-1, timeout=16, check=False)
+    result = run(command, capture_output=True, timeout=16, check=False)
     elapsed = monotonic_ns() - started
     if result.returncode:
         raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
@@ -115,15 +117,19 @@ def measure(trial, bundle, module, directory):
             or goal["read_bytes"] != goal["module_bytes"] or goal["cpu_ns"] <= 0
             or result.stdout != output):
         raise ValueError(f"rank trial {trial.name} differs from the admitted plan")
+    host_usage = receipt.get("resource_usage") if resources else None
+    if resources and (not host_usage or host_usage["cpu_usec"] <= 0
+                      or receipt["cgroup"]["state"] != "released"):
+        raise ValueError(f"rank trial {trial.name} did not finish its delegated accounting")
     return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel,
             "counts": goal["counts"], "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
-            "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "score": goal["score"], "result_sha256": goal["result_sha256"]}
+            "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage, "score": goal["score"], "result_sha256": goal["result_sha256"]}
 
 
-def execute(trials, bundles, module, directory, workers):
+def execute(trials, bundles, module, directory, workers, resources):
     def launch(trial):
-        return measure(trial, bundles[trial.arch], module, directory)
+        return measure(trial, bundles[trial.arch], module, directory, resources)
 
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -138,6 +144,7 @@ def main():
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--resources", action="store_true", help="measure each delegated machine cgroup")
     options = parser.parse_args()
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
@@ -151,7 +158,7 @@ def main():
         else:
             directory = options.output.resolve()
             directory.mkdir(mode=0o700)
-            report.update(execute(trials, bundles, module, directory, options.workers))
+            report.update(execute(trials, bundles, module, directory, options.workers, options.resources))
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
