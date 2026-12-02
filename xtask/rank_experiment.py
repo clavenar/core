@@ -127,6 +127,22 @@ def measure(trial, bundle, module, directory, resources):
             "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage, "score": goal["score"], "result_sha256": goal["result_sha256"]}
 
 
+def compare(results):
+    groups = {}
+    for trial in results:
+        counts = tuple(trial["counts"])
+        groups.setdefault(counts, []).append(trial)
+    comparisons = []
+    for counts, trials in groups.items():
+        digests = {trial["result_sha256"] for trial in trials}
+        if len(digests) != 1:
+            raise ValueError(f"rank result differs for admitted counts {counts}")
+        if len(trials) > 1:
+            comparisons.append({"counts": list(counts), "result_sha256": trials[0]["result_sha256"],
+                                "trials": [trial["name"] for trial in trials]})
+    return comparisons
+
+
 def execute(trials, bundles, module, directory, workers, resources):
     def launch(trial):
         return measure(trial, bundles[trial.arch], module, directory, resources)
@@ -134,7 +150,8 @@ def execute(trials, bundles, module, directory, workers, resources):
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(launch, trials))
-    return {"workers": workers, "elapsed_ns": monotonic_ns() - started, "trials": results}
+    return {"workers": workers, "elapsed_ns": monotonic_ns() - started,
+            "trials": results, "comparisons": compare(results)}
 
 
 def main():
