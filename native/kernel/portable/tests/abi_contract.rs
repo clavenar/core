@@ -21,4 +21,5 @@ syscall_numbers! {
     SYS_WRITE = 9,
     SYS_UNLINK = 10,
     SYS_MKDIR = 11,
+    SYS_CHDIR = 12,
 }
