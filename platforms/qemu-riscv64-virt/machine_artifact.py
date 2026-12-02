@@ -735,6 +735,11 @@ def select_tree_file(base, path, tree):
             "tree_sha256": tree["sha256"], "machine_id": tree["machine_id"]}
 
 
+def tree_origin_machine(machine):
+    restored = machine.get("restored_from", {})
+    return restored.get("origin_machine_id", restored.get("source_machine_id", machine["machine_id"]))
+
+
 def export_tree_file(directory, digest, path, destination, expected=None):
     image, machine = approved_tree(directory, digest)
     base = tree_base(image, digest)
@@ -746,7 +751,7 @@ def export_tree_file(directory, digest, path, destination, expected=None):
         receipt["publication"] = publication
     if re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", path):
         restored = machine.get("restored_from", {})
-        source = receipt.get("publication", {}).get("machine_id", restored.get("source_machine_id", machine["machine_id"]))
+        source = receipt.get("publication", {}).get("machine_id", tree_origin_machine(machine))
         native_tree = {"source_machine_id": source, "approved_machine_id": machine["machine_id"],
                        "tree_sha256": digest, "guest_path": path, "file_sha256": receipt["sha256"]}
         if restored:
