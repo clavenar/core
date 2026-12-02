@@ -1,4 +1,4 @@
-"""Exercise compatible RV64 and AMD64 release bundles in both directions."""
+"""Exercise native release interoperability and pinned upgrades."""
 
 import argparse
 from contextlib import closing
@@ -567,18 +567,21 @@ if __name__ == "__main__":
     parser.add_argument("second", type=Path)
     parser.add_argument("--first-sha256", help="pin the first release checksum manifest")
     parser.add_argument("--second-sha256", help="pin the second release checksum manifest")
-    parser.add_argument("--revision", help="expected full source revision for both releases")
+    parser.add_argument("--revision", help="expected full source revision of the pair or upgrade candidate")
     parser.add_argument("--upgrade", action="store_true", help="verify the first release as the previous native version")
     parser.add_argument("--json", action="store_true", help="print the measured native recovery evidence")
     args = parser.parse_args()
     if args.upgrade and (args.first_sha256 is None or args.second_sha256 is None):
         parser.error("native upgrade verification requires both release pins")
-    first = release(args.first.resolve(), args.first_sha256)
-    second = release(args.second.resolve(), args.second_sha256)
-    if args.upgrade:
-        report = verify_upgrade(first, second, args.revision)
-    else:
-        report = verify_pair(first, second, args.revision)
+    try:
+        first = release(args.first.resolve(), args.first_sha256)
+        second = release(args.second.resolve(), args.second_sha256)
+        if args.upgrade:
+            report = verify_upgrade(first, second, args.revision)
+        else:
+            report = verify_pair(first, second, args.revision)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     if args.json:
         print(json.dumps(report, sort_keys=True))
     elif args.upgrade:
