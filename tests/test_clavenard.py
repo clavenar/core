@@ -179,7 +179,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 14)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 15)
 
     def test_grant_input_checks_native_export_identity_and_byte_count(self):
         data = b"reviewed native input"
@@ -1193,6 +1193,30 @@ class McpTest(unittest.TestCase):
                 return result
             self.assertLess(monotonic(), deadline)
             sleep(0.02)
+
+    def test_offline_goal_has_no_provider_reservations(self):
+        with mcp_search_fixture() as (port, calls):
+            args = self.arguments(port)
+            with serve(self.runtime, *args):
+                definition, = require(self.runtime, "definitions", "definitions")["agents"]
+                goal = create(self.runtime, definition=definition["pin"], egress="offline")
+                self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["egress"], "offline")
+                requests = (
+                    ("model-reserve", {"request_id": self.plan, "tokens": 12}),
+                    ("model-dispatch", {"request_id": self.plan}),
+                    ("tool-reserve", {"request_id": self.request_id, "plan_id": self.plan}),
+                    ("tool-dispatch", {"request_id": self.request_id}),
+                )
+                for operation, fields in requests:
+                    with self.subTest(operation=operation):
+                        refusal = require(self.runtime, operation, "error", id=goal, **fields)
+                        self.assertEqual(refusal["code"], "forbidden")
+                        self.assertIn("offline goal", refusal["message"])
+                require(self.runtime, "goal-close", "goal", id=goal)
+                audit = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]["record"]
+                self.assertEqual(audit["model_operations"], [])
+                self.assertEqual(audit["tool_operations"], [])
+            self.assertEqual(calls, [])
 
     def test_pinned_mcp_call_is_settled_once(self):
         with mcp_search_fixture() as (port, calls):

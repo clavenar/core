@@ -21,7 +21,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-pub const SCHEMA_VERSION: u32 = 14;
+// Schema 15 adds the offline goal policy to the stored summary.
+pub const SCHEMA_VERSION: u32 = 15;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -670,7 +671,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=13)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=14)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 

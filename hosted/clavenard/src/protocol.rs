@@ -6,7 +6,7 @@ use crate::cgroup::ResourceUsage;
 use crate::checkpoint::Checkpoint;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::events::{EventLog, EventQuery};
-use crate::goals::{GoalId, GoalSummary};
+use crate::goals::{EgressPolicy, GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::publication::Publication;
 use crate::reflex::{Metrics, Rule, Watch};
@@ -100,6 +100,8 @@ pub enum Operation {
         timeout_ms: Option<u32>,
         cpu_ms: Option<u32>,
         definition: Option<DefinitionPin>,
+        #[serde(default, skip_serializing_if = "EgressPolicy::permits_providers")]
+        egress: EgressPolicy,
     },
     GoalForget {
         id: GoalId,

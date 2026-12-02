@@ -56,12 +56,28 @@ impl TryFrom<String> for GoalId {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EgressPolicy {
+    #[default]
+    GrantControlled,
+    Offline,
+}
+
+impl EgressPolicy {
+    pub const fn permits_providers(&self) -> bool {
+        matches!(self, Self::GrantControlled)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct GoalSummary {
     pub id: GoalId,
     pub name: String,
     pub state: GoalState,
+    #[serde(default, skip_serializing_if = "EgressPolicy::permits_providers")]
+    pub egress: EgressPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_generation: Option<u32>,
     pub timeout_ms: u32,
@@ -475,7 +491,8 @@ impl Goals {
                 timeout_ms,
                 cpu_ms,
                 definition,
-            } => self.create(owner, name, timeout_ms, cpu_ms, definition),
+                egress,
+            } => self.create(owner, name, timeout_ms, cpu_ms, definition, egress),
             Operation::GoalClose { id } => self.close(owner, &id),
             Operation::GoalForget { id, audit_sha256 } => {
                 self.forget(owner, id, audit_sha256.as_deref())
@@ -532,6 +549,7 @@ impl Goals {
         timeout_ms: Option<u32>,
         cpu_ms: Option<u32>,
         definition: Option<DefinitionPin>,
+        egress: EgressPolicy,
     ) -> Reply {
         if definition
             .as_ref()
@@ -596,6 +614,7 @@ impl Goals {
             id,
             name,
             state: GoalState::Ready,
+            egress,
             checkpoint_generation: None,
             timeout_ms,
             definition,

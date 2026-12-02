@@ -288,6 +288,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
         timeout_ms,
         cpu_ms,
         definition,
+        egress: Default::default(),
     })
 }
 
