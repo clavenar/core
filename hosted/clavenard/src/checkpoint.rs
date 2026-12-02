@@ -3,7 +3,7 @@
 use crate::events;
 use crate::goals::{GoalId, GoalState, GoalSummary};
 use crate::ledger::{self, EffectState, Reservation};
-use crate::sandbox::InputReceipt;
+use crate::sandbox::{InputReceipt, InputState};
 use crate::tool_ledger::{self, ToolReceipt};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,14 @@ pub struct Manifest {
 pub struct Checkpoint {
     pub sha256: String,
     pub manifest: Manifest,
+}
+
+impl Manifest {
+    pub fn required_input(&self) -> Option<&InputReceipt> {
+        self.input
+            .as_ref()
+            .filter(|input| matches!(input.state, InputState::Issued | InputState::Discarded))
+    }
 }
 
 pub fn capture(

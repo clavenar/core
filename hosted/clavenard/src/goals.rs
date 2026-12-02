@@ -1433,10 +1433,29 @@ impl Goals {
                 "the goal cannot accept a new input grant",
             );
         }
+        if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
+            let checkpoint = match store.checkpoint(&id) {
+                Ok(checkpoint) => checkpoint,
+                Err(error) => return persistence_error(error),
+            };
+            if checkpoint
+                .as_ref()
+                .filter(|checkpoint| {
+                    checkpoint.manifest.goal.checkpoint_generation == Some(generation)
+                })
+                .and_then(|checkpoint| checkpoint.manifest.required_input())
+                .is_some_and(|expected| !expected.matches_payload(data, tool.as_ref()))
+            {
+                return Reply::error(
+                    ErrorCode::Forbidden,
+                    "the input differs from the logical checkpoint",
+                );
+            }
+        }
         if let Some(grant) = &goal.input
             && grant.receipt.state == InputState::Issued
         {
-            return if grant.matches(data, tool.as_ref()) {
+            return if grant.receipt.matches_payload(data, tool.as_ref()) {
                 Reply::GoalInput {
                     id,
                     input: grant.receipt.clone(),

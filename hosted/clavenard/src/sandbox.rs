@@ -72,6 +72,14 @@ pub struct InputReceipt {
     pub tool: Option<ToolEvidence>,
 }
 
+impl InputReceipt {
+    pub fn matches_payload(&self, bytes: &[u8], tool: Option<&ToolEvidence>) -> bool {
+        tool == self.tool.as_ref()
+            && usize::from(self.bytes) == bytes.len()
+            && self.sha256 == format!("{:x}", Sha256::digest(bytes))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InputState {
@@ -111,12 +119,6 @@ impl InputGrant {
                 tool,
             },
         })
-    }
-
-    pub fn matches(&self, bytes: &[u8], tool: Option<&ToolEvidence>) -> bool {
-        tool == self.receipt.tool.as_ref()
-            && usize::from(self.receipt.bytes) == bytes.len()
-            && self.receipt.sha256 == format!("{:x}", Sha256::digest(bytes))
     }
 
     pub fn dispatch(&mut self) {

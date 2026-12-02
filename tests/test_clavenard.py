@@ -1327,6 +1327,30 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-resume", "goal", id=goal_id,
                                      generation=1, checkpoint_sha256=sha)["goal"]["state"], "ready")
 
+    def test_reissue_checkpoint_input_only_with_the_original_contents(self):
+        state = self.runtime / "state"
+        settings = self.runtime / "profile.json"
+        profile = {"version": 1, "launcher": LAUNCHER, "arguments": ["input"],
+                   "worker": {"file": str(self.worker), "sha256": self.worker_pin}}
+        args = "--sandbox", settings, "--state", state
+        settings.write_text(json.dumps(profile))
+        wire = b"original snapshot"
+        with serve(self.runtime, *args):
+            goal_id = create(self.runtime)
+            original = require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=wire.hex())
+            require(self.runtime, "goal-pause", "goal", id=goal_id)
+        with serve(self.runtime, *args):
+            require(self.runtime, "goal-resume", "goal", id=goal_id, generation=1)
+            blocked = require(self.runtime, "goal-grant-input", "error", id=goal_id, data_hex=b"other snapshot".hex())
+            self.assertEqual(blocked["code"], "forbidden")
+            restored = require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=wire.hex())
+            self.assertEqual(restored["input"]["sha256"], original["input"]["sha256"])
+            self.assertNotEqual(restored["input"]["grant_id"], original["input"]["grant_id"])
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+            result = require(self.runtime, "goal-result", "goal-result", id=goal_id)
+            self.assertEqual(bytes.fromhex(result["stdout_hex"]), wire)
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)
