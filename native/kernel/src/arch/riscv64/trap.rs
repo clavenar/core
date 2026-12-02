@@ -333,10 +333,10 @@ fn service_interrupts(
             journal,
         ) {
             (0, ..) => {}
-            (plic::UART_SOURCE, ..) => {
+            (source, ..) if source == uart::interrupt_source() => {
                 // Keep the bytes queued until the shell retries its read.
                 uart::set_receive_interrupt(false);
-                plic::complete(plic::UART_SOURCE);
+                plic::complete(source);
                 scheduler.wake_console();
             }
             (source, Some(nic), ..) if source == nic.interrupt_source() => {

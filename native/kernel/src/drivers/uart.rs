@@ -6,6 +6,7 @@ use crate::memory::{frame::FRAME_SIZE, sv39};
 const QEMU_BASE: usize = 0x1000_0000;
 static BASE: AtomicUsize = AtomicUsize::new(QEMU_BASE);
 static SHIFT: AtomicU32 = AtomicU32::new(0);
+static INTERRUPT: AtomicU32 = AtomicU32::new(10);
 const INTERRUPT_ENABLE: usize = 1;
 const LINE_STATUS: usize = 5;
 const RX_INTERRUPT: u8 = 1 << 0;
@@ -15,8 +16,8 @@ const TX_READY: u8 = 1 << 5;
 /// # Safety
 /// The boot hart must supply an initialized UART from the platform firmware.
 /// Configure it before console access and before enabling interrupts.
-pub(crate) unsafe fn configure(base: u64, bytes: u64, shift: u32) -> Option<()> {
-    if shift > 3 {
+pub(crate) unsafe fn configure(base: u64, bytes: u64, shift: u32, interrupt: u32) -> Option<()> {
+    if shift > 3 || !(1..32).contains(&interrupt) {
         return None;
     }
     let base = usize::try_from(base).ok()?;
@@ -30,11 +31,16 @@ pub(crate) unsafe fn configure(base: u64, bytes: u64, shift: u32) -> Option<()> 
     }
     BASE.store(base, Ordering::Relaxed);
     SHIFT.store(shift, Ordering::Relaxed);
+    INTERRUPT.store(interrupt, Ordering::Relaxed);
     Some(())
 }
 
 pub(crate) fn mmio_page() -> usize {
     BASE.load(Ordering::Relaxed) & !(FRAME_SIZE - 1)
+}
+
+pub(crate) fn interrupt_source() -> u32 {
+    INTERRUPT.load(Ordering::Relaxed)
 }
 
 fn register(index: usize) -> usize {

@@ -28,19 +28,32 @@ pub(crate) unsafe fn contains_ram(blob: *const u8, range: Range<usize>) -> bool 
 /// on the boot hart before touching UART registers or enabling paging.
 pub(crate) unsafe fn select_console(blob: *const u8) -> Option<()> {
     // SAFETY: The caller supplies the complete firmware DTB.
-    let console = unsafe { firmware_tree(blob) }?.console_uart()?;
-    if console.interrupt != plic::UART_SOURCE {
+    let tree = unsafe { firmware_tree(blob) }?;
+    let console = tree.console_uart()?;
+    if console.interrupt_parent
+        != tree.plic_handle(plic::BASE as u64, plic::REGISTER_BYTES as u64)?
+    {
         return None;
     }
     // SAFETY: The firmware provided the initialized byte-wide UART.
-    unsafe { uart::configure(console.base, console.bytes, console.register_shift) }
+    unsafe {
+        uart::configure(
+            console.base,
+            console.bytes,
+            console.register_shift,
+            console.interrupt,
+        )
+    }
 }
 
 /// # Safety
 /// The boot hart supplies a readable DTB describing accessible VirtIO registers.
 pub(crate) unsafe fn select_virtio(blob: *const u8) -> Option<()> {
     // SAFETY: Firmware provides the DTB and its accessible MMIO windows.
-    unsafe { configure_mmio(&firmware_tree(blob)?) }
+    let tree = unsafe { firmware_tree(blob) }?;
+    let controller = tree.plic_handle(plic::BASE as u64, plic::REGISTER_BYTES as u64)?;
+    // SAFETY: The chosen windows use the platform PLIC.
+    unsafe { configure_mmio(&tree, controller) }
 }
 
 /// # Safety

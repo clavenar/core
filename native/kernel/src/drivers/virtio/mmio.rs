@@ -70,10 +70,13 @@ impl WindowSlot {
 /// # Safety
 /// The boot hart configures the slots once from firmware before device access.
 /// The firmware descriptions must refer to accessible MMIO registers.
-pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>) -> Option<()> {
+pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>, controller: u32) -> Option<()> {
     let mut windows: [Option<Device>; MAX_MMIO_WINDOWS] = [const { None }; MAX_MMIO_WINDOWS];
     let mut count = 0;
     tree.virtio_mmio(|window| {
+        if window.interrupt_parent != controller {
+            return Some(());
+        }
         let base = usize::try_from(window.base).ok()?;
         let bytes = usize::try_from(window.bytes).ok()?;
         if base == 0
@@ -81,7 +84,7 @@ pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>) -> Option<()> {
             || base == uart::mmio_page()
             || !(CONFIG..=FRAME_SIZE).contains(&bytes)
             || !(1..32).contains(&window.interrupt)
-            || window.interrupt == plic::UART_SOURCE
+            || window.interrupt == uart::interrupt_source()
             || windows[..count]
                 .iter()
                 .flatten()
@@ -139,7 +142,6 @@ impl Device {
     }
 
     pub(super) fn set_interrupt(&self, enabled: bool) {
-        use crate::drivers::plic;
         if enabled {
             plic::enable(self.interrupt_source());
         } else {

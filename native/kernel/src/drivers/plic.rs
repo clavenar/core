@@ -1,22 +1,22 @@
 use core::ptr::{without_provenance, without_provenance_mut};
 
-use crate::arch::order_device_accesses;
+use crate::{arch::order_device_accesses, drivers::uart};
 
 // The single-hart QEMU virt PLIC assigns context 1 to hart 0 supervisor mode.
-const BASE: usize = 0x0c00_0000;
+pub(crate) const BASE: usize = 0x0c00_0000;
 const ENABLE_PAGE: usize = BASE + 0x2000;
 const CONTEXT_PAGE: usize = BASE + 0x20_1000;
 const ENABLE: usize = ENABLE_PAGE + 0x80;
 const THRESHOLD: usize = CONTEXT_PAGE;
 const CLAIM_COMPLETE: usize = CONTEXT_PAGE + 4;
 
-pub(crate) const UART_SOURCE: u32 = 10;
+pub(crate) const REGISTER_BYTES: usize = CLAIM_COMPLETE - BASE + size_of::<u32>();
 pub(crate) const MMIO_PAGES: [usize; 3] = [BASE, ENABLE_PAGE, CONTEXT_PAGE];
 
 pub(crate) fn configure_uart() {
     write(THRESHOLD, 0);
     write(ENABLE, 0);
-    enable(UART_SOURCE);
+    enable(uart::interrupt_source());
 }
 
 pub(crate) fn enable(source: u32) {

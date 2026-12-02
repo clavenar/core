@@ -1316,12 +1316,19 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertIn(b"writes=available", durable)
 
             unsupported = original.replace(b"virtio,mmio\0", b"virtio,omit\0")
-            self.assertNotEqual(unsupported, original)
-            dtb.write_bytes(unsupported)
-            with self.boot_shell(journal, qemu_args=args) as boot:
-                self.assertNotIn(b"virtio block sectors=", boot)
-                self.expect_line("goal status --durable", b"durable journal unavailable")
-                self.expect_line("cat /hello.txt", HELLO_TEXT)
+            structure, strings = unpack_from(">II", original, 8)
+            key = original.index(b"interrupt-parent\0", strings) - strings
+            property_header = pack(">III", 3, 4, key)
+            plic_property = original.index(property_header, structure, strings)
+            value = original[plic_property:plic_property + 16]
+            wrong_controller = original.replace(value, property_header + pack(">I", 0x7ffffffe))
+            for modified in (unsupported, wrong_controller):
+                self.assertNotEqual(modified, original)
+                dtb.write_bytes(modified)
+                with self.boot_shell(journal, qemu_args=args) as boot:
+                    self.assertNotIn(b"virtio block sectors=", boot)
+                    self.expect_line("goal status --durable", b"durable journal unavailable")
+                    self.expect_line("cat /hello.txt", HELLO_TEXT)
 
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"

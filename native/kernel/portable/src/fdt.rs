@@ -28,6 +28,7 @@ pub struct ConsoleUart {
     pub bytes: u64,
     pub register_shift: u32,
     pub interrupt: u32,
+    pub interrupt_parent: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -35,6 +36,7 @@ pub struct MmioWindow {
     pub base: u64,
     pub bytes: u64,
     pub interrupt: u32,
+    pub interrupt_parent: u32,
 }
 
 enum Event<'a> {
@@ -57,6 +59,10 @@ struct MmioNode<'a> {
     status: Option<&'a [u8]>,
     reg: Option<&'a [u8]>,
     interrupts: Option<&'a [u8]>,
+    interrupt_parent: Option<&'a [u8]>,
+    interrupt_controller: Option<&'a [u8]>,
+    interrupt_cells: Option<&'a [u8]>,
+    phandle: Option<&'a [u8]>,
 }
 
 impl<'a> DeviceTree<'a> {
@@ -149,11 +155,82 @@ impl<'a> DeviceTree<'a> {
             bytes,
             register_shift: self.word_property(path, b"reg-shift", Some(0))?,
             interrupt: self.word_property(path, b"interrupts", None)?,
+            interrupt_parent: self.interrupt_parent(path)?,
         })
     }
 
     /// Visit enabled VirtIO transports directly under the root or a directly mapped bus.
     pub fn virtio_mmio(&self, mut visit: impl FnMut(MmioWindow) -> Option<()>) -> Option<()> {
+        self.direct_nodes(|parent, node| {
+            if compatible(node.compatible, b"virtio,mmio") && enabled(node.status) {
+                let cells = self.direct_bus_cells(parent)?;
+                let (base, bytes) = mmio_range(node.reg?, cells)?;
+                let interrupt_parent = match node.interrupt_parent {
+                    Some(value) => phandle(value)?,
+                    None => self.interrupt_parent(parent)?,
+                };
+                visit(MmioWindow {
+                    base,
+                    bytes,
+                    interrupt: u32::from_be_bytes(node.interrupts?.try_into().ok()?),
+                    interrupt_parent,
+                })?;
+            }
+            Some(())
+        })
+    }
+
+    /// Identify the described interrupt controller at the platform PLIC address.
+    pub fn plic_handle(&self, base: u64, minimum_bytes: u64) -> Option<u32> {
+        let mut handle = None;
+        self.direct_nodes(|parent, node| {
+            if enabled(node.status)
+                && (compatible(node.compatible, b"riscv,plic0")
+                    || compatible(node.compatible, b"sifive,plic-1.0.0"))
+            {
+                let (address, bytes) = mmio_range(node.reg?, self.direct_bus_cells(parent)?)?;
+                if address == base {
+                    if bytes < minimum_bytes
+                        || node.interrupt_controller != Some(b"")
+                        || node.interrupt_cells != Some(&1_u32.to_be_bytes())
+                        || handle.replace(phandle(node.phandle?)?).is_some()
+                    {
+                        return None;
+                    }
+                }
+            }
+            Some(())
+        })?;
+        let handle = handle?;
+        let mut uses = 0;
+        self.walk(|_, event| {
+            if let Event::Property(b"phandle", value) = event
+                && phandle(value) == Some(handle)
+            {
+                uses += 1;
+            }
+            Some(())
+        })?;
+        (uses == 1).then_some(handle)
+    }
+
+    fn interrupt_parent(&self, mut path: &[u8]) -> Option<u32> {
+        loop {
+            if let Some(value) = self.find_property(path, b"interrupt-parent")? {
+                return phandle(value);
+            }
+            if path.is_empty() {
+                return None;
+            }
+            let parent_end = path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+            path = &path[..parent_end];
+        }
+    }
+
+    fn direct_nodes(
+        &self,
+        mut visit: impl FnMut(&'a [u8], MmioNode<'a>) -> Option<()>,
+    ) -> Option<()> {
         let mut nodes: [Option<MmioNode<'a>>; 2] = [None, None];
         self.walk(|depth, event| {
             let Some(index) = depth.checked_sub(2).filter(|&index| index < nodes.len()) else {
@@ -173,6 +250,10 @@ impl<'a> DeviceTree<'a> {
                         b"status" => &mut node.status,
                         b"reg" => &mut node.reg,
                         b"interrupts" => &mut node.interrupts,
+                        b"interrupt-parent" => &mut node.interrupt_parent,
+                        b"interrupt-controller" => &mut node.interrupt_controller,
+                        b"#interrupt-cells" => &mut node.interrupt_cells,
+                        b"phandle" => &mut node.phandle,
                         _ => return Some(()),
                     };
                     if field.replace(value).is_some() {
@@ -181,20 +262,12 @@ impl<'a> DeviceTree<'a> {
                 }
                 Event::End => {
                     let node = nodes[index].take()?;
-                    if compatible(node.compatible, b"virtio,mmio") && enabled(node.status) {
-                        let parent = if index == 0 {
-                            b""
-                        } else {
-                            nodes[0].as_ref()?.name
-                        };
-                        let cells = self.direct_bus_cells(parent)?;
-                        let (base, bytes) = mmio_range(node.reg?, cells)?;
-                        visit(MmioWindow {
-                            base,
-                            bytes,
-                            interrupt: u32::from_be_bytes(node.interrupts?.try_into().ok()?),
-                        })?;
-                    }
+                    let parent = if index == 0 {
+                        b""
+                    } else {
+                        nodes[0].as_ref()?.name
+                    };
+                    visit(parent, node)?;
                 }
             }
             Some(())
@@ -407,6 +480,11 @@ impl<'a> DeviceTree<'a> {
 
 fn enabled(status: Option<&[u8]>) -> bool {
     status.is_none_or(|status| status == b"okay\0")
+}
+
+fn phandle(bytes: &[u8]) -> Option<u32> {
+    let handle = u32::from_be_bytes(bytes.try_into().ok()?);
+    (handle != 0 && handle != u32::MAX).then_some(handle)
 }
 
 fn compatible(value: Option<&[u8]>, expected: &[u8]) -> bool {

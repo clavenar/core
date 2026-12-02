@@ -727,13 +727,14 @@ before it initializes devices or the allocator if the check fails.
 
 The RV64 console follows `/chosen/stdout-path` to a supported byte-wide
 16550 UART, including a path given through `/aliases`. The selected port
-needs a directly mapped register range and the `virt` UART interrupt line.
-QEMU `virt` also boots with its default port when the firmware console
-description is unavailable.
+needs a directly mapped register range and an interrupt routed to the
+platform's PLIC. QEMU `virt` also boots with its default port when the
+firmware console description is unavailable.
 [Chosen console path](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#chosen-node) · [16550 binding](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/serial/8250.yaml)
 
-RV64 probes the enabled `virtio,mmio` windows advertised by firmware.
-It uses their declared register spans and PLIC interrupt numbers.
+RV64 probes enabled `virtio,mmio` windows routed to the platform's PLIC.
+The kernel checks the interrupt controller's firmware identity and uses
+the selected devices' advertised register spans and interrupt numbers.
 [VirtIO MMIO binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/virtio/mmio.yaml)
 
 For an unoptimized build with debug symbols, replace `--release` in
