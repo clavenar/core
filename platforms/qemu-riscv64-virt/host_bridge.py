@@ -28,7 +28,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_se
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
-from machine_tree_backup import backup_tree, restore_tree_backup, upgrade_tree, verify_tree_backup
+from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_backup, upgrade_tree, verify_tree_backup
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
@@ -609,6 +609,7 @@ def main() -> int:
     actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
     actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
     actions.add_argument("--tree-inventory", type=Path, help="list paths and hashes in a retained tree")
+    actions.add_argument("--prune-tree-history", type=Path, help="copy an approved tree with only its latest committed slot")
     actions.add_argument("--upgrade-tree", type=Path, help="copy an approved legacy tree into the extended format")
     actions.add_argument("--restore-tree-backup", type=Path, help="restore a pinned tree into a new owner review")
     actions.add_argument("--verify-tree-backup", type=Path, help="verify a pinned native tree backup offline")
@@ -666,6 +667,15 @@ def main() -> int:
         return 0
     if args.tree_review_ms is not None and not 1 <= args.tree_review_ms < 2**43:
         parser.error("--tree-review-ms requires a positive duration below 2^43 ms")
+    if args.prune_tree_history is not None:
+        if args.tree_sha256 is None or args.machine_dir is None or args.lease_ms is not None:
+            parser.error("tree history pruning requires --tree-sha256 and a new --machine-dir")
+        try:
+            print(json.dumps(prune_tree_history(args.prune_tree_history, args.tree_sha256,
+                                                args.machine_dir, args.tree_review_ms), sort_keys=True))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
     if args.upgrade_tree is not None:
         if args.tree_sha256 is None or args.machine_dir is None or args.lease_ms is not None:
             parser.error("tree upgrade requires --tree-sha256 and a new --machine-dir")
@@ -867,7 +877,7 @@ def main() -> int:
         parser.error("--rank-result requires a public rank goal without attached data disks")
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
     if args.tree_review_ms is not None and not args.retain_tree:
-        parser.error("--tree-review-ms requires a tree retention, restore or upgrade")
+        parser.error("--tree-review-ms requires an operation that retains a tree for review")
     if args.extended_tree:
         if not args.scratch_tree or base is not None:
             parser.error("--extended-tree requires a blank scratch tree")

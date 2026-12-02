@@ -9,7 +9,7 @@ from boot_bundle import read_limited
 from host_json import decode_json
 
 from machine_artifact import (
-    TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, latest_tree, retain_tree,
+    TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, latest_tree, pruned_tree_image, retain_tree,
     tree_receipt, upgraded_tree_image,
 )
 from machine_record import MachineRecord, runtime_directory
@@ -81,6 +81,13 @@ def upgrade_tree(directory, digest, target, review_ms=None):
     storage = {**machine["storage"], "checksum": f"{latest.checksum:08x}"}
     return retain_offline_tree(target, image, storage, "offline-format-upgrade", review_ms,
                                upgraded_from={"source_machine_id": machine["machine_id"], "tree_sha256": digest})
+
+
+def prune_tree_history(directory, digest, target, review_ms=None):
+    original, machine = approved_tree(directory, digest)
+    image = pruned_tree_image(original)
+    return retain_offline_tree(target, image, machine["storage"], "offline-history-prune", review_ms,
+                               pruned_from={"source_machine_id": machine["machine_id"], "tree_sha256": digest})
 
 
 def backup_tree(directory, digest, output):
