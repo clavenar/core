@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 from pathlib import Path
+import re
 from subprocess import check_output, run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,15 @@ def native_abi_sha256(root=ROOT):
 
 
 def native_policy_cases(root=ROOT):
-    return tuple((root / "tests/native_policy_cases.txt").read_text(encoding="ascii").splitlines())
+    cases = tuple((root / "tests/native_policy_cases.txt").read_text(encoding="ascii").splitlines())
+    if not valid_policy_case_names(cases):
+        raise ValueError("native policy case names must be distinct lowercase method suffixes")
+    return cases
+
+
+def valid_policy_case_names(cases):
+    return (bool(cases) and all(isinstance(case, str) and re.fullmatch(r"[a-z0-9_]+", case) for case in cases)
+            and len(set(cases)) == len(cases))
 
 
 def policy_cases_sha256(cases):

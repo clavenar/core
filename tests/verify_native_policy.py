@@ -12,7 +12,7 @@ sys.path.insert(0, str(PLATFORM))
 from boot_bundle import read_limited
 from host_json import decode_json
 from native_policy import CASES
-from qemu_artifacts import policy_cases_sha256
+from qemu_artifacts import policy_cases_sha256, valid_policy_case_names
 
 IDENTITY = ("revision", "core_version", "abi_version", "abi_source_sha256")
 MATRIX = {("rv64", "tcg"), ("amd64", "tcg")}
@@ -28,9 +28,8 @@ def verified_report(path, expected, expected_cases):
             or type(report["schema"]) is not int or report["schema"] != 1):
         raise ValueError("native policy receipt has an unexpected schema")
     cases = report["cases"]
-    if (not isinstance(cases, list) or not cases
-            or any(not isinstance(case, str) or re.fullmatch(r"[a-z0-9_]+", case) is None for case in cases)
-            or len(set(cases)) != len(cases) or policy_cases_sha256(cases) != expected_cases):
+    if (not isinstance(cases, list) or not valid_policy_case_names(cases)
+            or policy_cases_sha256(cases) != expected_cases):
         raise ValueError("native policy receipt has an unexpected case set")
     for key, pattern in (("revision", r"[0-9a-f]{40}"), ("core_version", r"[0-9]+\.[0-9]+\.[0-9]+"),
                          ("abi_version", r"[0-9]+\.[0-9]+\.[0-9]+"), ("abi_source_sha256", r"[0-9a-f]{64}"),
