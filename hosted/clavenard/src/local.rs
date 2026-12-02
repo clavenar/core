@@ -1,6 +1,7 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
 use crate::protocol::{self, Operation, Reply, Request, Response, VERSION};
+use crate::signals::Shutdown;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, BufReader, Read};
 use std::os::fd::AsRawFd;
@@ -25,10 +26,11 @@ pub fn serve(runtime: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     }
     verify_runtime(runtime)?;
+    let shutdown = Shutdown::register()?;
     let endpoint = Endpoint::bind(runtime)?;
 
-    for connection in endpoint.listener.incoming() {
-        let connection = connection?;
+    while shutdown.wait_for_connection(&endpoint.listener)? {
+        let (connection, _) = endpoint.listener.accept()?;
         if let Err(error) = serve_connection(connection) {
             eprintln!("clavenard control connection: {error}");
         }

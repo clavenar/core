@@ -1,6 +1,8 @@
 mod local;
 mod protocol;
 
+mod signals;
+
 use protocol::{Operation, Reply};
 use std::io::{self, Write};
 use std::path::PathBuf;
