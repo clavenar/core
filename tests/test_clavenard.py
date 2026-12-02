@@ -1360,6 +1360,29 @@ class SandboxTest(unittest.TestCase):
             require(self.runtime, "goal-cancel", "goal", id=queued)
             self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 0)
 
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_revocation_drains_only_the_matching_concurrent_worker(self):
+        config, parent = self.delegated_profile("hold-input")
+        with serve(self.runtime, "--config", config, "--state", self.runtime / "state"):
+            goals = [create(self.runtime, name) for name in ("Revoke this grant", "Keep this grant")]
+            receipts = []
+            for goal in goals:
+                receipt = require(self.runtime, "goal-grant-input", "goal-input", id=goal,
+                                  data_hex=b"private".hex())["input"]
+                receipts.append(receipt)
+                require(self.runtime, "goal-start", "goal", id=goal)
+            first, second = goals
+            refused = require(self.runtime, "goal-revoke-input", "error", id=first,
+                              grant_id=receipts[1]["grant_id"])
+            self.assertEqual(refused["code"], "conflict")
+            revoked = require(self.runtime, "goal-revoke-input", "goal-input", id=first,
+                              grant_id=receipts[0]["grant_id"])
+            self.assertEqual(revoked["input"]["state"], "revoked")
+            self.assertFalse((parent / f"clv-goal-{first}").exists())
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=second)["goal"]["state"], "running")
+            self.assertTrue((parent / f"clv-goal-{second}").exists())
+            require(self.runtime, "goal-cancel", "goal", id=second)
+
     def test_staged_publication_binds_output_and_keeps_the_destination_empty(self):
         exports = self.runtime / "exports"
         self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
