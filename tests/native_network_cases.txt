@@ -146,3 +146,4 @@ mcp-modern mcp_secondary_rejects_primary_ca
 mcp-modern mcp_secondary_requires_grant
 mcp-modern tls_leaf_pin_rejects_same_name
 mcp-modern tls_leaf_rotation_both_certificates
+mcp-call mcp_independent_agent_digest
