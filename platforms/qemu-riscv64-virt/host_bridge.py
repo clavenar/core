@@ -28,6 +28,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_se
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
+from machine_checkpoint_backup import backup_native_checkpoint
 from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_backup, upgrade_tree, verify_tree_backup
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
@@ -617,7 +618,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--export-artifact", type=Path, help="copy an approved machine artifact")
-    parser.add_argument("--output", type=Path, help="host destination for an approved artifact or tree")
+    parser.add_argument("--output", type=Path, help="host destination for an approved artifact or backup")
     actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
     actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
     actions.add_argument("--tree-inventory", type=Path, help="list paths and hashes in a retained tree")
@@ -631,6 +632,7 @@ def main() -> int:
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
     actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
+    actions.add_argument("--backup-native-checkpoint", type=Path, help="archive a settled native MCP checkpoint")
     actions.add_argument("--reconcile-checkpoint", type=Path, help="record the outcome of an existing checkpoint claim")
     parser.add_argument("--consumer-machine", type=Path, help="machine that owns the checkpoint claim")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
@@ -744,13 +746,22 @@ def main() -> int:
         return 0
     if bool(args.tree_from_machine) != bool(args.tree_sha256):
         parser.error("tree handoff requires --tree-from-machine and --tree-sha256")
+    if args.backup_native_checkpoint is not None:
+        if args.checkpoint_sha256 is None or args.output is None or args.lease_ms is not None:
+            parser.error("native checkpoint backup requires --checkpoint-sha256 and --output")
+        try:
+            print(json.dumps(backup_native_checkpoint(args.backup_native_checkpoint, args.checkpoint_sha256,
+                                                      args.output), sort_keys=True))
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(str(error))
+        return 0
     if args.export_artifact is not None:
         if args.artifact_sha256 is None or args.output is None:
             parser.error("artifact export requires --artifact-sha256 and --output")
         print(json.dumps(export_artifact(args.export_artifact, args.artifact_sha256, args.output), sort_keys=True))
         return 0
     if args.output is not None:
-        parser.error("--output requires an artifact export, tree export or tree backup")
+        parser.error("--output requires an artifact export or backup")
     review = args.approve_artifact or args.reject_artifact
     if review is not None:
         if args.artifact_sha256 is None:

@@ -33,7 +33,7 @@ BROKER_FILES = (
 NATIVE_BRIDGE_FILES = tuple(f"platforms/qemu-riscv64-virt/{name}.py" for name in (
     "boot_bundle", "boot_images", "host_bridge", "machine_account",
     "machine_artifact", "machine_checkpoint", "machine_goal", "machine_lease", "machine_record",
-    "machine_resources", "machine_tree_backup", "native_tap", "qemu_native", "replay_backend",
+    "machine_resources", "machine_checkpoint_backup", "machine_tree_backup", "native_tap", "qemu_native", "replay_backend",
 ))
 BINARIES = {
     "clavenard": [],
