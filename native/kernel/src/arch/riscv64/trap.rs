@@ -4,7 +4,7 @@ use core::arch::{asm, global_asm};
 
 use super::{idle, interrupt, timer};
 use crate::console::{write_hex, write_task};
-use crate::drivers::virtio::net::{self, Nic};
+use crate::drivers::virtio::net::Nic;
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::drivers::{plic, uart};
 use crate::fs::ramfs::RamFs;
@@ -239,10 +239,7 @@ extern "C" fn supervisor_user_trap(
             #[cfg(feature = "qemu-supervisor-memory-test")]
             supervisor_memory_test::report_if_marker_fault(stval);
         }
-        scheduler.stop_current(fs, TaskCompletion::Faulted(scause));
-        if scheduler.is_netd() {
-            network.begin_restart();
-        }
+        network.stop_current(scheduler, fs, TaskCompletion::Faulted(scause));
         resume_after_stop(scheduler, fs, network, frame, SwitchReason::Fault);
         return;
     }
@@ -268,14 +265,7 @@ extern "C" fn supervisor_user_trap(
                 }
                 uart::write(b"\r\n");
             }
-            scheduler.stop_current(fs, TaskCompletion::Exited(status));
-            if scheduler.is_netd() {
-                if status != 0 && network.nic.is_some() {
-                    network.begin_restart();
-                } else {
-                    net::shutdown(&mut network.nic);
-                }
-            }
+            network.stop_current(scheduler, fs, TaskCompletion::Exited(status));
             resume_after_stop(scheduler, fs, network, frame, SwitchReason::Exit);
         }
         syscall::Outcome::Wait => {

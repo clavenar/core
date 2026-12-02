@@ -5,12 +5,36 @@ use crate::drivers::virtio::net::{self, Nic, NicStartup};
 use crate::drivers::virtio::rng::{NetSeeds, Rng};
 use crate::fs::ramfs::RamFs;
 use crate::scheduler::{HttpsServiceTimeout, Scheduler};
+use clv_abi::TaskCompletion;
 use core::{ops::ControlFlow, task::Poll};
 
 pub(crate) struct Network {
     pub(crate) nic: Option<Nic>,
     restart_entropy: Option<Rng>,
     pending_restart: Option<NetdRestart>,
+}
+
+#[derive(Clone, Copy)]
+enum NetdFailure {
+    Fault,
+    FailedExit,
+    StartupTimeout,
+    ClaimTimeout,
+    CleanupTimeout,
+    Device,
+}
+
+impl NetdFailure {
+    const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Fault => b"fault",
+            Self::FailedExit => b"failed-exit",
+            Self::StartupTimeout => b"startup-timeout",
+            Self::ClaimTimeout => b"claim-timeout",
+            Self::CleanupTimeout => b"cleanup-timeout",
+            Self::Device => b"device",
+        }
+    }
 }
 
 enum NetdRestart {
@@ -63,9 +87,31 @@ impl Network {
             .is_some_and(NetdRestart::needs_timer_poll)
     }
 
+    pub(crate) fn stop_current(
+        &mut self,
+        scheduler: &mut Scheduler,
+        fs: &mut RamFs,
+        outcome: TaskCompletion,
+    ) {
+        scheduler.stop_current(fs, outcome);
+        if scheduler.is_netd() {
+            match outcome {
+                TaskCompletion::Faulted(_) => self.begin_restart(NetdFailure::Fault),
+                TaskCompletion::Exited(status) if status != 0 && self.nic.is_some() => {
+                    self.begin_restart(NetdFailure::FailedExit);
+                }
+                _ => net::shutdown(&mut self.nic),
+            }
+        }
+    }
+
     pub(crate) fn recover_netd(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs) {
+        self.restart_service(scheduler, fs, NetdFailure::Device);
+    }
+
+    fn restart_service(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs, failure: NetdFailure) {
         scheduler.stop_netd(fs);
-        self.begin_restart();
+        self.begin_restart(failure);
     }
 
     /// Advances recovery and checks deadlines on a timer wake.
@@ -81,18 +127,23 @@ impl Network {
         let startup_expired = scheduler
             .netd_startup_deadline()
             .is_some_and(|deadline| monotonic_nanos() >= deadline);
-        let service_timeout: Option<&[u8]> = if startup_expired {
-            Some(b"netd startup timed out\r\n")
+        let service_timeout = if startup_expired {
+            Some(NetdFailure::StartupTimeout)
         } else {
             match scheduler.poll_https_deadline() {
-                Some(HttpsServiceTimeout::Claim) => Some(b"netd HTTPS claim timed out\r\n"),
-                Some(HttpsServiceTimeout::Cleanup) => Some(b"netd HTTPS cleanup timed out\r\n"),
+                Some(HttpsServiceTimeout::Claim) => Some(NetdFailure::ClaimTimeout),
+                Some(HttpsServiceTimeout::Cleanup) => Some(NetdFailure::CleanupTimeout),
                 None => None,
             }
         };
-        if let Some(message) = service_timeout {
-            uart::write(message);
-            self.recover_netd(scheduler, fs);
+        if let Some(failure) = service_timeout {
+            uart::write(match failure {
+                NetdFailure::StartupTimeout => b"netd startup timed out\r\n",
+                NetdFailure::ClaimTimeout => b"netd HTTPS claim timed out\r\n",
+                NetdFailure::CleanupTimeout => b"netd HTTPS cleanup timed out\r\n",
+                _ => unreachable!("only service deadlines are polled here"),
+            });
+            self.restart_service(scheduler, fs, failure);
         } else if self
             .nic
             .as_ref()
@@ -121,7 +172,10 @@ impl Network {
         }
     }
 
-    pub(crate) fn begin_restart(&mut self) {
+    fn begin_restart(&mut self, failure: NetdFailure) {
+        uart::write(b"netd restart cause=");
+        uart::write(failure.name());
+        uart::write(b"\r\n");
         // Consume the restart allowance and remove the NIC from request admission.
         if let Some(entropy) = self.restart_entropy.take()
             && let Some(nic) = self.nic.take()

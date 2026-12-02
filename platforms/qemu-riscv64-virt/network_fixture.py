@@ -2127,6 +2127,8 @@ def check_netd_restart(host, guest, log, *, credentials, first_stop):
     check_tls_peer(host, guest, log, credentials=credentials, case="complete")
     check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-offline", cached=True)
     check_netd_offline(host, guest, log, restarts=1)
+    first_cause = {"netd-restarted": b"fault", "netd-failed-exit": b"failed-exit"}.get(first_stop, b"device")
+    assert b"netd restart cause=" + first_cause + b"\r\n" in log
 
 
 def check_netd_clean_exit(host, guest, log, *, credentials):

@@ -1,8 +1,5 @@
 use super::{paging::UserEntry, serial, timer, trap::TrapFrame};
-use crate::drivers::virtio::{
-    net::{self, Nic},
-    rng::Rng,
-};
+use crate::drivers::virtio::{net::Nic, rng::Rng};
 use crate::fs::ramfs::{InitrdAssets, RamFs};
 use crate::network::Network;
 use crate::programs::{EXTERNAL_IMAGE_COUNT, TASK_COUNT};
@@ -176,14 +173,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                             "AMD64 user exited status={status} task={previous}\r\n"
                         );
                     }
-                    scheduler.stop_current(fs, TaskCompletion::Exited(status));
-                    if scheduler.is_netd() {
-                        if status != 0 && network.nic.is_some() {
-                            network.begin_restart();
-                        } else {
-                            net::shutdown(&mut network.nic);
-                        }
-                    }
+                    network.stop_current(scheduler, fs, TaskCompletion::Exited(status));
                     resume(scheduler, fs, network, frame);
                 }
                 Outcome::Wait => {
@@ -206,10 +196,7 @@ pub(super) fn handle(frame: &mut TrapFrame, user_ticks: u64) {
                         frame.error
                     );
                 }
-                scheduler.stop_current(fs, TaskCompletion::Faulted(vector));
-                if scheduler.is_netd() {
-                    network.begin_restart();
-                }
+                network.stop_current(scheduler, fs, TaskCompletion::Faulted(vector));
                 resume(scheduler, fs, network, frame);
             }
         }
