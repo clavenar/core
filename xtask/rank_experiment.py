@@ -39,12 +39,15 @@ class Trial:
     accel: str
     counts: tuple[int, int] | None
     bundle_sha256: str
+    boot: dict[str, str] | None = None
 
     @classmethod
-    def from_json(cls, value, *, file_input=False):
+    def from_json(cls, value, *, file_input=False, pinned_boot=False):
         fields = {"name", "arch", "accel", "bundle_sha256"}
         if not file_input:
             fields.add("counts")
+        if pinned_boot:
+            fields.add("boot")
         if not isinstance(value, dict) or set(value) != fields:
             raise ValueError("unexpected rank trial fields")
         name, arch, accel, counts, digest = (
@@ -59,7 +62,11 @@ class Trial:
             raise ValueError("two integer counts from zero through 127 are required")
         if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
             raise ValueError("a lowercase native manifest SHA-256 is required")
-        return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest)
+        boot = value.get("boot")
+        if pinned_boot and (not isinstance(boot, dict) or set(boot) != {"kernel_sha256", "initrd_sha256"}
+                            or any(not isinstance(pin, str) or not DIGEST.fullmatch(pin) for pin in boot.values())):
+            raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
+        return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest, boot)
 
 
 def read_regular(path, limit):
@@ -76,14 +83,20 @@ def read_plan(path):
     data = read_regular(path, MAX_PLAN_BYTES)
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
-    if type(version) is not int or version not in (1, 2):
-        raise ValueError("expected a version 1 or 2 rank experiment plan")
-    fields = {"version", "trials", "module_sha256", "input"} if version == 2 else {"version", "trials"}
-    keys = set(value) if version == 2 else set(value) - {"module_sha256"}
+    if type(version) is not int or version not in (1, 2, 3):
+        raise ValueError("expected a version 1, 2 or 3 rank experiment plan")
+    file_input = version >= 2
+    measured = version == 3
+    fields = {"version", "trials", "module_sha256", "input"} if file_input else {"version", "trials"}
+    keys = set(value) if file_input else set(value) - {"module_sha256"}
+    if measured:
+        fields.add("resources")
+        if value.get("resources") is not True:
+            raise ValueError("a measured plan requires delegated resources")
     if keys != fields or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS:
         raise ValueError("expected a rank plan with two to eight trials")
-    selected = value.get("input") if version == 2 else None
-    if version == 2:
+    selected = value.get("input") if file_input else None
+    if file_input:
         if (not isinstance(selected, dict)
                 or set(selected) - {"backup_sha256"} != {"guest_path", "tree_sha256", "sha256"}
                 or not isinstance(selected["guest_path"], str)
@@ -93,13 +106,15 @@ def read_plan(path):
                 or "backup_sha256" in selected and (not isinstance(selected["backup_sha256"], str)
                                                     or not DIGEST.fullmatch(selected["backup_sha256"]))):
             raise ValueError("the rank input requires a pinned native tree and a scoped file")
+        if measured and "backup_sha256" not in selected:
+            raise ValueError("a measured plan requires a pinned native archive")
     declared = value.get("module_sha256")
     if "module_sha256" in value and (not isinstance(declared, str) or not DIGEST.fullmatch(declared)):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
-    trials = [Trial.from_json(item, file_input=version == 2) for item in value["trials"]]
+    trials = [Trial.from_json(item, file_input=file_input, pinned_boot=measured) for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
-    return sha256(data).hexdigest(), trials, declared, selected
+    return sha256(data).hexdigest(), trials, declared, selected, measured
 
 
 def approve(trials, bundles):
@@ -498,9 +513,11 @@ def main():
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
     try:
-        plan_sha256, trials, declared, selected = read_plan(options.plan)
+        plan_sha256, trials, declared, selected, measured = read_plan(options.plan)
+        if measured:
+            options.resources = True
         if selected is None and options.tree_from_machine is not None:
-            raise ValueError("--tree-from-machine requires a version 2 file plan")
+            raise ValueError("--tree-from-machine requires a file experiment plan")
         source = None
         if selected is not None and (options.output or options.tree_from_machine):
             source = admit_file(options.tree_from_machine, selected)
