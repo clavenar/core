@@ -192,6 +192,10 @@ def write_record(directory, name, data):
             temporary.unlink(missing_ok=True)
 
 
+def report_bytes(report):
+    return json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+
+
 def run_experiment(options, report, trials, bundles, module):
     directory = options.output.absolute()
     if options.resume:
@@ -218,7 +222,7 @@ def run_experiment(options, report, trials, bundles, module):
         else:
             write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources))
-        encoded = json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+        encoded = report_bytes(report)
         write_record(directory, "report.json", encoded)
         report["report_sha256"] = sha256(encoded).hexdigest()
 
@@ -311,11 +315,14 @@ def main():
                         help="run one deterministic zero-based partition of the plan")
     parser.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
                         help="verify and merge one report per planned shard")
+    parser.add_argument("--merge-output", type=Path, help="retain the merged receipt in a new private directory")
     options = parser.parse_args()
     if options.resume and options.output is None:
         parser.error("--resume requires the existing --output directory")
     if bool(options.verify_report) != bool(options.report_sha256) or options.verify_report and options.output:
         parser.error("verify a saved report with its SHA-256 and without --output")
+    if options.merge_output and not options.merge_report:
+        parser.error("--merge-output requires --merge-report")
     if options.merge_report and (options.output or options.verify_report or options.shard):
         parser.error("merge reports independently of local execution")
     bundles = {name: path.resolve() for name, path in (
@@ -327,7 +334,15 @@ def main():
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
             root = {"plan_sha256": plan_sha256, "module_sha256": declared}
-            print(json.dumps(merge_reports(options.merge_report, root, trials), sort_keys=True))
+            merged = merge_reports(options.merge_report, root, trials)
+            if options.merge_output:
+                directory = options.merge_output.absolute()
+                directory.mkdir(mode=0o700)
+                sync_directory(directory.parent)
+                encoded = report_bytes(merged)
+                write_record(directory, "report.json", encoded)
+                merged["report_sha256"] = sha256(encoded).hexdigest()
+            print(json.dumps(merged, sort_keys=True))
             return
         report = {"plan_sha256": plan_sha256}
         if options.shard:
@@ -336,7 +351,10 @@ def main():
             index, total = options.shard
             trials = shard_trials(trials, index, total)
             report["shard"] = {"index": index, "total": total}
-        module = approve(trials, bundles)
+        if options.verify_report is not None and declared is not None and not bundles:
+            module = declared
+        else:
+            module = approve(trials, bundles)
         if declared is not None and declared != module:
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module
