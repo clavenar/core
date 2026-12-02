@@ -109,7 +109,8 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
     loop {
         goals.reap();
         let watchers: Vec<_> = clients.iter().map(Client::wait_target).collect();
-        match shutdown.wait(&endpoint.listener, &goals.wait_targets(), &watchers)? {
+        let workers: Vec<_> = goals.wait_targets().collect();
+        match shutdown.wait(&endpoint.listener, &workers, &watchers)? {
             Wake::Shutdown => break,
             Wake::WorkerChanged => {}
             Wake::Connection => {

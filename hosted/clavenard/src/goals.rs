@@ -240,17 +240,11 @@ impl Goals {
         })
     }
 
-    pub fn wait_targets(&self) -> [Option<WorkerWait<'_>>; 2] {
-        [
-            self.worker_wait(),
-            self.active_effect.as_ref().map(ActiveEffect::wait_targets),
-        ]
-    }
-
-    fn worker_wait(&self) -> Option<WorkerWait<'_>> {
+    pub fn wait_targets(&self) -> impl Iterator<Item = WorkerWait<'_>> {
         self.goals
             .values()
-            .find_map(|goal| goal.run.as_ref().map(Run::wait_targets))
+            .filter_map(|goal| goal.run.as_ref().map(Run::wait_targets))
+            .chain(self.active_effect.as_ref().map(ActiveEffect::wait_targets))
     }
 
     pub fn reap(&mut self) {
@@ -1599,7 +1593,7 @@ impl Goals {
                 "the goal has an in-flight provider operation",
             );
         }
-        let already_running = self.worker_wait().is_some();
+        let already_running = self.goals.values().any(|goal| goal.run.is_some());
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };

@@ -57,11 +57,11 @@ impl Shutdown {
     pub fn wait(
         &self,
         listener: &UnixListener,
-        workers: &[Option<WorkerWait<'_>>],
+        workers: &[WorkerWait<'_>],
         clients: &[ClientWait<'_>],
     ) -> io::Result<Wake> {
         let mut descriptors = vec![readable(self.0.as_raw_fd()), readable(listener.as_raw_fd())];
-        for watch in workers.iter().flatten() {
+        for watch in workers.iter() {
             descriptors.push(readable(watch.process.as_raw_fd()));
             if let Some(stdout) = watch.stdout {
                 descriptors.push(readable(stdout.as_raw_fd()));
@@ -76,7 +76,7 @@ impl Shutdown {
         let earliest = clients
             .iter()
             .map(|client| client.deadline)
-            .chain(workers.iter().flatten().map(|watch| watch.deadline))
+            .chain(workers.iter().map(|watch| watch.deadline))
             .min();
         loop {
             let timeout = earliest.map_or(-1, |deadline| {
@@ -109,7 +109,7 @@ impl Shutdown {
             let worker_ready = descriptors[2..client_start]
                 .iter()
                 .any(|fd| fd.revents != 0)
-                || workers.iter().flatten().any(|watch| now >= watch.deadline);
+                || workers.iter().any(|watch| now >= watch.deadline);
             if worker_ready {
                 return Ok(Wake::WorkerChanged);
             }
