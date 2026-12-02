@@ -14,6 +14,9 @@ from tempfile import TemporaryDirectory
 import tomllib
 
 
+from amd64_media import build_uefi_media
+
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
@@ -91,12 +94,12 @@ def confirm_rebuild(image, profile, network, arch):
     print("The independent build produced the same ELF.", file=sys.stderr)
 
 
-def bundle(image, directory, revision, network, rebuild_verified, arch):
+def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
     label = "riscv64" if arch == "rv64" else arch
     name = f"clavenar-{label}-{version}{suffix}"
-    destination = directory / name
+    destination = directory / (name + "-uefi" if uefi_media else name)
     if destination.exists():
         raise SystemExit(f"Bundle already exists at {destination}")
     directory.mkdir(parents=True, exist_ok=True)
@@ -121,7 +124,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
         metadata["rebuild_verified"] = True
 
     with TemporaryDirectory(prefix=".clavenar-release-", dir=directory) as staging:
-        output = Path(staging) / name
+        output = Path(staging) / destination.name
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
@@ -160,6 +163,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
                 second_worker = build_cargo_example(Path(rebuild_dir) / "cargo", "wasm_const", target=TARGETS[arch]).read_bytes()
                 if worker != second_worker:
                     raise SystemExit("The portable worker differs from an independent release build.")
+        if uefi_media:
+            media = build_uefi_media(output, elf, initrd)
+            with media.open("rb") as source:
+                metadata["boot_media"] = {"file": media.name, "firmware": "uefi",
+                                          "sha256": file_digest(source, "sha256").hexdigest()}
         (output / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
         launch = join([*machine(arch), "-smp", "1", "-m", "128M", "-nographic", "-nic", "none",
                        "-kernel", elf.name, "-initrd", initrd.name])
@@ -213,6 +221,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
             f"{disk_launch.replace('ramfs-work.img', 'search-work.img')}\n"
             "Expect agent checkpoint journal ready. Keep search-work.img for a later boot.\n"
         )
+        if uefi_media:
+            instructions += (
+                "\nBoot clavenar-amd64-uefi.iso with AMD64 UEFI firmware and a serial console.\n"
+                "See Boot the AMD64 UEFI image in the Core README for a QEMU command.\n"
+            )
         if network is not None:
             instructions += (
                 "\nFor native HTTPS, attach VirtIO-net and VirtIO RNG and route the configured peers.\n"
@@ -236,9 +249,12 @@ def main():
     parser.add_argument("--target-dir", type=Path, help="directory for Cargo build artifacts")
     parser.add_argument("--bundle-dir", type=Path, help="directory for the versioned boot bundle")
     parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
+    parser.add_argument("--uefi-media", action="store_true", help="include an AMD64 UEFI boot ISO in the bundle")
     parser.add_argument("--verify-reproducible", action="store_true",
                         help="independently rebuild the kernel ELF and any bundled worker and Wasm modules")
     args = parser.parse_args()
+    if args.uefi_media and (args.arch != "amd64" or args.bundle_dir is None):
+        parser.error("--uefi-media requires --arch amd64 and --bundle-dir")
     revision = source_revision() if args.bundle_dir else None
     profile = args.network_profile.absolute() if args.network_profile is not None else None
     network = network_inputs(profile) if profile is not None else None
@@ -253,7 +269,8 @@ def main():
         if profile is not None and network_inputs(profile) != network:
             raise SystemExit("The network profile or a trust anchor changed during the release build.")
         if args.bundle_dir:
-            image = bundle(image, args.bundle_dir.resolve(), revision, network, args.verify_reproducible, args.arch)
+            image = bundle(image, args.bundle_dir.resolve(), revision, network,
+                           args.verify_reproducible, args.arch, uefi_media=args.uefi_media)
     print(image)
 
 

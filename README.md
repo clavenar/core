@@ -91,6 +91,27 @@ The supervisor returns status 124 at expiry. Sending it SIGTERM cancels the
 machine and returns 143. The supervisor removes its private boot inputs and
 sockets. An explicitly supplied journal or disk persists across runs.
 
+### Boot the AMD64 UEFI image
+
+On Debian 13, install `grub-efi-amd64-bin`, `grub-common`, `mtools`,
+`xorriso` and `ovmf` alongside the AMD64 QEMU prerequisites. From a clean
+Core checkout, build the bundle and boot its ISO with OVMF.
+
+```sh
+bundle=$(python3 -B xtask/native_release.py --arch amd64 --uefi-media --bundle-dir target/release-bundles)
+ovmf=/usr/share/OVMF
+vars=$(mktemp)
+cp "$ovmf/OVMF_VARS_4M.fd" "$vars"
+qemu-system-x86_64 -machine pc -accel tcg -smp 1 -m 128M -nographic -nic none \
+  -drive "if=pflash,unit=0,format=raw,readonly=on,file=$ovmf/OVMF_CODE_4M.fd" \
+  -drive "if=pflash,unit=1,format=raw,file=$vars" \
+  -boot order=d -cdrom "$bundle/clavenar-amd64-uefi.iso"
+```
+
+Look for `Multiboot2 usable RAM=` before the `clsh>` prompt. Run
+`ls /initrd` in the guest to see the same portable assets as the native
+ELF bundle. Press Ctrl+a, then x, to exit QEMU.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,
