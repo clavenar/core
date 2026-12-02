@@ -1303,6 +1303,26 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertEqual(b"Console UART selected from firmware" in boot.splitlines(), admitted)
                     self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
+    def test_virtio_block_requires_an_advertised_transport(self):
+        with TemporaryDirectory(prefix="clavenar-virtio-firmware-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            original = dump_virt_dtb(dtb)
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+            args = ("-dtb", str(dtb))
+            with self.boot_shell(journal, qemu_args=args):
+                durable = self.shell.command("goal status --durable")
+                self.assertIn(b"writes=available", durable)
+
+            unsupported = original.replace(b"virtio,mmio\0", b"virtio,omit\0")
+            self.assertNotEqual(unsupported, original)
+            dtb.write_bytes(unsupported)
+            with self.boot_shell(journal, qemu_args=args) as boot:
+                self.assertNotIn(b"virtio block sectors=", boot)
+                self.expect_line("goal status --durable", b"durable journal unavailable")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"
         output = self.shell.command(command)

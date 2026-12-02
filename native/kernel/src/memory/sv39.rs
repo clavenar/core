@@ -15,8 +15,8 @@ const USER_LEAF_END: usize = (USER_TEXT_BASE / LEAF_VIRTUAL_BYTES + 1) * LEAF_VI
 const PTE_PPN_SHIFT: usize = 10;
 const SATP_SV39: usize = 8 << 60;
 const KERNEL_LEAF_COUNT: usize = 4;
-// The PLIC uses two regions. The UART can lie in a separate region from VirtIO.
-const MMIO_TABLE_COUNT: usize = 4;
+// Reserve two regions for the PLIC and one each for the UART and advertised VirtIO windows.
+const MMIO_TABLE_COUNT: usize = 3 + crate::drivers::virtio::MAX_MMIO_WINDOWS;
 pub(super) const SHARED_TABLE_COUNT: usize = 1 + KERNEL_LEAF_COUNT + MMIO_TABLE_COUNT;
 pub(super) const TASK_TABLE_COUNT: usize = 3;
 

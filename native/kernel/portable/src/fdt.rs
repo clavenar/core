@@ -30,6 +30,13 @@ pub struct ConsoleUart {
     pub interrupt: u32,
 }
 
+#[derive(Clone, Copy)]
+pub struct MmioWindow {
+    pub base: u64,
+    pub bytes: u64,
+    pub interrupt: u32,
+}
+
 enum Event<'a> {
     Begin(&'a [u8]),
     Property(&'a [u8], &'a [u8]),
@@ -41,6 +48,15 @@ struct MemoryNode<'a> {
     device_type: Option<&'a [u8]>,
     status: Option<&'a [u8]>,
     reg: Option<&'a [u8]>,
+}
+
+#[derive(Default)]
+struct MmioNode<'a> {
+    name: &'a [u8],
+    compatible: Option<&'a [u8]>,
+    status: Option<&'a [u8]>,
+    reg: Option<&'a [u8]>,
+    interrupts: Option<&'a [u8]>,
 }
 
 impl<'a> DeviceTree<'a> {
@@ -120,42 +136,86 @@ impl<'a> DeviceTree<'a> {
             return None;
         }
         if !enabled(self.find_property(path, b"status")?)
-            || !self
-                .property(path, b"compatible")?
-                .split(|&byte| byte == 0)
-                .any(|kind| kind == b"ns16550a")
+            || !compatible(self.property(path, b"compatible"), b"ns16550a")
             || self.word_property(path, b"reg-io-width", Some(1))? != 1
         {
             return None;
         }
         let parent = &path[..path.iter().rposition(|&byte| byte == b'/')?];
-        let [address_cells, size_cells] = if parent.is_empty() {
-            self.root_reg_cells()?
-        } else {
-            if parent[1..].contains(&b'/')
-                || !enabled(self.find_property(parent, b"status")?)
-                || !self.property(parent, b"ranges")?.is_empty()
-            {
-                return None;
-            }
-            [
-                self.cells(parent, b"#address-cells", None)?,
-                self.cells(parent, b"#size-cells", None)?,
-            ]
-        };
-        let mut reg = self.property(path, b"reg")?;
-        let base = take_cells(&mut reg, address_cells)?;
-        let bytes = take_cells(&mut reg, size_cells)?;
-        if !reg.is_empty() || bytes == 0 {
-            return None;
-        }
-        base.checked_add(bytes)?;
+        let (base, bytes) =
+            mmio_range(self.property(path, b"reg")?, self.direct_bus_cells(parent)?)?;
         Some(ConsoleUart {
             base,
             bytes,
             register_shift: self.word_property(path, b"reg-shift", Some(0))?,
             interrupt: self.word_property(path, b"interrupts", None)?,
         })
+    }
+
+    /// Visit enabled VirtIO transports directly under the root or a directly mapped bus.
+    pub fn virtio_mmio(&self, mut visit: impl FnMut(MmioWindow) -> Option<()>) -> Option<()> {
+        let mut nodes: [Option<MmioNode<'a>>; 2] = [None, None];
+        self.walk(|depth, event| {
+            let Some(index) = depth.checked_sub(2).filter(|&index| index < nodes.len()) else {
+                return Some(());
+            };
+            match event {
+                Event::Begin(name) => {
+                    nodes[index] = Some(MmioNode {
+                        name,
+                        ..MmioNode::default()
+                    })
+                }
+                Event::Property(name, value) => {
+                    let node = nodes[index].as_mut()?;
+                    let field = match name {
+                        b"compatible" => &mut node.compatible,
+                        b"status" => &mut node.status,
+                        b"reg" => &mut node.reg,
+                        b"interrupts" => &mut node.interrupts,
+                        _ => return Some(()),
+                    };
+                    if field.replace(value).is_some() {
+                        return None;
+                    }
+                }
+                Event::End => {
+                    let node = nodes[index].take()?;
+                    if compatible(node.compatible, b"virtio,mmio") && enabled(node.status) {
+                        let parent = if index == 0 {
+                            b""
+                        } else {
+                            nodes[0].as_ref()?.name
+                        };
+                        let cells = self.direct_bus_cells(parent)?;
+                        let (base, bytes) = mmio_range(node.reg?, cells)?;
+                        visit(MmioWindow {
+                            base,
+                            bytes,
+                            interrupt: u32::from_be_bytes(node.interrupts?.try_into().ok()?),
+                        })?;
+                    }
+                }
+            }
+            Some(())
+        })
+    }
+
+    fn direct_bus_cells(&self, parent: &[u8]) -> Option<[u32; 2]> {
+        let parent = parent.strip_prefix(b"/").unwrap_or(parent);
+        if parent.is_empty() {
+            return self.root_reg_cells();
+        }
+        if parent.contains(&b'/')
+            || !enabled(self.find_property(parent, b"status")?)
+            || !self.property(parent, b"ranges")?.is_empty()
+        {
+            return None;
+        }
+        Some([
+            self.cells(parent, b"#address-cells", None)?,
+            self.cells(parent, b"#size-cells", None)?,
+        ])
     }
 
     fn resolve_path(&self, property: &'a [u8]) -> Option<&'a [u8]> {
@@ -347,6 +407,19 @@ impl<'a> DeviceTree<'a> {
 
 fn enabled(status: Option<&[u8]>) -> bool {
     status.is_none_or(|status| status == b"okay\0")
+}
+
+fn compatible(value: Option<&[u8]>, expected: &[u8]) -> bool {
+    value
+        .and_then(|value| value.strip_suffix(b"\0"))
+        .is_some_and(|value| value.split(|&byte| byte == 0).any(|kind| kind == expected))
+}
+
+fn mmio_range(mut reg: &[u8], [address_cells, size_cells]: [u32; 2]) -> Option<(u64, u64)> {
+    let base = take_cells(&mut reg, address_cells)?;
+    let size = take_cells(&mut reg, size_cells)?;
+    base.checked_add(size)?;
+    (reg.is_empty() && size != 0).then_some((base, size))
 }
 
 fn any_reg_range(

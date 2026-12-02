@@ -1,5 +1,5 @@
 use crate::arch::riscv64::{
-    boot_payload, contains_ram, idle, initialize_timer, select_console, trap,
+    boot_payload, contains_ram, idle, initialize_timer, select_console, select_virtio, trap,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::write_hex;
@@ -40,9 +40,13 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
         idle();
     }
 
+    // SAFETY: The boot hart selects the firmware's MMIO windows before probing them.
+    if unsafe { select_virtio(dtb) }.is_none() {
+        uart::write(b"VirtIO MMIO firmware description invalid\r\n");
+    }
     // SAFETY: The boot hart probes the block transports before paging.
     let journals = unsafe { crate::boot_storage::Storage::discover() };
-    // SAFETY: QEMU virt supplies the MMIO windows, and paging is still disabled.
+    // SAFETY: The firmware windows are accessible before paging.
     let nic = unsafe { net::Nic::attach() };
     let (entropy, net_seeds, unix_time_offset) = if nic.is_some() {
         // SAFETY: The boot hart discovers the device before paging.

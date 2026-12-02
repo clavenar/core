@@ -732,6 +732,10 @@ QEMU `virt` also boots with its default port when the firmware console
 description is unavailable.
 [Chosen console path](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#chosen-node) · [16550 binding](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/serial/8250.yaml)
 
+RV64 probes the enabled `virtio,mmio` windows advertised by firmware.
+It uses their declared register spans and PLIC interrupt numbers.
+[VirtIO MMIO binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/virtio/mmio.yaml)
+
 For an unoptimized build with debug symbols, replace `--release` in
 the Cargo command with `--profile dev`. Pass
 `target/riscv64gc-unknown-none-elf/debug/clavenar-kernel` to QEMU's

@@ -1,12 +1,13 @@
+use clavenar_kernel_portable::fdt::DeviceTree;
 use core::ptr::{without_provenance, without_provenance_mut};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::arch::{monotonic_nanos, order_device_accesses};
+use crate::drivers::{plic, uart};
+use crate::memory::{frame::FRAME_SIZE, sv39};
 
-// QEMU RV64 virt provides eight 4 KiB transport windows after the UART.
-const FIRST_WINDOW: usize = 0x1000_1000;
-const WINDOW_SIZE: usize = 0x1000;
-const WINDOWS: usize = 8;
-const FIRST_INTERRUPT: u32 = 1;
+pub(crate) const MAX_MMIO_WINDOWS: usize = 8;
+static WINDOWS: [WindowSlot; MAX_MMIO_WINDOWS] = [const { WindowSlot::empty() }; MAX_MMIO_WINDOWS];
 
 const MAGIC_VALUE: u32 = 0x7472_6976;
 const MODERN_VERSION: u32 = 2;
@@ -37,11 +38,78 @@ const CONFIG_CHANGE_INTERRUPT: u32 = 2;
 
 pub(super) struct Device {
     base: usize,
+    bytes: usize,
+    interrupt: u32,
+}
+
+struct WindowSlot {
+    base: AtomicUsize,
+    bytes: AtomicUsize,
+    interrupt: AtomicU32,
+}
+
+impl WindowSlot {
+    const fn empty() -> Self {
+        Self {
+            base: AtomicUsize::new(0),
+            bytes: AtomicUsize::new(0),
+            interrupt: AtomicU32::new(0),
+        }
+    }
+
+    fn device(&self) -> Option<Device> {
+        let base = self.base.load(Ordering::Relaxed);
+        (base != 0).then(|| Device {
+            base,
+            bytes: self.bytes.load(Ordering::Relaxed),
+            interrupt: self.interrupt.load(Ordering::Relaxed),
+        })
+    }
+}
+
+/// # Safety
+/// The boot hart configures the slots once from firmware before device access.
+/// The firmware descriptions must refer to accessible MMIO registers.
+pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>) -> Option<()> {
+    let mut windows: [Option<Device>; MAX_MMIO_WINDOWS] = [const { None }; MAX_MMIO_WINDOWS];
+    let mut count = 0;
+    tree.virtio_mmio(|window| {
+        let base = usize::try_from(window.base).ok()?;
+        let bytes = usize::try_from(window.bytes).ok()?;
+        if base == 0
+            || !sv39::supports_mmio_page(base)
+            || base == uart::mmio_page()
+            || !(CONFIG..=FRAME_SIZE).contains(&bytes)
+            || !(1..32).contains(&window.interrupt)
+            || window.interrupt == plic::UART_SOURCE
+            || windows[..count]
+                .iter()
+                .flatten()
+                .any(|device| device.base == base || device.interrupt == window.interrupt)
+        {
+            return None;
+        }
+        *windows.get_mut(count)? = Some(Device {
+            base,
+            bytes,
+            interrupt: window.interrupt,
+        });
+        count += 1;
+        Some(())
+    })?;
+    // Keep discovery in physical address order when firmware orders its nodes differently.
+    windows[..count].sort_unstable_by_key(|window| window.as_ref().map(|device| device.base));
+    for (slot, device) in WINDOWS.iter().zip(windows.into_iter().flatten()) {
+        slot.bytes.store(device.bytes, Ordering::Relaxed);
+        slot.interrupt.store(device.interrupt, Ordering::Relaxed);
+        slot.base.store(device.base, Ordering::Relaxed);
+    }
+    Some(())
 }
 
 impl Device {
     /// # Safety
-    /// All QEMU virt transport windows must be accessible to the supervisor
+    /// The firmware transport windows must be accessible to the supervisor
     /// during discovery. Keep the selected window mapped while using the device.
     pub(super) unsafe fn discover(device_id: u32) -> Option<Self> {
         // SAFETY: The caller guarantees access while scanning the windows.
@@ -49,13 +117,12 @@ impl Device {
     }
 
     /// # Safety
-    /// All QEMU virt transport windows must remain accessible while iterating.
+    /// The firmware transport windows must remain accessible while iterating.
     /// Keep a selected window mapped while using its device.
     pub(super) unsafe fn matching(device_id: u32) -> impl Iterator<Item = Self> {
-        (0..WINDOWS)
-            .map(|slot| Self {
-                base: FIRST_WINDOW + slot * WINDOW_SIZE,
-            })
+        WINDOWS
+            .iter()
+            .filter_map(WindowSlot::device)
             .filter(move |device| {
                 device.read(MAGIC) == MAGIC_VALUE
                     && device.read(VERSION) == MODERN_VERSION
@@ -68,7 +135,7 @@ impl Device {
     }
 
     pub(super) fn interrupt_source(&self) -> u32 {
-        FIRST_INTERRUPT + ((self.base - FIRST_WINDOW) / WINDOW_SIZE) as u32
+        self.interrupt
     }
 
     pub(super) fn set_interrupt(&self, enabled: bool) {
@@ -91,10 +158,11 @@ impl Device {
     /// # Safety
     /// The device must expose a 64-bit configuration field at this aligned offset.
     pub(super) unsafe fn config_u64(&self, offset: usize, deadline: u64) -> Option<u64> {
+        let register = self.config_register(offset, 8)?;
         while monotonic_nanos() < deadline {
             if let Some(value) = self.config_snapshot(|| {
-                let low = self.read(CONFIG + offset);
-                let high = self.read(CONFIG + offset + 4);
+                let low = self.read(register);
+                let high = self.read(register + 4);
                 (u64::from(high) << 32) | u64::from(low)
             }) {
                 return Some(value);
@@ -109,13 +177,19 @@ impl Device {
         &self,
         offset: usize,
     ) -> Option<[u8; LENGTH]> {
+        let register = self.config_register(offset, LENGTH)?;
         self.config_snapshot(|| {
             core::array::from_fn(|index| {
-                let address = without_provenance::<u8>(self.base + CONFIG + offset + index);
+                let address = without_provenance::<u8>(self.base + register + index);
                 // SAFETY: The caller guarantees the device exposes each byte field.
                 unsafe { address.read_volatile() }
             })
         })
+    }
+
+    fn config_register(&self, offset: usize, bytes: usize) -> Option<usize> {
+        let register = CONFIG.checked_add(offset)?;
+        (register.checked_add(bytes)? <= self.bytes).then_some(register)
     }
 
     fn config_snapshot<T>(&self, read: impl FnOnce() -> T) -> Option<T> {

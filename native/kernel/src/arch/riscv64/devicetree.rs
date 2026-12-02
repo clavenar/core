@@ -3,7 +3,7 @@ use core::num::NonZeroU32;
 use core::ops::Range;
 use core::{ptr, slice};
 
-use crate::drivers::{plic, uart};
+use crate::drivers::{plic, uart, virtio::configure_mmio};
 
 /// # Safety
 /// The pointer must be null or refer to the firmware's readable DTB in physical
@@ -34,6 +34,13 @@ pub(crate) unsafe fn select_console(blob: *const u8) -> Option<()> {
     }
     // SAFETY: The firmware provided the initialized byte-wide UART.
     unsafe { uart::configure(console.base, console.bytes, console.register_shift) }
+}
+
+/// # Safety
+/// The boot hart supplies a readable DTB describing accessible VirtIO registers.
+pub(crate) unsafe fn select_virtio(blob: *const u8) -> Option<()> {
+    // SAFETY: Firmware provides the DTB and its accessible MMIO windows.
+    unsafe { configure_mmio(&firmware_tree(blob)?) }
 }
 
 /// # Safety
