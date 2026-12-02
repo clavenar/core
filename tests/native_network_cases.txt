@@ -92,3 +92,4 @@ mcp-routed mcp_routed_complete
 mcp-routed mcp_routed_missing_grant
 mcp-routed mcp_routed_rejects_dns_address
 mcp-routed mcp_routed_rejects_untrusted_ca
+mcp-packaged checkpoint_external_complete
