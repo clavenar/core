@@ -21,13 +21,27 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE model_operations (
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ModelState {
+pub enum EffectState {
     Reserved,
     Dispatched,
     Completed,
     Failed,
     Cancelled,
     Unknown,
+}
+
+impl EffectState {
+    pub fn from_db(raw: &str) -> rusqlite::Result<Self> {
+        match raw {
+            "reserved" => Ok(Self::Reserved),
+            "dispatched" => Ok(Self::Dispatched),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            "unknown" => Ok(Self::Unknown),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -38,7 +52,7 @@ pub struct Reservation {
     pub reserved_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charged_tokens: Option<u32>,
-    pub state: ModelState,
+    pub state: EffectState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ModelResult>,
 }
@@ -48,6 +62,7 @@ pub enum ReserveError {
     Conflict,
     Limit,
     NotFound,
+    Forbidden,
     Storage(io::Error),
 }
 
@@ -130,7 +145,7 @@ pub fn reserve(
         definition_sha256: pin.into(),
         reserved_tokens: tokens,
         charged_tokens: None,
-        state: ModelState::Reserved,
+        state: EffectState::Reserved,
         result: None,
     })
 }
@@ -169,7 +184,7 @@ pub fn dispatch(
     if operation.definition_sha256 != digest {
         return Err(ReserveError::Conflict);
     }
-    if operation.state != ModelState::Reserved {
+    if operation.state != EffectState::Reserved {
         return Ok(Dispatch::Previous(operation));
     }
     if operation.reserved_tokens < tokens {
@@ -180,7 +195,7 @@ pub fn dispatch(
         params![goal.as_str(), request],
     )?;
     tx.commit()?;
-    operation.state = ModelState::Dispatched;
+    operation.state = EffectState::Dispatched;
     Ok(Dispatch::Started(operation))
 }
 
@@ -205,7 +220,7 @@ pub fn complete(
             "provider token use exceeds the reservation",
         ));
     };
-    if operation.state != ModelState::Dispatched {
+    if operation.state != EffectState::Dispatched {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "model reservation was not dispatched",
@@ -221,9 +236,9 @@ pub fn complete(
         params![goal.as_str(), request, tokens, state, encoded]).map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)?;
     operation.state = if result.action.is_some() {
-        ModelState::Completed
+        EffectState::Completed
     } else {
-        ModelState::Failed
+        EffectState::Failed
     };
     operation.charged_tokens = Some(tokens);
     operation.result = Some(result);
@@ -239,17 +254,17 @@ pub fn cancel(
     let Some(mut operation) = get(&tx, goal, request)? else {
         return Ok(None);
     };
-    if operation.state == ModelState::Reserved {
+    if operation.state == EffectState::Reserved {
         tx.execute("UPDATE model_operations SET state='cancelled',charged_tokens=0 WHERE goal_id=?1 AND request_id=?2",
             params![goal.as_str(), request])?;
-        operation.state = ModelState::Cancelled;
+        operation.state = EffectState::Cancelled;
         operation.charged_tokens = Some(0);
-    } else if operation.state == ModelState::Dispatched {
+    } else if operation.state == EffectState::Dispatched {
         tx.execute(
             "UPDATE model_operations SET state='unknown' WHERE goal_id=?1 AND request_id=?2",
             params![goal.as_str(), request],
         )?;
-        operation.state = ModelState::Unknown;
+        operation.state = EffectState::Unknown;
     }
     tx.commit()?;
     Ok(Some(operation))
@@ -285,15 +300,7 @@ pub fn has_operations(database: &Connection, goal: &GoalId) -> io::Result<bool> 
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<Reservation> {
     let raw: String = row.get(4)?;
-    let state = match raw.as_str() {
-        "reserved" => ModelState::Reserved,
-        "dispatched" => ModelState::Dispatched,
-        "completed" => ModelState::Completed,
-        "failed" => ModelState::Failed,
-        "unknown" => ModelState::Unknown,
-        "cancelled" => ModelState::Cancelled,
-        _ => return Err(rusqlite::Error::InvalidQuery),
-    };
+    let state = EffectState::from_db(&raw)?;
     Ok(Reservation {
         request_id: row.get(0)?,
         definition_sha256: row.get(1)?,

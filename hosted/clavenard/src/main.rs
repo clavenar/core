@@ -13,6 +13,8 @@ mod signals;
 
 mod store;
 
+mod tool_ledger;
+
 use definitions::DefinitionPin;
 use goals::GoalId;
 use protocol::{Operation, Reply};
@@ -29,6 +31,8 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
        clavenard model ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard model ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
+       clavenard tool ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST PLAN
+       clavenard tool ABSOLUTE_RUNTIME_DIR status GOAL REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -134,6 +138,26 @@ fn model_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation
     }
 }
 
+fn tool_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    let args = args
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid())?;
+    match args.as_slice() {
+        [verb, goal, request_id, plan_id] if verb == "reserve" => Ok(Operation::ToolReserve {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+            request_id: request_id.clone(),
+            plan_id: plan_id.clone(),
+        }),
+        [verb, goal, request_id] if verb == "status" => Ok(Operation::ToolStatus {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+            request_id: request_id.clone(),
+        }),
+        _ => Err(invalid()),
+    }
+}
+
 fn display(response: protocol::Response) -> io::Result<ExitCode> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, &response)?;
@@ -185,6 +209,7 @@ fn run() -> io::Result<ExitCode> {
         }
         Some("definitions") if args.next().is_none() => Operation::Definitions {},
         Some("features") if args.next().is_none() => Operation::Features {},
+        Some("tool") => tool_operation(args)?,
         Some("model") => model_operation(args)?,
         Some("goal") => goal_operation(args)?,
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),

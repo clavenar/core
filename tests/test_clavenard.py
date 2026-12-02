@@ -149,7 +149,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 6)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -332,6 +332,44 @@ class ControlPlaneTest(unittest.TestCase):
             failed = run([DAEMON, "serve", self.runtime, "--agents", agents], capture_output=True, timeout=3)
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn(b"invalid versioned agent definitions", failed.stderr)
+
+    def test_tool_authority_is_bound_to_a_confirmed_plan_and_goal(self):
+        agents = self.runtime / "agents.json"
+        state = self.runtime / "state"
+        base = {"workflow": "find-greeting@2", "model_tokens": 64,
+                "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": 8765, "calls": 1}}
+        agents.write_text(json.dumps({"version": 1, "agents": [
+            base | {"name": action, "provider": {"kind": "mock", "action": action,
+                                                "prompt_tokens": 8, "generation_tokens": 4}}
+            for action in ("search", "skip")
+        ]}))
+        plan, tool = "1" * 32, "2" * 32
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            registry = {row["pin"]["name"]: row["pin"] for row in
+                        require(self.runtime, "definitions", "definitions")["agents"]}
+            for action in ("skip", "search"):
+                goal = create(self.runtime, definition=registry[action])
+                self.assertEqual(require(self.runtime, "tool-reserve", "error", id=goal,
+                                         request_id=tool, plan_id=plan)["code"], "forbidden")
+                require(self.runtime, "model-reserve", "model-operation", id=goal, request_id=plan, tokens=12)
+                require(self.runtime, "model-dispatch", "model-operation", id=goal, request_id=plan)
+                if action == "skip":
+                    self.assertEqual(require(self.runtime, "tool-reserve", "error", id=goal,
+                                             request_id=tool, plan_id=plan)["code"], "forbidden")
+                else:
+                    allowed = require(self.runtime, "tool-reserve", "tool-operation", id=goal,
+                                      request_id=tool, plan_id=plan)
+                    self.assertEqual(allowed["operation"]["state"], "reserved")
+                    self.assertEqual(require(self.runtime, "tool-reserve", "tool-operation", id=goal,
+                                             request_id=tool, plan_id=plan), allowed)
+                    self.assertEqual(require(self.runtime, "tool-reserve", "error", id=goal,
+                                             request_id="3"*32, plan_id=plan)["code"], "conflict")
+            other = create(self.runtime, definition=registry["search"])
+            self.assertEqual(require(self.runtime, "tool-reserve", "error", id=other,
+                                     request_id=tool, plan_id=plan)["code"], "forbidden")
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            self.assertEqual(require(self.runtime, "tool-status", "tool-operation", id=goal,
+                                     request_id=tool), allowed)
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

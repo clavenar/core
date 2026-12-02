@@ -3,7 +3,7 @@
 use crate::broker::{ActiveModel, Broker, ProviderOutcome};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
-use crate::ledger::{self, Dispatch, ModelState, ReserveError};
+use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
@@ -292,6 +292,12 @@ impl Goals {
             Operation::Definitions {} => Reply::Definitions {
                 agents: self.definitions.list(),
             },
+            Operation::ToolReserve {
+                id,
+                request_id,
+                plan_id,
+            } => self.reserve_tool(owner, id, request_id, plan_id),
+            Operation::ToolStatus { id, request_id } => self.tool_status(owner, id, &request_id),
             Operation::ModelReserve {
                 id,
                 request_id,
@@ -313,6 +319,78 @@ impl Goals {
             Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
+        }
+    }
+
+    fn reserve_tool(
+        &mut self,
+        owner: libc::uid_t,
+        id: GoalId,
+        request: String,
+        plan: String,
+    ) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if !ledger::valid_id(&request) || !ledger::valid_id(&plan) {
+            return Reply::error(ErrorCode::InvalidRequest, "invalid tool or plan request ID");
+        }
+        let Some(definition) = goal
+            .summary
+            .definition
+            .as_ref()
+            .and_then(|pin| self.definitions.lookup(pin))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "this goal has no available tool definition",
+            );
+        };
+        let Some(tool) = &definition.mcp else {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "the current definition has no approved MCP tool",
+            );
+        };
+        if !matches!(goal.summary.state, GoalState::Ready | GoalState::Running) {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal no longer accepts new tool reservations",
+            );
+        }
+        let Some(store) = self.store.as_mut() else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "tool reservations need durable state",
+            );
+        };
+        match store.reserve_tool(&id, request, plan, &definition.pin.sha256, tool.calls) {
+            Ok(operation) => Reply::ToolOperation { id, operation },
+            Err(ReserveError::Forbidden) => Reply::error(
+                ErrorCode::Forbidden,
+                "the tool requires a confirmed search decision owned by this goal",
+            ),
+            Err(error) => reservation_error(error),
+        }
+    }
+
+    fn tool_status(&self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        if !ledger::valid_id(request) {
+            return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "tool reservations need durable state",
+            );
+        };
+        match store.tool_operation(&id, request) {
+            Ok(Some(operation)) => Reply::ToolOperation { id, operation },
+            Ok(None) => Reply::error(ErrorCode::NotFound, "tool operation does not exist"),
+            Err(error) => persistence_error(error),
         }
     }
 
@@ -363,7 +441,7 @@ impl Goals {
             definition.model_tokens,
         ) {
             Ok(operation) => Reply::ModelOperation { id, operation },
-            Err(error) => model_admission_error(error),
+            Err(error) => reservation_error(error),
         }
     }
 
@@ -409,7 +487,7 @@ impl Goals {
                 Err(error) => return persistence_error(error),
             }
         {
-            if prior.state != ModelState::Reserved {
+            if prior.state != EffectState::Reserved {
                 return Reply::ModelOperation {
                     id,
                     operation: prior,
@@ -468,7 +546,7 @@ impl Goals {
                     Err(error) => persistence_error(error),
                 }
             }
-            Err(error) => model_admission_error(error),
+            Err(error) => reservation_error(error),
         }
     }
 
@@ -997,18 +1075,19 @@ fn persist_outcome(store: Option<&Store>, goal: &Goal) -> io::Result<()> {
     })
 }
 
-fn model_admission_error(error: ReserveError) -> Reply {
+fn reservation_error(error: ReserveError) -> Reply {
     match error {
         ReserveError::Conflict => Reply::error(
             ErrorCode::Conflict,
-            "request ID identifies a different model reservation",
+            "request ID identifies a different reservation",
         ),
         ReserveError::Limit => Reply::error(
             ErrorCode::Limit,
-            "model reservation is outside the token budget",
+            "reservation is outside the remaining budget",
         ),
-        ReserveError::NotFound => {
-            Reply::error(ErrorCode::NotFound, "model operation does not exist")
+        ReserveError::NotFound => Reply::error(ErrorCode::NotFound, "operation does not exist"),
+        ReserveError::Forbidden => {
+            Reply::error(ErrorCode::Forbidden, "the operation is not authorized")
         }
         ReserveError::Storage(error) => persistence_error(error),
     }

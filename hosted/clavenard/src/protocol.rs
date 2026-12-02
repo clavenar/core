@@ -5,6 +5,7 @@ use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::sandbox::{InputReceipt, SandboxInfo};
+use crate::tool_ledger::ToolReceipt;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Read, Write};
@@ -25,6 +26,15 @@ pub struct Request {
 pub enum Operation {
     Features {},
     Definitions {},
+    ToolReserve {
+        id: GoalId,
+        request_id: String,
+        plan_id: String,
+    },
+    ToolStatus {
+        id: GoalId,
+        request_id: String,
+    },
     ModelReserve {
         id: GoalId,
         request_id: String,
@@ -109,6 +119,10 @@ pub enum Reply {
         id: GoalId,
         budget: ModelBudget,
     },
+    ToolOperation {
+        id: GoalId,
+        operation: ToolReceipt,
+    },
     ModelOperation {
         id: GoalId,
         operation: Reservation,
@@ -147,6 +161,7 @@ pub enum ErrorCode {
     InvalidRequest,
     UnsupportedVersion,
     InvalidState,
+    Forbidden,
     Conflict,
     NotFound,
     Limit,

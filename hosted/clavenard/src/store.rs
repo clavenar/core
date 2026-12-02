@@ -6,6 +6,7 @@ use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
+use crate::tool_ledger::{self, ToolReceipt};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fs::File;
 use std::io;
@@ -13,7 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -212,6 +213,21 @@ impl Store {
         ledger::complete(&mut self.connection, goal, request_id, result)
     }
 
+    pub fn reserve_tool(
+        &mut self,
+        goal: &GoalId,
+        request: String,
+        plan: String,
+        pin: &str,
+        limit: u8,
+    ) -> Result<ToolReceipt, ReserveError> {
+        tool_ledger::reserve(&mut self.connection, goal, request, plan, pin, limit)
+    }
+
+    pub fn tool_operation(&self, goal: &GoalId, request: &str) -> io::Result<Option<ToolReceipt>> {
+        tool_ledger::get(&self.connection, goal, request)
+    }
+
     pub fn model_operation(&self, goal: &GoalId, request: &str) -> io::Result<Option<Reservation>> {
         ledger::get(&self.connection, goal, request).map_err(io::Error::other)
     }
@@ -247,7 +263,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=4)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=5)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -277,9 +293,10 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     }
     if version < 4 {
         tx.execute_batch(ledger::CREATE_LEDGER)?;
-    } else {
+    } else if version == 4 {
         tx.execute_batch("ALTER TABLE model_operations ADD COLUMN result TEXT;")?;
     }
+    tx.execute_batch(tool_ledger::CREATE_LEDGER)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
