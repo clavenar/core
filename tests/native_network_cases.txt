@@ -94,3 +94,4 @@ mcp-routed mcp_routed_rejects_dns_address
 mcp-routed mcp_routed_rejects_untrusted_ca
 mcp-packaged checkpoint_external_complete
 mcp-packaged checkpoint_generation_replacement
+mcp-packaged checkpoint_hello_complete
