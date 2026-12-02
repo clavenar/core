@@ -21,6 +21,7 @@ sys.path.insert(0, str(PLATFORM))
 
 from boot_bundle import boot_bundle, verify_release_files
 from host_json import decode_json
+from machine_artifact import approved_tree, tree_base
 from machine_goal import public_rank_result
 from machine_record import read_status, sync_directory
 
@@ -123,14 +124,30 @@ def approve(trials, bundles):
     return module, checked
 
 
-def measure(trial, bundle, module, directory, resources, boot):
+def admit_file(directory, selected):
+    if directory is None:
+        raise ValueError("executing a file experiment requires --tree-from-machine")
+    image, machine = approved_tree(directory, selected["tree_sha256"])
+    data = tree_base(image).files.get(selected["guest_path"].encode("ascii"))
+    if data is None or len(data) > 40 or sha256(data).hexdigest() != selected["sha256"]:
+        raise ValueError("the approved rank input differs from its file pin or 40-byte limit")
+    return {"directory": directory, "input": selected, "bytes": len(data),
+            "words": len(re.findall(rb"[\x21-\xff]+", data)), "machine_id": machine["machine_id"]}
+
+
+def measure(trial, bundle, module, directory, resources, boot, source):
     record = directory / trial.name
     command = [sys.executable, "-B", PLATFORM / "host_bridge.py",
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
                "--bundle", bundle, "--bundle-sha256", trial.bundle_sha256,
-               "--run-goal", "local-rank", "--rank-result",
-               "--rank-counts", *map(str, trial.counts), "--lease-ms", "12000",
-               "--machine-dir", record]
+               "--lease-ms", "12000", "--machine-dir", record]
+    if source is None:
+        command.extend(["--run-goal", "local-rank", "--rank-result", "--rank-counts", *map(str, trial.counts)])
+    else:
+        selected = source["input"]
+        command.extend(["--run-goal", "measure-input", "--input-metric", "words",
+                        "--tree-from-machine", source["directory"], "--tree-sha256", selected["tree_sha256"],
+                        "--tree-file", selected["guest_path"]])
     if resources:
         command.extend(["--systemd-resources", "--max-tasks", "32", "--memory-mib", "384", "--cpu-percent", "100"])
     started = monotonic_ns()
@@ -139,19 +156,39 @@ def measure(trial, bundle, module, directory, resources, boot):
     if result.returncode:
         raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
     receipt = decode_json(read_regular(record / "machine.json", 16384))
-    observed = confirm(trial, receipt, module, resources, elapsed, boot, result.stdout)
+    observed = confirm(trial, receipt, module, resources, elapsed, boot, source, result.stdout)
     return observed
 
 
-def confirm(trial, receipt, module, resources, elapsed, boot, stdout=None):
-    output = public_rank_result(receipt)
+def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=None):
     goal = receipt["goal"]
+    if source is None:
+        output = public_rank_result(receipt)
+        if goal["counts"] != list(trial.counts) or goal["read_bytes"] != goal["module_bytes"]:
+            raise ValueError(f"rank trial {trial.name} differs from the admitted counts")
+        workload = {"counts": goal["counts"], "score": goal["score"]}
+    else:
+        output = b""
+        selected = source["input"]
+        words = source["words"]
+        if (receipt["state"] != "finished" or receipt["exit_status"] != 0
+                or receipt["transport"] != "standalone" or receipt["broker_session"] is not None
+                or receipt["storage"]["state"] != "unchanged"
+                or goal["definition"] != "measure-input" or goal["state"] != "completed"
+                or goal["metric"] != "words" or goal["private"] is not False
+                or goal["tree_sha256"] != selected["tree_sha256"] or goal["input_sha256"] != selected["sha256"]
+                or receipt["input_artifact"]["guest_path"] != selected["guest_path"]
+                or goal["input_bytes"] != source["bytes"] or goal["measured_words"] != words
+                or goal["read_bytes"] != goal["module_bytes"] + source["bytes"]
+                or goal["result_sha256"] != sha256(words.to_bytes(4, "little")).hexdigest()):
+            raise ValueError(f"rank trial {trial.name} differs from the approved word measurement")
+        workload = {"input": selected, "word_count": words}
+
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
             or receipt["kernel_sha256"] != boot["kernel_sha256"]
             or receipt["initrd_sha256"] != boot["initrd_sha256"]
-            or goal["module_sha256"] != module or goal["counts"] != list(trial.counts)
-            or goal["read_bytes"] != goal["module_bytes"] or goal["cpu_ns"] <= 0
+            or goal["module_sha256"] != module or goal["cpu_ns"] <= 0
             or stdout is not None and stdout != output):
         raise ValueError(f"rank trial {trial.name} differs from the admitted plan")
     host_usage = receipt.get("resource_usage") if resources else None
@@ -159,39 +196,41 @@ def confirm(trial, receipt, module, resources, elapsed, boot, stdout=None):
                       or receipt["cgroup"]["state"] != "released"):
         raise ValueError(f"rank trial {trial.name} did not finish its delegated accounting")
     return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel,
-            "counts": goal["counts"], "machine_id": receipt["machine_id"],
+            **workload, "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
             "initrd_sha256": receipt["initrd_sha256"],
-            "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage, "score": goal["score"], "result_sha256": goal["result_sha256"]}
+            "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage,
+            "result_sha256": goal["result_sha256"]}
 
 
 def compare(results):
     groups = {}
     for trial in results:
-        counts = tuple(trial["counts"])
-        groups.setdefault(counts, []).append(trial)
+        key = ("counts", tuple(trial["counts"])) if "counts" in trial else ("input_sha256", trial["input"]["sha256"])
+        groups.setdefault(key, []).append(trial)
     comparisons = []
-    for counts, trials in groups.items():
+    for (field, value), trials in groups.items():
         digests = {trial["result_sha256"] for trial in trials}
         if len(digests) != 1:
-            raise ValueError(f"rank result differs for admitted counts {counts}")
+            raise ValueError(f"rank result differs for admitted {field} {value}")
         if len(trials) > 1:
-            comparisons.append({"counts": list(counts), "result_sha256": trials[0]["result_sha256"],
+            comparisons.append({field: list(value) if field == "counts" else value,
+                                "result_sha256": trials[0]["result_sha256"],
                                 "trials": [trial["name"] for trial in trials]})
     return comparisons
 
 
-def complete_trial(trial, bundles, module, directory, resources, boots):
+def complete_trial(trial, bundles, module, directory, resources, boots, source):
     record = directory / trial.name
     if record.exists():
         receipt = read_status(record)
-        return confirm(trial, receipt, module, resources, None, boots[trial.arch])
-    return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch])
+        return confirm(trial, receipt, module, resources, None, boots[trial.arch], source)
+    return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch], source)
 
 
-def execute(trials, bundles, module, directory, workers, resources, boots):
+def execute(trials, bundles, module, directory, workers, resources, boots, source):
     def launch(trial):
-        return complete_trial(trial, bundles, module, directory, resources, boots)
+        return complete_trial(trial, bundles, module, directory, resources, boots, source)
 
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -218,7 +257,7 @@ def report_bytes(report):
     return json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
 
 
-def run_experiment(options, report, trials, bundles, module, boots):
+def run_experiment(options, report, trials, bundles, module, boots, source):
     directory = options.output.absolute()
     if options.resume:
         info = directory.lstat()
@@ -243,7 +282,7 @@ def run_experiment(options, report, trials, bundles, module, boots):
                 raise ValueError("the experiment already has a completed report")
         else:
             write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
-        report.update(execute(trials, bundles, module, directory, options.workers, options.resources, boots))
+        report.update(execute(trials, bundles, module, directory, options.workers, options.resources, boots, source))
         encoded = report_bytes(report)
         write_record(directory, "report.json", encoded)
         report["report_sha256"] = sha256(encoded).hexdigest()
@@ -334,6 +373,7 @@ def main():
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
+    parser.add_argument("--tree-from-machine", type=Path, help="use a re-approved native tree in a file experiment")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--resources", action="store_true", help="measure each delegated machine cgroup")
     parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
@@ -358,8 +398,11 @@ def main():
     ) if path is not None}
     try:
         plan_sha256, trials, declared, selected = read_plan(options.plan)
-        if selected is not None and (options.output or options.verify_report or options.merge_report):
-            raise ValueError("this launcher validates version 2 file plans before execution")
+        if selected is not None and (options.verify_report or options.merge_report):
+            raise ValueError("this launcher executes version 2 plans locally")
+        if selected is None and options.tree_from_machine is not None:
+            raise ValueError("--tree-from-machine requires a version 2 file plan")
+        source = admit_file(options.tree_from_machine, selected) if selected is not None and options.output else None
         if options.merge_report:
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
@@ -397,7 +440,7 @@ def main():
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
-            run_experiment(options, report, trials, bundles, module, boots)
+            run_experiment(options, report, trials, bundles, module, boots, source)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
