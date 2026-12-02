@@ -84,6 +84,23 @@ def verify_state_guard(bundle, pin):
             refused = installation_command(*selection)
             assert refused.returncode != 0 and b"Hosted goal ledger is locked" in refused.stderr
             assert not (prefix / "current").exists()
+        ledger = state / "goals.sqlite3"
+        original = ledger.read_bytes()
+        sidecar = state / "goals.sqlite3-wal"
+        sidecar.touch(mode=0o600)
+        refused = installation_command(*selection)
+        assert refused.returncode != 0 and b"recover the Hosted state" in refused.stderr
+        assert ledger.read_bytes() == original and sidecar.is_file() and not (prefix / "current").exists()
+        sidecar.unlink()
+
+        with closing(sqlite3.connect(ledger)) as database:
+            database.execute("PRAGMA application_id = 1")
+        foreign = ledger.read_bytes()
+        refused = installation_command(*selection)
+        assert refused.returncode != 0 and b"cannot open ledger schema" in refused.stderr
+        assert ledger.read_bytes() == foreign and not (prefix / "current").exists()
+        ledger.write_bytes(original)
+
         selected = installation_command(*selection)
         selected.check_returncode()
         assert json.loads(selected.stdout)["current"]["manifest_sha256"] == pin
