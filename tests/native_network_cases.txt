@@ -185,3 +185,4 @@ mcp-call mcp_invocation_sse_request
 mcp-call mcp_invocation_stateful
 mcp-call mcp_invocation_stateless_not_found
 mcp-call mcp_invocation_token_in_result
+mcp-call mcp_invocation_tool_error
