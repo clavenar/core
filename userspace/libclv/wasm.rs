@@ -151,7 +151,6 @@ fn reply_from_file(
 ) -> usize {
     // An extra byte keeps a longer file from being evaluated as a truncated module.
     let mut buffer = [0; clv_wasm::MAX_MODULE_BYTES + 1];
-    let mut input_buffer = [0; MAX_STDIN_BYTES + 1];
     let module = read_granted_file(
         directory,
         path,
@@ -160,30 +159,7 @@ fn reply_from_file(
         fs::read_verified,
     );
     let status = match module {
-        Ok(module) => {
-            let input = evaluation
-                .stdin_path
-                .map(|path| {
-                    let bytes = read_granted_file(
-                        directory,
-                        path,
-                        &mut input_buffer,
-                        evaluation.stdin_sha256.as_ref(),
-                        fs::read_verified_wasi_stdin,
-                    )?;
-                    (bytes.len() <= MAX_STDIN_BYTES)
-                        .then_some(bytes)
-                        .ok_or(FileReadError::Unavailable)
-                })
-                .transpose();
-            match input {
-                Ok(stdin) => reply_value(module, arguments, evaluation, stdin),
-                Err(_) => {
-                    send_reply(ReplyKind::WasmInputFailed, &[]);
-                    1
-                }
-            }
-        }
+        Ok(module) => reply_with_input(directory, module, arguments, evaluation),
         Err(error) => {
             let reply = if error == FileReadError::DigestMismatch {
                 ReplyKind::WasmDigestMismatch
@@ -195,7 +171,36 @@ fn reply_from_file(
         }
     };
     net::erase_secret(&mut buffer);
-    net::erase_secret(&mut input_buffer);
+    status
+}
+
+fn reply_with_input(
+    directory: Option<usize>,
+    module: &[u8],
+    arguments: &[i32],
+    evaluation: Evaluation<'_>,
+) -> usize {
+    let Some(path) = evaluation.stdin_path else {
+        return reply_value(module, arguments, evaluation, None);
+    };
+    let mut buffer = [0; MAX_STDIN_BYTES + 1];
+    let input = read_granted_file(
+        directory,
+        path,
+        &mut buffer,
+        evaluation.stdin_sha256.as_ref(),
+        fs::read_verified_wasi_stdin,
+    );
+    let status = match input {
+        Ok(bytes) if bytes.len() <= MAX_STDIN_BYTES => {
+            reply_value(module, arguments, evaluation, Some(bytes))
+        }
+        _ => {
+            send_reply(ReplyKind::WasmInputFailed, &[]);
+            1
+        }
+    };
+    net::erase_secret(&mut buffer);
     status
 }
 
