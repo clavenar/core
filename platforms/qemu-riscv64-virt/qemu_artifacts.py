@@ -1,10 +1,22 @@
 """Build independently linked programs and boot archives for native QEMU checks."""
 
+from hashlib import sha256
 from pathlib import Path
-from subprocess import run
+from subprocess import check_output, run
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "riscv64gc-unknown-none-elf"
+
+
+def native_abi_sha256(root=ROOT):
+    tracked = check_output(["git", "ls-files", "-z", "crates/clv-abi"], cwd=root)
+    files = tracked.split(b"\0")[:-1]
+    if not files:
+        raise ValueError("could not find the tracked native ABI sources")
+    digest = sha256(b"clavenar-abi-sources-v1\0")
+    for name in sorted(files):
+        digest.update(name + b"\0" + sha256((root / name.decode("utf-8")).read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def build_cargo_example(target_dir, example, *, target=TARGET):

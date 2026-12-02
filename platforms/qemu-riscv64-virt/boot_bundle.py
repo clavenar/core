@@ -156,6 +156,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False):
         if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
             raise ValueError("invalid native release ABI version")
         release["abi_version"] = abi
+    if "abi_source_sha256" in metadata:
+        pin = metadata["abi_source_sha256"]
+        if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
+            raise ValueError("invalid native ABI source measurement")
+        release["abi_source_sha256"] = pin
     network = verified_network_profile(metadata, images[0])
     if network is not None:
         release["native_network"] = network

@@ -1,6 +1,6 @@
 """Goal and user-mode behavior required on both native architectures."""
 
-from hashlib import file_digest, sha256
+from hashlib import file_digest
 import json
 from pathlib import Path
 from subprocess import check_output
@@ -71,11 +71,9 @@ def source_identity(root):
     for key, path in (("core_version", "native/kernel/Cargo.toml"), ("abi_version", "crates/clv-abi/Cargo.toml")):
         with (root / path).open("rb") as manifest:
             versions[key] = tomllib.load(manifest)["package"]["version"]
-    files = check_output(["git", "ls-files", "-z", "crates/clv-abi"], cwd=root).split(b"\0")[:-1]
-    digest = sha256(b"clavenar-abi-sources-v1\0")
-    for name in sorted(files):
-        digest.update(name + b"\0" + sha256((root / name.decode("utf-8")).read_bytes()).digest())
-    return {"revision": revision, "abi_source_sha256": digest.hexdigest(), **versions}
+    from qemu_artifacts import native_abi_sha256
+
+    return {"revision": revision, "abi_source_sha256": native_abi_sha256(root), **versions}
 
 
 def write_report(root, destination, identity, kernel, arch, accel):
