@@ -262,6 +262,12 @@ def verify_native_upgrade(report, options):
                 raise ValueError("native upgrade evidence differs from its pinned boot images")
         if observed["amd64_accelerator"] != accelerator:
             raise ValueError("native upgrade evidence has a different accelerator")
+        required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
+                    "managed-checkpoint", "interrupted-checkpoint"}
+        if report["offline_goal_policy"] == 1:
+            required.add("offline-rollback")
+        if not required <= set(observed["checks"]):
+            raise ValueError("native upgrade evidence is missing required recovery checks")
         results.append(observed)
     return results
 
