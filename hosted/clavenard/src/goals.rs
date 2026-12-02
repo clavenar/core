@@ -79,7 +79,14 @@ struct Goal {
 }
 
 impl Goal {
+    fn discard_unstarted_input(&mut self) {
+        if let Some(input) = self.input.as_mut() {
+            input.discard_unstarted();
+        }
+    }
+
     fn finish(&mut self, state: GoalState, exit_code: Option<i32>, output: Option<Vec<u8>>) {
+        self.discard_unstarted_input();
         if let Some(run) = self.run.take() {
             self.usage = match run.usage() {
                 Ok(usage) => usage,
@@ -161,6 +168,7 @@ impl Goals {
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
+            Operation::GoalInputStatus { id } => self.input_status(owner, id),
             Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::GoalCreate {
@@ -252,11 +260,24 @@ impl Goals {
         Reply::Goal { goal: summary }
     }
 
+    fn input_status(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        match &goal.input {
+            Some(grant) => Reply::GoalInput {
+                id,
+                input: grant.receipt.clone(),
+            },
+            None => Reply::error(ErrorCode::NotFound, "the goal has no input grant"),
+        }
+    }
+
     fn grant_input(&mut self, owner: libc::uid_t, id: GoalId, encoded: &str) -> Reply {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
-        if goal.summary.state != GoalState::Ready || goal.input.is_some() {
+        if goal.summary.state != GoalState::Ready {
             return Reply::error(
                 ErrorCode::InvalidState,
                 "the goal cannot accept a new input grant",
@@ -268,6 +289,19 @@ impl Goals {
                 "expected up to 2048 input bytes as lowercase hexadecimal",
             );
         };
+        if let Some(grant) = &goal.input {
+            return if grant.matches(&data) {
+                Reply::GoalInput {
+                    id,
+                    input: grant.receipt.clone(),
+                }
+            } else {
+                Reply::error(
+                    ErrorCode::InvalidState,
+                    "the goal already has an input grant",
+                )
+            };
+        }
         match InputGrant::from_bytes(&data) {
             Ok(grant) => {
                 let input = grant.receipt.clone();
@@ -309,6 +343,9 @@ impl Goals {
         ) {
             Ok(run) => {
                 goal.run = Some(run);
+                if let Some(input) = goal.input.as_mut() {
+                    input.dispatch();
+                }
                 goal.summary.state = GoalState::Running;
                 Reply::Goal {
                     goal: goal.summary.clone(),
@@ -348,6 +385,7 @@ impl Goals {
                 if goal.run.is_some() {
                     return Reply::error(ErrorCode::InvalidState, "the worker is still running");
                 }
+                goal.discard_unstarted_input();
                 goal.summary.state = GoalState::Closed;
                 Reply::Goal {
                     goal: goal.summary.clone(),

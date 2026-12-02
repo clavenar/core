@@ -34,6 +34,9 @@ pub enum Operation {
     GoalStatus {
         id: GoalId,
     },
+    GoalInputStatus {
+        id: GoalId,
+    },
     GoalGrantInput {
         id: GoalId,
         data_hex: String,

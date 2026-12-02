@@ -58,11 +58,20 @@ pub struct SandboxInfo {
 #[serde(deny_unknown_fields)]
 pub struct InputReceipt {
     pub sha256: String,
-    pub bytes: usize,
+    pub bytes: u16,
+    pub state: InputState,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InputState {
+    Issued,
+    Dispatched,
+    Discarded,
 }
 
 pub struct InputGrant {
-    sealed: File,
+    sealed: Option<File>,
     pub receipt: InputReceipt,
 }
 
@@ -75,12 +84,30 @@ impl InputGrant {
             ));
         }
         Ok(Self {
-            sealed: seal_bytes(c"clavenar-input", bytes)?,
+            sealed: Some(seal_bytes(c"clavenar-input", bytes)?),
             receipt: InputReceipt {
                 sha256: format!("{:x}", Sha256::digest(bytes)),
-                bytes: bytes.len(),
+                bytes: bytes.len() as u16,
+                state: InputState::Issued,
             },
         })
+    }
+
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        usize::from(self.receipt.bytes) == bytes.len()
+            && self.receipt.sha256 == format!("{:x}", Sha256::digest(bytes))
+    }
+
+    pub fn dispatch(&mut self) {
+        if self.sealed.take().is_some() {
+            self.receipt.state = InputState::Dispatched;
+        }
+    }
+
+    pub fn discard_unstarted(&mut self) {
+        if self.sealed.take().is_some() {
+            self.receipt.state = InputState::Discarded;
+        }
     }
 
     pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
@@ -181,7 +208,10 @@ impl Sandbox {
         let image = reopen(&self.image)?;
         let filter = self.filter.as_ref().map(reopen).transpose()?;
         let filter_fd = filter.as_ref().map(AsRawFd::as_raw_fd);
-        let input = input.map(|grant| reopen(&grant.sealed)).transpose()?;
+        let input = input
+            .and_then(|grant| grant.sealed.as_ref())
+            .map(reopen)
+            .transpose()?;
         let input_fd = input.as_ref().map(AsRawFd::as_raw_fd);
         let image_fd = image.as_raw_fd();
         let mut command = Command::new(&self.launcher);
