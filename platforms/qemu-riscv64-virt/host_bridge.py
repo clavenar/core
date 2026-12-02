@@ -33,7 +33,7 @@ from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_ba
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import COUNTER_GUEST_FILE, DEFINITIONS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
+from machine_goal import COUNTER_GUEST_FILE, DEFINITIONS, INPUT_METRICS, MEASURE_INPUT_GOAL, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -597,6 +597,7 @@ def main() -> int:
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
+    lease_options.add_argument("--input-metric", choices=INPUT_METRICS, help="select the measure-input result")
     lease_options.add_argument("--rank-counts", nargs=2, type=int, metavar=("GREETINGS", "FAREWELLS"),
                                help="select the two counts for the built-in local-rank goal")
     lease_options.add_argument("--rank-result", action="store_true", help="write the confirmed public rank as four binary bytes")
@@ -687,6 +688,8 @@ def main() -> int:
             parser.error("--uefi-boot requires the OVMF code and variables files and both SHA-256 pins")
     elif any(value is not None for value in firmware_inputs):
         parser.error("OVMF options require --uefi-boot")
+    if args.input_metric is not None and args.run_goal != MEASURE_INPUT_GOAL:
+        parser.error("--input-metric requires --run-goal measure-input")
     if args.rank_counts and args.run_goal != "local-rank":
         parser.error("--rank-counts requires --run-goal local-rank")
     if args.rank_result and (not args.standalone or not args.bundle_sha256
@@ -904,7 +907,8 @@ def main() -> int:
             if args.goal_spec:
                 goal = read_goal(args.goal_spec, provenance, release, **goal_inputs)
             else:
-                goal = default_goal(args.run_goal, provenance, release, args.rank_counts or (4, 1), **goal_inputs)
+                goal = default_goal(args.run_goal, provenance, release, args.rank_counts or (4, 1),
+                                    input_metric=args.input_metric, **goal_inputs)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]

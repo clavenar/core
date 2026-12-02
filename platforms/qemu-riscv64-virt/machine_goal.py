@@ -569,7 +569,8 @@ def public_rank_result(record):
     return encoded
 
 
-def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None, bundle=None, *, input_data=None):
+def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None, bundle=None, *,
+                 input_data=None, input_metric=None):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":
         spec.update(name="note.txt", text="approved")
@@ -581,6 +582,8 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
     elif name == MEASURE_INPUT_GOAL and provenance:
         spec.update(path=provenance["guest_path"], input_sha256=provenance["sha256"])
+        if input_metric is not None:
+            spec["metric"] = input_metric
     elif name == "native-probe":
         spec.update(peer="primary", reply="Hello from native HTTPS")
     elif name in ("native-search", NATIVE_CHECKPOINT_GOAL, NATIVE_ORGANIZER_GOAL):
