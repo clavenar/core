@@ -160,26 +160,30 @@ def verify_executable_pin(source, target, directory):
     assert frozen == disk.read_bytes()
 
 
-def managed(release, directory, definition, *options, succeeds=True):
+def managed(release, directory, definition, *options, succeeds=True, lease_ms=15000):
     launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
     manifest = sha256((release.directory / "SHA256SUMS").read_bytes()).hexdigest()
     args = [sys.executable, "-B", launcher, "--bundle", release.directory, "--bundle-sha256", manifest,
-            "--standalone", "--lease-ms", "15000", "--machine-dir", directory, "--run-goal", definition, *options]
+            "--standalone", "--lease-ms", str(lease_ms), "--machine-dir", directory, "--run-goal", definition, *options]
     if release.arch == "amd64":
         args.extend(["--accel", os.getenv("CLV_AMD64_ACCEL", "tcg")])
     result = run(args, capture_output=True, timeout=20)
     if not succeeds:
         assert result.returncode == 2 and not directory.exists(), result.stderr
         return None
-    assert result.returncode == 0, (directory, result.stderr)
     record = json.loads((directory / "machine.json").read_bytes())
+    if lease_ms == 1:
+        assert result.returncode == 124 and record["state"] == "expired", (directory, result.stderr, record)
+        assert not (directory / "runtime").exists()
+        return record
+    assert result.returncode == 0, (directory, result.stderr)
     assert record["state"] == "finished" and record["readiness"] == "guest-shell", record
     assert record["release"]["manifest_sha256"] == manifest and record["broker_session"] is None
     assert not (directory / "runtime").exists() and not (directory / "broker.sqlite3").exists()
     return record
 
 
-def owner_tree(*options):
+def owner_action(*options):
     launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
     result = run([sys.executable, "-B", launcher, *options], check=True, capture_output=True, timeout=5)
     return json.loads(result.stdout)
@@ -187,7 +191,7 @@ def owner_tree(*options):
 
 def review_tree(directory, digest, *, approve=True):
     action = "--approve-tree" if approve else "--reject-tree"
-    return owner_tree(action, directory, "--tree-sha256", digest)["tree"]
+    return owner_action(action, directory, "--tree-sha256", digest)["tree"]
 
 
 def verify_managed_tree(source, target, root):
@@ -228,17 +232,17 @@ def verify_managed_tree_backup(source, target, root):
     pin = initial["tree"]["sha256"]
     assert review_tree(producer, pin)["state"] == "approved"
     archive = root / "tree-backup.json"
-    backup = owner_tree("--backup-tree", producer, "--tree-sha256", pin, "--output", archive)
+    backup = owner_action("--backup-tree", producer, "--tree-sha256", pin, "--output", archive)
     backup_pin = backup["backup_sha256"]
-    checked = owner_tree("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
+    checked = owner_action("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
     assert checked["tree"]["batch_sha256"] == initial["goal"]["batch_sha256"]
     assert checked["files"] == [{"path_hex": b"/work/note.txt".hex(), "bytes": 8,
                                  "sha256": sha256(b"approved").hexdigest()}]
-    assert owner_tree("--cancel-machine", producer)["tree"]["state"] == "revoked"
+    assert owner_action("--cancel-machine", producer)["tree"]["state"] == "revoked"
     assert not (producer / "tree.img").exists()
 
     restored = root / "backup-restored"
-    receipt = owner_tree("--restore-tree-backup", archive, "--backup-sha256", backup_pin, "--machine-dir", restored)
+    receipt = owner_action("--restore-tree-backup", archive, "--backup-sha256", backup_pin, "--machine-dir", restored)
     assert receipt["tree"]["state"] == "pending" and receipt["tree"]["sha256"] == pin
     assert receipt["restored_from"]["source_machine_id"] == initial["machine_id"]
     assert receipt["architecture"] is None
@@ -270,7 +274,32 @@ def verify_managed_checkpoint(source, target, root):
         assert not (directory / "checkpoint.img").exists() and sha256(image.read_bytes()).hexdigest() == digest
         claim = json.loads((producer / "machine.json").read_bytes())["checkpoint"]
         assert claim["state"] == "claimed" and claim["consumer_id"] == terminal["machine_id"]
+        outcome = terminal["checkpoint_completion"]
+        assert outcome["state"] == "confirmed" and outcome["phase"] == phase
+        assert outcome["source_sha256"] == digest and len(outcome["checksum"]) == 8
+        settled = owner_action("--reconcile-checkpoint", producer, "--checkpoint-sha256", digest,
+                               "--consumer-machine", directory)
+        assert settled["checkpoint"]["completion"] == outcome
+        assert settled["checkpoint"]["state"] == "claimed"
         managed(source, root / ("repeat-" + phase), "resume-search", *options, succeeds=False)
+
+
+def verify_interrupted_checkpoint(source, target, root):
+    producer = root / "interrupted-producer"
+    paused = managed(source, producer, "pause-search", "--scratch-checkpoint", "--retain-checkpoint")
+    digest = paused["checkpoint"]["sha256"]
+    consumer = root / "interrupted-consumer"
+    options = ("--checkpoint-from-machine", producer, "--checkpoint-sha256", digest)
+    expired = managed(target, consumer, "resume-search", *options, lease_ms=1)
+    assert expired["checkpoint_completion"] == {
+        "state": "unconfirmed", "phase": "completed", "source_sha256": digest,
+    }
+    assert owner_action("--cancel-machine", producer)["checkpoint"]["state"] == "revoked"
+    settled = owner_action("--reconcile-checkpoint", producer, "--checkpoint-sha256", digest,
+                           "--consumer-machine", consumer)
+    assert settled["checkpoint"]["state"] == "revoked"
+    assert settled["checkpoint"]["completion"] == expired["checkpoint_completion"]
+    managed(target, root / "interrupted-retry", "resume-search", *options, succeeds=False)
 
 
 def verify_pair(first, second, revision=None):
@@ -299,6 +328,7 @@ def verify_pair(first, second, revision=None):
             verify_managed_tree(source, target, Path(directory))
             verify_managed_tree_backup(source, target, Path(directory))
             verify_managed_checkpoint(source, target, Path(directory))
+            verify_interrupted_checkpoint(source, target, Path(directory))
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
