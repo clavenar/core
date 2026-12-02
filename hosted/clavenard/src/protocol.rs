@@ -132,6 +132,11 @@ pub enum Operation {
         generation: u32,
         checkpoint_sha256: String,
     },
+    CheckpointRelease {
+        id: GoalId,
+        generation: u32,
+        claim_id: String,
+    },
     CheckpointInspect {
         id: GoalId,
     },

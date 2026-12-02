@@ -159,6 +159,7 @@ impl Store {
         }
         if summary.state == GoalState::Closed {
             publication::discard_pending(&tx, &summary.id)?;
+            checkpoint::cancel_pending(&tx, &summary.id)?;
         }
         tx.commit().map_err(io::Error::other)
     }
@@ -214,6 +215,15 @@ impl Store {
         checkpoint::claim(&self.connection, id, generation, digest)
     }
 
+    pub fn release_checkpoint_claim(
+        &self,
+        id: &GoalId,
+        generation: u32,
+        claim: &str,
+    ) -> io::Result<Checkpoint> {
+        checkpoint::release(&self.connection, id, generation, claim)
+    }
+
     pub fn checkpoint_resume(
         &self,
         owner: libc::uid_t,
@@ -230,7 +240,11 @@ impl Store {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "checkpoint claim changed")
             })?;
-        if let Some(claim) = current.claim.as_ref() {
+        if let Some(claim) = current
+            .claim
+            .as_ref()
+            .filter(|claim| claim.state != checkpoint::ClaimState::Released)
+        {
             if claim.state != checkpoint::ClaimState::Claimed {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -266,6 +280,9 @@ impl Store {
         verify_change(changed)?;
         ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
+        if summary.state == GoalState::Cancelled {
+            checkpoint::cancel_pending(&tx, &summary.id)?;
+        }
         tx.commit().map_err(io::Error::other)
     }
 

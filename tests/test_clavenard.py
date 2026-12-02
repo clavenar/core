@@ -725,6 +725,31 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-resume", "goal", id=goal, generation=1,
                                      checkpoint_sha256=digest, claim_id=claim), resumed)
 
+    def test_released_or_closed_claim_cannot_resume_a_paused_goal(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-pause", "goal", id=goal)
+            digest = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]["sha256"]
+            first = require(self.runtime, "checkpoint-claim", "checkpoint", id=goal,
+                            generation=1, checkpoint_sha256=digest)["checkpoint"]["claim"]["id"]
+            receipt = require(self.runtime, "checkpoint-release", "checkpoint", id=goal, generation=1, claim_id=first)
+            self.assertEqual(receipt["checkpoint"]["claim"], {"id": first, "state": "released"})
+            self.assertEqual(require(self.runtime, "checkpoint-release", "checkpoint", id=goal,
+                                     generation=1, claim_id=first), receipt)
+            second = require(self.runtime, "checkpoint-claim", "checkpoint", id=goal,
+                             generation=1, checkpoint_sha256=digest)["checkpoint"]["claim"]["id"]
+            self.assertNotEqual(first, second)
+            self.assertEqual(require(self.runtime, "goal-resume", "error", id=goal, generation=1,
+                                     checkpoint_sha256=digest, claim_id=first)["code"], "forbidden")
+            require(self.runtime, "goal-close", "goal", id=goal)
+        with serve(self.runtime, "--state", state):
+            current = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            self.assertEqual(current["claim"], {"id": second, "state": "cancelled"})
+            denied = require(self.runtime, "goal-resume", "error", id=goal, generation=1,
+                             checkpoint_sha256=digest, claim_id=second)
+            self.assertIn(denied["code"], ("forbidden", "invalid-state"))
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

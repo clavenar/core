@@ -34,6 +34,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|pause|cancel|result|usage|input-status> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
+       clavenard goal ABSOLUTE_RUNTIME_DIR release-claim ID GENERATION CLAIM
        clavenard goal ABSOLUTE_RUNTIME_DIR claim ID GENERATION CHECKPOINT_SHA256
        clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID
        clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH] [--claim-id CLAIM]
@@ -77,6 +78,14 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             Ok(Operation::GoalGrantInput {
                 id,
                 data_hex: protocol::encode_hex(&bytes),
+            })
+        }
+        [action, value, generation, claim] if action == "release-claim" => {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            Ok(Operation::CheckpointRelease {
+                id: GoalId::try_from(value.clone()).map_err(|_| invalid())?,
+                generation: generation.parse().map_err(|_| invalid())?,
+                claim_id: claim.clone(),
             })
         }
         [action, value, generation, digest] if action == "claim" => {

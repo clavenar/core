@@ -34,6 +34,8 @@ pub struct Manifest {
 pub enum ClaimState {
     Claimed,
     Consumed,
+    Released,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -144,7 +146,11 @@ pub fn claim(
             "checkpoint identity differs",
         ));
     }
-    if checkpoint.claim.is_none() {
+    if checkpoint
+        .claim
+        .as_ref()
+        .is_none_or(|claim| claim.state == ClaimState::Released)
+    {
         checkpoint.claim = Some(Claim {
             id: crate::protocol::random_id()?,
             state: ClaimState::Claimed,
@@ -153,6 +159,50 @@ pub fn claim(
     }
     tx.commit().map_err(io::Error::other)?;
     Ok(checkpoint)
+}
+
+pub fn release(
+    database: &Connection,
+    goal: &GoalId,
+    generation: u32,
+    id: &str,
+) -> io::Result<Checkpoint> {
+    let tx = database.unchecked_transaction().map_err(io::Error::other)?;
+    let Some(mut checkpoint) = get(&tx, goal)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "checkpoint does not exist",
+        ));
+    };
+    let Some(claim) = checkpoint.claim.as_mut().filter(|claim| claim.id == id) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "checkpoint claim differs",
+        ));
+    };
+    if checkpoint.manifest.goal.checkpoint_generation != Some(generation)
+        || !matches!(claim.state, ClaimState::Claimed | ClaimState::Released)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "checkpoint claim is no longer available",
+        ));
+    }
+    claim.state = ClaimState::Released;
+    save(&tx, &checkpoint)?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(checkpoint)
+}
+
+pub fn cancel_pending(database: &Connection, goal: &GoalId) -> io::Result<()> {
+    if let Some(mut checkpoint) = get(database, goal)?
+        && let Some(claim) = checkpoint.claim.as_mut()
+        && claim.state == ClaimState::Claimed
+    {
+        claim.state = ClaimState::Cancelled;
+        save(database, &checkpoint)?;
+    }
+    Ok(())
 }
 
 pub fn save(database: &Connection, checkpoint: &Checkpoint) -> io::Result<()> {

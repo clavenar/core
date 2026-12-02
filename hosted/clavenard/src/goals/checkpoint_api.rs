@@ -53,6 +53,40 @@ impl Goals {
         }
     }
 
+    pub(super) fn release_checkpoint_claim(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        generation: u32,
+        claim: &str,
+    ) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if goal.summary.state != GoalState::Paused {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "only a paused checkpoint can release its claim",
+            );
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "a logical checkpoint needs durable state",
+            );
+        };
+        match store.release_checkpoint_claim(&id, generation, claim) {
+            Ok(checkpoint) => Reply::Checkpoint { checkpoint },
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                Reply::error(ErrorCode::Conflict, "the current checkpoint claim differs")
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Reply::error(ErrorCode::NotFound, "the goal has no logical checkpoint")
+            }
+            Err(error) => persistence_error(error),
+        }
+    }
+
     pub(super) fn resume_goal(
         &mut self,
         owner: libc::uid_t,
@@ -89,7 +123,8 @@ impl Goals {
         }
         let saved_claim = checkpoint
             .as_ref()
-            .and_then(|checkpoint| checkpoint.claim.as_ref());
+            .and_then(|checkpoint| checkpoint.claim.as_ref())
+            .filter(|claim| matches!(claim.state, ClaimState::Claimed | ClaimState::Consumed));
         match (saved_claim, claim_id) {
             (Some(claim), Some(given)) if claim.id == given && digest.is_some() => {}
             (None, None) => {}
@@ -146,7 +181,7 @@ impl Goals {
         if checkpoint
             .claim
             .as_ref()
-            .is_some_and(|claim| claim.state != ClaimState::Claimed)
+            .is_some_and(|claim| !matches!(claim.state, ClaimState::Claimed | ClaimState::Released))
         {
             return Reply::error(
                 ErrorCode::InvalidState,

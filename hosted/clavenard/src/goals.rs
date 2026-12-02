@@ -352,6 +352,11 @@ impl Goals {
                 generation,
                 checkpoint_sha256,
             } => self.claim_checkpoint(owner, id, generation, &checkpoint_sha256),
+            Operation::CheckpointRelease {
+                id,
+                generation,
+                claim_id,
+            } => self.release_checkpoint_claim(owner, id, generation, &claim_id),
             Operation::CheckpointInspect { id } => self.inspect_checkpoint(owner, id),
             Operation::GoalPause { id } => self.pause_goal(owner, id),
             Operation::GoalCancel { id } => self.cancel(owner, &id),
