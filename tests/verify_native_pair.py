@@ -511,6 +511,8 @@ def verify_upgrade(previous, candidate, revision=None):
         if candidate.metadata.get("offline_goal_policy") == 1:
             report["offline_rollback"] = verify_offline_rollback(previous, candidate, directory)
             checks.append("offline-rollback")
+        report["managed_publication"] = verify_managed_tree(previous, candidate, directory)
+        checks.append("managed-publication")
     return {**report, "previous": identity(previous), "candidate": identity(candidate), "checks": checks,
             "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg")}
 
