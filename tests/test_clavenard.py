@@ -1781,6 +1781,9 @@ class SandboxTest(unittest.TestCase):
             require(self.runtime, "goal-start", "goal", id=target)
             self.assertEqual(await_outcome(self.runtime, target)["state"], "succeeded")
             output = require(self.runtime, "goal-result", "goal-result", id=target)
+            staged = require(self.runtime, "publication-stage", "publication", id=target, target="result.bin")["receipt"]
+            self.assertEqual(staged["scope"]["input_publication"], evidence)
+            self.assertEqual(staged["scope"]["input_sha256"], result["input"]["sha256"])
             self.assertEqual(bytes.fromhex(output["stdout_hex"]), b"\0\xff\n")
 
     def test_publication_review_can_require_confirmed_mcp_evidence(self):

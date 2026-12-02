@@ -19,7 +19,6 @@ use crate::sandbox::{
     Run, WorkerWait,
 };
 use crate::store::Store;
-use crate::tool_ledger::ToolEvidence;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;

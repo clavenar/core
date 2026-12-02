@@ -104,15 +104,16 @@ impl Goals {
             Ok(tool) => tool.map(|(evidence, _)| evidence),
             Err(reply) => return reply,
         };
-        let input_sha256 = goal
+        let input = goal
             .input_receipt()
-            .filter(|input| input.state == InputState::Dispatched)
-            .map(|input| input.sha256.clone());
+            .filter(|input| input.state == InputState::Dispatched);
+        let input_sha256 = input.map(|input| input.sha256.clone());
         let origin = ReviewOrigin {
             tool,
             worker_sha256: goal.summary.worker_sha256.clone(),
             input_sha256,
             sandbox_sha256: goal.summary.sandbox_sha256.clone(),
+            input_publication: input.and_then(|input| input.publication.clone()),
             module_sha256: goal.summary.module_sha256.clone(),
         };
         let receipt = match root.review(id, target, output, origin) {
