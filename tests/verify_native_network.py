@@ -44,11 +44,14 @@ def pinned_observation(path, pin, identity, roster):
         raise ValueError("the native network receipt differs from its manifest pin")
     report = decode_json(raw)
     if (not isinstance(report, dict)
-            or set(report) != {"schema", *IDENTITY, "architecture", "accelerator", "mode", "cases", "booted_kernel_sha256"}
+            or set(report) != {"schema", *IDENTITY, "architecture", "accelerator", "mode", "cases",
+                               "booted_kernel_sha256", "roster_sha256"}
             or type(report["schema"]) is not int or report["schema"] != 1):
         raise ValueError("the native network receipt has an unexpected schema")
     if {key: report[key] for key in IDENTITY} != identity:
         raise ValueError("the native network receipt identifies a different release or ABI")
+    if report["roster_sha256"] != native_network_cases_sha256(ROOT):
+        raise ValueError("the native network receipt identifies a different case roster")
     mode = report["mode"]
     if not isinstance(mode, str) or mode not in roster:
         raise ValueError("the native network receipt has an unknown mode")
@@ -123,6 +126,7 @@ def run_profile(mode):
     return {
         "schema": 1, **identity, "architecture": architecture, "accelerator": accelerator,
         "mode": mode, "cases": sorted(cases), "booted_kernel_sha256": sorted(boot_images),
+        "roster_sha256": native_network_cases_sha256(ROOT),
     }
 
 
