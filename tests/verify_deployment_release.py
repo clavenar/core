@@ -305,6 +305,16 @@ def verify_native_upgrade(report, options):
             raise ValueError("native upgrade evidence has a different accelerator")
         required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
                     "managed-checkpoint", "interrupted-checkpoint"}
+        if previous["native"][source]["extended_tree"]:
+            required.update(("extended-tree", "extended-conversion", "pruned-tree", "reviewed-updates"))
+            extended = observed["extended_tree"]
+            converted, pruned, updates = (observed[key] for key in ("converted_tree", "pruned_tree", "reviewed_updates"))
+            if (extended["files"] != 8 or extended["generation"] != 8 or converted["generation"] != 1
+                    or converted["legacy_sha256"] == converted["converted_sha256"]
+                    or pruned["original_sha256"] == pruned["pruned_sha256"] or pruned["next_generation"] != 3
+                    or updates["generations"] != [1, 2, 3]
+                    or len({updates[key] for key in ("initial_sha256", "replacement_sha256", "deletion_sha256")}) != 3):
+                raise ValueError("the native upgrade did not retain the confirmed extended journal transitions")
         if report["offline_goal_policy"] == 1:
             required.add("offline-rollback")
             rollback = "read-only" if previous["native"][source]["offline_goal_policy"] == 1 else "unsupported"
