@@ -65,6 +65,8 @@ def build_cargo_example(target_dir, example):
 
 
 def shell_instruction_clock(shift):
+    if ARCH == "amd64" and os.getenv("CLV_AMD64_ACCEL") == "kvm":
+        return ()  # KVM uses a hardware timer and does not support -icount.
     # Pace idle time while the guest waits for host input. With sleep=off, QEMU
     # can jump to the far-future machine timer when the prompt parks.
     return "-icount", f"shift={shift},align=off,sleep=on"
