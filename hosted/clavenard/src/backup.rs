@@ -63,6 +63,12 @@ struct Payload {
     contents: Vec<u8>,
 }
 
+#[derive(Serialize)]
+pub struct ExtractedPublication {
+    manifest_sha256: String,
+    publication: ArchivedPublication,
+}
+
 struct VerifiedBackup {
     receipt: Receipt,
     database: Vec<u8>,
@@ -167,6 +173,41 @@ pub fn restore(source: &Path, destination: &Path, expected: &str) -> io::Result<
     );
     write_directory(destination, &files)?;
     Ok(checked.receipt)
+}
+
+pub fn extract(
+    source: &Path,
+    expected: &str,
+    goal: &GoalId,
+    review: &str,
+    destination: &Path,
+) -> io::Result<ExtractedPublication> {
+    let checked = read_verified(source, expected)?;
+    let (metadata, payload) = checked
+        .receipt
+        .backup
+        .publications
+        .into_iter()
+        .zip(checked.publications)
+        .find(|(metadata, _)| &metadata.goal_id == goal && metadata.review_sha256 == review)
+        .ok_or_else(|| invalid("publication differs from the requested archived approval"))?;
+    let directory = destination
+        .parent()
+        .ok_or_else(|| invalid("expected an extraction directory"))?;
+    let target = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| publication::valid_target(name))
+        .ok_or_else(|| invalid("expected a safe publication basename"))?;
+    verify_runtime(directory)?;
+    let root = PublicationRoot::open(directory)?;
+    let (file, _) = root.prepare(&payload.contents)?;
+    root.install(&file, target)?;
+    root.sync()?;
+    Ok(ExtractedPublication {
+        manifest_sha256: checked.receipt.manifest_sha256,
+        publication: metadata,
+    })
 }
 
 fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {

@@ -35,6 +35,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE | --sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard backup STATE_DIRECTORY NEW_BACKUP_DIRECTORY [--publish-dir DIRECTORY]
+       clavenard extract-publication BACKUP GOAL_ID NEW_FILE --sha256 HASH --review-sha256 HASH
        clavenard verify-backup DIRECTORY --sha256 HASH
        clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
        clavenard inspect-machine PROFILE
@@ -496,6 +497,37 @@ fn run() -> io::Result<ExitCode> {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?;
             let expected = parse_snapshot_pin(args)?;
             let receipt = backup::restore(&current.join(runtime), &destination, &expected)?;
+            println!("{}", serde_json::to_string(&receipt)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("extract-publication") => {
+            let input = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            let current = std::env::current_dir()?;
+            let goal = args
+                .next()
+                .and_then(|id| id.into_string().ok())
+                .and_then(|id| crate::goals::GoalId::try_from(id).ok())
+                .ok_or_else(input)?;
+            let target = current.join(args.next().ok_or_else(input)?);
+            let (expected, review) = match (
+                args.next(),
+                args.next(),
+                args.next(),
+                args.next(),
+                args.next(),
+            ) {
+                (Some(sha), Some(pin), Some(approval), Some(review), None)
+                    if sha == "--sha256" && approval == "--review-sha256" =>
+                {
+                    (
+                        pin.into_string().map_err(|_| input())?,
+                        review.into_string().map_err(|_| input())?,
+                    )
+                }
+                _ => return Err(input()),
+            };
+            let receipt =
+                backup::extract(&current.join(runtime), &expected, &goal, &review, &target)?;
             println!("{}", serde_json::to_string(&receipt)?);
             return Ok(ExitCode::SUCCESS);
         }

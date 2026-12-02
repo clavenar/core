@@ -1692,6 +1692,18 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), measured)
         run([DAEMON, "restore", backup, restored, "--sha256", pin], capture_output=True, timeout=4, check=True)
         self.assertEqual((restored / name).read_bytes(), (exports / "note.bin").read_bytes())
+        copied = self.runtime / "recovered.bin"
+        extract = [DAEMON, "extract-publication", backup, goal, copied, "--sha256", pin, "--review-sha256"]
+        rejected = run([*extract, "0" * 64], capture_output=True, timeout=4)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(copied.exists())
+        saved = run([*extract, digest], capture_output=True, timeout=4, check=True)
+        self.assertEqual(json.loads(saved.stdout)["publication"], measured["backup"]["publications"][0])
+        self.assertEqual(copied.read_bytes(), b"\0\xff\n")
+        copied.write_bytes(b"existing")
+        refused = run([*extract, digest], capture_output=True, timeout=4)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(copied.read_bytes(), b"existing")
 
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
         exports = self.runtime / "exports"
