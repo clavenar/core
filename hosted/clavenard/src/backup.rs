@@ -105,6 +105,13 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<Backup> {
     {
         return Err(invalid("invalid or unsupported Hosted ledger"));
     }
+    let mut statement = database
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(io::Error::other)?;
+    let mut violations = statement.query([]).map_err(io::Error::other)?;
+    if violations.next().map_err(io::Error::other)?.is_some() {
+        return Err(invalid("the Hosted ledger has orphaned records"));
+    }
     Ok(Backup {
         version: 1,
         schema,

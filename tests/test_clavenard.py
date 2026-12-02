@@ -880,6 +880,20 @@ class ControlPlaneTest(unittest.TestCase):
         self.assertEqual(json.loads(verified.stdout), receipt)
         self.assertEqual(list(self.runtime.glob(".clavenar-snapshot-*")), [])
 
+    def test_backup_rejects_an_orphaned_ledger_row(self):
+        state = self.runtime / "state"
+        snapshot = self.runtime / "backup"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-pause", "goal", id=goal)
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            database.execute("PRAGMA foreign_keys=OFF")
+            database.execute("DELETE FROM goals WHERE id=?", (goal,))
+        rejected = run([DAEMON, "backup", state, snapshot], capture_output=True, timeout=3)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b"orphaned records", rejected.stderr)
+        self.assertFalse(snapshot.exists())
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
