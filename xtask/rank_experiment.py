@@ -83,11 +83,14 @@ def read_plan(path):
         raise ValueError("expected a rank plan with two to eight trials")
     selected = value.get("input") if version == 2 else None
     if version == 2:
-        if (not isinstance(selected, dict) or set(selected) != {"guest_path", "tree_sha256", "sha256"}
+        if (not isinstance(selected, dict)
+                or set(selected) - {"backup_sha256"} != {"guest_path", "tree_sha256", "sha256"}
                 or not isinstance(selected["guest_path"], str)
                 or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", selected["guest_path"])
                 or any(not isinstance(selected[key], str) or not DIGEST.fullmatch(selected[key])
-                       for key in ("tree_sha256", "sha256"))):
+                       for key in ("tree_sha256", "sha256"))
+                or "backup_sha256" in selected and (not isinstance(selected["backup_sha256"], str)
+                                                    or not DIGEST.fullmatch(selected["backup_sha256"]))):
             raise ValueError("the rank input requires a pinned native tree and a scoped file")
     declared = value.get("module_sha256")
     if "module_sha256" in value and (not isinstance(declared, str) or not DIGEST.fullmatch(declared)):
@@ -128,6 +131,8 @@ def admit_file(directory, selected):
     if directory is None:
         raise ValueError("executing a file experiment requires --tree-from-machine")
     base, approval = approved_tree_seed(directory, selected["tree_sha256"])
+    if "backup_sha256" in selected and approval.get("backup_sha256") != selected["backup_sha256"]:
+        raise ValueError("the approved rank input differs from its pinned archive")
     data = base.files.get(selected["guest_path"].encode("ascii"))
     if data is None or len(data) > 40 or sha256(data).hexdigest() != selected["sha256"]:
         raise ValueError("the approved rank input differs from its file pin or 40-byte limit")
@@ -364,6 +369,8 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
                 backup = receipt["backup_sha256"]
                 workload_matches &= (isinstance(backup, str) and DIGEST.fullmatch(backup) is not None
                                      and "source_machine_id" in receipt and "approved_machine_id" in receipt)
+            if "backup_sha256" in selected:
+                workload_matches &= receipt.get("backup_sha256") == selected["backup_sha256"]
             if source is not None:
                 approval = source["approval"]
                 workload_matches &= (value == source["words"]
