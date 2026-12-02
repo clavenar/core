@@ -249,6 +249,21 @@ def installation(prefix, *, create=False):
         yield prefix, releases
 
 
+def read_selection(prefix):
+    current = prefix / "current"
+    try:
+        info = current.lstat()
+    except FileNotFoundError:
+        return None, None
+    if not stat.S_ISLNK(info.st_mode) or info.st_uid != os.geteuid():
+        raise ValueError("the current release pointer must be an owner-controlled symbolic link")
+    target = os.readlink(current)
+    direct = re.fullmatch(r"releases/([a-f0-9]{64})", target)
+    if not direct:
+        raise ValueError("unexpected Hosted release pointer destination")
+    return direct[1], None
+
+
 def durable_release(directory):
     # The prefix controls access. Normalize writable modes before exposing any code.
     folders = [directory]
@@ -290,8 +305,7 @@ def install_bundle(bundle, prefix, expected, *, activate=False):
                 sync_directory(releases)
         if activate:
             current = prefix / "current"
-            if current.exists() and not current.is_symlink():
-                raise ValueError("the current release pointer must be a symbolic link")
+            read_selection(prefix)
             with TemporaryDirectory(prefix=".hosted-activate-", dir=prefix) as directory:
                 pointer = Path(directory) / "current"
                 pointer.symlink_to(destination.relative_to(prefix), target_is_directory=True)
