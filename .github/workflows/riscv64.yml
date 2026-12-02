@@ -38,7 +38,8 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bundle=$(python3 -B xtask/rv64_release.py --verify-reproducible --bundle-dir target/release-bundles)
-          python3 -B tests/verify_rv64_bundle.py "$bundle" --revision "$GITHUB_SHA"
+          pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)
+          python3 -B tests/verify_rv64_bundle.py "$bundle" --revision "$GITHUB_SHA" --manifest-sha256 "$pin"
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
       - name: Upload the tested boot bundle
@@ -130,4 +131,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           rv=$(python3 -B xtask/native_release.py --arch rv64 --bundle-dir target/release-bundles)
           pc=$(python3 -B xtask/native_release.py --arch amd64 --bundle-dir target/release-bundles)
-          python3 -B tests/verify_native_pair.py "$rv" "$pc" --revision "$GITHUB_SHA"
+          rv_pin=$(sha256sum "$rv/SHA256SUMS" | cut -d ' ' -f 1)
+          pc_pin=$(sha256sum "$pc/SHA256SUMS" | cut -d ' ' -f 1)
+          python3 -B tests/verify_native_pair.py "$rv" "$pc" --revision "$GITHUB_SHA" \
+            --first-sha256 "$rv_pin" --second-sha256 "$pc_pin"
