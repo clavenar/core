@@ -106,3 +106,4 @@ mcp-peers https_4_peers_after_exhaustion
 mcp-peers https_primary_and_secondary_paths
 mcp-peers https_secondary_body_mismatch
 mcp-peers https_secondary_deadline_cleanup
+mcp-peers https_tertiary_configured_body
