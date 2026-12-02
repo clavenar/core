@@ -15,7 +15,7 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE]
        clavenard features ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -30,6 +30,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             match action.as_str() {
+                "cancel" => Ok(Operation::GoalCancel { id }),
                 "start" => Ok(Operation::GoalStart { id }),
                 "status" => Ok(Operation::GoalStatus { id }),
                 "close" => Ok(Operation::GoalClose { id }),

@@ -168,7 +168,10 @@ fn serve_connection(mut stream: UnixStream, goals: &mut Goals) -> io::Result<()>
             ErrorCode::UnsupportedVersion,
             "expected control protocol version 1",
         ),
-        Ok(request) => goals.handle(owner, request.request),
+        Ok(request) => {
+            goals.reap();
+            goals.handle(owner, request.request)
+        }
     };
     protocol::write_response(&mut stream, &result.into())
 }

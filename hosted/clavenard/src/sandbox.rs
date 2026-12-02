@@ -209,13 +209,24 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn terminate(&mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_none() {
+            if let Err(error) = self.child.kill()
+                && self.child.try_wait()?.is_none()
+            {
+                return Err(error);
+            }
+            self.child.wait()?;
+        }
+        Ok(())
+    }
+
     pub fn poll(&mut self) -> io::Result<Option<Completion>> {
         if let Some(status) = self.child.try_wait()? {
             return Ok(Some(Completion::Exit(status.code())));
         }
         if Instant::now() >= self.deadline {
-            self.child.kill()?;
-            self.child.wait()?;
+            self.terminate()?;
             return Ok(Some(Completion::Deadline));
         }
         Ok(None)
@@ -224,9 +235,6 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        let _ = self.terminate();
     }
 }

@@ -60,6 +60,7 @@ pub enum GoalState {
     Succeeded,
     Failed,
     TimedOut,
+    Cancelled,
     Closed,
 }
 
@@ -113,6 +114,7 @@ impl Goals {
                 backend: "linux".into(),
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
+            Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::GoalCreate { name } => self.create(owner, name),
             Operation::GoalClose { id } => self.close(owner, &id),
@@ -191,6 +193,28 @@ impl Goals {
                 eprintln!("clavenard worker launch: {error}");
                 Reply::error(ErrorCode::Unavailable, "the sandbox could not start")
             }
+        }
+    }
+
+    fn cancel(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+        let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        match goal.summary.state {
+            GoalState::Running => {
+                let run = goal.run.as_mut().expect("running goal has a worker");
+                if let Err(error) = run.terminate() {
+                    eprintln!("clavenard worker cancellation: {error}");
+                    return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
+                }
+                goal.run = None;
+            }
+            GoalState::Ready | GoalState::Cancelled => {}
+            _ => return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome"),
+        }
+        goal.summary.state = GoalState::Cancelled;
+        Reply::Goal {
+            goal: goal.summary.clone(),
         }
     }
 

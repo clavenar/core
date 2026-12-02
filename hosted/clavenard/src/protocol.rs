@@ -25,6 +25,7 @@ pub enum Operation {
     GoalList {},
     GoalStatus { id: GoalId },
     GoalStart { id: GoalId },
+    GoalCancel { id: GoalId },
     GoalClose { id: GoalId },
 }
 
