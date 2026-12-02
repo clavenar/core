@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from test_amd64 import boot_until, pci_disk
 from boot_bundle import boot_bundle, verify_release_files
+from boot_images import snapshot
 from qemu_native import uefi_arguments
 
 
@@ -87,16 +88,17 @@ def verify_media(directory, code, initial_variables, revision=None, *,
     media = identity.get("boot_media")
     if media is None:
         raise ValueError("the AMD64 release does not provide packaged UEFI media")
-    image = directory / media["file"]
-    digest = media["sha256"]
     if require_reproducible and not media["rebuild_verified"]:
         raise ValueError("the UEFI image requires a verified independent media build")
     banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
     with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
         scratch = Path(scratch)
+        boot_image = snapshot(directory / media["file"], scratch / media["file"],
+                              media["sha256"], maximum=64 * 1024 * 1024)
+        image = boot_image.path
         if check_contents:
             checked_media_contents(image, scratch, kernel_pin, initrd_pin)
-        model_size = (image.parent / "text_rank.wasm").stat().st_size
+        model_size = (directory / "text_rank.wasm").stat().st_size
         launch = (
             f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
             "--fuel 32 4 1"
@@ -118,7 +120,7 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         if usb:
             boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
-            "image_sha256": digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
+            "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "usb": usb, "checked_contents": check_contents,
             "score": 9, "journal": journal}
 
