@@ -162,3 +162,4 @@ mcp-call mcp_invocation_forbidden_call
 mcp-call mcp_invocation_guest_only
 mcp-call mcp_invocation_informational
 mcp-call mcp_invocation_late_response
+mcp-call mcp_invocation_max_result
