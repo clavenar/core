@@ -929,8 +929,14 @@ impl Goals {
     }
 
     fn cancel_tool(&mut self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
-        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if goal.summary.state == GoalState::Paused {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the current logical checkpoint is paused",
+            );
         }
         if !ledger::valid_id(request) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
@@ -1149,8 +1155,14 @@ impl Goals {
     }
 
     fn cancel_model(&mut self, owner: libc::uid_t, id: GoalId, request_id: &str) -> Reply {
-        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if goal.summary.state == GoalState::Paused {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the current logical checkpoint is paused",
+            );
         }
         if !ledger::valid_id(request_id) {
             return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");

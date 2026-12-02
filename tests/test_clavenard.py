@@ -623,6 +623,10 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "model-dispatch", "error", id=goal,
                                      request_id=reservation)["code"], "invalid-state")
             self.assertEqual(require(self.runtime, "goal-resume", "error", id=goal, generation=2)["code"], "conflict")
+            self.assertEqual(require(self.runtime, "model-cancel", "error", id=goal,
+                                     request_id=reservation)["code"], "invalid-state")
+            self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
+                                     request_id=reservation), effect)
             ready = require(self.runtime, "goal-resume", "goal", id=goal, generation=1)
             self.assertEqual(ready["goal"]["state"], "ready")
             self.assertEqual(require(self.runtime, "goal-resume", "goal", id=goal, generation=1), ready)
@@ -768,6 +772,8 @@ class BrokerTest(unittest.TestCase):
         with serve(self.runtime, *self.arguments) as daemon:
             goal = self.begin()
             self.assertTrue(self.fixture.called.wait(timeout=4))
+            denied = require(self.runtime, "goal-pause", "error", id=goal)
+            self.assertEqual(denied["code"], "invalid-state")
             request, = self.fixture.chat_calls
             self.assertEqual(request["model"], "approved-local")
             self.assertEqual(request["options"]["num_ctx"], 2048)
