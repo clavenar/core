@@ -430,6 +430,12 @@ The report binds the shared Core revision and ABI, the exact executable
 images, and the portable result from all three packages. It also checks
 the recovered Hosted Wasm input and the original publication approval.
 
+To bind the native policy suite to this release, record a JSON receipt
+for each target from the same clean revision. Pass each receipt as
+`--policy-receipt FILE SHA256` and add `--require-policy-kvm` to require
+RV64 TCG, AMD64 TCG and AMD64 KVM. The two AMD64 reports must measure
+the same base kernel. [Run native policy conformance](docs/native-syscall-abi.md#native-policy-conformance)
+
 For a host with AMD64 KVM, add `--kvm` for direct native execution.
 To qualify the packaged Hosted KVM path and its restored output, add
 `--hosted-kvm` and prefix the verifier command with
