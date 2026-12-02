@@ -1,6 +1,7 @@
 """Verify the Linux Hosted control plane and, when selected, the real sandbox."""
 
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from hashlib import sha256
 import json
 import os
@@ -10,6 +11,7 @@ import sqlite3
 import stat
 from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired, run
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
 
@@ -338,6 +340,114 @@ class ControlPlaneTest(unittest.TestCase):
         self.assertTrue((self.runtime / "clavenard.sock").is_socket())
         with serve(self.runtime):
             require(self.runtime, "features", "features")
+
+
+class OllamaFixture:
+    def __init__(self):
+        self.called = Event()
+        self.release = Event()
+        self.chat_calls = []
+        self.cloud_disabled = True
+
+    @contextmanager
+    def serve(self):
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format, *args):
+                pass
+
+            def reply(self, body):
+                encoded = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                try:
+                    self.wfile.write(encoded)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def do_GET(self):
+                if self.path != "/api/status":
+                    self.send_error(404)
+                    return
+                self.reply({"cloud": {"disabled": fixture.cloud_disabled}})
+
+            def do_POST(self):
+                if self.path != "/api/chat":
+                    self.send_error(404)
+                    return
+                size = int(self.headers["Content-Length"])
+                if size > 4096:
+                    self.send_error(413)
+                    return
+                fixture.chat_calls.append(json.loads(self.rfile.read(size)))
+                fixture.called.set()
+                fixture.release.wait(timeout=6)
+                self.reply({"done": True, "done_reason": "stop", "prompt_eval_count": 8, "eval_count": 4,
+                            "message": {"content": '{"action":"search"}'}})
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            runner = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            runner.start()
+            try:
+                yield server.server_port
+            finally:
+                self.release.set()
+                server.shutdown()
+                runner.join(timeout=3)
+
+
+class BrokerTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory(prefix="clv-broker-"))
+        self.runtime = Path(directory)
+        self.fixture = OllamaFixture()
+        port = self.enterContext(self.fixture.serve())
+        agents = self.runtime / "agents.json"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 2080,
+            "provider": {"kind": "ollama-local", "model": "approved-local", "port": port},
+        }]}))
+        self.arguments = ("--state", self.runtime / "state", "--agents", agents,
+                          "--broker", ROOT / "hosted/broker_effect.py")
+        self.request_id = "1" * 32
+
+    def begin(self):
+        definition, = require(self.runtime, "definitions", "definitions")["agents"]
+        goal = create(self.runtime, definition=definition["pin"])
+        require(self.runtime, "model-reserve", "model-operation", id=goal,
+                request_id=self.request_id, tokens=2080)
+        started = require(self.runtime, "model-dispatch", "model-operation", id=goal,
+                          request_id=self.request_id)
+        self.assertEqual(started["operation"]["state"], "dispatched")
+        return goal
+
+    def test_cancel_after_http_dispatch_preserves_the_reservation(self):
+        with serve(self.runtime, *self.arguments) as daemon:
+            goal = self.begin()
+            self.assertTrue(self.fixture.called.wait(timeout=4))
+            request, = self.fixture.chat_calls
+            self.assertEqual(request["model"], "approved-local")
+            self.assertEqual(request["options"]["num_ctx"], 2048)
+            self.assertEqual(request["options"]["num_predict"], 32)
+            worker, = (Path(f"/proc/{daemon.pid}/task/{daemon.pid}/children").read_text()).split()
+
+            cancelled = require(self.runtime, "model-cancel", "model-operation", id=goal,
+                                request_id=self.request_id)
+            self.assertEqual(cancelled["operation"]["state"], "unknown")
+            self.assertFalse(Path(f"/proc/{worker}").exists())
+            budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
+            self.assertEqual((budget["charged_tokens"], budget["held_tokens"], budget["available_tokens"]),
+                             (0, 2080, 0))
+            self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal,
+                                     request_id=self.request_id), cancelled)
+            require(self.runtime, "goal-close", "goal", id=goal)
+        with serve(self.runtime, *self.arguments):
+            self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
+                                     request_id=self.request_id), cancelled)
+        self.assertEqual(len(self.fixture.chat_calls), 1)
 
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
