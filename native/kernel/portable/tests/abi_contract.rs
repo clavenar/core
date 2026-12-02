@@ -300,3 +300,10 @@ fn guest_only_wire_policy_has_stable_bit() {
     let request = decode_goal_fields(1, 11, &[(2, 1 << 14)]).unwrap();
     assert_eq!(request.policy.egress, EgressPolicy::GuestOnly);
 }
+
+#[test]
+fn durable_goal_requires_builtin_review_by_default() {
+    let request = decode_goal_fields(7, 17, &[(2, 1 << 7)]).unwrap();
+    assert!(request.policy.durable);
+    assert!(request.policy.publication_reviewer() == Some(clv_abi::Program::Echo));
+}
