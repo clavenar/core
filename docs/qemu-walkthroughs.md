@@ -393,6 +393,35 @@ Look for `input_tree.format` equal to `extended-tree` and
 `storage.state` equal to `unchanged`. The owner can keep using or export
 the original approved image.
 
+## Replace or delete a reviewed file
+
+Use the approved producer and pinned release from the tree backup
+walkthrough. The replacement goal updates the selected file to
+`updated` and returns a candidate for owner review.
+
+```sh
+python3 -B "$host" --bundle "$to_bundle" --bundle-sha256 "$to_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/replacement" \
+  --run-goal replace-input --tree-from-machine "$out/producer" --tree-sha256 "$tree_pin" \
+  --tree-file /work/note.txt --retain-tree
+python3 -B "$host" --machine-status "$out/replacement"
+replacement_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"]["sha256"])' "$out/replacement/machine.json")
+python3 -B "$host" --approve-tree "$out/replacement" --tree-sha256 "$replacement_pin"
+
+python3 -B "$host" --bundle "$from_bundle" --bundle-sha256 "$from_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/deletion" \
+  --run-goal delete-input --tree-from-machine "$out/replacement" --tree-sha256 "$replacement_pin" \
+  --tree-file /work/note.txt --retain-tree
+deletion_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"]["sha256"])' "$out/deletion/machine.json")
+python3 -B "$host" --tree-inventory "$out/deletion" --tree-sha256 "$deletion_pin"
+```
+
+The replacement records the original and new file hashes under
+`goal.file_update` and preserves the original tree. The deletion's
+generation-three candidate retains the `/work` directory. Its
+inventory shows zero files. Give it a new owner approval before
+handing it to a guest.
+
 ## Exchange journals between native releases
 
 From a clean Core checkout with both QEMU system emulators installed, build
