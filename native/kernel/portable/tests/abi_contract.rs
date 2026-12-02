@@ -44,4 +44,5 @@ syscall_numbers! {
     SYS_EVENT_WAIT = 32,
     SYS_GOAL_CREATE = 33,
     SYS_GOAL_RUN = 34,
+    SYS_GOAL_STATUS = 35,
 }
