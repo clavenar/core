@@ -49,6 +49,10 @@ standalone RV64 and AMD64 guests. At threshold 16 each packaged run records
 one monitor wakeup, one delivered snapshot and 15 coalesced denials.
 [Verify the bounded userspace reflex](docs/qemu-walkthroughs.md#verify-a-bounded-userspace-reflex)
 
+AMD64 UEFI media boots the native kernel with the packaged archive through
+GRUB Multiboot2. The release verifier checks the image digest, firmware
+handoff and the measured classifier under QEMU. [AMD64 UEFI quickstart](README.md#boot-the-amd64-uefi-image)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |

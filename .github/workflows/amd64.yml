@@ -22,7 +22,8 @@ jobs:
       - name: Install build and emulation dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates gcc git libc6-dev openssl python3 qemu-system-x86 rustup
+          apt-get install -y --no-install-recommends ca-certificates gcc git libc6-dev openssl python3 qemu-system-x86 rustup \
+            grub-common grub-efi-amd64-bin mtools ovmf xorriso
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -43,8 +44,9 @@ jobs:
           CLV_TEST_ARCH: amd64
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          bundle=$(python3 -B xtask/native_release.py --arch amd64 --verify-reproducible --bundle-dir target/release-bundles)
+          bundle=$(python3 -B xtask/native_release.py --arch amd64 --uefi-media --verify-reproducible --bundle-dir target/release-bundles)
           python3 -B tests/verify_native_bundle.py "$bundle" --revision "$GITHUB_SHA"
+          python3 -B tests/verify_amd64_media.py "$bundle" --revision "$GITHUB_SHA"
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
       - name: Upload the tested AMD64 boot bundle
