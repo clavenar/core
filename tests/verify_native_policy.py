@@ -43,6 +43,7 @@ def qualify(artifacts, *, revision=None, require_kvm=False, expected_cases=None)
     case_set = expected_cases if expected_cases is not None else policy_cases_sha256(CASES)
     identities = []
     platforms = {}
+    boot_images = {}
     for path, pin in artifacts:
         report = verified_report(path, pin, case_set)
         platform = (report["architecture"], report["accelerator"])
@@ -52,6 +53,9 @@ def qualify(artifacts, *, revision=None, require_kvm=False, expected_cases=None)
         if (identities and identity != identities[0]) or (revision and report["revision"] != revision):
             raise ValueError("native policy receipts do not share the approved source and ABI")
         identities.append(identity)
+        kernel = report["base_kernel_sha256"]
+        if boot_images.setdefault(platform[0], kernel) != kernel:
+            raise ValueError("native policy receipts used different base kernels for one architecture")
         platforms[platform] = {"architecture": platform[0], "accelerator": platform[1],
                                "receipt_sha256": pin, "base_kernel_sha256": report["base_kernel_sha256"]}
     required = MATRIX | ({("amd64", "kvm")} if require_kvm else set())
