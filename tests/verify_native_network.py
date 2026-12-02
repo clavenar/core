@@ -1,17 +1,22 @@
 """Run native network checks and retain host-observed, revision-bound evidence."""
 
 import argparse
-from hashlib import file_digest
+from hashlib import file_digest, sha256
+from itertools import product
 import json
 from pathlib import Path
+import re
 import sys
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 import network_fixture as fixture
+from boot_bundle import read_limited
+from host_json import decode_json
 from native_policy import source_identity
 from qemu_artifacts import valid_policy_case_names
+from verify_native_policy import IDENTITY
 
 CASE_FILE = ROOT / "tests/native_network_cases.txt"
 MATRIX = {("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")}
@@ -31,6 +36,62 @@ def require_observations(mode, observed):
     missing = required_cases()[mode] - observed
     if missing:
         raise ValueError(f"{mode} did not verify {', '.join(sorted(missing))}")
+
+
+def pinned_observation(path, pin, identity, roster):
+    raw = read_limited(path, 32768)
+    if sha256(raw).hexdigest() != pin:
+        raise ValueError("the native network receipt differs from its manifest pin")
+    report = decode_json(raw)
+    if (not isinstance(report, dict)
+            or set(report) != {"schema", *IDENTITY, "architecture", "accelerator", "mode", "cases", "booted_kernel_sha256"}
+            or type(report["schema"]) is not int or report["schema"] != 1):
+        raise ValueError("the native network receipt has an unexpected schema")
+    if {key: report[key] for key in IDENTITY} != identity:
+        raise ValueError("the native network receipt identifies a different release or ABI")
+    mode = report["mode"]
+    if not isinstance(mode, str) or mode not in roster:
+        raise ValueError("the native network receipt has an unknown mode")
+    profile = (report["architecture"], report["accelerator"])
+    if not all(isinstance(item, str) for item in profile) or profile not in MATRIX:
+        raise ValueError("the native network receipt has an unsupported architecture or accelerator")
+    cases = report["cases"]
+    if (not isinstance(cases, list) or not valid_policy_case_names(cases)
+            or not roster[mode] <= set(cases)):
+        raise ValueError(f"{mode} has missing or invalid native network cases")
+    images = report["booted_kernel_sha256"]
+    if (not isinstance(images, list) or not images
+            or any(not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest) for digest in images)
+            or len(images) != len(set(images))):
+        raise ValueError("the native network receipt lacks a valid boot image inventory")
+    return (mode, *profile), {
+        "mode": mode, "architecture": profile[0], "accelerator": profile[1],
+        "receipt_sha256": pin, "booted_kernel_sha256": images,
+        "observed_cases": len(cases),
+    }
+
+
+def qualify(receipts, identity, *, require_kvm=False):
+    roster = required_cases()
+    observations = {}
+    for path, pin in receipts:
+        key, observation = pinned_observation(path, pin, identity, roster)
+        if key in observations:
+            raise ValueError("a native network mode and platform appear more than once")
+        observations[key] = observation
+    modes = {mode for mode, cases in roster.items() if cases} | {key[0] for key in observations}
+    profiles = MATRIX if require_kvm else {("rv64", "tcg"), ("amd64", "tcg")}
+    required = {(mode, *profile) for mode, profile in product(modes, profiles)}
+    missing = required - observations.keys()
+    if missing:
+        detail = ", ".join("/".join(key) for key in sorted(missing))
+        raise ValueError(f"the native network receipt matrix is incomplete: {detail}")
+    return {
+        **identity,
+        "required_cases": sum(len(cases) for cases in roster.values()),
+        "roster_sha256": sha256(CASE_FILE.read_bytes()).hexdigest(),
+        "profiles": [observations[key] for key in sorted(observations)],
+    }
 
 
 def run_profile(mode):
