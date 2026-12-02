@@ -2131,6 +2131,18 @@ def check_netd_restart(host, guest, log, *, credentials, first_stop):
     assert b"netd restart cause=" + first_cause + b"\r\n" in log
 
 
+def check_netd_restart_budget(host, guest, log, *, credentials):
+    for attempt in range(3):
+        if attempt:
+            sleep(2.2)
+        check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-restarted",
+                                       cached=attempt != 0)
+        check_tls_peer(host, guest, log, credentials=credentials, case="complete")
+    sleep(2.2)
+    check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-offline", cached=True)
+    check_netd_offline(host, guest, log, restarts=3)
+
+
 def check_netd_clean_exit(host, guest, log, *, credentials):
     check_netd_interrupted_request(host, guest, log, credentials=credentials, case="netd-clean-exit")
     if b"netd stopped stack cleared\r\n" not in log:
@@ -3021,7 +3033,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if mcp_operation == "mcp-call" and not routed:
                 copyfile(build_kernel(target, feature="tls-probe,qemu-organizer-policy-test", ca=ca),
                          organizer_policy_image)
-            if restart:
+            if restart and restart != "budget":
                 cases = ("claim-timeout",)
                 if restart is True:
                     cases += ("reset-delay", "reset-timeout", "transmit-timeout", "transmit-timeout-syscall",
@@ -3051,6 +3063,11 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                      verify=partial(check_tls_peer, credentials=identity, case=outcome))
             print("Host verified native DNS, an authenticated HTTPS response and a rejected peer name",
                   flush=True)
+            return
+
+        if restart == "budget":
+            boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_restart_budget, credentials=valid))
+            print("Verified three spaced native network restarts and a terminal fourth failure", flush=True)
             return
 
         if restart:
@@ -3460,7 +3477,7 @@ def main():
     )
     parser.add_argument("mode", nargs="?", default="ethernet",
                         choices=("ethernet", "http", "rng", "rtc", "tls", "tls-smoke", "mcp", "mcp-list", "mcp-call",
-                                 "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart", "netd-restart-smoke"),
+                                 "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart", "netd-restart-smoke", "netd-restart-budget"),
                         help="walkthrough to run (default: ethernet)")
     mode = parser.parse_args().mode
     if mode == "ethernet":
@@ -3481,6 +3498,8 @@ def main():
         check_tls(smoke=True)
     elif mode == "netd-restart-smoke":
         check_tls(restart="smoke")
+    elif mode == "netd-restart-budget":
+        check_tls(restart="budget")
     elif mode == "netd-restart":
         check_tls(restart=True)
     elif mode == "mcp-routed":
