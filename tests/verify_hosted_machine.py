@@ -86,9 +86,10 @@ def verify(bundle, hosted_bundle=None):
     config = packaged_configuration(bundle, hosted_bundle, bridge) if hosted_bundle else configuration(bundle, bridge)
     with TemporaryDirectory(prefix="clv-hosted-machine-") as directory:
         runtime = Path(directory)
+        exports = runtime / "published"
         state, profile = runtime / "state", runtime / "machine.json"
         profile.write_text(json.dumps(config))
-        with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
+        with serve(runtime, "--state", state, "--machine", profile, "--publish-dir", exports, daemon=daemon):
             features = require(runtime, "features", "features")
             backend = features["sandbox"]
             assert features["backend"] == "kvm" and backend["accelerator"] == "kvm", features
@@ -121,6 +122,17 @@ def verify(bundle, hosted_bundle=None):
             assert receipt.get("launcher_manifest_sha256") == backend.get("launcher_manifest_sha256"), receipt
             assert receipt["guest_cpu_ns"] == proof["goal"]["cpu_ns"], receipt
             assert receipt["output_sha256"] == proof["goal"]["result_sha256"], receipt
+            output = bytes.fromhex(result["stdout_hex"])
+            target = goal + ".bin"
+            published = require(runtime, "publication-stage", "publication", id=goal, target=target)["receipt"]
+            scope, approval = published["scope"], published["review_sha256"]
+            assert scope["output_sha256"] == receipt["output_sha256"], published
+            assert scope["worker_sha256"] == outcome["worker_sha256"], published
+            assert scope["module_sha256"] == outcome["module_sha256"], published
+            assert scope["sandbox_sha256"] == outcome["sandbox_sha256"], published
+            require(runtime, "publication-approve", "publication", id=goal, review_sha256=approval)
+            require(runtime, "publication-commit", "publication", id=goal, review_sha256=approval)
+            assert (exports / target).read_bytes() == output
             limited = create(runtime, "CPU-limited machine", cpu_ms=1)
             require(runtime, "goal-start", "goal", id=limited)
             exhausted = await_outcome(runtime, limited)
@@ -136,6 +148,7 @@ def verify(bundle, hosted_bundle=None):
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
             envelope = run([daemon, "goal", runtime, "audit", goal], capture_output=True,
                            check=True, timeout=3).stdout
+        assert audit["record"]["publication"]["review_sha256"] == approval
         exported = runtime / "audit.json"
         exported.write_bytes(envelope)
         verified = run([daemon, "verify-audit", exported, "--sha256", audit["sha256"]],
