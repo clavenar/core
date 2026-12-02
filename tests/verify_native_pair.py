@@ -274,6 +274,12 @@ def verify_managed_tree_backup(source, target, root):
     result = managed(target, root / "backup-inspected", "inspect-tree", *options)
     assert result["storage"]["state"] == "unchanged" and result["input_tree"]["sha256"] == pin
     assert result["input_tree"]["machine_id"] == receipt["machine_id"]
+    if result["input_tree"].get("source_machine_id") is not None:
+        assert result["input_tree"]["source_machine_id"] == initial["machine_id"]
+        assert result["input_tree"]["backup_sha256"] == backup_pin
+    return {"backup_sha256": backup_pin, "tree_sha256": pin,
+            "batch_sha256": checked["tree"]["batch_sha256"], "producer": initial["machine_id"],
+            "approval": receipt["machine_id"], "consumer": result["machine_id"]}
 
 
 def verify_managed_checkpoint(source, target, root):
