@@ -30,7 +30,7 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|pause|cancel|result|usage|input-status> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
@@ -94,6 +94,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 "usage" => Ok(Operation::GoalUsage { id }),
                 "result" => Ok(Operation::GoalResult { id }),
                 "input-status" => Ok(Operation::GoalInputStatus { id }),
+                "pause" => Ok(Operation::GoalPause { id }),
                 "start" => Ok(Operation::GoalStart { id }),
                 "status" => Ok(Operation::GoalStatus { id }),
                 "close" => Ok(Operation::GoalClose { id }),

@@ -594,6 +594,35 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "reflex-metrics", "reflex-metrics", id=goal)["metrics"], final)
 
+    def test_paused_goal_keeps_its_generation_and_reserved_model_budget(self):
+        state = self.runtime / "state"
+        agents = self.runtime / "agents.json"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+            "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
+        }]}))
+        args = "--state", state, "--agents", agents
+        reservation = "4" * 32
+        with serve(self.runtime, *args):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal = create(self.runtime, definition=definition["pin"])
+            require(self.runtime, "model-reserve", "model-operation", id=goal,
+                    request_id=reservation, tokens=50)
+            rule = {"category": "input-grant", "reason": "invalid-request", "threshold": 2}
+            require(self.runtime, "reflex-arm", "reflex-watch", id=goal, rule=rule)
+            paused = require(self.runtime, "goal-pause", "goal", id=goal)
+            self.assertEqual((paused["goal"]["state"], paused["goal"]["checkpoint_generation"]), ("paused", 1))
+            self.assertEqual(require(self.runtime, "goal-pause", "goal", id=goal), paused)
+            self.assertEqual(require(self.runtime, "goal-start", "error", id=goal)["code"], "invalid-state")
+        with serve(self.runtime, *args):
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal), paused)
+            watch = require(self.runtime, "reflex-status", "reflex-watch", id=goal)["watch"]
+            self.assertEqual(watch["state"], "disarmed")
+            effect = require(self.runtime, "model-status", "model-operation", id=goal, request_id=reservation)
+            self.assertEqual(effect["operation"]["state"], "reserved")
+            self.assertEqual(require(self.runtime, "model-dispatch", "error", id=goal,
+                                     request_id=reservation)["code"], "invalid-state")
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

@@ -154,12 +154,17 @@ impl Store {
             )
             .map_err(io::Error::other)?;
         verify_change(changed)?;
-        if !matches!(summary.state, GoalState::Ready | GoalState::Running) {
+        if !matches!(
+            summary.state,
+            GoalState::Ready | GoalState::Paused | GoalState::Running
+        ) {
             ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
             tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         }
-        if summary.state == GoalState::Closed {
+        if matches!(summary.state, GoalState::Paused | GoalState::Closed) {
             reflex::disarm_pending(&tx, &summary.id)?;
+        }
+        if summary.state == GoalState::Closed {
             publication::discard_pending(&tx, &summary.id)?;
         }
         tx.commit().map_err(io::Error::other)

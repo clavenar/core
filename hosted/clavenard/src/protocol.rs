@@ -120,6 +120,9 @@ pub enum Operation {
         id: GoalId,
         data_hex: String,
     },
+    GoalPause {
+        id: GoalId,
+    },
     GoalStart {
         id: GoalId,
     },

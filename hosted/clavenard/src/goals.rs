@@ -1,5 +1,6 @@
 //! Owned goal records for the Linux control plane.
 
+mod checkpoint_api;
 mod reflex_api;
 
 use crate::broker::{ActiveEffect, Broker, EffectKind, ProviderOutcome};
@@ -57,6 +58,8 @@ pub struct GoalSummary {
     pub id: GoalId,
     pub name: String,
     pub state: GoalState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_generation: Option<u32>,
     pub timeout_ms: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<DefinitionPin>,
@@ -74,6 +77,7 @@ pub struct GoalSummary {
 #[serde(rename_all = "kebab-case")]
 pub enum GoalState {
     Ready,
+    Paused,
     Running,
     Succeeded,
     Failed,
@@ -324,6 +328,7 @@ impl Goals {
                 publication: self.publication.is_some(),
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
+            Operation::GoalPause { id } => self.pause_goal(owner, id),
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::ReflexArm { id, rule } => self.arm_reflex(owner, id, rule),
             Operation::ReflexCollect { id, generation } => {
@@ -1279,6 +1284,7 @@ impl Goals {
             id,
             name,
             state: GoalState::Ready,
+            checkpoint_generation: None,
             timeout_ms,
             definition,
             worker_sha256: None,
@@ -1545,7 +1551,7 @@ impl Goals {
                     return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
                 }
             }
-            GoalState::Ready | GoalState::Cancelled => {}
+            GoalState::Ready | GoalState::Paused | GoalState::Cancelled => {}
             _ => return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome"),
         }
         goal.finish(GoalState::Cancelled, None, None);
