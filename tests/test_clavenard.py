@@ -475,6 +475,23 @@ class BrokerTest(unittest.TestCase):
                                      request_id=self.request_id), recovered)
         self.assertEqual(len(self.fixture.chat_calls), 1)
 
+    def test_decline_generation_when_the_local_provider_has_cloud_enabled(self):
+        self.fixture.cloud_disabled = False
+        with serve(self.runtime, *self.arguments):
+            goal = self.begin()
+            deadline = monotonic() + 4
+            while True:
+                result = require(self.runtime, "model-status", "model-operation", id=goal,
+                                 request_id=self.request_id)["operation"]
+                if result["state"] != "dispatched":
+                    break
+                self.assertLess(monotonic(), deadline)
+                sleep(0.02)
+            self.assertEqual((result["state"], result["charged_tokens"]), ("failed", 0))
+            budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
+            self.assertEqual((budget["held_tokens"], budget["available_tokens"]), (0, 2080))
+        self.assertEqual(self.fixture.chat_calls, [])
+
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
 class SandboxTest(unittest.TestCase):
