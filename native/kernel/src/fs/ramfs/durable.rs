@@ -89,6 +89,10 @@ pub(super) struct DurablePublication {
 }
 
 impl SavedFiles {
+    pub(crate) fn revision(&self) -> Option<NonZeroU64> {
+        self.publication.as_ref().and_then(|saved| saved.revision)
+    }
+
     pub(crate) fn decode(payload: &[u8], format: RenameJournalFormat) -> Option<Self> {
         let (publication, payload) = if format.records_batch_digest() {
             let (digest, files) = payload.split_first_chunk::<SHA256_BYTES>()?;

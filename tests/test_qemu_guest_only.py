@@ -5109,6 +5109,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("ls /work", b"cannot open path")
             self.assertEqual(journal.read_bytes(), image)
 
+    def test_full_tree_rejects_contradictory_revisions(self):
+        with TemporaryDirectory(prefix="clavenar-durable-revision-order-") as directory:
+            journal = Path(directory) / "tree.img"
+            journal.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+            with self.boot_shell(journal):
+                self.stage_durable_pair()
+                self.expect_durable_commit()
+                self.expect_line("goal close", b"goal closed")
+                self.review_durable_pair(("/final-a.txt", "/final-b.txt"), ("next-a.txt", "next-b.txt"))
+                self.expect_durable_commit()
+            image = bytearray(journal.read_bytes())
+            older, = unpack_from("<Q", image, 512 + 16 + 32)
+            latest = memoryview(image)[2560:]
+            pack_into("<Q", latest, 16 + 32, older)
+            pack_into("<I", latest, 2044, crc32(latest[:-4]))
+            journal.write_bytes(image)
+            with self.boot_shell(journal) as boot:
+                self.assertIn(b"durable rename journal inconsistent revisions", boot.splitlines())
+                self.expect_line("goal status --durable", b"durable journal unavailable")
+                self.expect_line("cat /next-a.txt", b"cannot open path")
+                self.expect_line("goal create --durable", b"cannot create durable goal")
+            self.assertEqual(journal.read_bytes(), image)
+
     def test_full_tree_rejects_detached_empty_directories(self):
         with TemporaryDirectory() as directory:
             journal = Path(directory) / "tree.img"

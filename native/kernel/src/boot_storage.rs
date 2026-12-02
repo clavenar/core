@@ -34,7 +34,8 @@ impl Storage {
 fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<block::JournalDisk> {
     use block::JournalLoadError;
     let format = disk.rename_format()?;
-    let (journal, saved, _) = match disk.open_journal(|payload| SavedFiles::decode(payload, format))
+    let (journal, saved, previous) = match disk
+        .open_journal(|payload| SavedFiles::decode(payload, format))
     {
         Ok(recovered) => recovered,
         Err(error) => {
@@ -60,6 +61,15 @@ fn recover_durable_disk(disk: block::JournalDevice, fs: &mut RamFs) -> Option<bl
             return None;
         }
     };
+    let revisions = previous
+        .as_ref()
+        .and_then(SavedFiles::revision)
+        .zip(saved.as_ref().and_then(SavedFiles::revision));
+    if revisions.is_some_and(|(earlier, latest)| earlier >= latest) {
+        uart::write(b"durable rename journal inconsistent revisions\r\n");
+        journal.reject_recovery();
+        return None;
+    }
     if let Some(files) = saved {
         fs.restore_durable_files(files, format);
         let record = journal
