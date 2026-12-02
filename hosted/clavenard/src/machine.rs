@@ -4,6 +4,7 @@ use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use crate::sandbox::{Run, read_regular};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -53,21 +54,81 @@ pub struct MachineInfo {
 
 #[derive(Deserialize)]
 struct Build {
+    kernel_version: String,
     target: String,
     local_rank_model_sha256: String,
     portable_worker_sha256: String,
 }
 
+struct MeasuredBoot {
+    kernel_sha256: String,
+    initrd_sha256: String,
+}
+
+fn manifest_entries(manifest: &[u8]) -> io::Result<BTreeMap<&str, &str>> {
+    let mut measurements = BTreeMap::new();
+    for line in std::str::from_utf8(manifest)
+        .map_err(io::Error::other)?
+        .lines()
+    {
+        let (pin, name) = line
+            .split_once("  ")
+            .ok_or_else(|| invalid("invalid machine checksum manifest entry"))?;
+        if !digest_valid(pin)
+            || name.is_empty()
+            || matches!(name, "." | "..")
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            || measurements.insert(name, pin).is_some()
+        {
+            return Err(invalid(
+                "invalid or duplicate machine checksum manifest entry",
+            ));
+        }
+    }
+    Ok(measurements)
+}
+
+impl MeasuredBoot {
+    fn from_release(sums: &BTreeMap<&str, &str>, build: &Build) -> io::Result<Self> {
+        let version: Vec<_> = build.kernel_version.split('.').collect();
+        if version.len() != 3
+            || version
+                .iter()
+                .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return Err(invalid("expected a versioned AMD64 native release"));
+        }
+        let base = format!("clavenar-amd64-{}", build.kernel_version);
+        let names = [format!("{base}.elf"), format!("{base}-tls.elf")];
+        let mut kernels = names.iter().filter_map(|name| sums.get(name.as_str()));
+        let kernel = kernels
+            .next()
+            .ok_or_else(|| invalid("release lacks a measured kernel"))?;
+        let initrd = sums
+            .get("portable.cpio")
+            .ok_or_else(|| invalid("release lacks a measured portable initrd"))?;
+        if kernels.next().is_some() {
+            return Err(invalid("release has ambiguous kernel measurements"));
+        }
+        Ok(Self {
+            kernel_sha256: (*kernel).to_owned(),
+            initrd_sha256: (*initrd).to_owned(),
+        })
+    }
+}
+
 impl MachinePlan {
     pub fn inspect(path: &Path) -> io::Result<MachineInfo> {
-        Self::read(path)?.check()
+        Self::read(path)?.check().map(|(info, _)| info)
     }
 
     fn read(path: &Path) -> io::Result<Self> {
         serde_json::from_slice(&read_regular(path, MAX_PROFILE_BYTES)?).map_err(io::Error::other)
     }
 
-    fn check(&self) -> io::Result<MachineInfo> {
+    fn check(&self) -> io::Result<(MachineInfo, MeasuredBoot)> {
         if self.version != 1 || !self.bundle.is_absolute() {
             return Err(invalid(
                 "expected a version 1 absolute native machine profile",
@@ -85,13 +146,12 @@ impl MachinePlan {
         if sha256(&manifest) != self.bundle_sha256 {
             return Err(invalid("native release manifest SHA-256 differs"));
         }
-        let manifest = std::str::from_utf8(&manifest).map_err(io::Error::other)?;
-        let metadata_digest = manifest
-            .lines()
-            .find_map(|line| line.strip_suffix("  build.json"))
+        let sums = manifest_entries(&manifest)?;
+        let metadata_digest = sums
+            .get("build.json")
             .ok_or_else(|| invalid("native release manifest lacks build metadata"))?;
         let metadata = read_regular(&self.bundle.join("build.json"), MAX_MANIFEST_BYTES)?;
-        if sha256(&metadata) != metadata_digest {
+        if sha256(&metadata) != *metadata_digest {
             return Err(invalid("native release build metadata SHA-256 differs"));
         }
         let build: Build = serde_json::from_slice(&metadata)?;
@@ -103,6 +163,7 @@ impl MachinePlan {
                 "expected AMD64 native release with a measured rank worker",
             ));
         }
+        let boot = MeasuredBoot::from_release(&sums, &build)?;
         let mut policy = Sha256::new();
         policy.update(b"clavenar-hosted-kvm-rank-v1\0");
         policy.update(serde_json::to_vec(&(
@@ -114,17 +175,20 @@ impl MachinePlan {
             policy.update(b"\0counts\0");
             policy.update(self.counts);
         }
-        Ok(MachineInfo {
-            profile: "amd64-kvm-rank-v1".into(),
-            accelerator: "kvm".into(),
-            counts: self.counts,
-            bridge_sha256: self.bridge_sha256.clone(),
-            bundle_sha256: self.bundle_sha256.clone(),
-            policy_sha256: format!("{:x}", policy.finalize()),
-            limits: self.limits,
-            worker_sha256: build.portable_worker_sha256,
-            module_sha256: build.local_rank_model_sha256,
-        })
+        Ok((
+            MachineInfo {
+                profile: "amd64-kvm-rank-v1".into(),
+                accelerator: "kvm".into(),
+                counts: self.counts,
+                bridge_sha256: self.bridge_sha256.clone(),
+                bundle_sha256: self.bundle_sha256.clone(),
+                policy_sha256: format!("{:x}", policy.finalize()),
+                limits: self.limits,
+                worker_sha256: build.portable_worker_sha256,
+                module_sha256: build.local_rank_model_sha256,
+            },
+            boot,
+        ))
     }
 }
 
@@ -202,6 +266,7 @@ struct NativeGoal {
 
 pub struct Machine {
     plan: MachinePlan,
+    boot: MeasuredBoot,
     pub info: MachineInfo,
     pub delegation: Delegation,
     records: PathBuf,
@@ -215,7 +280,7 @@ impl Machine {
             ));
         }
         let plan = MachinePlan::read(path)?;
-        let info = plan.check()?;
+        let (info, boot) = plan.check()?;
         check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
         let records = state.join("machines");
@@ -224,6 +289,7 @@ impl Machine {
             plan,
             info,
             delegation,
+            boot,
             records,
         })
     }
@@ -247,8 +313,8 @@ impl Machine {
             || record.transport != "standalone"
             || record.broker_session.is_some()
             || !crate::ledger::valid_id(&record.machine_id)
-            || !digest_valid(&record.kernel_sha256)
-            || !digest_valid(&record.initrd_sha256)
+            || record.kernel_sha256 != self.boot.kernel_sha256
+            || record.initrd_sha256 != self.boot.initrd_sha256
             || release.manifest_sha256 != self.info.bundle_sha256
             || release.local_rank.sha256 != self.info.module_sha256
             || release.local_rank.worker_sha256 != self.info.worker_sha256
@@ -371,7 +437,7 @@ fn check_kvm() -> io::Result<()> {
 }
 
 fn digest_valid(value: &str) -> bool {
-    value.len() == 64 && crate::protocol::decode_hex(value, 32).is_some()
+    crate::protocol::valid_sha256(value)
 }
 
 fn sha256(bytes: &[u8]) -> String {
