@@ -46,6 +46,8 @@ def verify(launcher):
         module = build_wasm_module(runtime, "text_rank", ROOT / "userspace/portable/text_rank.rs").read_bytes()
         execute(runtime, launcher, worker, module, ["run", "4", "1"], "succeeded", b"\x09\x00\x00\x00", 0)
         execute(runtime, launcher, worker, module, ["run", "4"], "failed", b"", 1)
+        execute(runtime, launcher, worker, module, ["--fuel", "1", "run", "4", "1"], "failed", b"", 2)
+        execute(runtime, launcher, worker, module, ["--fuel", "1025", "run", "4", "1"], "failed", b"", 1)
         return {"module_sha256": sha256(module).hexdigest(), "result": 9}
 
 
