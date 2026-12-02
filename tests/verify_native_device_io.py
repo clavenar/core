@@ -58,8 +58,12 @@ def require_passive(metrics, activity):
         raise ValueError(f"{activity} changed the journal or requested a flush")
 
 
-def measure_publication(package, disk, accelerator):
-    disk.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+def measure_publication(package, disk, accelerator, *, extended=False):
+    if extended:
+        template = package.directory / package.metadata["extended_tree_template"]
+        disk.write_bytes(template.read_bytes())
+    else:
+        disk.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
     with measured_boot(package, disk, accelerator) as (guest, qmp, _):
         guest.command("mkdir /work")
         require(guest, "goal create --durable --publish-under /work", b"goal created")
@@ -92,7 +96,10 @@ def verify(directory, approved, accelerator):
     qemu = machine(package.arch, accelerator)[0]
     with TemporaryDirectory(prefix="clv-device-io-") as directory:
         root = Path(directory)
-        publication = measure_publication(package, root / "publication.img", accelerator)
+        publication = {
+            "compact": measure_publication(package, root / "compact.img", accelerator),
+            "extended": measure_publication(package, root / "extended.img", accelerator, extended=True),
+        }
     return {
         "schema": 1, "revision": package.metadata["git_revision"],
         "core_version": package.metadata["kernel_version"], "architecture": package.arch,
