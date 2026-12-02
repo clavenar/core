@@ -3,10 +3,10 @@
 from base64 import b64decode, b64encode
 from hashlib import sha256
 import json
-
+import os
 import re
+import stat
 
-from boot_bundle import read_limited
 from host_json import decode_json
 from machine_artifact import install_verified
 from machine_checkpoint import MIN_BYTES, native_checkpoint_receipt, native_checkpoint_seed
@@ -19,8 +19,21 @@ MAX_BACKUP_BYTES = 8192
 SOURCE_FIELDS = ("machine_id", "architecture", "trust_anchor_sha256")
 
 
+def read_private_backup(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_BACKUP_BYTES):
+            raise ValueError("expected a bounded private owner-controlled native checkpoint backup")
+        encoded = source.read(MAX_BACKUP_BYTES + 1)
+    if len(encoded) != info.st_size:
+        raise ValueError("the native checkpoint backup changed while being read")
+    return encoded
+
+
 def load_native_backup(path, pin):
-    encoded = read_limited(path, MAX_BACKUP_BYTES)
+    encoded = read_private_backup(path)
     if sha256(encoded).hexdigest() != pin:
         raise ValueError("native checkpoint backup SHA-256 mismatch")
     document = decode_json(encoded)
@@ -72,7 +85,7 @@ def backup_native_checkpoint(directory, digest, output):
         raise ValueError("the restored checkpoint differs from its original backup")
 
     def confirm(path):
-        if read_limited(path, len(encoded)) != encoded:
+        if read_private_backup(path) != encoded:
             raise ValueError("existing file differs from the requested native checkpoint backup")
 
     install_verified(output, encoded, confirm, 0o600)
