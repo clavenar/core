@@ -124,3 +124,4 @@ mcp-modern https_tx_charge_matches_link
 mcp-modern https_tx_limit_blocks_frame
 mcp-modern mcp_credentials_required_before_frames
 mcp-modern mcp_credentials_stop_at_tls_rejection
+mcp-modern mcp_modern_mcp_call_annotated_pattern
