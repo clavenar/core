@@ -1906,6 +1906,21 @@ class SandboxTest(unittest.TestCase):
             evidence = {"goal_id": producer, "review_sha256": digest, "target": "source.bin",
                         "archive_manifest_sha256": pin}
             self.assertEqual(issued["input"]["publication"], evidence)
+            require(self.runtime, "goal-pause", "goal", id=target)
+            frozen = require(self.runtime, "checkpoint-inspect", "checkpoint", id=target)["checkpoint"]
+            self.assertEqual(frozen["manifest"]["input"]["publication"], evidence)
+            checkpoint_sha = frozen["sha256"]
+            claim = require(self.runtime, "checkpoint-claim", "checkpoint", id=target, generation=1,
+                            checkpoint_sha256=checkpoint_sha)["checkpoint"]["claim"]["id"]
+        with serve(self.runtime, *args):
+            require(self.runtime, "goal-resume", "goal", id=target, generation=1,
+                    checkpoint_sha256=checkpoint_sha, claim_id=claim)
+            direct = require(self.runtime, "goal-grant-input", "error", id=target, data_hex="00ff0a")
+            self.assertEqual(direct["code"], "forbidden")
+            reacquired = require(self.runtime, "goal-grant-publication-input", "goal-input",
+                                 **operation, archive_manifest_sha256=pin)
+            self.assertEqual(reacquired["input"]["publication"], evidence)
+            self.assertNotEqual(issued["input"]["grant_id"], reacquired["input"]["grant_id"])
             require(self.runtime, "goal-start", "goal", id=target)
             self.assertEqual(await_outcome(self.runtime, target)["state"], "succeeded")
             output = require(self.runtime, "goal-result", "goal-result", id=target)
