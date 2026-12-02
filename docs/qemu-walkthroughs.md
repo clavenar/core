@@ -364,6 +364,35 @@ restored copy, and returns a new candidate for owner review. You can set
 available for that approval. `--cancel-machine` revokes the private
 retained copy.
 
+## Use the eight-file native journal
+
+Select a native release with `ramfs-extended.img` in its checksum manifest.
+For a fresh managed tree, add `--extended-tree` to the `publish-note`
+launch in the previous walkthrough. The regular image retains up to four
+files. The extended image retains up to eight 256-byte files. Both
+formats retain up to four mutable directories and two generations.
+
+The following commands upgrade the approved producer from the previous
+walkthrough. The upgrade keeps both committed generations and produces
+a new image digest for the new layout. Review the upgraded copy before
+giving it to a guest.
+
+```sh
+upgraded=$(python3 -B "$host" --upgrade-tree "$out/producer" --tree-sha256 "$tree_pin" \
+  --machine-dir "$out/upgraded")
+extended_pin=$(printf '%s' "$upgraded" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tree"]["sha256"])')
+python3 -B "$host" --tree-inventory "$out/upgraded" --tree-sha256 "$extended_pin"
+python3 -B "$host" --approve-tree "$out/upgraded" --tree-sha256 "$extended_pin"
+python3 -B "$host" --bundle "$to_bundle" --bundle-sha256 "$to_pin" \
+  --standalone --lease-ms 15000 --machine-dir "$out/extended-inspection" \
+  --run-goal inspect-tree --tree-from-machine "$out/upgraded" --tree-sha256 "$extended_pin"
+python3 -B "$host" --machine-status "$out/extended-inspection"
+```
+
+Look for `input_tree.format` equal to `extended-tree` and
+`storage.state` equal to `unchanged`. The owner can keep using or export
+the original approved image.
+
 ## Exchange journals between native releases
 
 From a clean Core checkout with both QEMU system emulators installed, build
