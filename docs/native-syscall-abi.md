@@ -2287,6 +2287,11 @@ Bit 7 of
 the reply tag records collection and bits 0–6 contain the tag. The
 delivery byte uses bit 7 for a queued reply and bits 0–6 for the
 attempted byte count. Both reply fields are zero before a typed send.
+In a guest-only audit view, tag 127 represents a protected reply and
+bits 0–6 of the delivery byte are zero. The queued and collected bits
+retain their usual meanings. The shell reports `reply=protected` for
+open and closed goals. Explicit reply collection still uses
+`recv --show-protected`.
 The history retains the first queued reply, or the latest attempt
 while the reply allowance withholds delivery. The next 32 bytes
 hold the inline module's measured digest or the expected file digest.
