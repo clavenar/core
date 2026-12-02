@@ -1,0 +1,89 @@
+"""Verify one native MCP call per packaged target and recover both results offline."""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+from subprocess import run
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
+sys.path.insert(0, str(PLATFORM))
+from boot_bundle import boot_bundle
+from native_tap import tap_name
+
+
+def status(*options):
+    result = run([sys.executable, "-B", PLATFORM / "host_bridge.py", *options],
+                 cwd=ROOT, check=True, capture_output=True, timeout=30)
+    return json.loads(result.stdout)
+
+
+def boot_options(directory, pin, accel, receipt):
+    arch, _, _, _, _, release = boot_bundle(directory, pin)
+    if "native_network" not in release:
+        raise ValueError("the acceptance requires a measured native TLS profile")
+    options = ["--bundle", directory, "--bundle-sha256", pin, "--standalone",
+               "--accel", accel if arch == "amd64" else "tcg", "--lease-ms", "15000",
+               "--machine-dir", receipt]
+    return arch, release, options
+
+
+def verify_pair(first, second, *, tap, reply, peer, accel, revision):
+    with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
+        root = Path(temp)
+        for index, (source, target) in enumerate(((first, second), (second, first))):
+            producer = root / f"producer-{index}"
+            consumer = root / f"inspection-{index}"
+            arch, release, source_args = boot_options(*source, accel, producer)
+            target_arch, target_release, target_args = boot_options(*target, accel, consumer)
+            if {arch, target_arch} != {"rv64", "amd64"} or release["revision"] != target_release["revision"]:
+                raise ValueError("expected RV64 and AMD64 TLS bundles from the same commit")
+            if revision is not None and release["revision"] != revision:
+                raise ValueError("native TLS bundles differ from the requested commit")
+            spec = root / f"request-{index}.json"
+            spec.write_text(json.dumps({"schema": 1, "definition": "native-record-search", "peer": peer, "reply": reply}))
+            run([sys.executable, "-B", PLATFORM / "host_bridge.py", *source_args, "--native-tap", tap,
+                 "--goal-spec", spec, "--goal-sha256", sha256(spec.read_bytes()).hexdigest(),
+                 "--scratch-checkpoint", "--retain-checkpoint"], cwd=ROOT, check=True, timeout=25)
+            machine = status("--machine-status", producer)
+            checkpoint = machine["checkpoint"]
+            assert machine["state"] == "finished" and machine["transport"] == "native-network", machine
+            assert machine["broker_session"] is None and not (producer / "broker.sqlite3").exists()
+            assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
+            assert checkpoint["state"] == "retained-native" and checkpoint["generation"] == 2
+            assert checkpoint["reply_sha256"] == sha256(reply.encode("ascii")).hexdigest()
+            assert checkpoint["network_tx"] > 0 and checkpoint["network_rx"] > 0
+            saved = (producer / "checkpoint.img").read_bytes()
+            assert sha256(saved).hexdigest() == checkpoint["sha256"]
+            run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
+                 "--run-goal", "inspect-native-search", "--checkpoint-from-machine", producer,
+                 "--checkpoint-sha256", checkpoint["sha256"]], cwd=ROOT, check=True, timeout=25)
+            inspected = status("--machine-status", consumer)
+            assert inspected["state"] == "finished" and inspected["transport"] == "standalone", inspected
+            assert inspected["broker_session"] is None and not (consumer / "checkpoint.img").exists()
+            assert inspected["checkpoint_source"]["machine_id"] == machine["machine_id"]
+            assert inspected["goal"]["reply_sha256"] == checkpoint["reply_sha256"]
+            assert inspected["goal"]["checkpoint_policy"] == checkpoint["peer_policy_sha256"]
+            assert (producer / "checkpoint.img").read_bytes() == saved
+            assert status("--cancel-machine", producer)["checkpoint"]["state"] == "revoked"
+            assert not (producer / "checkpoint.img").exists()
+            print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rv64", required=True, type=Path)
+    parser.add_argument("--rv64-sha256", required=True)
+    parser.add_argument("--amd64", required=True, type=Path)
+    parser.add_argument("--amd64-sha256", required=True)
+    parser.add_argument("--tap", required=True, type=tap_name)
+    parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg")
+    parser.add_argument("--peer", choices=("primary", "secondary", "tertiary", "quaternary"), default="primary")
+    parser.add_argument("--reply", default="Hello from MCP")
+    parser.add_argument("--revision")
+    args = parser.parse_args()
+    verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
+                tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision)
