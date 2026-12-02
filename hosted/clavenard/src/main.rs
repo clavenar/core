@@ -1,5 +1,6 @@
 mod cgroup;
 mod goals;
+mod linux_elf;
 mod local;
 mod protocol;
 

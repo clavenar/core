@@ -1,6 +1,7 @@
 //! Launch the operator-pinned Linux worker in a private namespace.
 
 use crate::cgroup::{Delegation, Domain, ResourceLimits, ResourceUsage};
+use crate::linux_elf;
 use crate::seccomp::SyscallProfile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -92,6 +93,12 @@ impl Sandbox {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "worker SHA-256 differs from the profile",
+            ));
+        }
+        if !linux_elf::is_static_executable(&bytes) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the profile requires a native static ELF64 worker",
             ));
         }
         let filter = profile
