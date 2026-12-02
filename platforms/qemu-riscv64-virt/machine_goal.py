@@ -248,6 +248,7 @@ NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call",
 NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
                  "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
 MEASURE_INPUT_GOAL = "measure-input"
+INPUT_METRICS = {"bytes": ("text_bytes", 64), "words": ("text_words", 40)}
 COUNTER_GUEST_FILE = ".clv-file-counter.wasm"
 DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", MEASURE_INPUT_GOAL, "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
@@ -417,21 +418,27 @@ def inspect_tree(spec, tree):
 
 
 def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
-    if set(spec) != {"schema", "definition", "path", "input_sha256"} or provenance is None or tree is None:
+    if (set(spec) - {"metric"} != {"schema", "definition", "path", "input_sha256"}
+            or provenance is None or tree is None):
         raise ValueError("measure-input requires a selected file from an approved tree")
     path = provenance["guest_path"]
     if (path != spec["path"] or spec["input_sha256"] != provenance["sha256"]
             or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", path)):
         raise ValueError("the measurement requires the pinned input filename under /work")
+    metric = spec.get("metric", "bytes")
+    if not isinstance(metric, str) or metric not in INPUT_METRICS:
+        raise ValueError("expected a portable input metric of bytes or words")
+    identifier, maximum = INPUT_METRICS[metric]
     value = provenance["bytes"]
-    if not 0 <= value <= 64:
-        raise ValueError("the portable input may contain at most 64 bytes")
+    if not 0 <= value <= maximum:
+        raise ValueError(f"the {metric} measurement accepts at most {maximum} input bytes")
     if input_data is None or len(input_data) != value or sha256(input_data).hexdigest() != provenance["sha256"]:
         raise ValueError("the selected input differs from its approved tree bytes")
-    counter = (release or {}).get("text_bytes")
+    expected = value if metric == "bytes" else len(re.findall(rb"[\x21-\xff]+", input_data))
+    counter = (release or {}).get(identifier)
     worker = (release or {}).get("local_rank", {}).get("worker_sha256")
     if bundle is None or counter is None or worker is None:
-        raise ValueError("measure-input requires a native release with the measured file counter")
+        raise ValueError(f"measure-input requires the measured {metric} module")
     module = read_limited(bundle / counter["name"], 512)
     if len(module) != counter["bytes"] or sha256(module).hexdigest() != counter["sha256"]:
         raise ValueError("the portable file counter changed after release admission")
@@ -456,7 +463,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
         (f"agent run external --wasm-file {COUNTER_GUEST_FILE} --module-sha256 {counter['sha256']} "
          f"--wasi-stdin {stdin} --stdin-sha256 {pin}", LAUNCHED),
         ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
-        ("recv external", rb"(?m)^Wasm result (?P<measured_bytes>[0-9]+)\r?$"),
+        ("recv external", rb"(?m)^Wasm result (?P<measured_value>[0-9]+)\r?$"),
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal audit --wasm", audit),
         ("goal budget", rb"(?m)^available=0 reserved=0 spent=4\r?$"),
@@ -464,7 +471,8 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
     )
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
                    "module_bytes": len(module), "agent_program": "external", "expected_worker_sha256": worker,
-                   "expected_result_sha256": sha256(value.to_bytes(4, "little")).hexdigest()}
+                   "metric": metric, "expected_value": expected,
+                   "expected_result_sha256": sha256(expected.to_bytes(4, "little")).hexdigest()}
 
 
 def reflex_steps(spec):
@@ -779,10 +787,11 @@ class MachineGoal:
         if "wasm_child" in fields and (fields.pop("wasm_child") != self.receipt["child_id"]
                                        or fields["result_sha256"] != self.receipt["expected_result_sha256"]):
             raise ValueError("Wasm result audit differs from the measured input or launched worker")
-        if "measured_bytes" in fields:
-            fields["measured_bytes"] = int(fields["measured_bytes"])
-            if fields["measured_bytes"] != self.receipt["input_bytes"]:
-                raise ValueError("the portable result differs from the selected input length")
+        if "measured_value" in fields:
+            measured = int(fields.pop("measured_value"))
+            if measured != self.receipt["expected_value"]:
+                raise ValueError("the portable result differs from the selected input measurement")
+            fields[f"measured_{self.receipt['metric']}"] = measured
         if "score" in fields:
             score = int(fields["score"])
             if not -(2**31) <= score < 2**31 or sha256(score.to_bytes(4, "little", signed=True)).hexdigest() != self.receipt["result_sha256"]:
