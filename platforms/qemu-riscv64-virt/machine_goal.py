@@ -227,15 +227,25 @@ SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 NATIVE_MAX_TRAFFIC = 32768
 
 
+NATIVE_FAILURE_REPLIES = {
+    "mcp-tool-failed": b"MCP call tool failed",
+    "checkpoint-reply-limit": b"MCP call checkpoint reply allowance exceeded",
+}
+
+
 def native_steps(spec, release):
-    if set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"} != {"schema", "definition", "peer", "reply"}:
-        raise ValueError("a native network goal requires a peer and the expected text")
-    peer, reply = spec["peer"], spec["reply"]
+    fields = set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"}
+    required = {"schema", "definition", "peer"}
+    failure = spec.get("expected_failure")
+    if fields == required | {"expected_failure"} and spec["definition"] == NATIVE_CHECKPOINT_GOAL:
+        if not isinstance(failure, str) or failure not in NATIVE_FAILURE_REPLIES:
+            raise ValueError("unrecognized expected native checkpoint failure")
+    elif fields != required | {"reply"}:
+        raise ValueError("a native network goal requires a peer and the expected text or checkpoint failure")
+    peer = spec["peer"]
     anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
     if not isinstance(peer, str) or NETWORK_PEERS.get(peer) not in anchors:
         raise ValueError("the measured native profile does not include that HTTPS peer")
-    if not isinstance(reply, str) or not re.fullmatch(r"[ -~]{1,63}", reply):
-        raise ValueError("expected 1 to 63 printable ASCII characters for the native response")
     timeout = spec.get("timeout_ms", 5000)
     if type(timeout) is not int or not 100 <= timeout <= 30000:
         raise ValueError("native goal timeout must be between 100 and 30000 milliseconds")
@@ -244,32 +254,44 @@ def native_steps(spec, release):
     if any(type(n) is not int or not 1 <= n <= NATIVE_MAX_TRAFFIC for n in (tx_limit, rx_limit)):
         raise ValueError("native traffic allowances must be between 1 and 32768 bytes per direction")
     operation = NATIVE_GOALS[spec["definition"]]
-    wire_reply = reply.encode("ascii") + (b"\n" if operation == "https-probe" else b"")
-    reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
+    if failure is None:
+        reply = spec["reply"]
+        if not isinstance(reply, str) or not re.fullmatch(r"[ -~]{1,63}", reply):
+            raise ValueError("expected 1 to 63 printable ASCII characters for the native response")
+        wire_reply = reply.encode("ascii") + (b"\n" if operation == "https-probe" else b"")
+        reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
+        reply_bytes, exit_code, network_status = len(wire_reply), b"0", b"complete"
+        expectation = {"expected_reply_sha256": sha256(wire_reply).hexdigest()}
+    else:
+        reply_pattern = rb"(?m)^" + re.escape(NATIVE_FAILURE_REPLIES[failure]) + rb"\r?$"
+        reply_bytes, exit_code = 1, b"1"
+        network_status = b"tool failed" if failure == "mcp-tool-failed" else b"complete"
+        expectation = {"expected_failure": failure}
     audit = (
         rb"(?m)^goal=(?P<network_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
         rb"request=(?P<network_request>" + HANDLE + rb") child=(?P<network_child>" + HANDLE + rb")"
         b" operation=" + operation.encode("ascii") + b" peer=" + peer.encode("ascii")
-        + rb" status=complete tx_bytes=(?P<network_tx>[1-9][0-9]*) rx_bytes=(?P<network_rx>[1-9][0-9]*)"
+        + b" status=" + network_status
+        + rb" tx_bytes=(?P<network_tx>[1-9][0-9]*) rx_bytes=(?P<network_rx>[1-9][0-9]*)"
           rb" elapsed_ms=(?P<network_elapsed>[0-9]+)\r?$"
     )
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
-        (f"goal create --reply-bytes {len(wire_reply)} --allow-{operation} --https-peer {peer} "
+        (f"goal create --reply-bytes {reply_bytes} --allow-{operation} --https-peer {peer} "
          f"--https-tx-bytes {tx_limit} --https-rx-bytes {rx_limit} --timeout-ms {timeout}", CREATED),
         ("goal status --https",
          rb"(?m)^https_peer=" + peer.encode("ascii") + b" grants=" + operation.encode("ascii")
          + rb"\r?\nhttps_timeout_ms=(?P<peer_timeout>[0-9]+)\r?\n"
            rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$"),
         (f"agent run {checkpoint}hello --{operation}", LAUNCHED),
-        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("wait hello", b"hello exited 0x000000000000000" + exit_code),
         ("recv hello", reply_pattern),
-        ("goal budget", rb"(?m)^available=0 reserved=0 spent=" + str(len(wire_reply)).encode("ascii") + rb"\r?$"),
+        ("goal budget", rb"(?m)^available=0 reserved=0 spent=" + str(reply_bytes).encode("ascii") + rb"\r?$"),
         ("goal close", b"goal closed"),
         ("goal audit --https --last-closed", audit),
     )
-    return steps, sha256(wire_reply).hexdigest()
+    return steps, expectation
 
 
 def inspect_tree(spec, tree):
@@ -438,7 +460,7 @@ class MachineGoal:
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
         elif spec["definition"] in NATIVE_GOALS:
-            self.steps, response_digest = native_steps(spec, release)
+            self.steps, network_expectation = native_steps(spec, release)
         elif spec["definition"] == "reflex-revoke":
             self.steps = reflex_steps(spec)
         elif set(spec) == {"schema", "definition"}:
@@ -454,9 +476,9 @@ class MachineGoal:
 
         if spec["definition"] in NATIVE_GOALS:
             self.receipt.update(peer=spec["peer"], operation=NATIVE_GOALS[spec["definition"]],
-                                expected_reply_sha256=response_digest, timeout_ms=spec.get("timeout_ms", 5000),
+                                timeout_ms=spec.get("timeout_ms", 5000),
                                 tx_limit=spec.get("tx_bytes", NATIVE_MAX_TRAFFIC),
-                                rx_limit=spec.get("rx_bytes", NATIVE_MAX_TRAFFIC))
+                                rx_limit=spec.get("rx_bytes", NATIVE_MAX_TRAFFIC), **network_expectation)
 
         change = file_update(spec["definition"], provenance, self.output_path, self.output_sha256)
         if change:
@@ -550,8 +572,10 @@ class MachineGoal:
         self.buffer = remainder
         if self.index == len(self.steps):
             worker.stdin.write(b"\x01x")  # Exit the private QEMU serial multiplexer.
-            if self.receipt["definition"] in NATIVE_GOALS:
+            if "expected_reply_sha256" in self.receipt:
                 self.receipt["reply_sha256"] = self.receipt["expected_reply_sha256"]
+            if "expected_failure" in self.receipt:
+                self.receipt["terminal_status"] = self.receipt["expected_failure"]
             self.receipt["state"] = "completed"
         else:
             command = self.steps[self.index][0].format_map(self.receipt)

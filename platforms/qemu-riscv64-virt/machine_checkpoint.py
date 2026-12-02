@@ -193,8 +193,8 @@ def native_checkpoint_receipt(data):
 
 def confirm_native_checkpoint(path, goal):
     receipt = native_checkpoint_receipt(checkpoint_image(path))
-    for key in ("peer", "peer_policy_sha256", "network_tx", "network_rx", "reply_sha256"):
-        if receipt[key] != goal.get(key):
+    for key in ("peer", "peer_policy_sha256", "network_tx", "network_rx", "reply_sha256", "terminal_status"):
+        if receipt.get(key) != goal.get(key):
             raise ValueError("native MCP journal differs from the completed guest audit")
     return receipt
 
