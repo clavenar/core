@@ -49,6 +49,21 @@ def cancel_running_machine(runtime, state, profile, config, daemon):
         require(runtime, "goal-close", "goal", id=goal)
 
 
+def reject_changed_legacy_launcher(runtime, state, profile, config, daemon):
+    directory = runtime / "legacy"
+    directory.mkdir()
+    bridge = directory / "host_bridge.py"
+    original = Path(config["bridge"]).read_bytes()
+    bridge.write_bytes(original)
+    profile.write_text(json.dumps(config | {"bridge": str(bridge)}))
+    with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
+        goal = create(runtime, "Reject a changed launcher before worker dispatch")
+        bridge.write_bytes(b"changed")
+        denied = require(runtime, "goal-start", "error", id=goal)
+        assert denied["code"] == "unavailable", denied
+        assert not (state / "machines" / goal).exists()
+
+
 def verify(bundle, hosted_bundle=None):
     if hosted_bundle:
         daemon = hosted_bundle / "bin/clavenard"
@@ -137,6 +152,8 @@ def verify(bundle, hosted_bundle=None):
             assert scored["state"] == "succeeded", scored
             raw = require(runtime, "goal-result", "goal-result", id=score)["stdout_hex"]
             assert int.from_bytes(bytes.fromhex(raw), "little", signed=True) == -9, raw
+        if hosted_bundle is None:
+            reject_changed_legacy_launcher(runtime, state, profile, config, daemon)
         cancel_running_machine(runtime, state, profile, config, daemon)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],

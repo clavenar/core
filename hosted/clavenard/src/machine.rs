@@ -140,6 +140,14 @@ impl MachinePlan {
         serde_json::from_slice(&read_regular(path, MAX_PROFILE_BYTES)?).map_err(io::Error::other)
     }
 
+    fn check_bridge(&self) -> io::Result<()> {
+        let bridge = read_regular(&self.bridge, 128 * 1024)?;
+        if sha256(&bridge) != self.bridge_sha256 {
+            return Err(invalid("native machine bridge SHA-256 differs"));
+        }
+        Ok(())
+    }
+
     fn check(&self) -> io::Result<Admission> {
         if !self.bundle.is_absolute() {
             return Err(invalid("expected an absolute native machine bundle"));
@@ -150,10 +158,7 @@ impl MachinePlan {
         self.limits.validate()?;
         let launcher = match (self.version, self.launcher_manifest_sha256.as_deref()) {
             (1, None) => {
-                let bridge = read_regular(&self.bridge, 128 * 1024)?;
-                if sha256(&bridge) != self.bridge_sha256 {
-                    return Err(invalid("native machine bridge SHA-256 differs"));
-                }
+                self.check_bridge()?;
                 None
             }
             (2, Some(pin)) => Some(LauncherFiles::read(&self.bridge, pin, &self.bridge_sha256)?),
@@ -392,6 +397,9 @@ impl Machine {
         let procs_fd = procs.as_raw_fd();
         // SAFETY: getpid has no arguments.
         let parent = unsafe { libc::getpid() };
+        if self.launcher.is_none() {
+            self.plan.check_bridge()?;
+        }
         let snapshotted = self.launcher.as_ref().map(LauncherSnapshot::entry);
         let bridge = snapshotted.as_deref().unwrap_or(&self.plan.bridge);
         let mut command = Command::new("/usr/bin/python3");
