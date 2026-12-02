@@ -461,17 +461,37 @@ def export_artifact(directory, digest, destination):
             "sha256": digest, "bytes": len(data)}
 
 
-def approved_tree(directory, digest):
+def checked_tree(directory, digest, states, requirement):
     if read_status(directory)["state"] != "finished":
-        raise ValueError("machine must finish successfully before tree handoff")
+        raise ValueError("a tree receipt requires a finished machine")
     with (directory / "lease.lock").open("rb") as lock:
         flock(lock, LOCK_SH)
         machine = load_state(directory)
         tree = machine.get("tree", {})
-        if machine["state"] != "finished" or tree.get("state") != "approved" or tree.get("sha256") != digest:
-            raise ValueError("tree handoff requires an approved snapshot with the requested digest")
+        if machine["state"] != "finished" or tree.get("state") not in states or tree.get("sha256") != digest:
+            raise ValueError(requirement)
         image = verified_tree(directory / "tree.img", tree, machine["storage"])
         return image, machine
+
+
+def approved_tree(directory, digest):
+    return checked_tree(directory, digest, ("approved",),
+                        "tree transfer requires an approved snapshot with the requested digest")
+
+
+def image_inventory(image):
+    base = tree_base(image)
+    return {
+        "directories": [path.hex() for path in sorted(base.directories)],
+        "files": [{"path_hex": path.hex(), "bytes": len(data), "sha256": sha256(data).hexdigest()}
+                  for path, data in sorted(base.files.items())],
+    }
+
+
+def tree_inventory(directory, digest):
+    image, machine = checked_tree(directory, digest, ("pending", "approved"),
+                                  "tree inventory requires a retained snapshot with the requested digest")
+    return {"machine_id": machine["machine_id"], "tree": machine["tree"], **image_inventory(image)}
 
 
 def approved_tree_seed(directory, digest):

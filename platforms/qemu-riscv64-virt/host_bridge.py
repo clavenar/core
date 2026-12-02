@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
 from machine_artifact import (
-    added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file,
+    added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file, tree_inventory,
 )
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -604,6 +604,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="host destination for an approved artifact or tree")
     actions.add_argument("--approve-artifact", type=Path, help="approve a machine candidate with its SHA-256")
     actions.add_argument("--reject-artifact", type=Path, help="discard a machine candidate with its SHA-256")
+    actions.add_argument("--tree-inventory", type=Path, help="list paths and hashes in a retained tree")
     actions.add_argument("--export-tree", type=Path, help="copy an approved RamFS journal")
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
     actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
@@ -644,6 +645,14 @@ def main() -> int:
     if args.rank_result and (not args.standalone or not args.bundle_sha256
                              or not (args.run_goal == "local-rank" or args.goal_spec)):
         parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
+    if args.tree_inventory is not None:
+        if args.tree_sha256 is None:
+            parser.error("tree inventory requires --tree-sha256")
+        try:
+            print(json.dumps(tree_inventory(args.tree_inventory, args.tree_sha256), sort_keys=True))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
     if args.export_tree is not None:
         if args.tree_sha256 is None or args.output is None:
             parser.error("tree export requires --tree-sha256 and --output")
