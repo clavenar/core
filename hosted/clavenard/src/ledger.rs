@@ -1,0 +1,133 @@
+//! Durable model reservations tied to an owned goal and an exact agent definition.
+
+use crate::goals::GoalId;
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::io;
+
+const MAX_OPERATIONS: u32 = 8;
+
+pub const CREATE_LEDGER: &str = "CREATE TABLE model_operations (
+    goal_id TEXT NOT NULL REFERENCES goals(id) ON DELETE RESTRICT,
+    request_id TEXT NOT NULL CHECK(length(request_id) = 32),
+    definition_sha256 TEXT NOT NULL CHECK(length(definition_sha256) = 64),
+    reserved_tokens INTEGER NOT NULL CHECK(reserved_tokens > 0),
+    charged_tokens INTEGER CHECK(charged_tokens BETWEEN 0 AND reserved_tokens),
+    state TEXT NOT NULL,
+    PRIMARY KEY (goal_id, request_id)
+) STRICT;";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelState {
+    Reserved,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reservation {
+    pub request_id: String,
+    pub definition_sha256: String,
+    pub reserved_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charged_tokens: Option<u32>,
+    pub state: ModelState,
+}
+
+#[derive(Debug)]
+pub enum ReserveError {
+    Conflict,
+    Limit,
+    Storage(io::Error),
+}
+
+impl From<rusqlite::Error> for ReserveError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(io::Error::other(error))
+    }
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 32 && crate::protocol::decode_hex(id, 16).is_some()
+}
+
+pub fn reserve(
+    database: &mut Connection,
+    goal: &GoalId,
+    request_id: String,
+    pin: &str,
+    tokens: u32,
+    limit: u32,
+) -> Result<Reservation, ReserveError> {
+    let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(prior) = get(&tx, goal, &request_id)? {
+        return if prior.definition_sha256 == pin && prior.reserved_tokens == tokens {
+            Ok(prior)
+        } else {
+            Err(ReserveError::Conflict)
+        };
+    }
+
+    let (count, spent): (u32, u32) = tx.query_row(
+        "SELECT count(*), coalesce(sum(coalesce(charged_tokens,reserved_tokens)),0)
+         FROM model_operations WHERE goal_id=?1",
+        [goal.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if count >= MAX_OPERATIONS || tokens > limit.saturating_sub(spent) {
+        return Err(ReserveError::Limit);
+    }
+
+    tx.execute(
+        "INSERT INTO model_operations(goal_id,request_id,definition_sha256,reserved_tokens,state)
+                VALUES (?1,?2,?3,?4,'reserved')",
+        params![goal.as_str(), request_id, pin, tokens],
+    )?;
+    tx.commit()?;
+    Ok(Reservation {
+        request_id,
+        definition_sha256: pin.into(),
+        reserved_tokens: tokens,
+        charged_tokens: None,
+        state: ModelState::Reserved,
+    })
+}
+
+pub fn get(
+    database: &Connection,
+    goal: &GoalId,
+    request: &str,
+) -> rusqlite::Result<Option<Reservation>> {
+    database
+        .query_row(
+            "SELECT request_id,definition_sha256,reserved_tokens,charged_tokens,state
+         FROM model_operations WHERE goal_id=?1 AND request_id=?2",
+            params![goal.as_str(), request],
+            decode,
+        )
+        .optional()
+}
+
+pub fn has_operations(database: &Connection, goal: &GoalId) -> io::Result<bool> {
+    database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM model_operations WHERE goal_id=?1)",
+            [goal.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)
+}
+
+fn decode(row: &Row<'_>) -> rusqlite::Result<Reservation> {
+    let state: String = row.get(4)?;
+    if state != "reserved" {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(Reservation {
+        request_id: row.get(0)?,
+        definition_sha256: row.get(1)?,
+        reserved_tokens: row.get(2)?,
+        charged_tokens: row.get(3)?,
+        state: ModelState::Reserved,
+    })
+}

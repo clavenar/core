@@ -2,6 +2,7 @@
 
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions};
+use crate::ledger::{self, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
@@ -238,6 +239,12 @@ impl Goals {
             Operation::Definitions {} => Reply::Definitions {
                 agents: self.definitions.list(),
             },
+            Operation::ModelReserve {
+                id,
+                request_id,
+                tokens,
+            } => self.reserve_model(owner, id, request_id, tokens),
+            Operation::ModelStatus { id, request_id } => self.model_status(owner, id, &request_id),
             Operation::GoalCreate {
                 name,
                 timeout_ms,
@@ -248,6 +255,85 @@ impl Goals {
             Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
+        }
+    }
+
+    fn reserve_model(
+        &mut self,
+        owner: libc::uid_t,
+        id: GoalId,
+        request_id: String,
+        tokens: u32,
+    ) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if !ledger::valid_id(&request_id) || tokens == 0 {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "expected a request ID and a positive token reservation",
+            );
+        }
+        let Some(definition) = goal
+            .summary
+            .definition
+            .as_ref()
+            .and_then(|pin| self.definitions.lookup(pin))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "this goal has no available model definition",
+            );
+        };
+        let Some(store) = self.store.as_mut() else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "model reservations need durable state",
+            );
+        };
+        if !matches!(goal.summary.state, GoalState::Ready | GoalState::Running) {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal no longer accepts new model reservations",
+            );
+        }
+        match store.reserve_model(
+            &id,
+            request_id,
+            &definition.pin.sha256,
+            tokens,
+            definition.model_tokens,
+        ) {
+            Ok(operation) => Reply::ModelOperation { id, operation },
+            Err(ReserveError::Conflict) => Reply::error(
+                ErrorCode::Conflict,
+                "request ID already identifies a different reservation",
+            ),
+            Err(ReserveError::Limit) => Reply::error(
+                ErrorCode::Limit,
+                "model reservation exceeds the remaining budget",
+            ),
+            Err(ReserveError::Storage(error)) => persistence_error(error),
+        }
+    }
+
+    fn model_status(&self, owner: libc::uid_t, id: GoalId, request_id: &str) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        if !ledger::valid_id(request_id) {
+            return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "model reservations need durable state",
+            );
+        };
+        match store.model_operation(&id, request_id) {
+            Ok(Some(operation)) => Reply::ModelOperation { id, operation },
+            Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
+            Err(error) => persistence_error(error),
         }
     }
 
@@ -601,10 +687,20 @@ impl Goals {
                 "close the goal before forgetting it",
             );
         }
-        if let Some(store) = &self.store
-            && let Err(error) = store.remove(owner, &id)
-        {
-            return persistence_error(error);
+        if let Some(store) = &self.store {
+            match store.has_model_operations(&id) {
+                Ok(true) => {
+                    return Reply::error(
+                        ErrorCode::Conflict,
+                        "the goal has retained model operations",
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => return persistence_error(error),
+            }
+            if let Err(error) = store.remove(owner, &id) {
+                return persistence_error(error);
+            }
         }
         slot.remove();
         Reply::GoalForgotten { id }

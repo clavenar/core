@@ -1,6 +1,7 @@
 mod cgroup;
 mod definitions;
 mod goals;
+mod ledger;
 mod linux_elf;
 mod local;
 mod protocol;
@@ -24,6 +25,8 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
+       clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
+       clavenard model ABSOLUTE_RUNTIME_DIR status GOAL REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -100,6 +103,26 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     })
 }
 
+fn model_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    let args = args
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid())?;
+    match args.as_slice() {
+        [verb, goal, request_id, tokens] if verb == "reserve" => Ok(Operation::ModelReserve {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+            request_id: request_id.clone(),
+            tokens: tokens.parse().map_err(|_| invalid())?,
+        }),
+        [verb, goal, request_id] if verb == "status" => Ok(Operation::ModelStatus {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+            request_id: request_id.clone(),
+        }),
+        _ => Err(invalid()),
+    }
+}
+
 fn display(response: protocol::Response) -> io::Result<ExitCode> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, &response)?;
@@ -148,6 +171,7 @@ fn run() -> io::Result<ExitCode> {
         }
         Some("definitions") if args.next().is_none() => Operation::Definitions {},
         Some("features") if args.next().is_none() => Operation::Features {},
+        Some("model") => model_operation(args)?,
         Some("goal") => goal_operation(args)?,
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     };

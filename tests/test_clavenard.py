@@ -147,7 +147,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 4)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -189,6 +189,35 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertNotEqual(changed["pin"], pin)
             refused = require(self.runtime, "goal-start", "error", id=goal_id)
             self.assertIn("definition digest", refused["message"])
+
+    def test_model_reservations_recover_without_charging_twice(self):
+        agents = self.runtime / "agents.json"
+        state = self.runtime / "state"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+        }]}))
+        request = "1" * 32
+        with serve(self.runtime, "--state", state, "--agents", agents) as process:
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal = create(self.runtime, definition=definition["pin"])
+            reserved = require(self.runtime, "model-reserve", "model-operation", id=goal,
+                               request_id=request, tokens=55)
+            self.assertEqual(reserved["operation"]["state"], "reserved")
+            process.kill()
+            process.wait(timeout=3)
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
+                                     request_id=request), reserved)
+            self.assertEqual(require(self.runtime, "model-reserve", "model-operation", id=goal,
+                                     request_id=request, tokens=55), reserved)
+            self.assertEqual(require(self.runtime, "model-reserve", "error", id=goal,
+                                     request_id=request, tokens=54)["code"], "conflict")
+            self.assertEqual(require(self.runtime, "model-reserve", "error", id=goal,
+                                     request_id="2"*32, tokens=10)["code"], "limit")
+            require(self.runtime, "model-reserve", "model-operation", id=goal,
+                    request_id="2"*32, tokens=9)
+            require(self.runtime, "goal-close", "goal", id=goal)
+            self.assertEqual(require(self.runtime, "goal-forget", "error", id=goal)["code"], "conflict")
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

@@ -3,6 +3,7 @@
 use crate::cgroup::ResourceUsage;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::goals::{GoalId, GoalSummary};
+use crate::ledger::Reservation;
 use crate::sandbox::{InputReceipt, SandboxInfo};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -24,6 +25,15 @@ pub struct Request {
 pub enum Operation {
     Features {},
     Definitions {},
+    ModelReserve {
+        id: GoalId,
+        request_id: String,
+        tokens: u32,
+    },
+    ModelStatus {
+        id: GoalId,
+        request_id: String,
+    },
     GoalCreate {
         name: String,
         timeout_ms: Option<u32>,
@@ -84,6 +94,10 @@ pub enum Reply {
     Definitions {
         agents: Vec<DefinitionInfo>,
     },
+    ModelOperation {
+        id: GoalId,
+        operation: Reservation,
+    },
     Goal {
         goal: GoalSummary,
     },
@@ -118,6 +132,7 @@ pub enum ErrorCode {
     InvalidRequest,
     UnsupportedVersion,
     InvalidState,
+    Conflict,
     NotFound,
     Limit,
     Unavailable,

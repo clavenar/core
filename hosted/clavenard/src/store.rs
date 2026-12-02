@@ -2,6 +2,7 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
+use crate::ledger::{self, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use rusqlite::{Connection, OpenFlags, params};
@@ -11,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -159,6 +160,25 @@ impl Store {
         verify_change(changed)
     }
 
+    pub fn reserve_model(
+        &mut self,
+        goal: &GoalId,
+        request_id: String,
+        pin: &str,
+        tokens: u32,
+        limit: u32,
+    ) -> Result<Reservation, ReserveError> {
+        ledger::reserve(&mut self.connection, goal, request_id, pin, tokens, limit)
+    }
+
+    pub fn model_operation(&self, goal: &GoalId, request: &str) -> io::Result<Option<Reservation>> {
+        ledger::get(&self.connection, goal, request).map_err(io::Error::other)
+    }
+
+    pub fn has_model_operations(&self, goal: &GoalId) -> io::Result<bool> {
+        ledger::has_operations(&self.connection, goal)
+    }
+
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {
         let changed = self
             .connection
@@ -183,43 +203,40 @@ impl Store {
 fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     let identity: u32 = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match (identity, version) {
-        (APPLICATION_ID, SCHEMA_VERSION) => Ok(()),
-        (APPLICATION_ID, 1) => {
-            let tx = connection.transaction()?;
-            tx.execute_batch("ALTER TABLE goals ADD COLUMN output BLOB; ALTER TABLE goals ADD COLUMN usage TEXT; ALTER TABLE goals ADD COLUMN input TEXT;")?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()
-        }
-        (APPLICATION_ID, 2) => {
-            let tx = connection.transaction()?;
-            tx.execute_batch("ALTER TABLE goals ADD COLUMN input TEXT;")?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()
-        }
-        (0, 0) => {
-            let objects: u32 =
-                connection.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-            if objects != 0 {
-                return Err(rusqlite::Error::InvalidQuery);
-            }
-            let tx = connection.transaction()?;
-            tx.execute_batch(
-                "CREATE TABLE goals (
-                id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
-                owner INTEGER NOT NULL,
-                summary TEXT NOT NULL,
-                output BLOB,
-                usage TEXT,
-                input TEXT
-            ) STRICT;",
-            )?;
-            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()
-        }
-        _ => Err(rusqlite::Error::InvalidQuery),
+    if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
+        return Ok(());
     }
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=3)) {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+
+    let tx = connection.transaction()?;
+    if version == 0 {
+        let objects: u32 =
+            tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+        if objects != 0 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        tx.execute_batch(
+            "CREATE TABLE goals (
+            id TEXT PRIMARY KEY NOT NULL CHECK(length(id) = 32),
+            owner INTEGER NOT NULL,
+            summary TEXT NOT NULL
+        ) STRICT;",
+        )?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+    }
+    if version < 2 {
+        tx.execute_batch(
+            "ALTER TABLE goals ADD COLUMN output BLOB; ALTER TABLE goals ADD COLUMN usage TEXT;",
+        )?;
+    }
+    if version < 3 {
+        tx.execute_batch("ALTER TABLE goals ADD COLUMN input TEXT;")?;
+    }
+    tx.execute_batch(ledger::CREATE_LEDGER)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()
 }
 
 fn verify_change(changed: usize) -> io::Result<()> {
