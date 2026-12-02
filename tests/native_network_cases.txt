@@ -22,3 +22,4 @@ tls https_response_forbidden
 tls https_response_informational_framing
 tls https_response_large_record
 tls https_response_malformed
+tls https_response_missing_challenge
