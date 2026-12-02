@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from subprocess import TimeoutExpired, run
 import re
 import stat
 import sys
@@ -16,6 +17,7 @@ sys.path.insert(0, str(PLATFORM))
 
 from boot_bundle import boot_bundle
 from host_json import decode_json
+from machine_goal import public_rank_result
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
@@ -89,11 +91,38 @@ def approve(trials, bundles):
     return module
 
 
+def measure(trial, bundle, module, directory):
+    record = directory / trial.name
+    command = [sys.executable, "-B", PLATFORM / "host_bridge.py",
+               "--arch", trial.arch, "--accel", trial.accel, "--standalone",
+               "--bundle", bundle, "--bundle-sha256", trial.bundle_sha256,
+               "--run-goal", "local-rank", "--rank-result",
+               "--rank-counts", *map(str, trial.counts), "--lease-ms", "12000",
+               "--machine-dir", record]
+    result = run(command, stdout=-1, stderr=-1, timeout=16, check=False)
+    if result.returncode:
+        raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
+    receipt = decode_json((record / "machine.json").read_bytes())
+    output = public_rank_result(receipt)
+    goal = receipt["goal"]
+    if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
+            or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
+            or goal["module_sha256"] != module or goal["counts"] != list(trial.counts)
+            or goal["read_bytes"] != goal["module_bytes"] or goal["cpu_ns"] <= 0
+            or result.stdout != output):
+        raise ValueError(f"rank trial {trial.name} differs from the admitted plan")
+    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel,
+            "counts": goal["counts"], "machine_id": receipt["machine_id"],
+            "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
+            "guest_cpu_ns": goal["cpu_ns"], "score": goal["score"], "result_sha256": goal["result_sha256"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
+    parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
     options = parser.parse_args()
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
@@ -101,9 +130,15 @@ def main():
     try:
         plan_sha256, trials = read_plan(options.plan)
         module = approve(trials, bundles)
-        print(json.dumps({"plan_sha256": plan_sha256, "module_sha256": module,
-                          "trials": [trial.name for trial in trials]}, sort_keys=True))
-    except (OSError, ValueError, RecursionError) as error:
+        report = {"plan_sha256": plan_sha256, "module_sha256": module}
+        if options.output is None:
+            report["trials"] = [trial.name for trial in trials]
+        else:
+            directory = options.output.resolve()
+            directory.mkdir(mode=0o700)
+            report["trials"] = [measure(trial, bundles[trial.arch], module, directory) for trial in trials]
+        print(json.dumps(report, sort_keys=True))
+    except (OSError, ValueError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
 
 
