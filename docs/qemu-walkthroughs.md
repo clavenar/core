@@ -241,6 +241,26 @@ matching inputs. The operator supplies the trusted report digests.
 Verification of the saved merge needs the same plan and the merged
 report digest.
 
+### Measure an approved file across native machines
+
+A version 2 plan runs the packaged `text_words.wasm` module on one
+approved file. Set `module_sha256` to that module's pin, omit `counts`
+from each trial, and add an `input` object with `guest_path`,
+`tree_sha256` and `sha256`. These values identify the scoped file,
+the approved tree image and the exact file bytes. After restoring
+an archive, include `backup_sha256` to pin it in the plan as well.
+
+Use the same execution command with `--tree-from-machine DIRECTORY`
+pointing to the owner-approved tree. The workload accepts up to 40
+bytes. Trials boot offline and attach the journal read-only. The
+report binds the measured word count, guest CPU time and optional
+cgroup usage to each machine that ran it.
+
+For offline verification, supply the saved report and its digest.
+Adding `--tree-from-machine DIRECTORY` also checks the count and
+lineage against the approved bytes. Independent shards can use
+separate approvals of the same pinned archive.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.
