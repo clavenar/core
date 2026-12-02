@@ -305,6 +305,27 @@ def verify_managed_checkpoint(source, target, root):
         managed(source, root / ("repeat-" + phase), "resume-search", *options, succeeds=False)
 
 
+def verify_upgraded_tree(source, target, root):
+    if source.metadata.get("extended_tree_template") is None:
+        return
+    producer = root / "legacy-producer"
+    initial = managed(source, producer, "publish-note", "--retain-tree")
+    legacy = initial["tree"]["sha256"]
+    assert review_tree(producer, legacy)["state"] == "approved"
+    output = root / "upgraded-tree"
+    converted = owner_action("--upgrade-tree", producer, "--tree-sha256", legacy, "--machine-dir", output)
+    tree = converted["tree"]
+    assert tree["state"] == "pending" and tree["bytes"] == 17 * 512 and tree["sha256"] != legacy
+    assert tree["batch_sha256"] == initial["tree"]["batch_sha256"]
+    assert tree["generation"] == initial["tree"]["generation"] and tree["revision"] == initial["tree"]["revision"]
+    assert converted["upgraded_from"] == {"source_machine_id": initial["machine_id"], "tree_sha256": legacy}
+    options = ("--tree-from-machine", output, "--tree-sha256", tree["sha256"])
+    managed(target, root / "upgraded-unapproved", "inspect-tree", *options, succeeds=False)
+    assert review_tree(output, tree["sha256"])["state"] == "approved"
+    final = managed(target, root / "upgraded-inspected", "inspect-tree", *options)
+    assert final["input_tree"]["format"] == "extended-tree" and final["storage"]["state"] == "unchanged"
+
+
 def verify_interrupted_checkpoint(source, target, root):
     producer = root / "interrupted-producer"
     paused = managed(source, producer, "pause-search", "--scratch-checkpoint", "--retain-checkpoint")
@@ -355,6 +376,7 @@ def verify_pair(first, second, revision=None):
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
+            verify_upgraded_tree(source, target, Path(directory))
             verify_extended_tree(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
     print("Verified both native releases at", first.metadata["git_revision"])
