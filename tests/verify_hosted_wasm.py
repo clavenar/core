@@ -69,30 +69,44 @@ def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None):
     profile = wasm_profile(bundle, pin, launcher, file_counter=True)
     module_pin = profile["module"]["sha256"]
     input_pin = sha256(data).hexdigest()
+    def measure(runtime, goal):
+        require(runtime, "goal-start", "goal", id=goal)
+        summary = await_outcome(runtime, goal)
+        assert summary["state"] == "succeeded" and summary["exit_code"] == 0, summary
+        assert summary["module_sha256"] == module_pin, summary
+        assert summary["worker_sha256"] == profile["worker"]["sha256"], summary
+        observed = require(runtime, "goal-result", "goal-result", id=goal)
+        result = bytes.fromhex(observed["stdout_hex"])
+        assert result == len(data).to_bytes(4, "little"), observed
+        audit = confirm_portable_audit(runtime, goal, summary)
+        assert audit["record"]["input"].get("native_tree") == native_tree, audit
+        return {"module_sha256": module_pin, "input_sha256": input_pin,
+                "input_bytes": len(data), "result_sha256": sha256(result).hexdigest()}
+
     with TemporaryDirectory(prefix="clv-hosted-file-counter-") as directory:
         runtime = Path(directory)
         config = runtime / "file-counter.json"
         config.write_text(json.dumps(profile))
-        with serve(runtime, "--sandbox", config, "--state", runtime / "state",
-                   daemon=bundle / "bin/clavenard"):
+        daemon = bundle / "bin/clavenard"
+        state = runtime / "state"
+        with serve(runtime, "--sandbox", config, "--state", state, daemon=daemon):
             goal = create(runtime, "Measure the approved input")
             input_request = {"id": goal, "data_hex": data.hex()}
             if native_tree is not None:
                 input_request["native_tree"] = native_tree
             grant = require(runtime, "goal-grant-input", "goal-input", **input_request)["input"]
             assert grant["sha256"] == input_pin and grant.get("native_tree") == native_tree, grant
-            require(runtime, "goal-start", "goal", id=goal)
-            summary = await_outcome(runtime, goal)
-            assert summary["state"] == "succeeded" and summary["exit_code"] == 0, summary
-            assert summary["module_sha256"] == module_pin, summary
-            assert summary["worker_sha256"] == profile["worker"]["sha256"], summary
-            observed = require(runtime, "goal-result", "goal-result", id=goal)
-            result = bytes.fromhex(observed["stdout_hex"])
-            assert result == len(data).to_bytes(4, "little"), observed
-            audit = confirm_portable_audit(runtime, goal, summary)
-            assert audit["record"]["input"].get("native_tree") == native_tree, audit
-    return {"module_sha256": module_pin, "input_sha256": input_pin,
-            "input_bytes": len(data), "result_sha256": sha256(result).hexdigest()}
+            if native_tree is None:
+                return measure(runtime, goal)
+            require(runtime, "goal-pause", "goal", id=goal)
+            checkpoint = require(runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            recovery = {"id": goal, "generation": 1, "checkpoint_sha256": checkpoint["sha256"]}
+            claim = require(runtime, "checkpoint-claim", "checkpoint", **recovery)["checkpoint"]["claim"]["id"]
+        with serve(runtime, "--sandbox", config, "--state", state, daemon=daemon):
+            require(runtime, "goal-resume", "goal", **recovery, claim_id=claim)
+            reissued = require(runtime, "goal-grant-input", "goal-input", **input_request)["input"]
+            assert reissued["grant_id"] != grant["grant_id"] and reissued["native_tree"] == native_tree
+            return measure(runtime, goal)
 
 
 def confirm_portable_publication(runtime, goal, module_sha256, output):
