@@ -674,6 +674,8 @@ def text_matches(value, pattern):
 
 
 def organizer_publication(image, machine):
+    if "publication" in machine:
+        return verified_organizer_publication(image, machine["publication"])
     goal = machine.get("goal", {})
     if (machine.get("transport") != "native-network" or goal.get("definition") != "native-organize"
             or "input_sha256" not in goal):
