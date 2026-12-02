@@ -196,7 +196,9 @@ python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest
 
 Set `next_bundle` and `next_pin` to the verified replacement package
 and its manifest SHA-256. You can stage the package while the service
-runs. Record the active manifest pin before switching.
+runs. Record the active manifest pin before switching. Set
+`pre_upgrade_backup` to a fresh absolute backup directory. Save its
+printed manifest digest before starting the replacement.
 
 ```sh
 current_pin=$(python3 -B xtask/hosted_release.py --status --prefix "$prefix" |
@@ -205,6 +207,7 @@ python3 -B xtask/hosted_release.py --install "$next_bundle" --prefix "$prefix" \
   --manifest-sha256 "$next_pin"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted"
 systemctl --user stop clavenard.service
+"$prefix/current/bin/clavenard" backup "$state_dir" "$pre_upgrade_backup"
 python3 -B xtask/hosted_release.py --select-installed --prefix "$prefix" \
   --manifest-sha256 "$next_pin" --current-sha256 "$current_pin" --state "$state_dir"
 systemctl --user start clavenard.service
@@ -222,6 +225,13 @@ python3 -B xtask/hosted_release.py --rollback --prefix "$prefix" \
   --manifest-sha256 "$current_pin" --current-sha256 "$next_pin" --state "$state_dir"
 systemctl --user start clavenard.service
 ```
+
+A release can migrate the ledger when it opens it. If the previous
+release refuses that schema, restore the pinned pre-upgrade backup
+to a fresh private directory and select the old package against that
+restored state. Configure its service to serve from the restored
+directory. Keep the upgraded state for later recovery. The restored
+service starts with the records present at backup time.
 
 For builds that predate the ledger-schema field, verify compatibility
 with the preserved state before selecting the package without
