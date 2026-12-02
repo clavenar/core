@@ -61,4 +61,5 @@ syscall_numbers! {
     SYS_AGENT_DELEGATE_WITH_FILE = 49,
     SYS_GOAL_AUDIT = 50,
     SYS_GOAL_REPLY_AUDIT = 51,
+    SYS_GOAL_GRANT_FILE_TO = 52,
 }
