@@ -4,6 +4,7 @@ from fcntl import LOCK_EX, LOCK_SH, flock
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import stat
 from tempfile import NamedTemporaryFile
 import time
@@ -619,10 +620,36 @@ def image_inventory(image):
     return inventory
 
 
+def organizer_publication(image, machine):
+    goal = machine.get("goal", {})
+    if (machine.get("transport") != "native-network" or goal.get("definition") != "native-organize"
+            or "input_sha256" not in goal):
+        return None
+    path = goal["publication_path"]
+    source = goal["source_path"]
+    for name in (source, path):
+        if not isinstance(name, str) or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name):
+            raise ValueError("the organizer publication has an invalid workspace path")
+    latest = latest_tree(image).contents
+    contents = latest.files.get(path.encode("ascii"))
+    if (source == path or source.encode("ascii") in latest.files or contents is None
+            or sha256(contents).hexdigest() != goal["input_sha256"]
+            or latest.batch_digest != goal["batch_sha256"]
+            or latest.revision != goal["publication_revision"]):
+        raise ValueError("the organizer publication differs from its reviewed tree")
+    return {"schema": 1, "machine_id": machine["machine_id"], "source_path": source,
+            "path": path, "sha256": goal["input_sha256"], "batch_sha256": latest.batch_digest,
+            "revision": latest.revision}
+
+
 def tree_inventory(directory, digest):
     image, machine = checked_tree(directory, digest, ("pending", "approved"),
                                   "tree inventory requires a retained snapshot with the requested digest")
-    return {"machine_id": machine["machine_id"], "tree": machine["tree"], **image_inventory(image)}
+    inventory = {"machine_id": machine["machine_id"], "tree": machine["tree"], **image_inventory(image)}
+    publication = organizer_publication(image, machine)
+    if publication is not None:
+        inventory["publication"] = publication
+    return inventory
 
 
 def approved_tree_seed(directory, digest):
