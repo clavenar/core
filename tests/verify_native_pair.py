@@ -305,6 +305,41 @@ def verify_managed_checkpoint(source, target, root):
         managed(source, root / ("repeat-" + phase), "resume-search", *options, succeeds=False)
 
 
+def verify_reviewed_tree_updates(source, target, root):
+    if source.metadata.get("extended_tree_template") is None:
+        return
+    original = root / "update-origin"
+    first = managed(source, original, "publish-note", "--extended-tree", "--retain-tree")
+    pin = first["tree"]["sha256"]
+    assert review_tree(original, pin)["state"] == "approved"
+    initial = (original / "tree.img").read_bytes()
+    options = ("--tree-from-machine", original, "--tree-sha256", pin, "--tree-file", "/work/note.txt",
+               "--retain-tree")
+    replaced = root / "update-replaced"
+    second = managed(target, replaced, "replace-input", *options)
+    receipt = second["tree"]
+    assert receipt["generation"] == 2 and receipt["revision"] == first["tree"]["revision"] + 1
+    assert receipt["state"] == "pending" and (replaced / "candidate.bin").read_bytes() == b"updated"
+    assert second["goal"]["file_update"]["input_sha256"] == sha256(b"approved").hexdigest()
+    assert second["goal"]["file_update"]["output_sha256"] == sha256(b"updated").hexdigest()
+    options = ("--tree-from-machine", replaced, "--tree-sha256", receipt["sha256"], "--tree-file", "/work/note.txt",
+               "--retain-tree")
+    managed(source, root / "delete-unapproved", "delete-input", *options, succeeds=False)
+    assert review_tree(replaced, receipt["sha256"])["state"] == "approved"
+    deleted = root / "update-deleted"
+    third = managed(source, deleted, "delete-input", *options)
+    assert third["tree"]["generation"] == 3 and third["tree"]["files"] == 0
+    assert third["tree"]["state"] == "pending" and not (deleted / "candidate.bin").exists()
+    assert third["goal"]["file_update"]["input_sha256"] == sha256(b"updated").hexdigest()
+    final = third["tree"]["sha256"]
+    inventory = owner_action("--tree-inventory", deleted, "--tree-sha256", final)
+    assert inventory["directories"] == [b"/work".hex()] and inventory["files"] == []
+    assert review_tree(deleted, final)["state"] == "approved"
+    verified = managed(target, root / "update-returned", "inspect-tree", "--tree-from-machine", deleted, "--tree-sha256", final)
+    assert verified["storage"]["state"] == "unchanged" and verified["storage"]["generation"] == 3
+    assert (original / "tree.img").read_bytes() == initial
+
+
 def verify_upgraded_tree(source, target, root):
     if source.metadata.get("extended_tree_template") is None:
         return
@@ -376,6 +411,7 @@ def verify_pair(first, second, revision=None):
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
+            verify_reviewed_tree_updates(source, target, Path(directory))
             verify_upgraded_tree(source, target, Path(directory))
             verify_extended_tree(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
