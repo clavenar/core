@@ -53,3 +53,4 @@ ethernet silent_ethernet_peer_boot
 http http_framing_body_and_timeout
 rng crypto_entropy_split_reads
 rng tcp_entropy_fallback
+rtc rtc_2026_progression
