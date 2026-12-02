@@ -152,6 +152,7 @@ entries! {
         "goal observe --replay-file-stage [--last-closed] [--after-denials N]" =>
             "Evaluate a threshold against rejected file staging",
         "  --last-closed" => "Replay the most recently closed goal",
+        "goal observe --metrics" => "Show the monitor wakeups and delivered samples",
         "goal observe --status" => "Show the current denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending denial watch",
         "goal observe --collect" => "Collect the monitor's report or show pending",

@@ -5347,11 +5347,14 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal observe --status", status % (goal, b"armed", 0))
             self.expect_line("goal discard", b"replacement discarded")
             for attempt in range(32):
+                if attempt == 15:
+                    self.expect_line("goal observe --metrics", b"watch wakeups=0 samples=0")
                 if attempt != 0 and attempt % 2 == 0:
                     self.expect_line("goal stage-rename /outside.txt moved.txt", b"cannot stage rename")
                 else:
                     self.expect_line("goal stage-write /outside.txt private", b"cannot stage replacement")
             self.expect_line("event", b"goal monitor exited")
+            self.expect_line("goal observe --metrics", b"watch wakeups=1 samples=1")
             summary = (
                 b"file-stage-denial replay goal=%s trigger=file-stage matches=32 threshold=16"
                 b" overwritten=28 result=would-trigger" % goal
@@ -5363,6 +5366,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             closed = self.expect_line("goal observe --replay-file-stage --last-closed --after-denials 16", summary)
             self.assertIn(retained, closed.splitlines())
             self.expect_line("goal observe --status", status % (goal, b"alert-queued", 32))
+            self.expect_line("goal observe --metrics", b"watch wakeups=1 samples=1")
             alert = self.expect_line(
                 "goal observe --collect",
                 b"file-stage-denial alert goal=%s operation=replacement denied=outside-rename-scope"
@@ -7660,6 +7664,7 @@ if __name__ == "__main__":
             "read_denial_watch_cancels_when_goal_finishes_below_threshold",
             "read_denial_watch_delivers_final_read_alert_after_close",
             "read_denial_watch_burst_and_disarm",
+            "file_stage_denial_watch_coalesces_a_shell_burst",
             "reply_budget_replay_accounts_for_overwritten_decisions",
             "read_budget_replay_filters_retained_denials",
             "read_scope_replay_filters_mixed_denials",

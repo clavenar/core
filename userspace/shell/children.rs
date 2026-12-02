@@ -161,6 +161,7 @@ impl Children {
     pub(super) fn observe_goal(&mut self, goal: Option<&CurrentGoal>, arguments: &[u8]) {
         let monitor = match split_word(arguments) {
             (b"--collect", b"") => return self.collect_goal_monitor(),
+            (b"--metrics", b"") => return self.denial_watch_metrics(),
             (b"--status", b"") => return self.denial_watch_status(),
             (b"--disarm", b"") => return self.disarm_denial_watch(),
             (b"--on-finish", arguments) => {
@@ -369,6 +370,23 @@ impl Children {
         if !self.collect_echo_report(handle, ReplyKind::GoalObservation) {
             print(b"goal observation unavailable\r\n");
         }
+    }
+
+    fn denial_watch_metrics(&self) {
+        let metrics = self
+            .monitor
+            .as_ref()
+            .filter(|monitor| !monitor.collected)
+            .and_then(|monitor| clv::goal::denial_watch_metrics(monitor.handle));
+        let Some(metrics) = metrics else {
+            return print(b"no denial watch metrics\r\n");
+        };
+        print_line(&[
+            b"watch wakeups=",
+            decimal(usize::from(metrics.wakeups), &mut [0; DIGITS]),
+            b" samples=",
+            decimal(usize::from(metrics.samples), &mut [0; DIGITS]),
+        ]);
     }
 
     fn denial_watch_status(&self) {
