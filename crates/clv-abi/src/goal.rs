@@ -1226,6 +1226,9 @@ impl GoalCreateRequest {
 
     pub fn encode<'a>(&self, output: &'a mut EncodedGoalCreate) -> Option<&'a [[u8; 8]]> {
         let [first_file, second_file] = self.files.rename.preserve_files;
+        if self.files.rename.preserve_files.iter().flatten().count() > self.policy.rename_limit {
+            return None;
+        }
         let handles = [
             self.files.read_directory,
             self.files.rename.directory,
@@ -1391,6 +1394,10 @@ impl GoalCreateRequest {
             (helper_cpu_limit_ms != 0).then_some(usize::try_from(helper_cpu_limit_ms).ok()?),
             rx_limit.map(|limit| limit as usize),
         )?;
+        let preserve_files = [handle(first_file), second_file.and_then(handle)];
+        if preserve_files.iter().flatten().count() > policy.rename_limit {
+            return None;
+        }
         let reviewer_digest = if version == 10 || has_v11_reviewer {
             if policy.required_reviewer != Some(Program::External) {
                 return None;
@@ -1426,7 +1433,7 @@ impl GoalCreateRequest {
                 read_directory: handle(read_directory),
                 rename: RenameOptions {
                     directory: handle(rename_directory),
-                    preserve_files: [handle(first_file), second_file.and_then(handle)],
+                    preserve_files,
                     required_text,
                     replacement_limit,
                     reviewer_digest,

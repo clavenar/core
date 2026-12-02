@@ -264,7 +264,7 @@ fn goal_zero_directory_handle_is_present() {
 
 #[test]
 fn goal_preserved_file_order_is_stable() {
-    let request = decode_goal_fields(2, 12, &[(9, 2), (11, 0)]).unwrap();
+    let request = decode_goal_fields(2, 12, &[(2, 1 << 6), (9, 2), (11, 0)]).unwrap();
     assert_eq!(request.files.rename.preserve_files, [Some(2), Some(0)]);
     let legacy = decode_goal_fields(1, 11, &[(9, 2)]).unwrap();
     assert_eq!(legacy.files.rename.preserve_files, [Some(2), None]);
@@ -510,4 +510,14 @@ fn capability_query_checks_wire_alignment_without_capping_future_decoders() {
     let future = GoalCreateSupport::from_registers([expected, 1 << 11, 0x7, 312]).unwrap();
     assert!(future.supports_version(12));
     assert_eq!(future.maximum_bytes, 312);
+}
+
+#[test]
+fn preserved_file_count_cannot_exceed_the_batch_limit() {
+    let mut output = [[0; 8]; 35];
+    let mut request = decode_goal_fields(7, 17, &[(2, 1 << 6), (9, 1), (11, 2)]).unwrap();
+    assert!(request.encode(&mut output).is_some());
+    request.policy.rename_limit = 1;
+    assert!(request.encode(&mut output).is_none());
+    assert!(decode_goal_fields(7, 17, &[(9, 1), (11, 2)]).is_none());
 }
