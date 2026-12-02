@@ -23,6 +23,9 @@ GUEST_ONLY_PAUSED = 0x81
 GUEST_ONLY_COMPLETED = 0x83
 NATIVE_PENDING = 9
 NATIVE_COMPLETED = 10
+NATIVE_TOOL_FAILED = 15
+NATIVE_REPLY_LIMIT = 17
+NATIVE_FAILURES = {NATIVE_TOOL_FAILED: "mcp-tool-failed", NATIVE_REPLY_LIMIT: "checkpoint-reply-limit"}
 NATIVE_HEADER_BYTES = 34
 NATIVE_PEERS = ("primary", "secondary", "tertiary", "quaternary")
 CANCELLED = b"\x04"
@@ -167,18 +170,25 @@ def native_checkpoint_receipt(data):
     terminal = _slot_payload(data[2 * SECTOR:], 2)
     if (pending is None or len(pending) != NATIVE_HEADER_BYTES or pending[0] != NATIVE_PENDING
             or pending[1] >= len(NATIVE_PEERS) or terminal is None
-            or len(terminal) <= NATIVE_HEADER_BYTES + 16 or terminal[0] != NATIVE_COMPLETED
+            or len(terminal) < NATIVE_HEADER_BYTES + 16
             or pending[1:] != terminal[1:NATIVE_HEADER_BYTES]):
-        raise ValueError("native MCP journal does not contain a matching pending and completed pair")
+        raise ValueError("native MCP journal does not contain a matching pending and terminal pair")
     tx, rx = unpack_from("<QQ", terminal, NATIVE_HEADER_BYTES)
     reply = terminal[NATIVE_HEADER_BYTES + 16:]
-    if not 1 <= len(reply) <= 63 or any(not 0x20 <= byte <= 0x7e for byte in reply) or not tx or not rx:
+    outcome = NATIVE_FAILURES.get(terminal[0])
+    if not tx or not rx:
+        raise ValueError("native MCP terminal checkpoint has no exchanged traffic")
+    if outcome is not None and not reply:
+        details = {"phase": "native-failed", "terminal_status": outcome}
+    elif terminal[0] == NATIVE_COMPLETED and 1 <= len(reply) <= 63 and all(0x20 <= byte <= 0x7e for byte in reply):
+        details = {"phase": "native-completed", "reply_sha256": sha256(reply).hexdigest()}
+    else:
         raise ValueError("invalid native MCP terminal checkpoint payload")
     checksum = unpack_from("<I", data, len(data) - 4)[0]
-    return {"phase": "native-completed", "generation": 2, "bytes": len(data),
+    return {**details, "generation": 2, "bytes": len(data),
             "sha256": sha256(data).hexdigest(), "checksum": f"{checksum:08x}",
             "peer": NATIVE_PEERS[pending[1]], "peer_policy_sha256": pending[2:].hex(),
-            "network_tx": tx, "network_rx": rx, "reply_sha256": sha256(reply).hexdigest()}
+            "network_tx": tx, "network_rx": rx}
 
 
 def confirm_native_checkpoint(path, goal):
