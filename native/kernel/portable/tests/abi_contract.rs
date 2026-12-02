@@ -343,3 +343,10 @@ fn publication_literal_fills_64_bytes() {
 fn publication_literal_requires_zero_padding() {
     assert!(decode_goal_fields(8, 26, &[(19, 1)]).is_none());
 }
+
+#[test]
+fn v9_zero_replacement_limit_is_present() {
+    let request = decode_goal_fields(9, 27, &[]).unwrap();
+    assert!(request.files.rename.required_text.is_none());
+    assert_eq!(request.files.rename.replacement_limit, Some(0));
+}
