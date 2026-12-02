@@ -178,11 +178,14 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
                 or goal["metric"] != "words" or goal["private"] is not False
                 or goal["tree_sha256"] != selected["tree_sha256"] or goal["input_sha256"] != selected["sha256"]
                 or receipt["input_artifact"]["guest_path"] != selected["guest_path"]
+                or receipt["input_tree"]["sha256"] != selected["tree_sha256"]
+                or receipt["input_tree"]["machine_id"] != source["machine_id"]
                 or goal["input_bytes"] != source["bytes"] or goal["measured_words"] != words
                 or goal["read_bytes"] != goal["module_bytes"] + source["bytes"]
                 or goal["result_sha256"] != sha256(words.to_bytes(4, "little")).hexdigest()):
             raise ValueError(f"rank trial {trial.name} differs from the approved word measurement")
-        workload = {"input": selected, "word_count": words}
+        workload = {"input": selected, "word_count": words, "input_bytes": source["bytes"],
+                    "approved_machine_id": source["machine_id"]}
 
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
@@ -316,6 +319,11 @@ def verify_report(confirmed, expected, report, trials, boots=None):
             value = receipt["word_count"]
             workload_matches = receipt["input"] == selected
             minimum, maximum = 0, 20
+            if "approved_machine_id" in receipt:
+                identifier = receipt["approved_machine_id"]
+                length = receipt["input_bytes"]
+                workload_matches &= (isinstance(identifier, str) and re.fullmatch(r"[a-f0-9]{32}", identifier)
+                                     is not None and type(length) is int and 0 <= length <= 40)
         machine = receipt["machine_id"]
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
