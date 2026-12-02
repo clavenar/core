@@ -244,7 +244,7 @@ def load_report(path, expected):
     return record
 
 
-def verify_report(confirmed, expected, report, trials):
+def verify_report(confirmed, expected, report, trials, boots=None):
     if (confirmed.get("shard") != report.get("shard")
             or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
@@ -255,6 +255,12 @@ def verify_report(confirmed, expected, report, trials):
     for trial, receipt in zip(trials, entries, strict=True):
         score = receipt["score"]
         machine = receipt["machine_id"]
+        boot = (boots or {}).get(trial.arch)
+        initrd = receipt.get("initrd_sha256")
+        if (("initrd_sha256" in receipt and (not isinstance(initrd, str) or not DIGEST.fullmatch(initrd)))
+                or boot is not None and (receipt.get("kernel_sha256") != boot["kernel_sha256"]
+                                         or initrd is not None and initrd != boot["initrd_sha256"])):
+            raise ValueError("rank report boot inputs differ from the approved release")
         if (type(score) is not int or not -(2**31) <= score < 2**31
                 or not isinstance(machine, str) or not re.fullmatch(r"[a-f0-9]{32}", machine) or machine in machines
                 or receipt["name"] != trial.name or receipt["bundle_sha256"] != trial.bundle_sha256
@@ -368,7 +374,7 @@ def main():
         report["module_sha256"] = module
         if options.verify_report is not None:
             report = verify_report(load_report(options.verify_report, options.report_sha256),
-                                   options.report_sha256, report, trials)
+                                   options.report_sha256, report, trials, boots)
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
