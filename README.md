@@ -227,11 +227,15 @@ systemd-run --user --wait --pipe --collect \
   -p Delegate=yes -p DelegateSubgroup=manager \
   /usr/bin/python3 -B "$PWD/tests/verify_hosted_organizer.py" \
   --bubblewrap "$(command -v bwrap)" --resources \
-  --ollama-model qwen2.5:0.5b --ollama-port 11435 --mcp-port 8765
+  --ollama-model qwen2.5:0.5b --ollama-port 11435 --mcp-port 8765 \
+  --checkpoint --audit
 ```
 
 The receipt reports measured model tokens, one confirmed tool call, and
-the worker, review and output digests. The verifier uses a private
+the worker, review, output, checkpoint and audit digests. The verifier
+claims the checkpoint before restarting the daemon. It then resumes and
+reissues the sealed input from the settled tool receipt. The final audit
+is verified after the daemon stops. The verifier uses a private
 temporary state and publication directory. The daemon accepts `--state`
 to keep goal records and `--publish-dir` to configure the approved export
 directory for another run.
@@ -253,6 +257,23 @@ The test drives 32 matching denials at threshold 16 in both modes.
 Each run records one snapshot and 31 coalesced denials. The owner can
 read the counters with `clavenard reflex RUNTIME metrics GOAL` and
 collect the snapshot once using the watch generation.
+
+### Verify the Hosted Wasm worker
+
+On the same AMD64 Linux host, run the shared bounded Wasm interpreter in
+the Bubblewrap sandbox. The verifier builds the same small classifier
+that ships in the native release, checks the four-byte score, exercises
+WASI arguments and sealed stdin, and verifies a reviewed publication.
+
+```sh
+python3 -B tests/verify_hosted_wasm.py --bubblewrap "$(command -v bwrap)"
+```
+
+With two extracted native bundles, add `--rv64-bundle "$rv64_bundle"`
+and `--amd64-bundle "$amd64_bundle"`. Use `--kvm` when `/dev/kvm` is
+available on AMD64. The verifier runs both guests without a NIC or host
+service device and compares the module and result digests. Hosted Linux
+uses the shared-kernel sandbox. Each native guest runs its own kernel.
 
 ## Build and run the RV64 kernel
 

@@ -72,6 +72,13 @@ drains the worker holding the exact armed input grant, and restart
 reconciles an unfinished action from the recorded grant state.
 [Hosted reflex](README.md#verify-a-hosted-denial-reflex)
 
+Hosted checkpoints bind the definition, worker policy, input and effect
+receipts. The organizer verifies an exact claim across restart and
+checks the closed-goal audit offline. The portable worker runs the
+native classifier and bounded WASI inside the Linux sandbox, with
+separate module and data pins for reviewed output.
+[Hosted Wasm](README.md#verify-the-hosted-wasm-worker)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
