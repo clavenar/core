@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
 from machine_artifact import (
-    approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file,
+    added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file,
 )
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -587,6 +587,7 @@ def main() -> int:
     lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
     seeds.add_argument("--tree-from-machine", type=Path, help="seed private scratch with an approved tree snapshot")
     lease_options.add_argument("--tree-sha256", type=digest_argument, help="pin the retained RamFS journal")
+    lease_options.add_argument("--add-to-tree", action="store_true", help="create one reviewed note in the approved tree")
     lease_options.add_argument("--rename-tree-path", type=artifact_path, help="rename one file from the approved tree")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
@@ -716,6 +717,8 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
+    if args.add_to_tree and (tree_source is None or not args.retain_tree or args.rename_tree_path):
+        parser.error("--add-to-tree requires an approved tree and --retain-tree")
     if args.rename_tree_path:
         if tree_source is None or not args.retain_tree:
             parser.error("--rename-tree-path requires an approved tree and --retain-tree")
@@ -765,11 +768,18 @@ def main() -> int:
             parser.error("artifact path differs from the declared goal output")
         if definition == "rename-input":
             goal.expected_tree_files = renamed_files(base, provenance["guest_path"], goal.output_path)
+        if args.add_to_tree and definition == "publish-note":
+            try:
+                goal.expected_tree_files = added_file(base, goal.output_path, goal.output_data)
+            except ValueError as error:
+                parser.error(str(error))
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     if tree_source and (not args.standalone or args.machine_dir is None):
         parser.error("tree handoff requires a standalone machine record")
-    tree_read_only = tree_source is not None and args.rename_tree_path is None
+    if args.add_to_tree and definition != "publish-note":
+        parser.error("--add-to-tree requires the publish-note goal")
+    tree_read_only = tree_source is not None and not (args.rename_tree_path or args.add_to_tree)
     if tree_read_only and goal and goal.output_path:
         parser.error("approved tree handoff is read-only")
     if args.rename_tree_path and definition != "rename-input":

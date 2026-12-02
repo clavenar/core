@@ -29,7 +29,7 @@ def read_goal(path, provenance=None, release=None, tree=None):
     return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release, tree=tree)
 
 
-def publication(spec):
+def publication(spec, existing_tree=False):
     if set(spec) != {"schema", "definition", "name", "text"}:
         raise ValueError("publication requires a filename and text")
     name, text = spec["name"], spec["text"]
@@ -39,9 +39,10 @@ def publication(spec):
         raise ValueError("expected 1 to 32 ASCII word characters in the publication")
     # The boot shell owns the scope, hello stages the granted bytes, and
     # echo independently reviews the change before the durable commit.
+    setup = () if existing_tree else (("mkdir /work", rb"(?m)^mkdir /work\r?$"),)
     steps = (
         (None, b"durable rename journal ready"),
-        ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
+        *setup,
         (f"goal create --durable --publish-under /work --replacement-bytes {len(text)} --require-rename-review echo", CREATED),
         (f"goal grant-create {name} {text}", b"creation granted"),
         ("agent run hello --stage-create", LAUNCHED),
@@ -276,9 +277,10 @@ class MachineGoal:
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.output_path = self.output_sha256 = None
-        self.expected_tree_files = None
+        self.expected_tree_files = self.output_data = None
         if spec["definition"] == "publish-note":
-            self.steps, self.output_path, self.output_sha256 = publication(spec)
+            self.steps, self.output_path, self.output_sha256 = publication(spec, existing_tree=tree is not None)
+            self.output_data = spec["text"].encode("ascii")
         elif spec["definition"] == "rename-input":
             self.steps, self.output_path, self.output_sha256 = rename_input(spec, provenance)
         elif spec["definition"] == "inspect-tree":

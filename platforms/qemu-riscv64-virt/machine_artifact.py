@@ -152,6 +152,13 @@ def renamed_files(base, source, destination):
     return files
 
 
+def added_file(base, destination, data):
+    path = destination.encode("utf-8")
+    if b"/work" not in base.directories or path in base.files or path in base.directories:
+        raise ValueError("the approved tree needs /work and an unused publication name")
+    return {**base.files, path: data}
+
+
 def verify_successor(image, generation, initial):
     previous = 512 + 2048 * ((initial.generation - 1) % 2)
     if generation != initial.generation + 1 or image[previous:previous + 2048] != initial.image[previous:previous + 2048]:
