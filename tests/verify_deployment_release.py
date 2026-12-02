@@ -34,9 +34,11 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
                 or release["local_rank"]["sha256"] != module):
             raise ValueError(f"{expected} bundle source, version or portable module differs")
         identities[architecture] = {"manifest_sha256": pin, "kernel_sha256": kernel}
+    launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
+            "launcher_manifest_sha256": launcher_manifest,
             "publication_input": build.get("publication_input"),
             "publication_backup": publication_backup, "native": identities}
 
@@ -65,7 +67,20 @@ def run_acceptance(report, options):
     installed = verify_direct(hosted, options.manifest_sha256)
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")
-    return {"portable": portable, "installed": installed}
+    acceptance = {"portable": portable, "installed": installed}
+    if options.hosted_kvm:
+        from verify_hosted_machine import verify as verify_machine
+        machine = verify_machine(options.amd64_bundle.resolve(), hosted)
+        if (machine["bundle_sha256"] != report["native"]["amd64"]["manifest_sha256"]
+                or machine["result_sha256"] != portable["native"][1]["result_sha256"]
+                or machine["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]):
+            raise ValueError("the Hosted Goal Machine differs from the measured paired deployment")
+        if report["publication_backup"] in (2, 3):
+            archived = machine.get("publication_archive") or {}
+            if archived.get("output_sha256") != machine["result_sha256"]:
+                raise ValueError("the restored Hosted Goal Machine artifact differs from its guest result")
+        acceptance["hosted_kvm"] = machine
+    return acceptance
 
 
 def main():
@@ -78,7 +93,10 @@ def main():
     parser.add_argument("--core-version")
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
+    parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
     options = parser.parse_args()
+    if options.hosted_kvm and options.bubblewrap is None:
+        parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None:
         parser.error("--kvm requires an execution check with --bubblewrap")
     try:
