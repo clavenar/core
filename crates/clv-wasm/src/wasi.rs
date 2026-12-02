@@ -291,7 +291,8 @@ fn read_iovecs(
 }
 
 pub(crate) struct Stdin<'a> {
-    remaining: &'a [u8],
+    bytes: &'a [u8],
+    position: usize,
     closed: bool,
 }
 
@@ -301,7 +302,8 @@ impl<'a> Stdin<'a> {
             return Err(Error::LimitExceeded);
         }
         Ok(Self {
-            remaining: bytes,
+            bytes,
+            position: 0,
             closed: false,
         })
     }
@@ -330,16 +332,16 @@ impl<'a> Stdin<'a> {
             }
             capacity += descriptor.length;
         }
-        let length = capacity.min(self.remaining.len());
+        let length = capacity.min(self.bytes.len() - self.position);
         fuel.charge(length)?;
-        let mut input = &self.remaining[..length];
+        let mut input = &self.bytes[self.position..self.position + length];
         for descriptor in descriptors {
             let (part, rest) = input.split_at(descriptor.length.min(input.len()));
             memory.write(descriptor.address, 0, part)?;
             input = rest;
         }
         memory.write(result as u32, 0, &(length as u32).to_le_bytes())?;
-        self.remaining = &self.remaining[length..];
+        self.position += length;
         Ok(SUCCESS)
     }
 }
@@ -535,6 +537,7 @@ mod tests {
         let mut stdin = Stdin::new(b"ABCD").unwrap();
         assert_eq!(stdin.read(&mut memory, &mut fuel, [1, 0, 2, 32]), Ok(BADF));
         assert_eq!(stdin.read(&mut memory, &mut fuel, [0, 0, 2, -1]), Ok(FAULT));
+        assert_eq!(stdin.position, 0);
         assert_eq!(
             stdin.read(&mut memory, &mut fuel, [0, 0, 2, 32]),
             Ok(SUCCESS)
@@ -563,6 +566,7 @@ mod tests {
         );
         memory.read(32, 0, &mut result).unwrap();
         assert_eq!(u32::from_le_bytes(result), 0);
+        assert_eq!(stdin.position, 4);
         assert_eq!(fuel.remaining(), 0);
     }
 }
