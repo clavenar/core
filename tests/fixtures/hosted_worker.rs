@@ -36,6 +36,12 @@ fn main() -> ExitCode {
                 child.wait().unwrap();
             }
         }
+        Some("seccomp") => {
+            let error = std::net::TcpListener::bind("127.0.0.1:0").unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(38));
+            assert!(std::fs::read("/worker").unwrap().starts_with(b"\x7fELF"));
+            println!("Socket creation refused");
+        }
         Some("binary") => io::stdout().write_all(b"\0\xff\n").unwrap(),
         Some("limit") => io::stdout().write_all(&[b'x'; 4096]).unwrap(),
         Some("flood") => io::stdout().write_all(&[b'x'; 4097]).unwrap(),

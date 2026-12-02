@@ -4,6 +4,7 @@ mod local;
 mod protocol;
 
 mod sandbox;
+mod seccomp;
 mod signals;
 
 use goals::GoalId;

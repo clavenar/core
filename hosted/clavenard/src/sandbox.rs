@@ -1,8 +1,10 @@
 //! Launch the operator-pinned Linux worker in a private namespace.
 
 use crate::cgroup::{Delegation, Domain, ResourceLimits, ResourceUsage};
+use crate::seccomp::SyscallProfile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ffi::CStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -27,6 +29,7 @@ struct Profile {
     launcher: PathBuf,
     worker: Worker,
     limits: Option<ResourceLimits>,
+    syscalls: Option<SyscallProfile>,
     #[serde(default)]
     arguments: Vec<String>,
 }
@@ -45,11 +48,14 @@ pub struct SandboxInfo {
     worker_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limits: Option<ResourceLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    syscalls: Option<SyscallProfile>,
 }
 
 pub struct Sandbox {
     launcher: PathBuf,
     image: File,
+    filter: Option<File>,
     arguments: Vec<String>,
     delegation: Option<Delegation>,
     info: SandboxInfo,
@@ -88,15 +94,21 @@ impl Sandbox {
                 "worker SHA-256 differs from the profile",
             ));
         }
+        let filter = profile
+            .syscalls
+            .map(|profile| seal_bytes(c"clavenar-syscalls", &profile.filter()?))
+            .transpose()?;
         Ok(Self {
             launcher: profile.launcher,
-            image: seal_image(&bytes)?,
+            image: seal_bytes(c"clavenar-worker", &bytes)?,
+            filter,
             arguments: profile.arguments,
             delegation: profile.limits.map(Delegation::discover).transpose()?,
             info: SandboxInfo {
                 profile: "linux-static-v1".into(),
                 worker_sha256: digest,
                 limits: profile.limits,
+                syscalls: profile.syscalls,
             },
         })
     }
@@ -118,7 +130,9 @@ impl Sandbox {
         let procs = domain.as_ref().map(Domain::procs).transpose()?;
         let procs_fd = procs.as_ref().map(AsRawFd::as_raw_fd);
         // Opening the sealed inode again gives each launch its own cursor.
-        let image = File::open(format!("/proc/self/fd/{}", self.image.as_raw_fd()))?;
+        let image = reopen(&self.image)?;
+        let filter = self.filter.as_ref().map(reopen).transpose()?;
+        let filter_fd = filter.as_ref().map(AsRawFd::as_raw_fd);
         let image_fd = image.as_raw_fd();
         let mut command = Command::new(&self.launcher);
         command
@@ -145,10 +159,11 @@ impl Sandbox {
                 "--ro-bind-data",
             ])
             .arg(image_fd.to_string())
-            .args([
-                "/worker", "--dir", "/work", "--chdir", "/work", "--", "/worker",
-            ])
-            .args(&self.arguments);
+            .args(["/worker", "--dir", "/work", "--chdir", "/work"]);
+        if let Some(fd) = filter_fd {
+            command.arg("--seccomp").arg(fd.to_string());
+        }
+        command.args(["--", "/worker"]).args(&self.arguments);
 
         // SAFETY: The child uses only fcntl and write on descriptors held until spawn returns.
         unsafe {
@@ -159,6 +174,11 @@ impl Sandbox {
                     return Err(io::Error::last_os_error());
                 }
                 if libc::fcntl(image_fd, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some(fd) = filter_fd
+                    && libc::fcntl(fd, libc::F_SETFD, 0) < 0
+                {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -228,14 +248,14 @@ fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn seal_image(bytes: &[u8]) -> io::Result<File> {
+fn reopen(file: &File) -> io::Result<File> {
+    File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+fn seal_bytes(name: &CStr, bytes: &[u8]) -> io::Result<File> {
     // SAFETY: The name is terminated and the new descriptor has a single owner.
-    let fd = unsafe {
-        libc::memfd_create(
-            c"clavenar-worker".as_ptr(),
-            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-        )
-    };
+    let fd =
+        unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
