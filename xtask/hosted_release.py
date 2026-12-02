@@ -249,6 +249,25 @@ def installation(prefix, *, create=False):
         yield prefix, releases
 
 
+def durable_release(directory):
+    # The prefix controls access. Normalize writable modes before exposing any code.
+    folders = [directory]
+    for path in directory.rglob("*"):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            folders.append(path)
+        elif stat.S_ISREG(info.st_mode):
+            mode = 0o755 if path.parent == directory / "bin" and path.name in BINARIES else 0o644
+            path.chmod(mode)
+            with path.open("rb") as source:
+                os.fsync(source.fileno())
+        else:
+            raise ValueError("the installed Hosted release contains an unexpected file type")
+    for folder in reversed(folders):
+        folder.chmod(0o755)
+        sync_directory(folder)
+
+
 def install_bundle(bundle, prefix, expected, *, activate=False):
     bundle = bundle.resolve()
     if prefix.resolve().is_relative_to(bundle):
@@ -256,15 +275,17 @@ def install_bundle(bundle, prefix, expected, *, activate=False):
     release = verify_bundle(bundle, expected)
     with installation(prefix, create=True) as (prefix, releases):
         destination = releases / release["manifest_sha256"]
+        if destination.is_symlink():
+            raise ValueError("the installed release path is a symbolic link")
         if destination.exists():
-            if destination.is_symlink():
-                raise ValueError("the installed release path is a symbolic link")
+            owner_directory(destination)
             verify_bundle(destination, expected)
         else:
             with TemporaryDirectory(prefix=".hosted-install-", dir=releases) as directory:
                 copied = Path(directory) / "bundle"
                 copytree(bundle, copied)
                 verify_bundle(copied, expected)
+                durable_release(copied)
                 copied.rename(destination)
                 sync_directory(releases)
         if activate:
