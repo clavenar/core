@@ -191,3 +191,4 @@ mcp-call mcp_invocation_unicode_control
 mcp-call mcp_invocation_unicode_linebreak
 mcp-call mcp_invocation_unicode_result
 mcp-call mcp_invocation_unsupported_encoding
+mcp-call mcp_invocation_wide_catalog
