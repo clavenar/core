@@ -884,6 +884,22 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.assertNotIn(b"reply_bytes=", audit)
             self.expect_line("recv --show-protected hello", b"no message")
 
+    def test_protected_wasm_failure_keeps_the_reason_inside_the_guest(self):
+        with self.boot_shell():
+            self.create_goal("--egress guest-only --reply-bytes 4")
+            self.launch_agent(f"--wasm {WASM_CONSTANT_MODULE} --fuel 0")
+            self.expect_line("wait hello", b"hello exited (detail protected). Use wait --show-protected.")
+            pending = self.shell.command("goal audit --wasm")
+            self.assertIn(b"reply=protected queued=yes collected=no", pending)
+            self.assertNotIn(b"reply_bytes=", pending)
+            self.assertNotIn(b"fuel-exhausted", pending)
+            self.expect_line("goal close", b"goal closed")
+            self.expect_line("recv hello", b"protected reply pending. Use recv --show-protected.")
+            self.expect_line("recv --show-protected hello", b"Wasm execution limit reached")
+            saved = self.shell.command("goal audit --last-closed --wasm")
+            self.assertIn(b"reply=protected queued=yes collected=yes", saved)
+            self.assertNotIn(b"fuel-exhausted", saved)
+
     def test_wasm_audit_records_cancellation_before_any_reply(self):
         with self.boot_shell():
             self.create_goal("--reply-bytes 4")
