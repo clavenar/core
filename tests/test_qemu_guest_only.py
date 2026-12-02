@@ -733,39 +733,39 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal close", b"goal closed")
 
     def test_wasi_stdio_bindings_are_independent_and_compose(self):
-        with TemporaryDirectory(prefix="clavenar-wasm-stdio-") as directory:
-            module = build_wasm_fixture(Path(directory), "stream").read_bytes()
-        self.assertLessEqual(len(module), 256)
         input_bytes = b"AB\n"
-        module_pin = sha256(module).hexdigest()
         input_pin = sha256(input_bytes).hexdigest()
         stdin = f"--wasi-stdin input.bin --stdin-sha256 {input_pin}"
-        with self.boot_shell():
-            self.shell.command("mkdir /code")
-            self.shell.command(f"write --hex /code/stream.wasm {module.hex()}")
-            self.shell.command(f"write --hex /code/input.bin {input_bytes.hex()}")
-            for bindings, success, read in (
-                (stdin, False, len(module) + len(input_bytes)),
-                ("--wasi-stdout", False, len(module)),
-                (stdin + " --wasi-stdout", True, len(module) + len(input_bytes)),
-            ):
-                self.create_goal(f"--read-under /code --read-bytes {read} --reply-bytes 7")
-                self.expect_line("goal grant-file --directory /code", b"file granted")
-                self.launch_agent(f"--wasm-file stream.wasm --module-sha256 {module_pin} --fuel 96 {bindings}")
-                self.expect_line("wait hello", f"hello exited 0x{int(not success):016x}".encode())
-                reply = self.shell.command("recv hello").splitlines()
-                if success:
-                    self.assertIn(b"Wasm result 0", reply)
-                    self.assertIn(b'Wasm stdout "AB\\n"', reply)
-                    digest = sha256(pack("<i", 0) + input_bytes).hexdigest()
-                    audit = self.shell.command("goal audit --wasm")
-                    self.assertIn(f"result_sha256={digest}".encode(), audit)
-                    self.assertIn(f"stdin=bound expected_stdin_sha256={input_pin}".encode(), audit)
-                    self.assertIn(b"verified_stdin_bytes=3", audit)
-                else:
-                    self.assertIn(b"Wasm module rejected", reply)
-                self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
-                self.expect_line("goal close", b"goal closed")
+        with TemporaryDirectory(prefix="clavenar-wasm-stdio-") as directory:
+            path = Path(directory)
+            module = build_wasm_fixture(path, "stream").read_bytes()
+            self.assertLessEqual(len(module), 512)
+            module_pin = sha256(module).hexdigest()
+            archive = path / "stream.cpio"
+            archive.write_bytes(newc_archive(((b"wasm/stream.wasm", module), (b"wasm/input.bin", input_bytes))))
+            with self.boot_shell(qemu_args=("-initrd", str(archive))):
+                for bindings, success, read in (
+                    (stdin, False, len(module) + len(input_bytes)),
+                    ("--wasi-stdout", False, len(module)),
+                    (stdin + " --wasi-stdout", True, len(module) + len(input_bytes)),
+                ):
+                    self.create_goal(f"--read-under /initrd --read-bytes {read} --reply-bytes 7")
+                    self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                    self.launch_agent(f"--wasm-file stream.wasm --module-sha256 {module_pin} --fuel 96 {bindings}")
+                    self.expect_line("wait hello", f"hello exited 0x{int(not success):016x}".encode())
+                    reply = self.shell.command("recv hello").splitlines()
+                    if success:
+                        self.assertIn(b"Wasm result 0", reply)
+                        self.assertIn(b'Wasm stdout "AB\\n"', reply)
+                        digest = sha256(pack("<i", 0) + input_bytes).hexdigest()
+                        audit = self.shell.command("goal audit --wasm")
+                        self.assertIn(f"result_sha256={digest}".encode(), audit)
+                        self.assertIn(f"stdin=bound expected_stdin_sha256={input_pin}".encode(), audit)
+                        self.assertIn(b"verified_stdin_bytes=3", audit)
+                    else:
+                        self.assertIn(b"Wasm module rejected", reply)
+                    self.expect_line("goal audit --reads", f"read_bytes={read}".encode())
+                    self.expect_line("goal close", b"goal closed")
 
     def test_wasi_command_receives_only_its_explicit_arguments(self):
         with TemporaryDirectory(prefix="clavenar-wasm-args-") as directory:
