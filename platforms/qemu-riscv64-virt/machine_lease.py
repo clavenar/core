@@ -57,6 +57,8 @@ def notify_ready(identity, session, journal=None, *, readiness="service-handshak
     with socket.socket(fileno=int(value)) as events:
         receipt = {"kernel_sha256": identity.kernel_sha256, "initrd_sha256": identity.initrd_sha256,
                    "broker_session": session, "readiness": readiness}
+        if identity.firmware is not None:
+            receipt["firmware"] = identity.firmware
         if session is not None and journal is not None:
             info = journal.stat()
             receipt["journal_id"] = [info.st_dev, info.st_ino]

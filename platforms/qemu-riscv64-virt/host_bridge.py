@@ -75,6 +75,7 @@ class BootIdentity(NamedTuple):
     accelerator: str
     kernel_sha256: str
     initrd_sha256: str | None
+    firmware: dict | None = None
 
 
 class Journal:
@@ -1120,7 +1121,7 @@ def main() -> int:
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
-        uefi = None
+        uefi = firmware = None
         try:
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
             initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
@@ -1133,11 +1134,16 @@ def main() -> int:
                 variables = snapshot(args.uefi_vars, root / "variables.fd", args.uefi_vars_sha256,
                                      maximum=8 * 1024 * 1024)
                 variables.path.chmod(0o600)
-                verify_payloads(image.path, root, kernel.digest, initrd.digest)
+                loader = verify_payloads(image.path, root, kernel.digest, initrd.digest)
+                firmware = {
+                    "medium": args.uefi_boot, "image_sha256": image.digest,
+                    "code_sha256": code.digest, "variables_sha256": variables.digest,
+                    "efi_loader_sha256": loader,
+                }
                 uefi = uefi_arguments(image.path, code.path, variables.path, args.uefi_boot)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-        identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
+        identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None, firmware)
         boot = partial(run_qemu, durable_disk=durable_disk, kernel=kernel.path,
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
                        restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
