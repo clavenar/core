@@ -1928,6 +1928,62 @@ header on the later call. A name with a space stops discovery before
 the call.
 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
+### Run and recover a managed native MCP call
+
+Use an operator-configured Linux TAP and a native TLS bundle built for
+its route. The guest uses the DNS resolver and HTTPS peer measured in
+that bundle. Give the launcher access to the TAP in the network
+namespace where it runs. The Linux route walkthrough below shows how
+to provision the route and start an MCP peer.
+
+Set `from_bundle` and `to_bundle` to TLS bundles for the same approved
+profile. Set `native_tap` to the TAP name in your current namespace.
+Run from the Core root.
+
+```sh
+out=$(mktemp -d)
+host=platforms/qemu-riscv64-virt/host_bridge.py
+from_pin=$(sha256sum "$from_bundle/SHA256SUMS" | cut -d ' ' -f 1)
+to_pin=$(sha256sum "$to_bundle/SHA256SUMS" | cut -d ' ' -f 1)
+
+python3 -B "$host" --bundle "$from_bundle" --bundle-sha256 "$from_pin" \
+  --standalone --native-tap "$native_tap" --lease-ms 15000 \
+  --run-goal native-record-search --scratch-checkpoint --retain-checkpoint \
+  --machine-dir "$out/native-producer"
+checkpoint_pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["checkpoint"]["sha256"])' "$out/native-producer/machine.json")
+
+python3 -B "$host" --bundle "$to_bundle" --bundle-sha256 "$to_pin" \
+  --standalone --lease-ms 15000 --run-goal inspect-native-search \
+  --checkpoint-from-machine "$out/native-producer" --checkpoint-sha256 "$checkpoint_pin" \
+  --machine-dir "$out/native-inspection"
+python3 -B "$host" --machine-status "$out/native-inspection"
+```
+
+The producer contacts the primary peer once and expects the fixture reply
+`Hello from MCP`. The working directory retains the committed checkpoint
+and its SHA-256 digest. The inspection uses a read-only copy and the
+profile's measured trust anchor. Its machine record reports the recovered
+reply digest and traffic counts. Keep the retained checkpoint private.
+Use `--cancel-machine "$out/native-producer"` to revoke it.
+
+The `native-probe` and `native-search` goals check an HTTPS response
+without retaining a checkpoint. To set the peer, expected text and
+limits for a native goal, use `--goal-spec` with these fields.
+
+```json
+{"schema":1,"definition":"native-record-search","peer":"primary","reply":"Hello from MCP","timeout_ms":5000,"tx_bytes":32768,"rx_bytes":32768}
+```
+
+Use the paired acceptance script with the same TAP to exercise both
+architectures. The service should observe one tool invocation per
+producer, for a total of two.
+
+```sh
+python3 -B tests/verify_native_tap.py --tap "$native_tap" \
+  --rv64 "$from_bundle" --rv64-sha256 "$from_pin" \
+  --amd64 "$to_bundle" --amd64-sha256 "$to_pin"
+```
+
 ### Call MCP across a Linux route
 
 Run the host commands from `core` in one Linux Bash session. This walkthrough
