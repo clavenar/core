@@ -161,7 +161,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 13)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -1125,6 +1125,33 @@ class SandboxTest(unittest.TestCase):
             "arguments": [argument],
         }))
         self.enterContext(serve(self.runtime, "--sandbox", profile, *options))
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_delegated_admission_binds_the_actual_worker_domain(self):
+        state = self.runtime / "state"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1,
+            "launcher": LAUNCHER,
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+            "arguments": ["spin"],
+            "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 50},
+        }))
+        with serve(self.runtime, "--state", state, "--sandbox", profile):
+            goal = create(self.runtime, timeout_ms=3000)
+            require(self.runtime, "goal-start", "goal", id=goal)
+            membership = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
+            parent = (Path("/sys/fs/cgroup") / membership).parent
+            domain = parent / f"clv-goal-{goal}"
+            with sqlite3.connect(state / "goals.sqlite3") as database:
+                identity, = database.execute("SELECT identity FROM worker_domains").fetchone()
+                self.assertEqual(json.loads(identity), {
+                    "device": domain.stat().st_dev, "inode": domain.stat().st_ino,
+                    "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                })
+                require(self.runtime, "goal-cancel", "goal", id=goal)
+                self.assertEqual(database.execute("SELECT count(*) FROM worker_domains").fetchone()[0], 0)
+            self.assertFalse(domain.exists())
 
     def test_staged_publication_binds_output_and_keeps_the_destination_empty(self):
         exports = self.runtime / "exports"

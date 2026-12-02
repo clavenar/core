@@ -4,7 +4,7 @@ mod checkpoint_api;
 mod reflex_api;
 
 use crate::broker::{ActiveEffect, Broker, EffectKind, ProviderOutcome};
-use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
+use crate::cgroup::{Domain, MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::events::{self, EventQuery};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
@@ -1617,13 +1617,29 @@ impl Goals {
         {
             receipt.state = InputState::Dispatched;
         }
-        if let Err(error) =
-            persist_summary(self.store.as_ref(), owner, &admitted, dispatched.as_ref())
-        {
-            return persistence_error(error);
+        let domain = match sandbox.prepare_domain(id.as_str()) {
+            Ok(domain) => domain,
+            Err(error) => {
+                eprintln!("clavenard worker resource domain: {error}");
+                return Reply::error(
+                    ErrorCode::Unavailable,
+                    "could not prepare the worker domain",
+                );
+            }
+        };
+        if let Some(store) = &self.store {
+            let identity = match domain.as_ref().map(Domain::identity).transpose() {
+                Ok(identity) => identity,
+                Err(error) => return persistence_error(error),
+            };
+            if let Err(error) =
+                store.admit(owner, &admitted, dispatched.as_ref(), identity.as_ref())
+            {
+                return persistence_error(error);
+            }
         }
         match sandbox.spawn(
-            id.as_str(),
+            domain,
             goal.summary.timeout_ms,
             goal.summary.cpu_ms,
             goal.input.as_ref(),

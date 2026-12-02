@@ -1,7 +1,7 @@
 //! Durable owner-bound goal records in a private local SQLite database.
 
 use crate::audit::{self, Packet};
-use crate::cgroup::ResourceUsage;
+use crate::cgroup::{DomainIdentity, ResourceUsage};
 use crate::checkpoint::{self, Checkpoint};
 use crate::definitions::ModelResult;
 use crate::events::{self, EventCategory, EventLog, EventQuery};
@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 13;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -129,6 +129,28 @@ impl Store {
         Ok(goals)
     }
 
+    pub fn admit(
+        &self,
+        owner: libc::uid_t,
+        summary: &GoalSummary,
+        input: Option<&InputReceipt>,
+        domain: Option<&DomainIdentity>,
+    ) -> io::Result<()> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        update_summary(&tx, owner, summary, input)?;
+        if let Some(domain) = domain {
+            tx.execute(
+                "INSERT INTO worker_domains(goal_id,identity) VALUES (?1,?2)",
+                params![summary.id.as_str(), serde_json::to_string(domain)?],
+            )
+            .map_err(io::Error::other)?;
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+
     pub fn insert(&self, owner: libc::uid_t, summary: &GoalSummary) -> io::Result<()> {
         self.write(
             "INSERT INTO goals(id,owner,summary) VALUES (?1,?2,?3)",
@@ -148,6 +170,9 @@ impl Store {
             .unchecked_transaction()
             .map_err(io::Error::other)?;
         update_summary(&tx, owner, summary, input)?;
+        if summary.state != GoalState::Running {
+            delete_worker_domain(&tx, &summary.id)?;
+        }
         if !matches!(
             summary.state,
             GoalState::Ready | GoalState::Paused | GoalState::Running
@@ -279,6 +304,7 @@ impl Store {
         let changed = tx.execute("UPDATE goals SET summary=?3, output=?4, usage=?5, input=?6 WHERE id=?1 AND owner=?2",
             params![summary.id.as_str(), owner, text, stdout, usage, input]).map_err(io::Error::other)?;
         verify_change(changed)?;
+        delete_worker_domain(&tx, &summary.id)?;
         ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         if summary.state == GoalState::Cancelled {
@@ -606,7 +632,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=11)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=12)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -657,6 +683,14 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
         tx.execute_batch(reflex::CREATE_LEDGER)?;
     }
     tx.execute_batch(checkpoint::CREATE_LEDGER)?;
+    if version < 13 {
+        tx.execute_batch(
+            "CREATE TABLE worker_domains (
+                goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+                identity TEXT NOT NULL
+            ) STRICT;",
+        )?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
@@ -676,6 +710,13 @@ fn update_summary(
         )
         .map_err(io::Error::other)?;
     verify_change(changed)
+}
+
+fn delete_worker_domain(database: &Connection, id: &GoalId) -> io::Result<()> {
+    database
+        .execute("DELETE FROM worker_domains WHERE goal_id=?1", [id.as_str()])
+        .map(drop)
+        .map_err(io::Error::other)
 }
 
 fn verify_change(changed: usize) -> io::Result<()> {

@@ -38,6 +38,33 @@ pub struct ResourceUsage {
     pub peak_tasks: Option<u64>,
 }
 
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DomainIdentity {
+    boot: String,
+    device: u64,
+    inode: u64,
+}
+
+impl DomainIdentity {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a worker domain",
+            ));
+        }
+        Ok(Self {
+            boot: fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+                .trim()
+                .to_owned(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+}
+
 pub struct Delegation {
     parent: PathBuf,
     limits: ResourceLimits,
@@ -134,6 +161,10 @@ pub struct Domain {
 }
 
 impl Domain {
+    pub fn identity(&self) -> io::Result<DomainIdentity> {
+        DomainIdentity::read(&self.path)
+    }
+
     pub fn procs(&self) -> io::Result<File> {
         OpenOptions::new()
             .write(true)

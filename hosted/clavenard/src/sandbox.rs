@@ -239,18 +239,20 @@ impl Sandbox {
         self.info.limits
     }
 
+    pub fn prepare_domain(&self, id: &str) -> io::Result<Option<Domain>> {
+        self.delegation
+            .as_ref()
+            .map(|delegation| delegation.create(id))
+            .transpose()
+    }
+
     pub fn spawn(
         &self,
-        id: &str,
+        domain: Option<Domain>,
         timeout_ms: u32,
         cpu_ms: Option<u32>,
         input: Option<&InputGrant>,
     ) -> io::Result<Run> {
-        let domain = self
-            .delegation
-            .as_ref()
-            .map(|delegation| delegation.create(id))
-            .transpose()?;
         let procs = domain.as_ref().map(Domain::procs).transpose()?;
         let procs_fd = procs.as_ref().map(AsRawFd::as_raw_fd);
         // Opening the sealed inode again gives each launch its own cursor.
