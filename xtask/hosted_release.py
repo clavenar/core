@@ -123,6 +123,9 @@ def verify_bundle(directory, expected=None):
         counter = metadata["portable_file_counter_sha256"]
         if not isinstance(counter, str) or admitted.get("assets/text_bytes.wasm") != counter:
             raise ValueError("the packaged file counter differs from the release metadata")
+    if "native_tree_input" in metadata and (type(metadata["native_tree_input"]) is not int
+                                            or metadata["native_tree_input"] != 1):
+        raise ValueError("unrecognized Hosted native tree input capability")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
                                                or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
@@ -225,7 +228,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
                 "publication_backup": 3,
-                "publication_input": 1}
+                "publication_input": 1,
+                "native_tree_input": 1}
     if rebuild_verified:
         metadata["rebuild_verified"] = True
     if archive and rebuild_verified:
