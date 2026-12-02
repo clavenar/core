@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE]
        clavenard features ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
@@ -26,7 +26,19 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "goal arguments must be UTF-8"))?;
     match arguments.as_slice() {
         [action] if action == "list" => Ok(Operation::GoalList {}),
-        [action, name] if action == "create" => Ok(Operation::GoalCreate { name: name.clone() }),
+        [action, name] if action == "create" => Ok(Operation::GoalCreate {
+            name: name.clone(),
+            timeout_ms: None,
+        }),
+        [action, name, flag, value] if action == "create" && flag == "--timeout-ms" => {
+            let time = value.parse().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "expected milliseconds")
+            })?;
+            Ok(Operation::GoalCreate {
+                name: name.clone(),
+                timeout_ms: Some(time),
+            })
+        }
         [action, value] => {
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

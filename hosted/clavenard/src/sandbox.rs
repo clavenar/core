@@ -18,7 +18,7 @@ const MAX_ARGUMENTS: usize = 16;
 const MAX_ARG_BYTES: usize = 256;
 const OUTPUT_LIMIT: usize = 4096;
 const CPU_SAMPLE_INTERVAL: Duration = Duration::from_millis(10);
-const WALL_LIMIT: Duration = Duration::from_secs(3);
+pub const MAX_WALL_MS: u32 = 3000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,7 +105,7 @@ impl Sandbox {
         self.info.clone()
     }
 
-    pub fn spawn(&self, id: &str) -> io::Result<Run> {
+    pub fn spawn(&self, id: &str, timeout_ms: u32) -> io::Result<Run> {
         let domain = self
             .delegation
             .as_ref()
@@ -160,6 +160,7 @@ impl Sandbox {
                 Ok(())
             });
         }
+        let started = Instant::now();
         let mut child = command.spawn()?;
         let pidfd = match open_pidfd(child.id()) {
             Ok(pidfd) => pidfd,
@@ -169,7 +170,6 @@ impl Sandbox {
                 return Err(error);
             }
         };
-        let started = Instant::now();
         let cpu = self
             .info
             .limits
@@ -182,7 +182,7 @@ impl Sandbox {
             child,
             pidfd,
             domain,
-            deadline: started + WALL_LIMIT,
+            deadline: started + Duration::from_millis(u64::from(timeout_ms)),
             cpu,
             stdout: None,
             output: Vec::new(),

@@ -2,7 +2,7 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::protocol::{ErrorCode, Operation, Reply};
-use crate::sandbox::{Completion, Run, Sandbox, WorkerWait};
+use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -53,6 +53,7 @@ pub struct GoalSummary {
     pub id: GoalId,
     pub name: String,
     pub state: GoalState,
+    pub timeout_ms: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<GoalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,7 +167,7 @@ impl Goals {
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
             Operation::GoalStart { id } => self.start(owner, &id),
-            Operation::GoalCreate { name } => self.create(owner, name),
+            Operation::GoalCreate { name, timeout_ms } => self.create(owner, name, timeout_ms),
             Operation::GoalClose { id } => self.close(owner, &id),
             Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
@@ -174,7 +175,14 @@ impl Goals {
         }
     }
 
-    fn create(&mut self, owner: libc::uid_t, name: String) -> Reply {
+    fn create(&mut self, owner: libc::uid_t, name: String, timeout_ms: Option<u32>) -> Reply {
+        let timeout_ms = timeout_ms.unwrap_or(MAX_WALL_MS);
+        if !(1..=MAX_WALL_MS).contains(&timeout_ms) {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "wall time must be between 1 and 3000 milliseconds",
+            );
+        }
         if name.trim().is_empty()
             || name.len() > MAX_NAME_BYTES
             || name.chars().any(char::is_control)
@@ -201,6 +209,7 @@ impl Goals {
             id,
             name,
             state: GoalState::Ready,
+            timeout_ms,
             outcome: None,
             exit_code: None,
         };
@@ -234,7 +243,7 @@ impl Goals {
                 "this daemon has no configured sandbox",
             );
         };
-        match sandbox.spawn(&id.0) {
+        match sandbox.spawn(&id.0, goal.summary.timeout_ms) {
             Ok(run) => {
                 goal.run = Some(run);
                 goal.summary.state = GoalState::Running;

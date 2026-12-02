@@ -21,15 +21,32 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Operation {
     Features {},
-    GoalCreate { name: String },
-    GoalForget { id: GoalId },
+    GoalCreate {
+        name: String,
+        timeout_ms: Option<u32>,
+    },
+    GoalForget {
+        id: GoalId,
+    },
     GoalList {},
-    GoalStatus { id: GoalId },
-    GoalStart { id: GoalId },
-    GoalResult { id: GoalId },
-    GoalUsage { id: GoalId },
-    GoalCancel { id: GoalId },
-    GoalClose { id: GoalId },
+    GoalStatus {
+        id: GoalId,
+    },
+    GoalStart {
+        id: GoalId,
+    },
+    GoalResult {
+        id: GoalId,
+    },
+    GoalUsage {
+        id: GoalId,
+    },
+    GoalCancel {
+        id: GoalId,
+    },
+    GoalClose {
+        id: GoalId,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
