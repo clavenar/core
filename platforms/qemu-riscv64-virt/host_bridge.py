@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, native_checkpoint_seed, reconcile_checkpoint
 from machine_artifact import (
-    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
+    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, export_tree_file, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
 from machine_checkpoint_backup import backup_native_checkpoint, restore_native_backup, verify_native_backup
 from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_backup, upgrade_tree, verify_tree_backup
@@ -751,7 +751,12 @@ def main() -> int:
         if args.tree_sha256 is None or args.output is None:
             parser.error("tree export requires --tree-sha256 and --output")
         try:
-            print(json.dumps(export_tree(args.export_tree, args.tree_sha256, args.output), sort_keys=True))
+            if args.tree_file:
+                exported = export_tree_file(args.export_tree, args.tree_sha256, args.tree_file,
+                                            args.output, args.artifact_sha256)
+            else:
+                exported = export_tree(args.export_tree, args.tree_sha256, args.output)
+            print(json.dumps(exported, sort_keys=True))
         except (OSError, ValueError) as error:
             parser.error(str(error))
         return 0
