@@ -16,7 +16,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
-from native_release import ROOT, package_version, source_revision
+from native_release import ROOT, package_version, portable_module, source_revision
 from machine_record import sync_directory
 
 
@@ -175,6 +175,11 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
             (bindir / binary).chmod(0o755)
         package_sources(directory, (*BROKER_FILES, *NATIVE_BRIDGE_FILES,
                                     "hosted/systemd/clavenard.service", "hosted/systemd/service.json"))
+        assets = directory / "assets"
+        assets.mkdir()
+        module = portable_module(assets, "text_rank")
+        module.chmod(0o644)
+        metadata["portable_classifier_sha256"] = digest(module)
         (directory / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         write_manifest(directory)
         if archive:
