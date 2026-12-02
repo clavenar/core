@@ -70,6 +70,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
                     "initrd_sha256": native.initrd_sha256}
         if stream is not None:
             identity["wasi_stream_input_sha256"] = release["wasi_stream"]["input"]["sha256"]
+        if "goal_create_layouts" in release:
+            identity["goal_create_layouts"] = release["goal_create_layouts"]
         if "native_network" in release:
             identity["network"] = release["native_network"]
         if "native_organizer" in release:
@@ -325,6 +327,11 @@ def verify_native_upgrade(report, options):
             raise ValueError("native upgrade evidence has a different accelerator")
         required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
                     "managed-checkpoint", "interrupted-checkpoint"}
+        if report["native"][target].get("goal_create_layouts") == 1:
+            required.add("goal-layout-probe")
+            probes = observed["goal_layout_probe"]
+            if probes["candidate"]["support"] != "available" or probes["previous"]["support"] not in ("legacy", "available"):
+                raise ValueError("the booted candidate lacks its declared goal creation capability")
         compact = observed["compact_tree"]
         local_checkpoints = observed["local_checkpoints"]
         if (compact["original_generation"] != 1 or compact["updated_generation"] != 2

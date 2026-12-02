@@ -162,6 +162,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False):
             if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
                 raise ValueError(f"invalid native {field} measurement")
             release[field] = pin
+    if "goal_create_layouts" in metadata:
+        capability = metadata["goal_create_layouts"]
+        if type(capability) is not int or capability != 1:
+            raise ValueError("unrecognized native goal creation capability")
+        release["goal_create_layouts"] = capability
     network = verified_network_profile(metadata, images[0])
     if network is not None:
         release["native_network"] = network

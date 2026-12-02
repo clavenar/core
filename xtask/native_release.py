@@ -131,6 +131,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "native_checkpoint_status": 1,
         "protected_wasm_reply": 1,
         "offline_goal_policy": 1,
+        "goal_create_layouts": 1,
         "reflex_recipe": 1,
         "extended_tree_template": "ramfs-extended.img",
         "local_checkpoint_template": "local-checkpoint.img",

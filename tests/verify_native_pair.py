@@ -546,6 +546,12 @@ def verify_upgrade(previous, candidate, revision=None):
     report = {}
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
+        if candidate.metadata.get("goal_create_layouts") == 1:
+            report["goal_layout_probe"] = {
+                "previous": verify_goal_layout_probe(previous, directory),
+                "candidate": verify_goal_layout_probe(candidate, directory),
+            }
+            checks.append("goal-layout-probe")
         report["compact_tree"] = verify_tree(previous, candidate, directory)
         report["local_checkpoints"] = [
             verify_checkpoint(previous, candidate, directory),
