@@ -7,6 +7,10 @@ publish = false
 [lib]
 path = "lib.rs"
 
+[[example]]
+name = "goal_layout_probe"
+path = "../../tests/fixtures/goal_layout_probe.rs"
+
 [dependencies]
 clv-abi = { path = "../../crates/clv-abi" }
 clv-wasm = { path = "../../crates/clv-wasm" }

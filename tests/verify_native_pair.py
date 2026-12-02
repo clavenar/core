@@ -513,6 +513,20 @@ def verify_boot(bundle):
         require(guest, "cat /hello.txt", b"Hello from RamFS")
 
 
+def verify_goal_layout_probe(bundle, root):
+    image = build_cargo_example(root / "goal-layout-probe", "goal_layout_probe", target=TARGETS[bundle.arch])
+    with bundle.boot(initrd=image) as guest:
+        boot = guest.read_prompt("goal layout capability probe")
+        digest = sha256(image.read_bytes()).hexdigest()
+        assert f"User ELF measured program=external sha256={digest}".encode() in boot.splitlines()
+        guest.command("run external")
+        status = guest.command("wait external")
+        for code, support in ((0, "available"), (1, "legacy")):
+            if f"external exited 0x{code:016x}".encode() in status.splitlines():
+                return {"probe_sha256": digest, "support": support}
+        raise ValueError(f"{bundle.arch} goal layout capability probe failed: {status!r}")
+
+
 def verify_upgrade(previous, candidate, revision=None):
     if previous.metadata["git_revision"] == candidate.metadata["git_revision"]:
         raise ValueError("a native upgrade requires distinct release revisions")
