@@ -337,6 +337,15 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
                 length = receipt["input_bytes"]
                 workload_matches &= (isinstance(identifier, str) and re.fullmatch(r"[a-f0-9]{32}", identifier)
                                      is not None and type(length) is int and 0 <= length <= 40)
+                if type(length) is int:
+                    maximum = min(maximum, (length + 1) // 2)
+            if "source_machine_id" in receipt:
+                origin = receipt["source_machine_id"]
+                workload_matches &= isinstance(origin, str) and re.fullmatch(r"[a-f0-9]{32}", origin) is not None
+            if "backup_sha256" in receipt:
+                backup = receipt["backup_sha256"]
+                workload_matches &= (isinstance(backup, str) and DIGEST.fullmatch(backup) is not None
+                                     and "source_machine_id" in receipt and "approved_machine_id" in receipt)
             if source is not None:
                 approval = source["approval"]
                 workload_matches &= (value == source["words"]
