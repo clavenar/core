@@ -48,4 +48,5 @@ syscall_numbers! {
     SYS_GOAL_CLOSE = 36,
     SYS_GOAL_CANCEL = 37,
     SYS_AGENT_RUN = 38,
+    SYS_AGENT_STATUS = 39,
 }
