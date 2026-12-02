@@ -304,6 +304,13 @@ directory printed or saved from `machine_run`. The classifier runs in
 an offline guest and returns the sample score `09000000`. The daemon
 uses a private copy of the measured launcher for the life of the runtime.
 
+The package can be staged while the selected service is running. A
+state-checked selection or rollback requires the Hosted ledger lock.
+The installer reports when another process holds that lock. The
+release verifier checks the retained input receipt through activation and
+reissues the approved bytes after rollback. A schema downgrade can restore
+a pinned pre-migration snapshot.
+
 ### Back up Hosted state
 
 Stop the daemon before copying its SQLite ledger. For the packaged
