@@ -1,6 +1,7 @@
 """Verify direct Linux execution with a real local Ollama model and MCP server."""
 
 import argparse
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -21,7 +22,7 @@ def settled(runtime, kind, goal, request):
         sleep(0.05)
 
 
-def verify(launcher, model, ollama_port, mcp_port, expected, *, resources):
+def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, checkpoint=False):
     build_daemon()
     with TemporaryDirectory(prefix="clv-hosted-organizer-") as directory:
         runtime = Path(directory)
@@ -44,7 +45,9 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources):
         plan, tool = "1" * 32, "2" * 32
         args = ("--state", state, "--agents", agents, "--sandbox", profile,
                 "--broker", ROOT / "hosted/broker_effect.py", "--publish-dir", exports)
-        with serve(runtime, *args):
+        checkpoint_digest = None
+        with ExitStack() as daemon:
+            daemon.enter_context(serve(runtime, *args))
             definition, = require(runtime, "definitions", "definitions")["agents"]
             goal = create(runtime, "Review the local greeting", definition=definition["pin"])
             require(runtime, "model-reserve", "model-operation", id=goal, request_id=plan, tokens=token_budget)
@@ -65,6 +68,30 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources):
             grant = require(runtime, "goal-grant-tool-input", "goal-input", id=goal, request_id=tool)
             digest = sha256(expected.encode()).hexdigest()
             assert grant["input"]["sha256"] == digest, grant
+            if checkpoint:
+                paused = require(runtime, "goal-pause", "goal", id=goal)["goal"]
+                generation = paused["checkpoint_generation"]
+                manifest = require(runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+                checkpoint_digest = manifest["sha256"]
+                proof = {"generation": generation, "checkpoint_sha256": checkpoint_digest}
+                claim = require(runtime, "checkpoint-claim", "checkpoint", id=goal, **proof)
+                daemon.close()
+                daemon.enter_context(serve(runtime, *args))
+                assert require(runtime, "checkpoint-inspect", "checkpoint", id=goal) == claim
+                assert require(runtime, "goal-status", "goal", id=goal)["goal"] == paused
+                resumed = require(runtime, "goal-resume", "goal", id=goal,
+                                  claim_id=claim["checkpoint"]["claim"]["id"], **proof)
+                assert resumed["goal"]["state"] == "ready"
+                discarded = require(runtime, "goal-input-status", "goal-input", id=goal)["input"]
+                assert discarded == grant["input"] | {"state": "discarded"}
+                restored = require(runtime, "goal-grant-tool-input", "goal-input", id=goal, request_id=tool)
+                assert restored["input"] == grant["input"] | {"grant_id": restored["input"]["grant_id"]}
+                assert restored["input"]["grant_id"] != grant["input"]["grant_id"]
+                assert require(runtime, "model-dispatch", "model-operation",
+                               id=goal, request_id=plan) == model_receipt
+                assert require(runtime, "tool-dispatch", "tool-operation",
+                               id=goal, request_id=tool) == tool_receipt
+
             require(runtime, "goal-start", "goal", id=goal)
             completed = await_outcome(runtime, goal)
             assert completed["state"] == "succeeded"
@@ -97,7 +124,8 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources):
 
         return {"goal": goal, "measured_tokens": measured, "confirmed_tool_calls": 1,
                 "worker_sha256": sandbox["worker"]["sha256"], "output_sha256": digest,
-                "review_sha256": approval, "resource_accounting": resources}
+                "review_sha256": approval, "resource_accounting": resources,
+                "checkpoint_sha256": checkpoint_digest}
 
 
 if __name__ == "__main__":
@@ -108,6 +136,7 @@ if __name__ == "__main__":
     arguments.add_argument("--mcp-port", type=int, required=True)
     arguments.add_argument("--expected-text", default="Hello from MCP")
     arguments.add_argument("--resources", action="store_true", help="use a delegated cgroup v2 service")
+    arguments.add_argument("--checkpoint", action="store_true", help="resume after a daemon restart")
     args = arguments.parse_args()
     print(json.dumps(verify(args.bubblewrap, args.ollama_model, args.ollama_port, args.mcp_port,
-                            args.expected_text, resources=args.resources)))
+                            args.expected_text, resources=args.resources, checkpoint=args.checkpoint)))
