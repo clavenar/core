@@ -419,16 +419,29 @@ impl HttpsConnection<'_, '_> {
             return Err(Failure::UnexpectedBody);
         }
 
-        let mut stream = tls.close().map_err(|(_, error)| error)?;
-        stream.socket().close();
-        while !matches!(
-            stream.socket().state(),
-            tcp::State::Closed | tcp::State::TimeWait
-        ) {
-            stream.wait().map_err(TlsError::Io)?;
+        let shutdown = finish_connection(tls);
+        // Framing and authentication settle a complete response before the
+        // peer closes TCP. A lost close notification cannot truncate it.
+        if result.is_ok() {
+            result
+        } else {
+            shutdown.and(result)
         }
-        result
     }
+}
+
+fn finish_connection(
+    tls: TlsConnection<'_, TcpStream<'_, '_>, Aes128GcmSha256>,
+) -> Result<(), Failure> {
+    let mut stream = tls.close().map_err(|(_, error)| error)?;
+    stream.socket().close();
+    while !matches!(
+        stream.socket().state(),
+        tcp::State::Closed | tcp::State::TimeWait
+    ) {
+        stream.wait().map_err(TlsError::Io)?;
+    }
+    Ok(())
 }
 
 fn resolve_peer(
