@@ -1,0 +1,61 @@
+"""Start an installed Hosted release as a systemd user service and restart it."""
+
+import argparse
+import json
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from test_clavenard import ROOT, create, require
+
+
+def install(bundle, prefix, pin):
+    installed = run(["python3", "-B", ROOT / "xtask/hosted_release.py", "--install", bundle,
+                     "--prefix", prefix, "--manifest-sha256", pin, "--activate"],
+                    capture_output=True, check=True, timeout=15)
+    receipt = json.loads(installed.stdout)
+    assert receipt["activated"] and receipt["manifest_sha256"] == pin, receipt
+    return prefix / "current"
+
+
+def verify(bundle, pin):
+    with TemporaryDirectory(prefix="clv-hosted-service-") as directory:
+        root = Path(directory)
+        release = install(bundle, root / "prefix", pin)
+        daemon = release / "bin/clavenard"
+        service = release / "hosted/systemd/clavenard.service"
+        config = release / "hosted/systemd/service.json"
+        runtime, state = root / "run", root / "state"
+        identification = "clv-hosted-verify-" + uuid4().hex[:12]
+        unit = identification + ".service"
+        content = service.read_text()
+        # The transient unit uses the shipped service properties and private test directories.
+        checked = ("Type", "NotifyAccess", "Delegate", "DelegateSubgroup", "KillMode", "UMask",
+                   "TimeoutStartSec", "TimeoutStopSec", "Restart")
+        properties = [f"--property={line}" for line in content.splitlines()
+                      if "=" in line and line.split("=", 1)[0] in checked]
+        assert len(properties) == len(checked)
+        command = ["systemd-run", "--user", "--quiet", "--collect", "--unit", identification,
+                   *properties, daemon, "serve", runtime, "--state", state, "--config", config]
+        try:
+            run(command, check=True, timeout=14)
+            features = require(runtime, "features", "features")
+            assert features["persistent_goals"] and features["backend"] == "linux", features
+            goal = create(runtime, "Installed Hosted service")
+            run(["systemctl", "--user", "restart", unit], check=True, timeout=14)
+            record = require(runtime, "goal-status", "goal", id=goal)
+            assert record["goal"]["state"] == "ready", record
+            require(runtime, "goal-close", "goal", id=goal)
+            packet = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+            return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"]}
+        finally:
+            run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=10)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--manifest-sha256", required=True)
+    args = parser.parse_args()
+    print(json.dumps(verify(args.bundle, args.manifest_sha256), sort_keys=True))
