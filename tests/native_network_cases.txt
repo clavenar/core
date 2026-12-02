@@ -19,3 +19,4 @@ tls https_response_chunked_bad_delimiter
 tls https_response_chunked_too_large
 tls https_response_conflicting_framing
 tls https_response_forbidden
+tls https_response_informational_framing
