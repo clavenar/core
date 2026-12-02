@@ -52,6 +52,8 @@ pub struct SandboxInfo {
     profile: String,
     worker_sha256: String,
     #[serde(default)]
+    policy_sha256: String,
+    #[serde(default)]
     workspace_bytes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limits: Option<ResourceLimits>,
@@ -187,6 +189,16 @@ impl Sandbox {
                 "the profile requires a native static ELF64 worker",
             ));
         }
+        let mut policy = Sha256::new();
+        policy.update(b"clavenar-linux-static-policy-v1\0");
+        policy.update(serde_json::to_vec(&(
+            &digest,
+            &profile.arguments,
+            profile.limits,
+            profile.syscalls,
+            WORKSPACE_BYTES,
+        ))?);
+        let policy_sha256 = format!("{:x}", policy.finalize());
         let filter = seal_bytes(c"clavenar-syscalls", &profile.syscalls.filter()?)?;
         Ok(Self {
             launcher: profile.launcher,
@@ -197,6 +209,7 @@ impl Sandbox {
             info: SandboxInfo {
                 profile: "linux-static-v1".into(),
                 worker_sha256: digest,
+                policy_sha256,
                 workspace_bytes: WORKSPACE_BYTES,
                 limits: profile.limits,
                 syscalls: profile.syscalls,
@@ -206,6 +219,10 @@ impl Sandbox {
 
     pub fn info(&self) -> SandboxInfo {
         self.info.clone()
+    }
+
+    pub fn policy_sha256(&self) -> &str {
+        &self.info.policy_sha256
     }
 
     pub fn worker_sha256(&self) -> &str {

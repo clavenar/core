@@ -1239,6 +1239,27 @@ class SandboxTest(unittest.TestCase):
                             generation=receipt["generation"])["watch"]
             self.assertEqual(final, receipt | {"state": "collected", "counter_end": 32})
 
+    def test_publication_provenance_includes_the_approved_sandbox_policy(self):
+        state = self.runtime / "state"
+        exports = self.runtime / "exports"
+        settings = self.runtime / "profile.json"
+        profile = {"version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
+                   "worker": {"file": str(self.worker), "sha256": self.worker_pin}}
+        args = "--sandbox", settings, "--state", state, "--publish-dir", exports
+        settings.write_text(json.dumps(profile))
+        with serve(self.runtime, *args):
+            goal_id = create(self.runtime)
+            policy = require(self.runtime, "features", "features")["sandbox"]["policy_sha256"]
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["sandbox_sha256"], policy)
+        settings.write_text(json.dumps(profile | {"arguments": ["workspace"]}))
+        with serve(self.runtime, *args):
+            current = require(self.runtime, "features", "features")["sandbox"]
+            self.assertEqual(current["worker_sha256"], self.worker_pin)
+            self.assertNotEqual(current["policy_sha256"], policy)
+            staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target="wrapped.bin")
+            self.assertEqual(staged["receipt"]["scope"]["sandbox_sha256"], policy)
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

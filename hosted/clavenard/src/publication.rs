@@ -40,6 +40,15 @@ pub struct ReviewScope {
     pub worker_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_sha256: Option<String>,
+}
+
+pub struct ReviewOrigin {
+    pub tool: Option<ToolEvidence>,
+    pub worker_sha256: Option<String>,
+    pub input_sha256: Option<String>,
+    pub sandbox_sha256: Option<String>,
 }
 
 impl ReviewScope {
@@ -116,9 +125,7 @@ impl PublicationRoot {
         id: GoalId,
         target: String,
         output: &[u8],
-        tool: Option<ToolEvidence>,
-        worker_sha256: Option<String>,
-        input_sha256: Option<String>,
+        origin: ReviewOrigin,
     ) -> io::Result<Publication> {
         let scope = ReviewScope {
             id,
@@ -126,9 +133,10 @@ impl PublicationRoot {
             directory: self.identity.clone(),
             output_sha256: format!("{:x}", Sha256::digest(output)),
             bytes: u16::try_from(output.len()).map_err(io::Error::other)?,
-            tool,
-            worker_sha256,
-            input_sha256,
+            tool: origin.tool,
+            worker_sha256: origin.worker_sha256,
+            input_sha256: origin.input_sha256,
+            sandbox_sha256: origin.sandbox_sha256,
         };
         Ok(Publication {
             review_sha256: review_sha256(&scope)?,
