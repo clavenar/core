@@ -84,3 +84,4 @@ mcp-routed checkpoint_generation_replacement
 mcp-routed checkpoint_hello_complete
 mcp-routed checkpoint_hello_short_budget
 mcp-routed checkpoint_hello_tool_error
+mcp-routed checkpoint_interrupted_recovery_and_cancel
