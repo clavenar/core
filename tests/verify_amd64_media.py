@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import re
 from shutil import copyfile
-from subprocess import check_output
+from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
 from test_amd64 import ROOT, boot_until, pci_disk
@@ -237,14 +237,39 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
               "--workers", "2", "--tree-from-machine", approved]
     receipts = []
     if measured:
-        merge = [*command, "--merge-output", output]
+        coordinator = scratch / "file-coordinator"
+        coordinator.mkdir(mode=0o700)
+        source = coordinator / "approved-tree"
+        owner_action("--restore-tree-backup", scratch / "managed-tree-backup.json",
+                     "--backup-sha256", tree["backup_sha256"], "--machine-dir", source)
+        review_tree(source, tree["tree_sha256"])
+        merge = [*command, "--merge-output", output, "--tree-from-machine", source]
+        packages = []
         for index in range(2):
             shard = scratch / f"file-shard-{index}"
             executed = check_output([*launch, "--output", shard, "--shard", str(index), "2"], timeout=50)
             result = json.loads(executed)
-            merge.extend(["--merge-report", shard / "report.json", result["report_sha256"]])
+            package = coordinator / f"shard-{index}.json"
+            exported = check_output([*command, "--shard", str(index), "2", "--tree-from-machine", approved,
+                                     "--verify-report", shard / "report.json", "--report-sha256", result["report_sha256"],
+                                     "--verify-records", shard, "--export-shard", package], timeout=10)
+            pin = json.loads(exported)["shard_sha256"]
+            packages.append((package, pin))
+            merge.extend(["--merge-shard", package, pin])
             receipts.extend(["--verify-records", shard])
         report = json.loads(check_output(merge, timeout=10))
+        if report["source_shards"] != [pin for _, pin in packages]:
+            raise ValueError("the coordinator report differs from the transferred shard packages")
+        malformed = json.loads(packages[0][0].read_bytes())
+        malformed["machine_records"].pop(next(iter(malformed["machine_records"])))
+        missing_record = coordinator / "missing-record.json"
+        encoded = json.dumps(malformed, sort_keys=True).encode()
+        missing_record.write_bytes(encoded)
+        denied = run([*command, "--tree-from-machine", source,
+                      "--merge-shard", missing_record, sha256(encoded).hexdigest(),
+                      "--merge-shard", *packages[1]], capture_output=True, timeout=10)
+        if denied.returncode == 0 or b"rank shard has missing or extra machine records" not in denied.stderr:
+            raise ValueError("the coordinator admitted a shard with a missing machine record")
     else:
         limits = ("--resources",) if resources else ()
         report = json.loads(check_output([*launch, "--output", output, *limits], timeout=50))

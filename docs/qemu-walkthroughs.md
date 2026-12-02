@@ -291,6 +291,38 @@ plans support an optional archive pin and delegate cgroup measurements
 through `--resources`. Their reports can be checked with `--verify-report`
 and `--tree-from-machine`.
 
+### Transfer measured shard results
+
+Run the measured plan on each worker with its own `--shard INDEX TOTAL`.
+For shard 0 of two, set `results` to its output directory and `report_pin`
+to its printed `report_sha256`. Export the exact report and machine
+records as one package.
+
+```sh
+python3 -B xtask/rank_experiment.py "$plan" --shard 0 2 \
+  --tree-from-machine "$approved_tree" \
+  --verify-report "$results/report.json" --report-sha256 "$report_pin" \
+  --verify-records "$results" --export-shard shard-0.json
+```
+
+Repeat for shard 1 and transfer the two packages with their printed
+`shard_sha256` pins. On the coordinator, restore and approve the same
+pinned archive in `coordinator_tree`. Set `shard0_pin` and `shard1_pin`
+to the approved package digests and choose a new `merged` directory.
+[Restore and approve a tree](#back-up-and-recover-an-approved-native-tree)
+
+```sh
+python3 -B xtask/rank_experiment.py "$plan" \
+  --tree-from-machine "$coordinator_tree" \
+  --merge-shard shard-0.json "$shard0_pin" \
+  --merge-shard shard-1.json "$shard1_pin" --merge-output "$merged"
+```
+
+The coordinator checks each package, reconstructs the trial results from
+the measured records, and matches them against its recovered file and
+the plan's boot pins. The merged report keeps the package and report
+digests in shard order.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

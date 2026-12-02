@@ -1,6 +1,7 @@
 """Validate a bounded standalone rank experiment against measured native releases."""
 
 import argparse
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from hashlib import sha256
@@ -21,12 +22,16 @@ sys.path.insert(0, str(PLATFORM))
 
 from boot_bundle import boot_bundle
 from host_json import decode_json
-from machine_artifact import approved_tree_seed
+from machine_artifact import approved_tree_seed, install_verified
 from machine_goal import INPUT_METRICS, public_rank_result
 from machine_record import read_status, sync_directory
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
+MAX_REPORT_BYTES = 16384
+MAX_MACHINE_RECORD_BYTES = 16384
+MAX_SHARD_BYTES = 4 * (MAX_TRIALS * ((MAX_MACHINE_RECORD_BYTES + 2) // 3)
+                       + (MAX_REPORT_BYTES + 2) // 3) + 4096
 WORD_COUNTER, MAX_WORD_INPUT_BYTES = INPUT_METRICS["words"]
 HOST_LIMITS = {"pids_max": 32, "memory_bytes": 384 * 1024**2, "swap_bytes": 0, "cpu_percent": 100}
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -203,7 +208,11 @@ def measure(trial, bundle, module, directory, resources, boot, source):
 
 
 def confirm_record(trial, directory, module, resources, elapsed, boot, source, stdout=None):
-    data = read_regular(directory / "machine.json", 16384)
+    data = read_regular(directory / "machine.json", MAX_MACHINE_RECORD_BYTES)
+    return confirm_record_bytes(trial, data, module, resources, elapsed, boot, source, stdout)
+
+
+def confirm_record_bytes(trial, data, module, resources, elapsed, boot, source, stdout=None):
     receipt = decode_json(data)
     observed = confirm(trial, receipt, module, resources, elapsed, boot, source, stdout)
     return observed | {"machine_record_sha256": sha256(data).hexdigest()}
@@ -403,14 +412,62 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
         report["report_sha256"] = report_pin
 
 
-def load_report(path, expected):
-    data = read_regular(path, 16384)
+def read_pinned_report(path, expected):
+    data = read_regular(path, MAX_REPORT_BYTES)
     if sha256(data).hexdigest() != expected:
         raise ValueError("rank report SHA-256 differs")
+    return data
+
+
+def parse_report(data):
     record = decode_json(data)
     if not isinstance(record, dict):
         raise ValueError("expected a rank report object")
     return record
+
+
+def load_report(path, expected):
+    return parse_report(read_pinned_report(path, expected))
+
+
+def decode_shard_bytes(encoded, limit):
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((limit + 2) // 3):
+        raise ValueError("invalid encoded rank shard evidence")
+    data = b64decode(encoded, validate=True)
+    if len(data) > limit or b64encode(data).decode("ascii") != encoded:
+        raise ValueError("invalid encoded rank shard evidence")
+    return data
+
+
+def load_shard(path, expected):
+    data = read_regular(path, MAX_SHARD_BYTES)
+    if sha256(data).hexdigest() != expected:
+        raise ValueError("rank shard SHA-256 differs")
+    document = decode_json(data)
+    if (not isinstance(document, dict) or set(document) != {"version", "report", "machine_records"}
+            or type(document["version"]) is not int or document["version"] != 1):
+        raise ValueError("expected a version 1 rank shard package")
+    encoded = document["machine_records"]
+    if not isinstance(encoded, dict) or not 1 <= len(encoded) <= MAX_TRIALS:
+        raise ValueError("invalid rank shard machine records")
+    report = decode_shard_bytes(document["report"], MAX_REPORT_BYTES)
+    records = {name: decode_shard_bytes(data, MAX_MACHINE_RECORD_BYTES) for name, data in encoded.items()}
+    return parse_report(report), sha256(report).hexdigest(), records
+
+
+def export_shard(path, report, records):
+    encoded = report_bytes({
+        "version": 1,
+        "report": b64encode(report).decode("ascii"),
+        "machine_records": {name: b64encode(data).decode("ascii") for name, data in records.items()},
+    })
+
+    def confirm(existing):
+        if read_regular(existing, MAX_SHARD_BYTES) != encoded:
+            raise ValueError("existing file differs from the requested rank shard")
+
+    install_verified(path, encoded, confirm, 0o600)
+    return sha256(encoded).hexdigest()
 
 
 def valid_file_result(receipt, selected, source):
@@ -488,6 +545,12 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         workers, elapsed = confirmed.get("workers"), confirmed.get("elapsed_ns")
         if type(workers) is not int or workers not in (1, 2) or type(elapsed) is not int or elapsed <= 0:
             raise ValueError("invalid rank report execution measurements")
+    if "source_shards" in confirmed:
+        shards = confirmed["source_shards"]
+        if (report.get("measured_resources") is not True or "source_reports" not in confirmed
+                or not isinstance(shards, list) or len(shards) != len(confirmed["source_reports"])
+                or not all(valid_digest(pin) for pin in shards) or len(set(shards)) != len(shards)):
+            raise ValueError("invalid rank shard package pins")
     entries = confirmed["trials"]
     if not isinstance(entries, list) or len(entries) != len(trials):
         raise ValueError("rank report has missing or extra trials")
@@ -522,23 +585,32 @@ def verify_report(confirmed, report, trials, boots=None, source=None):
         raise ValueError("the repeated platform measurements differ from their trials")
 
 
-def verify_machine_records(directories, trials, report, source):
+def read_machine_records(directories, trials):
     if len(directories) > len(trials):
         raise ValueError("too many machine receipt directories")
     directories = [directory.absolute() for directory in directories]
     for directory in directories:
         private_directory(directory)
-    for trial, receipt in zip(trials, report["trials"], strict=True):
+    records = {}
+    for trial in trials:
         matches = [directory / trial.name for directory in directories if os.path.lexists(directory / trial.name)]
         if len(matches) != 1:
             raise ValueError(f"expected one local machine receipt for {trial.name}")
         directory, = matches
         private_directory(directory)
+        records[trial.name] = read_regular(directory / "machine.json", MAX_MACHINE_RECORD_BYTES)
+    return records
+
+
+def verify_machine_records(records, trials, report, source):
+    if records.keys() != {trial.name for trial in trials}:
+        raise ValueError("rank shard has missing or extra machine records")
+    for trial, receipt in zip(trials, report["trials"], strict=True):
         boot = trial.boot | {"offline_goal_policy": 1}
-        local = confirm_record(trial, directory, report["module_sha256"], True,
-                               receipt.get("elapsed_ns"), boot, source)
+        local = confirm_record_bytes(trial, records[trial.name], report["module_sha256"], True,
+                                     receipt.get("elapsed_ns"), boot, source)
         if local != receipt:
-            raise ValueError(f"the local machine receipt for {trial.name} differs from the pinned report")
+            raise ValueError(f"the machine receipt for {trial.name} differs from the pinned report")
 
 
 def shard_trials(trials, index, total):
@@ -547,15 +619,19 @@ def shard_trials(trials, index, total):
     return trials[index::total]
 
 
-def merge_reports(inputs, report, trials):
+def merge_reports(inputs, report, trials, *, packaged=False, source=None):
     total = len(inputs)
     if not 2 <= total <= len(trials):
         raise ValueError("merge requires one report per shard")
     pinned = {}
+    packages = {}
     seen_machines = set()
     merged = {}
-    for path, digest in inputs:
-        record = load_report(Path(path), digest)
+    for path, pin in inputs:
+        if packaged:
+            record, digest, records = load_shard(Path(path), pin)
+        else:
+            record, digest = load_report(Path(path), pin), pin
         shard = record.get("shard")
         if (not isinstance(shard, dict) or set(shard) != {"index", "total"}
                 or type(shard["index"]) is not int or type(shard["total"]) is not int
@@ -565,7 +641,10 @@ def merge_reports(inputs, report, trials):
         subset = shard_trials(trials, index, total)
         if index in pinned:
             raise ValueError("duplicate rank report shard")
-        verify_report(record, report | {"shard": shard}, subset)
+        verify_report(record, report | {"shard": shard}, subset, source=source)
+        if packaged:
+            verify_machine_records(records, subset, record, source)
+            packages[index] = pin
         pinned[index] = digest
         for result in record["trials"]:
             machine = result["machine_id"]
@@ -576,9 +655,11 @@ def merge_reports(inputs, report, trials):
     entries = [merged[trial.name] for trial in trials]
     result = report | {"source_reports": [pinned[i] for i in range(total)],
                        "trials": entries, "comparisons": compare(entries)}
+    if packaged:
+        result["source_shards"] = [packages[i] for i in range(total)]
     if report.get("measured_resources") is True:
         result["repeated_measurements"] = repeated_measurements(entries)
-    verify_report(result, report, trials)
+    verify_report(result, report, trials, source=source)
     return result
 
 
@@ -598,8 +679,12 @@ def main():
                         help="verify the measured machine receipts from this local run directory")
     parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
                         help="run one deterministic zero-based partition of the plan")
-    parser.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
-                        help="verify and merge one report per planned shard")
+    parser.add_argument("--export-shard", type=Path, help="export a verified shard and its machine records")
+    merge = parser.add_mutually_exclusive_group()
+    merge.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
+                       help="verify and merge one report per planned shard")
+    merge.add_argument("--merge-shard", action="append", nargs=2, metavar=("FILE", "SHA256"),
+                       help="verify and merge one transportable package per planned shard")
     parser.add_argument("--merge-output", type=Path, help="retain the merged receipt in a new private directory")
     options = parser.parse_args()
     if options.resume and options.output is None:
@@ -608,9 +693,14 @@ def main():
         parser.error("verify a saved report with its SHA-256 and without --output")
     if options.verify_records and (options.verify_report is None or options.tree_from_machine is None):
         parser.error("--verify-records requires a pinned report and approved file input")
-    if options.merge_output and not options.merge_report:
-        parser.error("--merge-output requires --merge-report")
-    if options.merge_report and (options.output or options.verify_report or options.shard):
+    if options.export_shard and (not options.verify_records or options.shard is None or options.shard[1] < 2):
+        parser.error("--export-shard requires a verified partition of a multi-shard plan")
+    if options.merge_shard and options.tree_from_machine is None:
+        parser.error("--merge-shard requires --tree-from-machine to verify the approved input")
+    merge_inputs = options.merge_report or options.merge_shard
+    if options.merge_output and not merge_inputs:
+        parser.error("--merge-output requires --merge-report or --merge-shard")
+    if merge_inputs and (options.output or options.verify_report or options.shard):
         parser.error("merge reports independently of local execution")
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
@@ -619,8 +709,8 @@ def main():
         plan_sha256, trials, declared, selected, measured = read_plan(options.plan)
         if measured:
             options.resources = True
-        elif options.verify_records:
-            raise ValueError("local machine receipts require a measured file plan")
+        elif options.verify_records or options.merge_shard:
+            raise ValueError("verifying machine receipts requires a measured file plan")
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a file experiment plan")
         source = None
@@ -631,11 +721,11 @@ def main():
             report["measured_resources"] = True
         if selected is not None:
             report["input"] = selected
-        if options.merge_report:
+        if merge_inputs:
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
             report["module_sha256"] = declared
-            merged = merge_reports(options.merge_report, report, trials)
+            merged = merge_reports(merge_inputs, report, trials, packaged=bool(options.merge_shard), source=source)
             if options.merge_output:
                 directory = options.merge_output.absolute()
                 directory.mkdir(mode=0o700)
@@ -660,11 +750,15 @@ def main():
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module
         if options.verify_report is not None:
-            confirmed = load_report(options.verify_report, options.report_sha256)
+            encoded = read_pinned_report(options.verify_report, options.report_sha256)
+            confirmed = parse_report(encoded)
             verify_report(confirmed, report, trials, boots, source)
             report = confirmed | {"report_sha256": options.report_sha256}
             if options.verify_records:
-                verify_machine_records(options.verify_records, trials, report, source)
+                records = read_machine_records(options.verify_records, trials)
+                verify_machine_records(records, trials, report, source)
+                if options.export_shard:
+                    report["shard_sha256"] = export_shard(options.export_shard.absolute(), encoded, records)
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
