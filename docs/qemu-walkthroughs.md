@@ -2083,6 +2083,16 @@ approval of the restored tree before another guest can use it. The next
 guest can inspect the resulting provenance in `input_tree.publication`.
 [Verify and restore a tree backup](#back-up-and-recover-an-approved-native-tree)
 
+A native bundle that includes `text_bytes.wasm` can run
+`--run-goal measure-input` with `--tree-from-machine`,
+`--tree-sha256`, and `--tree-file /work/reviewed-note.txt`. The
+recipe verifies the pinned module and recovered stdin, then records
+the four-byte result and its audit. It writes the module into the
+guest's temporary RamFS and attaches the approved journal read-only.
+With a matching Hosted package, the paired verifier also accepts
+`--hosted-bundle`, `--hosted-sha256`, and `--bubblewrap`. Add
+`--json` to record the matched measurements.
+
 ### Call MCP across a Linux route
 
 Run the host commands from `core` in one Linux Bash session. This walkthrough

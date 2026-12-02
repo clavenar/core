@@ -411,6 +411,13 @@ embedded measurements and read-only recovery from USB. Supply the
 previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
 
+To qualify the standalone organizer as part of this deployment, use
+TLS builds of both native bundles and add `--native-tap "$native_tap"`.
+Run in the namespace that owns the TAP with the approved MCP peer
+available. The report compares the same approved file and Wasm result
+from both offline native guests and the Hosted worker.
+[Standalone organizer walkthrough](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.
