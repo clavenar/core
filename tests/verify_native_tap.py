@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle, verify_release_files
-from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL, ORGANIZER_OUTPUT, ORGANIZER_SOURCE
+from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL
 from native_tap import tap_name
 
 
@@ -67,7 +67,7 @@ def archive_and_restore(root, producer, machine, saved):
     return restored, recovery
 
 
-def restore_organizer_tree(producer, machine, tree, expected):
+def restore_organizer_tree(producer, machine, tree, guest_path, expected):
     pin = tree["sha256"]
     archive = producer.with_suffix(".backup.json")
     receipt = status("--backup-tree", producer, "--tree-sha256", pin, "--output", archive)
@@ -75,7 +75,7 @@ def restore_organizer_tree(producer, machine, tree, expected):
     assert sha256(archive.read_bytes()).hexdigest() == backup_pin
     verified = status("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
     assert verified["tree"]["batch_sha256"] == tree["batch_sha256"]
-    assert verified["files"] == [{"path_hex": ORGANIZER_OUTPUT.encode("ascii").hex(),
+    assert verified["files"] == [{"path_hex": guest_path.encode("ascii").hex(),
                                   "sha256": sha256(expected).hexdigest(), "bytes": len(expected)}]
     assert status("--cancel-machine", producer)["tree"]["state"] == "revoked"
     assert not (producer / "tree.img").exists()
@@ -87,16 +87,19 @@ def restore_organizer_tree(producer, machine, tree, expected):
     return restored, recovery["machine_id"]
 
 
-def recover_organizer(producer, machine, consumer, target_args, recover_backup):
+def recover_organizer(producer, machine, consumer, target_args, recover_backup, workload):
     artifact, tree, goal = machine["artifact"], machine["tree"], machine["goal"]
-    expected = ORGANIZER_SOURCE.encode("ascii") + b"\r\n"
-    assert artifact["state"] == "pending" and artifact["guest_path"] == ORGANIZER_OUTPUT, artifact
+    expected = workload["text"].encode("ascii") + b"\r\n"
+    guest_path = "/work/" + workload["destination"]
+    assert goal["input_sha256"] == workload["input_sha256"] == sha256(expected).hexdigest()
+    assert goal["source_path"] == "/work/" + workload["source_name"]
+    assert artifact["state"] == "pending" and artifact["guest_path"] == guest_path, artifact
     artifact_pin = artifact["sha256"]
     assert artifact_pin == sha256(expected).hexdigest() and (producer / "candidate.bin").read_bytes() == expected
     assert status("--approve-artifact", producer, "--artifact-sha256", artifact_pin)["artifact"]["state"] == "approved"
     exported = producer.with_suffix(".artifact")
     output = status("--export-artifact", producer, "--artifact-sha256", artifact_pin, "--output", exported)
-    assert output == {"machine_id": machine["machine_id"], "guest_path": ORGANIZER_OUTPUT,
+    assert output == {"machine_id": machine["machine_id"], "guest_path": guest_path,
                       "sha256": artifact_pin, "bytes": len(expected)}
     assert exported.read_bytes() == expected
     assert len({goal["child_id"], goal["reviewer_id"], goal["monitor_id"]}) == 3, goal
@@ -109,7 +112,7 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup):
     assert approved["tree"]["state"] == "approved"
     source, source_id = producer, machine["machine_id"]
     if recover_backup:
-        source, source_id = restore_organizer_tree(producer, machine, tree, expected)
+        source, source_id = restore_organizer_tree(producer, machine, tree, guest_path, expected)
     run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
          "--run-goal", "inspect-tree", "--tree-from-machine", source, "--tree-sha256", pin],
         cwd=ROOT, check=True, timeout=25)
@@ -145,7 +148,12 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             expected = {"reply": reply} if failure is None else {"expected_failure": failure}
             definition = NATIVE_ORGANIZER_GOAL if organizer else "native-record-search"
             persistence = ("--retain-tree",) if organizer else ("--scratch-checkpoint", "--retain-checkpoint")
-            spec.write_text(json.dumps({"schema": 1, "definition": definition, "peer": peer, **expected}))
+            workload = {"schema": 1, "definition": definition, "peer": peer, **expected}
+            if organizer:
+                text = "Hello from the paired organizer"
+                workload.update(source_name="draft.txt", destination="reviewed-note.txt", text=text,
+                                input_sha256=sha256(text.encode("ascii") + b"\r\n").hexdigest())
+            spec.write_text(json.dumps(workload))
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *source_args, "--native-tap", tap,
                  "--goal-spec", spec, "--goal-sha256", sha256(spec.read_bytes()).hexdigest(), *persistence],
                 cwd=ROOT, check=True, timeout=25)
@@ -154,7 +162,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert machine["broker_session"] is None and not (producer / "broker.sqlite3").exists()
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
             if organizer:
-                recover_organizer(producer, machine, consumer, target_args, recover_backup)
+                recover_organizer(producer, machine, consumer, target_args, recover_backup, workload)
                 verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                       tap, peer, reply, definition, persistence)
                 print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)

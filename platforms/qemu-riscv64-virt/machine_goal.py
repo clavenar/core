@@ -241,7 +241,6 @@ SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RE
 NATIVE_CHECKPOINT_GOAL = "native-record-search"
 NATIVE_ORGANIZER_GOAL = "native-organize"
 ORGANIZER_SOURCE = "approved Hello from work"
-ORGANIZER_OUTPUT = "/work/final.txt"
 NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call",
                 NATIVE_CHECKPOINT_GOAL: "mcp-call", NATIVE_ORGANIZER_GOAL: "mcp-call"}
 NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
