@@ -315,3 +315,8 @@ fn external_reviewer_requires_the_extended_layout() {
     let request = decode_goal_fields(7, 17, &[(2, flags)]).unwrap();
     assert!(request.policy.required_reviewer == Some(clv_abi::Program::External));
 }
+
+#[test]
+fn external_reviewer_requires_review_flag() {
+    assert!(decode_goal_fields(7, 17, &[(2, 1 << 17)]).is_none());
+}
