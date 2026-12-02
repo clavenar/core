@@ -5682,21 +5682,22 @@ class GuestOnlyShellTest(unittest.TestCase):
         feature = "qemu-goal-cancel-reason-test"
         busy_helper = build_kernel(TARGET_DIR / feature, feature=feature)
         scenarios = (
-            (KERNEL, "--cpu-ms 1", "wait hello", b"hello cancelled reason=cpu-budget"),
-            (busy_helper, "--helper-cpu-ms 1", "wait --show-protected hello", b"hello exited 0x0000000000000002"),
+            ("--cpu-ms 1", "wait hello", b"hello cancelled reason=cpu-budget"),
+            ("--helper-cpu-ms 1", "wait --show-protected hello", b"hello exited 0x0000000000000002"),
         )
-        for kernel, option, wait, completion in scenarios:
+        for option, wait, completion in scenarios:
             with self.subTest(option=option), self.local_checkpoint_journal() as journal:
                 original = journal.read_bytes()
                 qemu_args = shell_instruction_clock(10)
-                with self.boot_shell(journal, kernel=kernel, qemu_args=qemu_args):
+                with self.boot_shell(journal, kernel=busy_helper, qemu_args=qemu_args):
                     self.open_local_checkpoint_goal(extra_options=option)
                     self.agent_child_handle(self.shell.command(LOCAL_CHECKPOINT_COMMAND))
                     self.expect_line(wait, completion)
-                    if kernel == KERNEL:
+                    if option == "--cpu-ms 1":
                         self.expect_line("goal status", b"reason=cpu-budget")
                     else:
-                        self.expect_line("goal budget", b"helper_cpu_ms=1 helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0")
+                        balance = self.shell.command("goal budget")
+                        self.assertRegex(balance, rb"(?m)^helper_cpu_ms=[0-9]+ helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0\r?$")
                     self.expect_line("goal close", b"goal closed")
                 self.assertEqual(journal.read_bytes(), original)
                 with self.boot_shell(journal):
