@@ -1,4 +1,4 @@
-"""Verify one native MCP call per packaged target and recover both results offline."""
+"""Verify paired native MCP checkpoints or reviewed publications and recover them offline."""
 
 import argparse
 from hashlib import sha256
@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle, verify_release_files
-from machine_goal import NATIVE_FAILURE_REPLIES
+from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL, ORGANIZER_OUTPUT, ORGANIZER_SOURCE
 from native_tap import tap_name
 
 
@@ -64,7 +64,32 @@ def archive_and_restore(root, producer, machine, saved):
     return restored, recovery
 
 
-def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None, recover_backup=False):
+def recover_organizer(producer, machine, consumer, target_args):
+    artifact, tree, goal = machine["artifact"], machine["tree"], machine["goal"]
+    expected = ORGANIZER_SOURCE.encode("ascii") + b"\r\n"
+    assert artifact["state"] == "pending" and artifact["guest_path"] == ORGANIZER_OUTPUT, artifact
+    assert artifact["sha256"] == sha256(expected).hexdigest() and (producer / "candidate.bin").read_bytes() == expected
+    assert len({goal["child_id"], goal["reviewer_id"], goal["monitor_id"]}) == 3, goal
+    assert tree["state"] == "pending" and tree["revision"] == goal["publication_revision"], tree
+    assert tree["batch_sha256"] == goal["batch_sha256"], tree
+    saved = (producer / "tree.img").read_bytes()
+    pin = tree["sha256"]
+    assert sha256(saved).hexdigest() == pin
+    approved = status("--approve-tree", producer, "--tree-sha256", pin)
+    assert approved["tree"]["state"] == "approved"
+    run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
+         "--run-goal", "inspect-tree", "--tree-from-machine", producer, "--tree-sha256", pin],
+        cwd=ROOT, check=True, timeout=25)
+    observed = status("--machine-status", consumer)
+    assert observed["state"] == "finished" and observed["transport"] == "standalone", observed
+    assert observed["broker_session"] is None and observed["storage"]["state"] == "unchanged", observed
+    assert observed["goal"]["tree_sha256"] == pin and observed["input_tree"]["machine_id"] == machine["machine_id"]
+    assert (producer / "tree.img").read_bytes() == saved
+
+
+def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None, recover_backup=False, organizer=False):
+    if organizer and (failure or recover_backup):
+        raise ValueError("the organizer check expects a successful publication and a direct tree handoff")
     verify_release_files(*first)
     verify_release_files(*second)
     first_arch, _, _, _, _, left = boot_bundle(*first)
@@ -85,15 +110,21 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert target_release["native_network"] == release["native_network"]
             spec = root / f"request-{index}.json"
             expected = {"reply": reply} if failure is None else {"expected_failure": failure}
-            spec.write_text(json.dumps({"schema": 1, "definition": "native-record-search", "peer": peer, **expected}))
+            definition = NATIVE_ORGANIZER_GOAL if organizer else "native-record-search"
+            persistence = ("--retain-tree",) if organizer else ("--scratch-checkpoint", "--retain-checkpoint")
+            spec.write_text(json.dumps({"schema": 1, "definition": definition, "peer": peer, **expected}))
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *source_args, "--native-tap", tap,
-                 "--goal-spec", spec, "--goal-sha256", sha256(spec.read_bytes()).hexdigest(),
-                 "--scratch-checkpoint", "--retain-checkpoint"], cwd=ROOT, check=True, timeout=25)
+                 "--goal-spec", spec, "--goal-sha256", sha256(spec.read_bytes()).hexdigest(), *persistence],
+                cwd=ROOT, check=True, timeout=25)
             machine = status("--machine-status", producer)
-            checkpoint = machine["checkpoint"]
             assert machine["state"] == "finished" and machine["transport"] == "native-network", machine
             assert machine["broker_session"] is None and not (producer / "broker.sqlite3").exists()
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
+            if organizer:
+                recover_organizer(producer, machine, consumer, target_args)
+                print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)
+                continue
+            checkpoint = machine["checkpoint"]
             assert checkpoint["state"] == "retained-native" and checkpoint["generation"] == 2
             if failure is None:
                 assert checkpoint["phase"] == "native-completed"
@@ -140,9 +171,10 @@ if __name__ == "__main__":
     outcome = parser.add_mutually_exclusive_group()
     outcome.add_argument("--reply", default="Hello from MCP")
     outcome.add_argument("--expected-failure", choices=NATIVE_FAILURE_REPLIES)
+    parser.add_argument("--organizer", action="store_true", help="recover a reviewed native organizer tree")
     parser.add_argument("--recover-backup", action="store_true", help="restore and inspect an exact backup after revoking its producer")
     parser.add_argument("--revision")
     args = parser.parse_args()
     verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
                 tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision,
-                failure=args.expected_failure, recover_backup=args.recover_backup)
+                failure=args.expected_failure, recover_backup=args.recover_backup, organizer=args.organizer)
