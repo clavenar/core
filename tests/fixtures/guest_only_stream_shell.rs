@@ -38,7 +38,7 @@ fn create_search_goal() -> usize {
             https_rx_limit: None,
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
-            guest_only: true,
+            egress: goal::EgressPolicy::GuestOnly,
         },
         goal::FileOptions::default(),
         None,

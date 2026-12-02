@@ -49,7 +49,7 @@ impl Scheduler {
                     MessageKind::Request(RequestKind::FileToolStdio | RequestKind::FileToolMcp)
                 )
             });
-            if with_pipes && goal.guest_only && owner == LaunchParent::Shell {
+            if with_pipes && goal.guest_only() && owner == LaunchParent::Shell {
                 return Err(DelegationDenial::GuestOnlyStream);
             }
             let mcp_tool = tool.as_ref().and_then(|tool| {

@@ -197,7 +197,7 @@ impl Scheduler {
     ) -> Result<usize, HttpsStatus> {
         let service_ready = self.netd_ready();
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
-        if goal.guest_only {
+        if goal.guest_only() {
             self.record_guest_only_egress(Some(launch), kind.into());
             return Err(HttpsStatus::EgressDenied);
         }
@@ -351,7 +351,7 @@ impl Scheduler {
         let Some(goal) = self.goal.as_mut().filter(|goal| {
             goal.handle == handle
                 && goal.status() == GoalStatus::Ready
-                && !goal.guest_only
+                && !goal.guest_only()
                 && goal.https_grants & !HttpsRequest::Probe.grant_bit() != 0
         }) else {
             return false;

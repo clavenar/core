@@ -33,8 +33,8 @@ use clv_abi::budget::{
 };
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CreateOptions, CreatePolicy,
-    DiscardResult, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation, GoalStatus,
-    MAX_CHILDREN, MAX_GOAL_RENAMES,
+    DiscardResult, EgressPolicy, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation,
+    GoalStatus, MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
 use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{FileSearchExit, HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
@@ -146,7 +146,7 @@ pub(super) struct Goal {
     options: CreateOptions,
     deadline: GoalDeadline,
     allowed_tools: [Option<ToolId>; 2],
-    guest_only: bool,
+    egress: EgressPolicy,
     https_peer: HttpsPeer,
     https_tx: HttpsTxBudget,
     https_rx: HttpsRxBudget,
@@ -190,6 +190,10 @@ pub(super) struct ClosedGoalAudit {
 }
 
 impl Goal {
+    fn guest_only(&self) -> bool {
+        self.egress.is_guest_only()
+    }
+
     fn new(
         handle: usize,
         policy: CreatePolicy,
@@ -211,7 +215,7 @@ impl Goal {
             options: policy.options,
             deadline,
             allowed_tools: policy.allowed_tools,
-            guest_only: policy.guest_only,
+            egress: policy.egress,
             https_peer: policy.https_peer,
             https_tx: HttpsTxBudget {
                 remaining: policy.https_tx_limit,
@@ -288,7 +292,7 @@ impl Goal {
             Some(_) => 2,
         });
         match representative {
-            Some(member) => member.status(self.guest_only, self.cancel_reason),
+            Some(member) => member.status(self.guest_only(), self.cancel_reason),
             None if self.cancel_reason != GoalCancelReason::Unspecified => GoalStatus::Cancelled {
                 child: None,
                 reason: self.cancel_reason,
@@ -411,7 +415,7 @@ impl Goal {
         if let (Some(agent), Some(request)) = (agent, request) {
             let expected =
                 self.audit
-                    .record_wasm_launch(agent.handle, child, request, self.guest_only);
+                    .record_wasm_launch(agent.handle, child, request, self.guest_only());
             self.members[slot]
                 .as_mut()
                 .expect("admitted child")
@@ -467,7 +471,7 @@ impl Goal {
         }
         let rename = mode.is_for_rename();
         let deletion = mode.is_for_deletion();
-        if (self.guest_only && (rename || mode.is_for_replacement() || deletion))
+        if (self.guest_only() && (rename || mode.is_for_replacement() || deletion))
             || (deletion && self.required_reviewer.is_none())
         {
             return Err(FileGrantDenial::OutsidePolicy);
@@ -492,7 +496,7 @@ impl Goal {
             }
             _ => return Err(FileGrantDenial::NoSlot),
         };
-        let grant = files.retain_file(fs, self.handle, fd, mode, self.guest_only)?;
+        let grant = files.retain_file(fs, self.handle, fd, mode, self.guest_only())?;
         if self.file_grants[0]
             .as_ref()
             .is_some_and(|first| first.same_file(&grant))
@@ -572,7 +576,7 @@ impl Scheduler {
     ) -> Option<usize> {
         if self.current != SHELL_TASK_INDEX
             || self.goal.is_some()
-            || (policy.guest_only && policy.durable)
+            || (policy.egress.is_guest_only() && policy.durable)
             || !(1..=MAX_CHILDREN).contains(&policy.options.child_limit)
             || policy
                 .agent_digest
@@ -648,7 +652,7 @@ impl Scheduler {
     }
 
     pub(crate) fn goal_guest_only(&self, handle: usize) -> Option<bool> {
-        Some(self.shell_goal(handle)?.guest_only)
+        Some(self.shell_goal(handle)?.guest_only())
     }
 
     pub(crate) fn goal_https_status(&self, handle: usize) -> Option<(HttpsPeer, u8, usize)> {
@@ -673,7 +677,7 @@ impl Scheduler {
     pub(super) fn guest_only_member(&self, handle: usize) -> bool {
         self.goal
             .as_ref()
-            .is_some_and(|goal| goal.guest_only && goal.live_member(handle).is_some())
+            .is_some_and(|goal| goal.guest_only() && goal.live_member(handle).is_some())
     }
 
     pub(crate) fn goal_budgets(
@@ -829,7 +833,7 @@ impl Scheduler {
             .ok_or(BridgeFailure::Unavailable)?;
         let launch = member.handle;
         let host_step = member.host_step;
-        if goal.guest_only {
+        if goal.guest_only() {
             let operation = if tool {
                 EgressOperation::HostTool
             } else {
@@ -1013,7 +1017,7 @@ impl Scheduler {
         Some((
             AgentStatus {
                 goal: goal.handle,
-                status: member.status(goal.guest_only, GoalCancelReason::Unspecified),
+                status: member.status(goal.guest_only(), GoalCancelReason::Unspecified),
                 suspended,
             },
             binding.definition,
@@ -1264,7 +1268,7 @@ impl Scheduler {
                 .expect("a closing goal remains present after cleanup");
             self.last_closed_audit = Some(ClosedGoalAudit {
                 handle,
-                guest_only: goal.guest_only,
+                guest_only: goal.guest_only(),
                 budgets: goal.budgets(),
                 reads: core::mem::take(&mut goal.reads.history),
                 audit: core::mem::take(&mut goal.audit),

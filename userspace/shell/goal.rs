@@ -707,7 +707,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
         https_rx_limit: options.https_rx_bytes,
         cpu_limit_ms: options.cpu_limit_ms,
         helper_cpu_limit_ms: options.helper_cpu_limit_ms,
-        guest_only: options.guest_only,
+        egress: goal::EgressPolicy::from_guest_only(options.guest_only),
     };
     // Keep the policy descriptors open through goal creation.
     let read_directory = open_policy_handle(options.read_under)?;

@@ -152,7 +152,7 @@ impl GreetingCheckpoint {
         let checkpoint = Self {
             definition: *binding.definition?,
             executable,
-            guest_only: goal.guest_only,
+            guest_only: goal.guest_only(),
             read_limit: reads.limit?,
             read_spent: reads.spent,
             helper_read_limit: helper_reads.limit,
@@ -750,7 +750,7 @@ impl Scheduler {
                 None if !journal.can_start() => return Err(Unavailable),
                 _ => {}
             }
-            if goal.guest_only {
+            if goal.guest_only() {
                 self.record_guest_only_egress(None, HttpsRequest::McpCall.into());
                 return Err(AgentLaunchError::NativeEgressDenied);
             }
@@ -777,7 +777,7 @@ impl Scheduler {
             if goal.cpu.remaining_ns().is_some() || goal.helper_cpu.remaining_ns().is_some() {
                 return Err(Unavailable);
             }
-            if goal.guest_only {
+            if goal.guest_only() {
                 self.record_guest_only_egress(None, EgressOperation::HostCheckpoint);
                 return Err(EgressDenied);
             }
@@ -1463,7 +1463,7 @@ impl Scheduler {
             https_rx_limit: None,
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
-            guest_only: recovered.guest_only,
+            egress: clv_abi::goal::EgressPolicy::from_guest_only(recovered.guest_only),
         };
         let reads = GoalReads::restored(recovered.read_limits, read_spent, helper_read_spent);
         let mut goal = Goal::new(

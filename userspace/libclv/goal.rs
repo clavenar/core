@@ -37,11 +37,11 @@ use clv_abi::goal::{
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitReceipt,
     CommitResult, CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchMetrics,
-    DenialWatchPhase, DenialWatchStatus, DiscardResult, EncodedGoalObservation, FileChange,
-    FileChangeBatch, FileOptions, FileRecipient, GoalCancelReason, GoalDeadline, GoalMonitorKind,
-    GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits, RenameBatchDiff,
-    RenameDelegation, RenameJournalFormat, RenameJournalStatus, RenameOptions, RenameReviewReceipt,
-    RenameText, ReviewToken, TimedRenameReview, TimedReviewToken,
+    DenialWatchPhase, DenialWatchStatus, DiscardResult, EgressPolicy, EncodedGoalObservation,
+    FileChange, FileChangeBatch, FileOptions, FileRecipient, GoalCancelReason, GoalDeadline,
+    GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits,
+    RenameBatchDiff, RenameDelegation, RenameJournalFormat, RenameJournalStatus, RenameOptions,
+    RenameReviewReceipt, RenameText, ReviewToken, TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithCollection, EncodedHttpsAuditWithResult,
@@ -181,7 +181,7 @@ pub fn create_with_timeout(
             https_rx_limit: None,
             cpu_limit_ms: None,
             helper_cpu_limit_ms: None,
-            guest_only: false,
+            egress: EgressPolicy::Scoped,
         },
         files,
         timeout_ms,

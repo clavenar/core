@@ -899,6 +899,28 @@ impl CreateOptions {
     }
 }
 
+/// Controls which outputs and service requests a goal may use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EgressPolicy {
+    #[default]
+    Scoped,
+    GuestOnly,
+}
+
+impl EgressPolicy {
+    pub const fn from_guest_only(guest_only: bool) -> Self {
+        if guest_only {
+            Self::GuestOnly
+        } else {
+            Self::Scoped
+        }
+    }
+
+    pub const fn is_guest_only(self) -> bool {
+        matches!(self, Self::GuestOnly)
+    }
+}
+
 /// Goal creation policy. The second tool ID follows the file and timeout fields.
 pub struct CreatePolicy {
     pub options: CreateOptions,
@@ -929,8 +951,7 @@ pub struct CreatePolicy {
     pub cpu_limit_ms: Option<usize>,
     /// Bound the aggregate user-mode execution of all delegated helpers.
     pub helper_cpu_limit_ms: Option<usize>,
-    /// Deny external service requests through native HTTPS or the host bridge.
-    pub guest_only: bool,
+    pub egress: EgressPolicy,
 }
 
 impl CreatePolicy {
@@ -1000,7 +1021,7 @@ impl CreatePolicy {
         if self.https_rx_limit.is_some() {
             words[1] |= Self::LIMIT_HTTPS_RX;
         }
-        if self.guest_only {
+        if self.egress.is_guest_only() {
             words[1] |= Self::GUEST_ONLY;
         }
         Some(words)
@@ -1028,7 +1049,7 @@ impl CreatePolicy {
         let allow_mcp_init = words[1] & Self::ALLOW_MCP_INIT != 0;
         let allow_mcp_list = words[1] & Self::ALLOW_MCP_LIST != 0;
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
-        let guest_only = words[1] & Self::GUEST_ONLY != 0;
+        let egress = EgressPolicy::from_guest_only(words[1] & Self::GUEST_ONLY != 0);
         let peer_low = u64::from(words[1] & Self::HTTPS_PEER_LOW != 0);
         let peer_high = u64::from(words[1] & Self::HTTPS_PEER_HIGH != 0);
         let https_peer = HttpsPeer::from_selector(peer_low | (peer_high << 1))?;
@@ -1079,7 +1100,7 @@ impl CreatePolicy {
             https_rx_limit,
             cpu_limit_ms,
             helper_cpu_limit_ms,
-            guest_only,
+            egress,
         })
     }
 }

@@ -459,7 +459,7 @@ impl super::Goal {
             if !decoded.reply.is_some_and(|previous| previous.queued) {
                 decoded.reply = Some(reply);
                 if queued
-                    && !self.guest_only
+                    && !self.egress.is_guest_only()
                     && matches!(
                         kind,
                         ReplyKind::WasmValue | ReplyKind::WasmOutput | ReplyKind::WasiExited
@@ -539,7 +539,7 @@ impl Scheduler {
     ) -> Option<(usize, usize)> {
         let (history, protected) = self
             .shell_goal(handle)
-            .map(|goal| (&goal.audit.wasm, goal.guest_only))
+            .map(|goal| (&goal.audit.wasm, goal.guest_only()))
             .or_else(|| {
                 self.shell_closed_goal_audit(handle)
                     .map(|closed| (&closed.audit.wasm, closed.guest_only))

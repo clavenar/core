@@ -197,7 +197,7 @@ impl Scheduler {
                 && let Some(member) = goal.live_member_mut(launch.handle)
             {
                 let is_helper = member.role.is_helper();
-                if requires_guest_only && !goal.guest_only {
+                if requires_guest_only && !goal.guest_only() {
                     return Err(FileReadError::Unavailable);
                 }
                 let reason = if !goal.reads.permits(fs, parent, launch.handle, requested) {
