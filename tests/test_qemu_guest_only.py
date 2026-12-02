@@ -5368,12 +5368,14 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("goal observe --status", status % (goal, b"alert-queued", 32))
             self.expect_line("goal observe --metrics", b"watch wakeups=1 samples=1")
             alert = self.expect_line(
-                "goal observe --collect",
+                "goal observe --collect --metrics",
                 b"file-stage-denial alert goal=%s operation=replacement denied=outside-rename-scope"
                 b" caller=shell suppressed=31" % goal,
             )
             self.assertNotIn(b"private", alert)
+            self.assertIn(b"watch wakeups=1 samples=1", alert.splitlines())
             self.expect_line("goal observe --collect", b"no goal monitor to collect")
+            self.expect_line("goal observe --metrics", b"no denial watch metrics")
             self.expect_line("cat /outside.txt", b"sentinel")
             fresh = self.create_goal("--publish-under /work")
             self.expect_line(

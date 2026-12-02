@@ -2,7 +2,7 @@ use clv::{ChildCancelReason, ChildReply, ChildStatus, ReceiveError, agent, pipe,
 use clv_abi::audit::EgressOperation;
 use clv_abi::bridge::BridgeFailure;
 use clv_abi::goal::{
-    DenialAction, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions, MAX_DENIAL_THRESHOLD,
+    DenialAction, DenialWatchMetrics, DenialWatchPhase, GoalMonitorKind, GoalMonitorOptions, MAX_DENIAL_THRESHOLD,
 };
 use clv_abi::net::HttpsRequest;
 use clv_abi::{
@@ -21,6 +21,15 @@ use super::{
     help::Entry,
     hex, number, print_handle, print_line, split_literal, split_show_protected, split_word,
 };
+
+fn print_denial_watch_metrics(metrics: DenialWatchMetrics) {
+    print_line(&[
+        b"watch wakeups=",
+        decimal(usize::from(metrics.wakeups), &mut [0; DIGITS]),
+        b" samples=",
+        decimal(usize::from(metrics.samples), &mut [0; DIGITS]),
+    ]);
+}
 
 pub(super) struct Children {
     handles: [usize; PROGRAMS.len()],
@@ -160,7 +169,8 @@ impl Children {
     #[inline(never)]
     pub(super) fn observe_goal(&mut self, goal: Option<&CurrentGoal>, arguments: &[u8]) {
         let monitor = match split_word(arguments) {
-            (b"--collect", b"") => return self.collect_goal_monitor(),
+            (b"--collect", b"--metrics") => return self.collect_goal_monitor(true),
+            (b"--collect", b"") => return self.collect_goal_monitor(false),
             (b"--metrics", b"") => return self.denial_watch_metrics(),
             (b"--status", b"") => return self.denial_watch_status(),
             (b"--disarm", b"") => return self.disarm_denial_watch(),
@@ -381,12 +391,7 @@ impl Children {
         let Some(metrics) = metrics else {
             return print(b"no denial watch metrics\r\n");
         };
-        print_line(&[
-            b"watch wakeups=",
-            decimal(usize::from(metrics.wakeups), &mut [0; DIGITS]),
-            b" samples=",
-            decimal(usize::from(metrics.samples), &mut [0; DIGITS]),
-        ]);
+        print_denial_watch_metrics(metrics);
     }
 
     fn denial_watch_status(&self) {
@@ -419,7 +424,7 @@ impl Children {
         print_line(&[label, b" disarmed"]);
     }
 
-    fn collect_goal_monitor(&mut self) {
+    fn collect_goal_monitor(&mut self, include_metrics: bool) {
         let Some(monitor) = self.monitor.as_mut().filter(|monitor| !monitor.collected) else {
             return print(b"no goal monitor to collect\r\n");
         };
@@ -453,7 +458,15 @@ impl Children {
                 && kind == reply_kind
                 && (matches!(status, ChildStatus::Exited(0)) || fault.is_some())
             {
+                let metrics = if include_metrics && denial_watch {
+                    clv::goal::denial_watch_metrics(monitor.handle)
+                } else {
+                    None
+                };
                 display_reply(monitor.handle, kind, bytes);
+                if let Some(metrics) = metrics {
+                    print_denial_watch_metrics(metrics);
+                }
                 // An accepted denial alert survives a later monitor fault.
                 if !denial_watch || fault.is_none() {
                     return;

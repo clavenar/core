@@ -155,7 +155,7 @@ entries! {
         "goal observe --metrics" => "Show the monitor wakeups and delivered samples",
         "goal observe --status" => "Show the current denial rule, count and state",
         "goal observe --disarm" => "Disarm the pending denial watch",
-        "goal observe --collect" => "Collect the monitor's report or show pending",
+        "goal observe --collect [--metrics]" => "Collect the report and optional delivery counts",
     },
     StageRename { "goal stage-rename <source> <new-name>" => "Stage a file rename" },
     StageWrite { "goal stage-write <path> <literal>" => "Stage exact replacement contents for an existing file" },
