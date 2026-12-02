@@ -622,6 +622,30 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(effect["operation"]["state"], "reserved")
             self.assertEqual(require(self.runtime, "model-dispatch", "error", id=goal,
                                      request_id=reservation)["code"], "invalid-state")
+            self.assertEqual(require(self.runtime, "goal-resume", "error", id=goal, generation=2)["code"], "conflict")
+            ready = require(self.runtime, "goal-resume", "goal", id=goal, generation=1)
+            self.assertEqual(ready["goal"]["state"], "ready")
+            self.assertEqual(require(self.runtime, "goal-resume", "goal", id=goal, generation=1), ready)
+            settled = require(self.runtime, "model-dispatch", "model-operation", id=goal, request_id=reservation)
+            self.assertEqual(settled["operation"]["charged_tokens"], 12)
+            next_pause = require(self.runtime, "goal-pause", "goal", id=goal)
+            self.assertEqual(next_pause["goal"]["checkpoint_generation"], 2)
+            self.assertEqual(require(self.runtime, "goal-resume", "error", id=goal, generation=1)["code"], "conflict")
+
+    def test_resume_rejects_a_changed_definition(self):
+        state = self.runtime / "state"
+        agents = self.runtime / "agents.json"
+        base = {"name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64}
+        agents.write_text(json.dumps({"version": 1, "agents": [base]}))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal = create(self.runtime, definition=definition["pin"])
+            require(self.runtime, "goal-pause", "goal", id=goal)
+        agents.write_text(json.dumps({"version": 1, "agents": [base | {"model_tokens": 65}]}))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            denied = require(self.runtime, "goal-resume", "error", id=goal, generation=1)
+            self.assertEqual(denied["code"], "unavailable")
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal)["goal"]["state"], "paused")
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):

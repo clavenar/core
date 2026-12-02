@@ -328,6 +328,7 @@ impl Goals {
                 publication: self.publication.is_some(),
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
+            Operation::GoalResume { id, generation } => self.resume_goal(owner, id, generation),
             Operation::GoalPause { id } => self.pause_goal(owner, id),
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::ReflexArm { id, rule } => self.arm_reflex(owner, id, rule),

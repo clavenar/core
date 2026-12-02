@@ -33,6 +33,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|pause|cancel|result|usage|input-status> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
+       clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
@@ -73,6 +74,13 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             Ok(Operation::GoalGrantInput {
                 id,
                 data_hex: protocol::encode_hex(&bytes),
+            })
+        }
+        [action, value, generation] if action == "resume" => {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            Ok(Operation::GoalResume {
+                id: GoalId::try_from(value.clone()).map_err(|_| invalid())?,
+                generation: generation.parse().map_err(|_| invalid())?,
             })
         }
         [action, value, options @ ..] if action == "events" => event_query(value, options),
