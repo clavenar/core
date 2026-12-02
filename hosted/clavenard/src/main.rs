@@ -50,7 +50,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard goal ABSOLUTE_RUNTIME_DIR forget ID [--audit-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID
        clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH] [--claim-id CLAIM]
-       clavenard goal DIRECTORY grant-publication-input GOAL_ID SOURCE_ID --review-sha256 HASH
+       clavenard goal DIRECTORY grant-publication-input GOAL_ID SOURCE_ID --review-sha256 HASH [--archive-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
@@ -83,13 +83,27 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 request_id: request_id.clone(),
             })
         }
-        [action, target, source, flag, digest]
+        [action, target, source, flag, digest, tail @ ..]
             if action == "grant-publication-input" && flag == "--review-sha256" =>
         {
             let invalid = |detail| io::Error::new(io::ErrorKind::InvalidInput, detail);
+            let archive_manifest_sha256 = match tail {
+                [] => None,
+                [flag, hash] if flag == "--archive-sha256" && protocol::valid_sha256(hash) => {
+                    Some(hash.clone())
+                }
+                _ => {
+                    return Err(invalid(
+                        "expected --archive-sha256 with a lowercase SHA-256",
+                    ));
+                }
+            };
+            if !protocol::valid_sha256(digest) {
+                return Err(invalid("expected the lowercase review SHA-256"));
+            }
             Ok(Operation::GoalGrantPublicationInput {
                 id: GoalId::try_from(target.clone()).map_err(invalid)?,
-                archive_manifest_sha256: None,
+                archive_manifest_sha256,
                 source_goal: GoalId::try_from(source.clone()).map_err(invalid)?,
                 review_sha256: digest.clone(),
             })

@@ -1876,8 +1876,13 @@ class SandboxTest(unittest.TestCase):
             operation = {"id": target, "source_goal": producer, "review_sha256": digest}
             missing = require(self.runtime, "goal-grant-publication-input", "error", **operation)
             self.assertEqual(missing["code"], "unavailable")
-            issued = require(self.runtime, "goal-grant-publication-input", "goal-input",
-                             **operation, archive_manifest_sha256=pin)
+            command = [DAEMON, "goal", self.runtime, "grant-publication-input", target, producer,
+                       "--review-sha256", digest, "--archive-sha256"]
+            rejected = run([*command, "no-digest"], capture_output=True, timeout=4)
+            self.assertNotEqual(rejected.returncode, 0)
+            accepted = run([*command, pin], capture_output=True, timeout=4, check=True)
+            issued = json.loads(accepted.stdout)["result"]
+            self.assertEqual(issued["kind"], "goal-input")
             evidence = {"goal_id": producer, "review_sha256": digest, "target": "source.bin",
                         "archive_manifest_sha256": pin}
             self.assertEqual(issued["input"]["publication"], evidence)
