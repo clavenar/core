@@ -89,3 +89,4 @@ mcp-routed checkpoint_mcp_goal_deadline
 mcp-routed checkpoint_write_failure_withholds_reply
 mcp-routed https_routed_get
 mcp-routed mcp_routed_complete
+mcp-routed mcp_routed_missing_grant
