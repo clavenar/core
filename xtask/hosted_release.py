@@ -1,12 +1,13 @@
 """Build a versioned Hosted Linux bundle from a clean Core checkout."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
 from gzip import GzipFile
 from hashlib import file_digest, sha256
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 import platform
 import re
@@ -229,6 +230,12 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     return destination
 
 
+def check_owner_file(info, message):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077 or info.st_nlink != 1):
+        raise ValueError(message)
+
+
 def owner_directory(path):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
@@ -243,10 +250,7 @@ def installation(prefix, *, create=False):
     owner_directory(prefix)
     lock = os.open(prefix / "install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(lock, "rb") as owner:
-        info = os.fstat(owner.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise ValueError("expected a private regular Hosted installation lock")
+        check_owner_file(os.fstat(owner.fileno()), "expected a private regular Hosted installation lock")
         flock(owner, LOCK_EX | LOCK_NB)
         releases = prefix / "releases"
         if create:
@@ -256,7 +260,7 @@ def installation(prefix, *, create=False):
 
 
 @contextmanager
-def check_ledger(state, maximum):
+def check_ledger(state, maximum) -> Iterator[None]:
     if state is None:
         yield
         return
@@ -269,19 +273,16 @@ def check_ledger(state, maximum):
         raise ValueError("expected a private owner-controlled Hosted state directory")
     lock = os.open(state / "state.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(lock, "rb") as owner:
-        info = os.fstat(owner.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise ValueError("expected a private regular Hosted state lock")
+        check_owner_file(os.fstat(owner.fileno()), "expected a private regular Hosted state lock")
         flock(owner, LOCK_EX | LOCK_NB)
         ledger = state / "goals.sqlite3"
         info = ledger.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 16 * 1024 * 1024):
-            raise ValueError("expected a bounded private Hosted goal ledger")
+        check_owner_file(info, "expected a private Hosted goal ledger")
+        if info.st_size > 16 * 1024 * 1024:
+            raise ValueError("the Hosted goal ledger exceeds the supported size")
         if any(os.path.lexists(state / (ledger.name + suffix)) for suffix in ("-wal", "-shm", "-journal")):
             raise ValueError("recover the Hosted state before switching its release")
-        with sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True) as database:
+        with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as database:
             application, = database.execute("PRAGMA application_id").fetchone()
             version, = database.execute("PRAGMA user_version").fetchone()
         if application != int.from_bytes(b"CLV1", "big") or not 1 <= version <= maximum:
