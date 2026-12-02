@@ -264,6 +264,24 @@ fn read_private_at(directory: &File, name: &str, limit: u64) -> io::Result<Vec<u
     Ok(bytes)
 }
 
+pub fn verify_publication(
+    source: &Path,
+    expected: &str,
+    publication: &Publication,
+) -> io::Result<()> {
+    let checked = read_verified(source, expected)?;
+    let wanted = ArchivedPublication::from_record(publication);
+    if !checked.receipt.backup.publications.contains(&wanted)
+        || checked.receipt.backup.publication_directory.as_ref()
+            != Some(&publication.scope.directory)
+    {
+        return Err(invalid(
+            "the exact audited publication is absent from the pinned backup",
+        ));
+    }
+    Ok(())
+}
+
 pub fn extract(
     source: &Path,
     expected: &str,

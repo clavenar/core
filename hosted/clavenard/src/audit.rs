@@ -209,6 +209,23 @@ impl Packet {
     }
 }
 
+impl VerifiedSource<'_> {
+    pub fn verify_archive(&self, directory: &std::path::Path, upstream: &Packet) -> io::Result<()> {
+        let missing = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the input has no audited archive proof",
+            )
+        };
+        let pin = self.archive_manifest_sha256.ok_or_else(missing)?;
+        if self.source_audit_sha256 != upstream.sha256 {
+            return Err(missing());
+        }
+        let receipt = upstream.record.publication.as_ref().ok_or_else(missing)?;
+        crate::backup::verify_publication(directory, pin, receipt)
+    }
+}
+
 impl Record {
     fn machine_valid(&self) -> bool {
         let Some(machine) = &self.goal.machine else {

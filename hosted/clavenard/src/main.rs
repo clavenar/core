@@ -40,7 +40,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
-       clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH
+       clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|result|usage|input-status|audit> ID
@@ -463,10 +463,17 @@ fn verify_audit(path: PathBuf, options: impl Iterator<Item = OsString>) -> io::R
             let expected = expected.to_str().ok_or_else(invalid)?;
             serde_json::to_writer(&mut output, &packet.verify(Some(expected))?)?;
         }
-        [flag, expected, source_flag, source, pin_flag, pin]
-            if flag == "--sha256"
-                && source_flag == "--source-audit"
-                && pin_flag == "--source-sha256" =>
+        [
+            flag,
+            expected,
+            source_flag,
+            source,
+            pin_flag,
+            pin,
+            tail @ ..,
+        ] if flag == "--sha256"
+            && source_flag == "--source-audit"
+            && pin_flag == "--source-sha256" =>
         {
             let source = read_audit(std::path::Path::new(source))?;
             let proof = packet.verify_source(
@@ -474,6 +481,14 @@ fn verify_audit(path: PathBuf, options: impl Iterator<Item = OsString>) -> io::R
                 &source,
                 pin.to_str().ok_or_else(invalid)?,
             )?;
+            match tail {
+                [] => {}
+                [flag, directory] if flag == "--backup" => {
+                    let location = std::env::current_dir()?.join(directory);
+                    proof.verify_archive(&location, &source)?;
+                }
+                _ => return Err(invalid()),
+            }
             serde_json::to_writer(&mut output, &proof)?;
         }
         _ => return Err(invalid()),

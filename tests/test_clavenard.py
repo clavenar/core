@@ -1961,6 +1961,24 @@ class SandboxTest(unittest.TestCase):
             stage = require(self.runtime, "publication-stage", "publication", id=target, target="successor.bin")["receipt"]
             self.assertEqual(stage["scope"]["input_publication"], evidence)
 
+            require(self.runtime, "goal-close", "goal", id=target)
+            audits = []
+            for goal in (target, producer):
+                packet = run([DAEMON, "goal", self.runtime, "audit", goal],
+                             capture_output=True, timeout=4, check=True).stdout
+                path = self.runtime / f"{goal}.audit.json"
+                path.write_bytes(packet)
+                audits.append((path, json.loads(packet)["result"]["packet"]["sha256"]))
+            (target_audit, target_sha), (source_audit, source_sha) = audits
+            verified = [DAEMON, "verify-audit", target_audit, "--sha256", target_sha,
+                        "--source-audit", source_audit, "--source-sha256", source_sha, "--backup"]
+            receipt = run([*verified, backup], capture_output=True, timeout=4, check=True)
+            self.assertEqual(json.loads(receipt.stdout)["archive_manifest_sha256"], pin)
+            (backup / f"publication-{producer}.bin").write_bytes(b"bad")
+            refused = run([*verified, backup], capture_output=True, timeout=4)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(b"differ from the approved output", refused.stderr)
+
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
         exports = self.runtime / "exports"
         agents = self.runtime / "agents.json"
