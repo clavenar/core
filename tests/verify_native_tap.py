@@ -298,7 +298,14 @@ if __name__ == "__main__":
     parser.add_argument("--organizer", action="store_true", help="recover a reviewed native organizer tree")
     parser.add_argument("--recover-backup", action="store_true", help="restore and inspect an exact backup after revoking its producer")
     parser.add_argument("--revision")
+    parser.add_argument("--hosted-bundle", type=Path, help="also measure the approved file in Hosted")
+    parser.add_argument("--hosted-sha256", help="pin the Hosted checksum manifest")
+    parser.add_argument("--bubblewrap", type=Path, help="absolute executable path for the Hosted sandbox")
     args = parser.parse_args()
+    hosted = args.hosted_bundle, args.hosted_sha256, args.bubblewrap
+    if any(value is not None for value in hosted) and (None in hosted or not args.organizer):
+        parser.error("Hosted verification needs --organizer, --hosted-bundle, --hosted-sha256 and --bubblewrap")
     verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
                 tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision,
-                failure=args.expected_failure, recover_backup=args.recover_backup, organizer=args.organizer)
+                failure=args.expected_failure, recover_backup=args.recover_backup, organizer=args.organizer,
+                hosted=hosted if args.hosted_bundle is not None else None)
