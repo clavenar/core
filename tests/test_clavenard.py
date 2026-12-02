@@ -863,6 +863,23 @@ class SandboxTest(unittest.TestCase):
             outputs.append(bytes.fromhex(result["stdout_hex"]))
         self.assertEqual(outputs, [b"Hello from the private workspace\n"] * 2)
 
+    def test_publication_stops_when_the_configured_directory_is_replaced(self):
+        exports = self.runtime / "exports"
+        moved = self.runtime / "previous"
+        self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
+        goal_id = create(self.runtime)
+        require(self.runtime, "goal-start", "goal", id=goal_id)
+        self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+        staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target="note.bin")
+        digest = staged["receipt"]["review_sha256"]
+        require(self.runtime, "publication-approve", "publication", id=goal_id, review_sha256=digest)
+        exports.rename(moved)
+        exports.mkdir(mode=0o700)
+        denied = require(self.runtime, "publication-commit", "error", id=goal_id, review_sha256=digest)
+        self.assertEqual(denied["code"], "unavailable")
+        self.assertFalse((exports / "note.bin").exists())
+        self.assertFalse((moved / "note.bin").exists())
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

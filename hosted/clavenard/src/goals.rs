@@ -369,6 +369,12 @@ impl Goals {
                 "this daemon has no private publication directory",
             );
         };
+        if !root.available() {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the current publication directory is unavailable",
+            );
+        }
         let Some(output) = goal
             .output
             .as_deref()

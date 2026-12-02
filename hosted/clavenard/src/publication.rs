@@ -6,12 +6,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const CREATE_LEDGER: &str = "CREATE TABLE publications (
     goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
@@ -77,6 +77,7 @@ impl Publication {
 }
 
 pub struct PublicationRoot {
+    path: PathBuf,
     directory: File,
     identity: FileIdentity,
     _lock: File,
@@ -96,6 +97,7 @@ impl PublicationRoot {
             inode: info.ino(),
         };
         Ok(Self {
+            path: path.to_owned(),
             directory,
             identity,
             _lock: lock,
@@ -119,7 +121,16 @@ impl PublicationRoot {
     }
 
     pub fn matches(&self, scope: &ReviewScope) -> bool {
-        self.identity == scope.directory
+        self.identity == scope.directory && self.available()
+    }
+
+    pub fn available(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|info| {
+            info.is_dir()
+                && info.mode() & 0o077 == 0
+                && info.dev() == self.identity.device
+                && info.ino() == self.identity.inode
+        })
     }
 
     pub fn prepare(&self, output: &[u8]) -> io::Result<(File, FileIdentity)> {
