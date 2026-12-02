@@ -90,3 +90,4 @@ mcp-routed checkpoint_write_failure_withholds_reply
 mcp-routed https_routed_get
 mcp-routed mcp_routed_complete
 mcp-routed mcp_routed_missing_grant
+mcp-routed mcp_routed_rejects_dns_address
