@@ -221,8 +221,26 @@ impl PublicationRoot {
                 "publication directory differs from the review",
             ));
         }
-        let name = CString::new(pending.scope.target.as_str()).map_err(io::Error::other)?;
-        // SAFETY: An O_PATH descriptor lets recovery inspect the actual destination without opening it for I/O.
+        let mut receipt = pending.clone();
+        let Some(path) = self.target_handle(&pending.scope.target)? else {
+            receipt.state = PublicationState::Approved;
+            receipt.file = None;
+            return Ok(receipt);
+        };
+        if let Some((file, _)) = read_reviewed_file(pending, &path)? {
+            file.sync_all()?;
+            self.sync()?;
+            receipt.state = PublicationState::Published;
+            return Ok(receipt);
+        }
+        receipt.state = PublicationState::Conflict;
+        receipt.file = None;
+        Ok(receipt)
+    }
+
+    fn target_handle(&self, target: &str) -> io::Result<Option<File>> {
+        let name = CString::new(target).map_err(io::Error::other)?;
+        // SAFETY: The basename is terminated and the opened directory pins the lookup.
         let fd = unsafe {
             libc::openat(
                 self.directory.as_raw_fd(),
@@ -230,43 +248,16 @@ impl PublicationRoot {
                 libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
-        let mut receipt = pending.clone();
         if fd < 0 {
             let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::NotFound {
-                receipt.state = PublicationState::Approved;
-                receipt.file = None;
-                return Ok(receipt);
-            }
-            return Err(error);
+            return if error.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(error)
+            };
         }
-
-        // SAFETY: openat returned a new descriptor owned by recovery.
-        let path = unsafe { File::from_raw_fd(fd) };
-        let info = path.metadata()?;
-        let identity = FileIdentity {
-            device: info.dev(),
-            inode: info.ino(),
-        };
-        if info.is_file()
-            && pending.file.as_ref() == Some(&identity)
-            && info.len() == u64::from(pending.scope.bytes)
-        {
-            let file = File::open(format!("/proc/self/fd/{}", path.as_raw_fd()))?;
-            let mut output = Vec::new();
-            (&file)
-                .take(u64::from(pending.scope.bytes) + 1)
-                .read_to_end(&mut output)?;
-            if pending.scope.matches_output(&output) {
-                file.sync_all()?;
-                self.sync()?;
-                receipt.state = PublicationState::Published;
-                return Ok(receipt);
-            }
-        }
-        receipt.state = PublicationState::Conflict;
-        receipt.file = None;
-        Ok(receipt)
+        // SAFETY: openat returned a new descriptor owned by the caller.
+        Ok(Some(unsafe { File::from_raw_fd(fd) }))
     }
 
     pub fn exists(&self, target: &str) -> io::Result<bool> {
@@ -293,6 +284,30 @@ impl PublicationRoot {
             }
         }
     }
+}
+
+fn read_reviewed_file(receipt: &Publication, path: &File) -> io::Result<Option<(File, Vec<u8>)>> {
+    let info = path.metadata()?;
+    let identity = FileIdentity {
+        device: info.dev(),
+        inode: info.ino(),
+    };
+    if !info.is_file()
+        || receipt.file.as_ref() != Some(&identity)
+        || info.len() != u64::from(receipt.scope.bytes)
+    {
+        return Ok(None);
+    }
+    // The O_PATH descriptor keeps this inode stable while its contents are hashed.
+    let file = File::open(format!("/proc/self/fd/{}", path.as_raw_fd()))?;
+    let mut output = Vec::new();
+    (&file)
+        .take(u64::from(receipt.scope.bytes) + 1)
+        .read_to_end(&mut output)?;
+    Ok(receipt
+        .scope
+        .matches_output(&output)
+        .then_some((file, output)))
 }
 
 pub fn valid_target(name: &str) -> bool {
