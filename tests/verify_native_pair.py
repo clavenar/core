@@ -513,6 +513,8 @@ def verify_upgrade(previous, candidate, revision=None):
             checks.append("offline-rollback")
         report["managed_publication"] = verify_managed_tree(previous, candidate, directory)
         checks.append("managed-publication")
+        report["tree_backup"] = verify_managed_tree_backup(previous, candidate, directory)
+        checks.append("tree-backup")
     return {**report, "previous": identity(previous), "candidate": identity(candidate), "checks": checks,
             "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg")}
 
