@@ -7966,3 +7966,24 @@ on both TCG targets. Add the AMD64 KVM receipts and `--require-network-kvm`
 to check all three profiles. The verifier checks the receipt pins, coverage
 and shared release identity. The deployment's packaged TLS acceptance uses
 the separately pinned release bundles.
+
+
+## Measure native journal device work
+
+Run the device check against a pinned boot bundle.
+
+```sh
+python3 -B tests/verify_native_device_io.py "$rv_bundle" --manifest-sha256 "$rv_pin"
+python3 -B tests/verify_native_device_io.py "$pc_bundle" --manifest-sha256 "$pc_pin" --accelerator kvm
+```
+
+The check uses disposable copies of the compact publication, extended
+publication and protected checkpoint journals. It samples QEMU block
+statistics around each operation and checks the resulting guest receipt.
+The report includes host elapsed time, logical read and write counts,
+bytes, flushes and QEMU's accumulated block service times. The numbers
+describe the selected QEMU environment with a writeback cache.
+
+Use `--measure-native-devices` in the deployment verifier to include RV64
+and AMD64 TCG samples in one release report. With `--kvm`, it also includes
+the AMD64 KVM sample.
