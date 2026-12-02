@@ -240,6 +240,11 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
         if "backup_sha256" in approval:
             workload["backup_sha256"] = approval["backup_sha256"]
 
+    if trial.boot is not None:
+        saved = receipt["input_tree"]
+        if (saved.get("source_machine_id") != source["approval"]["source_machine_id"]
+                or saved.get("backup_sha256") != source["input"]["backup_sha256"]):
+            raise ValueError("measured machine receipt lacks its original archive identity")
     if boot.get("offline_goal_policy") == 1 and goal.get("egress_policy") != "offline":
         raise ValueError(f"rank trial {trial.name} lacks an offline goal confirmation")
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
