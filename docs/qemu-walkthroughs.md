@@ -1398,15 +1398,18 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py rng
 
 ### Check the guest Unix clock
 
-The kernel samples the Goldfish RTC before paging and passes the offset
-from the monotonic clock to `netd`. The HTTP probe reports Unix nanoseconds
-in hex at the start and end of an exchange, or `unavailable` for a
-negative or unrepresentable timestamp.
+On RV64 the kernel samples the firmware-advertised Goldfish RTC before
+paging and passes the offset from the monotonic clock to `netd`. The
+HTTP probe reports Unix nanoseconds in hex at the start and end of an
+exchange. A missing clock or an unrepresentable timestamp is reported
+as `unavailable`.
 [QEMU RTC implementation](https://github.com/qemu/qemu/blob/v10.0.0/hw/rtc/goldfish_rtc.c#L84)
 
 Run this at the Linux prompt in `core`. The fixture boots twice with
 different `-rtc` dates, delays the HTTP response by half a second, and
-checks the reported time and `cat /hello.txt` during the wait.
+checks the reported time and `cat /hello.txt` during the wait. On RV64
+it also checks that plain HTTP works with no supported clock in the
+device tree.
 [QEMU RTC options](https://www.qemu.org/docs/master/system/invocation.html)
 
 ```sh

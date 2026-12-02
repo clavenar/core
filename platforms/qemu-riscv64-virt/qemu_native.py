@@ -1,5 +1,6 @@
 """Boot settings for the supported single-CPU native QEMU machines."""
 from pathlib import Path
+from subprocess import run
 
 TARGETS = {"rv64": "riscv64gc-unknown-none-elf", "amd64": "x86_64-unknown-none"}
 
@@ -15,6 +16,14 @@ def machine(arch, accel="tcg"):
         raise ValueError(f"unsupported native machine {arch}/{accel}")
     return ["qemu-system-riscv64", "-machine", "virt", "-accel", accel, "-bios", "default",
             "-global", "virtio-mmio.force-legacy=off"]
+
+
+def dump_virt_dtb(path):
+    run([
+        "qemu-system-riscv64", "-machine", f"virt,dumpdtb={path}", "-smp", "1",
+        "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
+    ], check=True, capture_output=True, timeout=5)
+    return path.read_bytes()
 
 
 def uefi_arguments(image, code, variables, medium):

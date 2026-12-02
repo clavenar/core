@@ -1,12 +1,12 @@
 use crate::arch::riscv64::{
     boot_payload, contains_ram, idle, initialize_timer, select_console, select_plic, select_virtio,
-    trap,
+    trap, unix_time_offset,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::write_hex;
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
-use crate::drivers::{plic, rtc, uart};
+use crate::drivers::{plic, uart};
 use crate::fs::ramfs::RamFs;
 use crate::memory::frame::{FrameAllocator, boot_pool, boot_pool_range};
 use crate::memory::sv39;
@@ -56,15 +56,16 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     let journals = unsafe { crate::boot_storage::Storage::discover() };
     // SAFETY: The firmware windows are accessible before paging.
     let nic = unsafe { net::Nic::attach() };
-    let (entropy, net_seeds, unix_time_offset) = if nic.is_some() {
+    let (entropy, net_seeds, time_offset) = if nic.is_some() {
         // SAFETY: The boot hart discovers the device before paging.
         let mut entropy = unsafe { rng::Rng::discover() };
         let seeds = entropy
             .as_mut()
             .and_then(rng::Rng::net_seeds)
             .unwrap_or_default();
-        // SAFETY: QEMU virt provides the RTC, and paging is still disabled.
-        (entropy, seeds, unsafe { rtc::monotonic_offset() })
+        // SAFETY: Firmware describes accessible MMIO while paging is disabled.
+        let offset = unsafe { unix_time_offset(dtb) }.unwrap_or(NO_UNIX_TIME_OFFSET);
+        (entropy, seeds, offset)
     } else {
         (None, rng::NetSeeds::default(), NO_UNIX_TIME_OFFSET)
     };
@@ -129,16 +130,7 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         scheduler.attach_host_bridge(bridge.and_then(probe_bridge));
     };
     // SAFETY: The boot hart installed the trap vector and built every task's address space.
-    unsafe {
-        trap::start(
-            tasks,
-            nic,
-            entropy,
-            net_seeds,
-            unix_time_offset,
-            after_paging,
-        )
-    }
+    unsafe { trap::start(tasks, nic, entropy, net_seeds, time_offset, after_paging) }
 }
 
 fn load_user_program<'a>(

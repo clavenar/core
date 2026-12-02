@@ -1,25 +1,20 @@
-use clv_abi::net::NO_UNIX_TIME_OFFSET;
 use core::ptr::without_provenance;
 
 use crate::arch::{monotonic_nanos, order_device_accesses};
 
-// QEMU RV64 virt places the Goldfish RTC at this physical address.
-const TIME_LOW: usize = 0x0010_1000;
-const TIME_HIGH: usize = TIME_LOW + 4;
-
 /// # Safety
-/// The caller must have access to QEMU virt's physical RTC registers.
-pub(crate) unsafe fn monotonic_offset() -> i64 {
+/// The base must address the accessible, aligned low and high Goldfish registers.
+pub(crate) unsafe fn monotonic_offset(base: usize) -> Option<i64> {
     let before = monotonic_nanos();
     // SAFETY: The aligned low register latches the high half of the Unix timestamp.
     let (low, high) = unsafe {
-        let low = without_provenance::<u32>(TIME_LOW).read_volatile();
+        let low = without_provenance::<u32>(base).read_volatile();
         order_device_accesses();
-        let high = without_provenance::<u32>(TIME_HIGH).read_volatile();
+        let high = without_provenance::<u32>(base + size_of::<u32>()).read_volatile();
         (u32::from_le(low), u32::from_le(high))
     };
     let after = monotonic_nanos();
-    let unix_nanos = ((u64::from(high) << 32) | u64::from(low)) as i64;
+    let unix_nanos = (u64::from(high) << 32) | u64::from(low);
     let offset = i128::from(unix_nanos) - i128::from(before.midpoint(after));
-    i64::try_from(offset).unwrap_or(NO_UNIX_TIME_OFFSET)
+    i64::try_from(offset).ok()
 }

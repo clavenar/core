@@ -169,6 +169,22 @@ impl<'a> DeviceTree<'a> {
         })
     }
 
+    /// Find a single enabled Goldfish RTC with both time registers accessible.
+    pub fn goldfish_rtc(&self) -> Option<u64> {
+        let mut rtc = None;
+        self.direct_nodes(|parent, node| {
+            if enabled(node.status) && compatible(node.compatible, b"google,goldfish-rtc") {
+                let (base, bytes) = mmio_range(node.reg?, self.direct_bus_cells(parent)?)?;
+                if base == 0 || !base.is_multiple_of(4) || bytes < 8 || rtc.replace(base).is_some()
+                {
+                    return None;
+                }
+            }
+            Some(())
+        })?;
+        rtc
+    }
+
     /// Visit enabled VirtIO transports directly under the root or a directly mapped bus.
     pub fn virtio_mmio(&self, mut visit: impl FnMut(MmioWindow) -> Option<()>) -> Option<()> {
         self.direct_nodes(|parent, node| {

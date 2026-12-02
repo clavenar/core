@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET_DIR = ROOT / "target"
 HOST_BRIDGE = ROOT / "platforms" / "qemu-riscv64-virt" / "host_bridge.py"
 sys.path.insert(0, str(HOST_BRIDGE.parent))
-from qemu_native import TARGETS, machine, virtio
+from qemu_native import TARGETS, dump_virt_dtb, machine, virtio
 
 ARCH = os.getenv("CLV_TEST_ARCH", "rv64")
 ACCEL = os.getenv("CLV_AMD64_ACCEL", "tcg") if ARCH == "amd64" else "tcg"
@@ -59,14 +59,6 @@ LOCAL_CHECKPOINT_COMMAND = "agent run --checkpoint hello --mock find-greeting@2"
 HOST_CHECKPOINT_COMMAND = "agent run --checkpoint hello --plan find-greeting@7"
 LOCAL_CHECKPOINT_LEGACY_BYTES = 93
 LOCAL_CHECKPOINT_CPU_BYTES = 32
-
-
-def dump_virt_dtb(path):
-    run([
-        "qemu-system-riscv64", "-machine", f"virt,dumpdtb={path}", "-smp", "1",
-        "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
-    ], check=True, capture_output=True, timeout=5)
-    return path.read_bytes()
 
 
 def with_firmware_reservation(blob, start, size):

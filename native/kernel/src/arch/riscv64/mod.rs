@@ -1,6 +1,6 @@
 mod devicetree;
 pub(crate) use devicetree::{
-    boot_payload, contains_ram, select_console, select_plic, select_virtio,
+    boot_payload, contains_ram, select_console, select_plic, select_virtio, unix_time_offset,
 };
 mod interrupt;
 pub(super) mod timer;

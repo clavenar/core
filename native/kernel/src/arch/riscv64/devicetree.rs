@@ -3,7 +3,7 @@ use core::num::NonZeroU32;
 use core::ops::Range;
 use core::{ptr, slice};
 
-use crate::drivers::{plic, uart, virtio::configure_mmio};
+use crate::drivers::{plic, rtc, uart, virtio::configure_mmio};
 
 /// # Safety
 /// The pointer must be null or refer to the firmware's readable DTB in physical
@@ -63,6 +63,16 @@ pub(crate) unsafe fn select_virtio(blob: *const u8) -> Option<()> {
     let controller = plic::firmware_handle()?;
     // SAFETY: The chosen windows use the platform PLIC.
     unsafe { configure_mmio(&tree, controller) }
+}
+
+/// # Safety
+/// The boot hart supplies a readable DTB describing accessible clock registers.
+pub(crate) unsafe fn unix_time_offset(blob: *const u8) -> Option<i64> {
+    // SAFETY: Firmware provides the readable DTB.
+    let tree = unsafe { firmware_tree(blob) }?;
+    let base = usize::try_from(tree.goldfish_rtc()?).ok()?;
+    // SAFETY: The firmware advertises both aligned Goldfish time registers.
+    unsafe { rtc::monotonic_offset(base) }
 }
 
 /// # Safety

@@ -25,7 +25,7 @@ from threading import Event
 from time import monotonic, sleep
 from typing import NamedTuple
 
-from qemu_native import TARGETS, machine, virtio
+from qemu_native import TARGETS, dump_virt_dtb, machine, virtio
 from qemu_artifacts import build_cargo_example, newc_archive
 
 core_root = Path(__file__).resolve().parents[2]
@@ -665,6 +665,19 @@ def check_rng(image):
 
 
 def check_rtc(image):
+    if arch == "rv64":
+        with TemporaryDirectory() as work:
+            dtb = Path(work) / "no-rtc.dtb"
+            blob = dump_virt_dtb(dtb)
+            compatible = b"google,goldfish-rtc\0"
+            if blob.count(compatible) != 1:
+                raise RuntimeError("The firmware DTB lacks a unique Goldfish RTC")
+            dtb.write_bytes(blob.replace(compatible, b"absent,clock-device\0"))
+            log, _ = boot(image, http_case="complete", extra_args=("-dtb", dtb))
+        for event in (b"start", b"done"):
+            if b"netd HTTP probe unix_ns_" + event + b"=unavailable\r\n" not in log:
+                raise RuntimeError("The guest reported Unix time without an advertised clock")
+
     nanos_per_second = 1_000_000_000
     for base in ("2026-01-01T00:00:00", "2031-07-15T12:34:56"):
         log, _ = boot(image, http_case="complete", response_delay=0.5,
