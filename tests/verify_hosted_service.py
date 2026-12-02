@@ -63,27 +63,73 @@ def verify_direct(bundle, pin):
         return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"]}
 
 
+def start_service(prefix, runtime, state):
+    release = prefix / "current"
+    content = (release / "hosted/systemd/clavenard.service").read_text()
+    checked = ("Type", "NotifyAccess", "Delegate", "DelegateSubgroup", "KillMode", "UMask",
+               "TimeoutStartSec", "TimeoutStopSec", "Restart")
+    properties = [f"--property={line}" for line in content.splitlines()
+                  if "=" in line and line.split("=", 1)[0] in checked]
+    assert len(properties) == len(checked)
+    name = "clv-hosted-verify-" + uuid4().hex[:12]
+    config = release / "hosted/systemd/service.json"
+    daemon = release / "bin/clavenard"
+    try:
+        run(["systemd-run", "--user", "--quiet", "--collect", "--unit", name, *properties,
+             daemon, "serve", runtime, "--state", state, "--config", config], check=True, timeout=14)
+    except BaseException:
+        stop_service(name + ".service")
+        raise
+    return name + ".service"
+
+
+def stop_service(unit):
+    run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=10)
+
+
+def verify_switch(bundle, pin, previous, previous_pin):
+    if pin == previous_pin:
+        raise ValueError("use two distinct Hosted release manifests")
+    with TemporaryDirectory(prefix="clv-hosted-switch-") as directory:
+        root = Path(directory)
+        prefix, runtime, state = root / "prefix", root / "run", root / "state"
+        install(previous, prefix, previous_pin)
+        unit = start_service(prefix, runtime, state)
+        try:
+            goal = create(runtime, "Preserve state across a release switch")
+            require(runtime, "goal-close", "goal", id=goal)
+            audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+        finally:
+            stop_service(unit)
+        install(bundle, prefix, pin)
+        unit = start_service(prefix, runtime, state)
+        try:
+            assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+        finally:
+            stop_service(unit)
+        rolled_back = installation_command("--rollback", "--prefix", prefix,
+                                           "--manifest-sha256", previous_pin, "--current-sha256", pin)
+        rolled_back.check_returncode()
+        assert json.loads(rolled_back.stdout)["current"]["manifest_sha256"] == previous_pin
+        unit = start_service(prefix, runtime, state)
+        try:
+            assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+        finally:
+            stop_service(unit)
+        return {"upgraded_manifest_sha256": pin, "restored_manifest_sha256": previous_pin,
+                "audit_sha256": audit["sha256"]}
+
+
 def verify(bundle, pin):
     with TemporaryDirectory(prefix="clv-hosted-service-") as directory:
         root = Path(directory)
-        release = install(bundle, root / "prefix", pin)
+        prefix = root / "prefix"
+        release = install(bundle, prefix, pin)
         daemon = release / "bin/clavenard"
-        service = release / "hosted/systemd/clavenard.service"
         config = release / "hosted/systemd/service.json"
         runtime, state = root / "run", root / "state"
-        identification = "clv-hosted-verify-" + uuid4().hex[:12]
-        unit = identification + ".service"
-        content = service.read_text()
-        # The transient unit uses the shipped service properties and private test directories.
-        checked = ("Type", "NotifyAccess", "Delegate", "DelegateSubgroup", "KillMode", "UMask",
-                   "TimeoutStartSec", "TimeoutStopSec", "Restart")
-        properties = [f"--property={line}" for line in content.splitlines()
-                      if "=" in line and line.split("=", 1)[0] in checked]
-        assert len(properties) == len(checked)
-        command = ["systemd-run", "--user", "--quiet", "--collect", "--unit", identification,
-                   *properties, daemon, "serve", runtime, "--state", state, "--config", config]
+        unit = start_service(prefix, runtime, state)
         try:
-            run(command, check=True, timeout=14)
             features = require(runtime, "features", "features")
             assert features["persistent_goals"] and features["backend"] == "linux", features
             goal = create(runtime, "Installed Hosted service")
@@ -103,7 +149,7 @@ def verify(bundle, pin):
             return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"],
                     "backup_sha256": recovery["manifest_sha256"]}
         finally:
-            run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=10)
+            stop_service(unit)
 
 
 if __name__ == "__main__":
@@ -111,6 +157,16 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--direct", action="store_true", help="run the packaged daemon without a service manager")
+    parser.add_argument("--previous-bundle", type=Path, help="qualify an upgrade and rollback")
+    parser.add_argument("--previous-sha256", help="pin the previous Hosted checksum manifest")
     args = parser.parse_args()
-    check = verify_direct if args.direct else verify
-    print(json.dumps(check(args.bundle, args.manifest_sha256), sort_keys=True))
+    if bool(args.previous_bundle) != bool(args.previous_sha256):
+        parser.error("--previous-bundle and --previous-sha256 are used together")
+    if args.previous_bundle:
+        if args.direct:
+            parser.error("upgrade and rollback verification requires systemd")
+        print(json.dumps(verify_switch(args.bundle, args.manifest_sha256,
+                                       args.previous_bundle, args.previous_sha256), sort_keys=True))
+    else:
+        check = verify_direct if args.direct else verify
+        print(json.dumps(check(args.bundle, args.manifest_sha256), sort_keys=True))
