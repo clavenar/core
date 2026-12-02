@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard <serve|features> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME
-       clavenard goal ABSOLUTE_RUNTIME_DIR status ID";
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close> ID";
 
 fn goal_operation(mut args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
     let action = args.next();
@@ -23,10 +23,14 @@ fn goal_operation(mut args: impl Iterator<Item = OsString>) -> io::Result<Operat
     };
     match action.as_deref().and_then(|value| value.to_str()) {
         Some("create") => Ok(Operation::GoalCreate { name: value }),
-        Some("status") => {
+        Some("status" | "close") => {
             let id = GoalId::try_from(value)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-            Ok(Operation::GoalStatus { id })
+            Ok(if action.as_deref() == Some("close".as_ref()) {
+                Operation::GoalClose { id }
+            } else {
+                Operation::GoalStatus { id }
+            })
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     }

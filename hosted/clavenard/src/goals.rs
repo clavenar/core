@@ -53,6 +53,7 @@ pub struct GoalSummary {
 #[serde(rename_all = "kebab-case")]
 pub enum GoalState {
     Ready,
+    Closed,
 }
 
 struct Goal {
@@ -72,6 +73,7 @@ impl Goals {
                 backend: "linux".into(),
             },
             Operation::GoalCreate { name } => self.create(owner, name),
+            Operation::GoalClose { id } => self.close(owner, &id),
             Operation::GoalStatus { id } => self.status(owner, &id),
         }
     }
@@ -109,6 +111,18 @@ impl Goals {
             summary: summary.clone(),
         });
         Reply::Goal { goal: summary }
+    }
+
+    fn close(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+        match self.goals.get_mut(id).filter(|goal| goal.owner == owner) {
+            Some(goal) => {
+                goal.summary.state = GoalState::Closed;
+                Reply::Goal {
+                    goal: goal.summary.clone(),
+                }
+            }
+            None => Reply::error(ErrorCode::NotFound, "goal does not exist"),
+        }
     }
 
     fn status(&self, owner: libc::uid_t, id: &GoalId) -> Reply {

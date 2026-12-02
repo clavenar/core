@@ -21,6 +21,7 @@ pub enum Operation {
     Features {},
     GoalCreate { name: String },
     GoalStatus { id: GoalId },
+    GoalClose { id: GoalId },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
