@@ -228,7 +228,8 @@ def verify_report(path, expected, report, trials):
     if sha256(data).hexdigest() != expected:
         raise ValueError("rank report SHA-256 differs")
     confirmed = decode_json(data)
-    if any(confirmed.get(field) != value for field, value in report.items()):
+    if (confirmed.get("shard") != report.get("shard")
+            or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
     entries = confirmed["trials"]
     if not isinstance(entries, list) or len(entries) != len(trials):
@@ -252,6 +253,12 @@ def verify_report(path, expected, report, trials):
     return confirmed | {"report_sha256": expected}
 
 
+def shard_trials(trials, index, total):
+    if not 1 <= total <= len(trials) or not 0 <= index < total:
+        raise ValueError("rank shard requires a zero-based index below its shard count")
+    return trials[index::total]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
@@ -263,6 +270,8 @@ def main():
     parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
     parser.add_argument("--verify-report", type=Path, help="verify a saved result against the approved plan")
     parser.add_argument("--report-sha256")
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
+                        help="run one deterministic zero-based partition of the plan")
     options = parser.parse_args()
     if options.resume and options.output is None:
         parser.error("--resume requires the existing --output directory")
@@ -277,6 +286,10 @@ def main():
         if declared is not None and declared != module:
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report = {"plan_sha256": plan_sha256, "module_sha256": module}
+        if options.shard:
+            index, total = options.shard
+            trials = shard_trials(trials, index, total)
+            report["shard"] = {"index": index, "total": total}
         if options.verify_report is not None:
             report = verify_report(options.verify_report, options.report_sha256, report, trials)
         elif options.output is None:
