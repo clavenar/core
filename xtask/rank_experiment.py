@@ -92,13 +92,13 @@ def approve(trials, bundles):
             raise ValueError(f"{trial.arch} trials require a native bundle")
         if trial.arch not in checked:
             pin, _ = verify_release_files(bundle, trial.bundle_sha256)
-            arch, _, kernel, _, _, release = boot_bundle(bundle, pin)
+            arch, _, kernel, _, initrd, release = boot_bundle(bundle, pin)
             if arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
             model = release.get("local_rank")
             if model is None:
                 raise ValueError(f"{arch} release lacks the measured ranker")
-            checked[arch] = release | {"kernel_sha256": kernel}
+            checked[arch] = release | {"kernel_sha256": kernel, "initrd_sha256": initrd}
             modules.add(model["sha256"])
         if trial.bundle_sha256 != checked[trial.arch]["manifest_sha256"]:
             raise ValueError("trials on one platform must use the approved release")
@@ -134,6 +134,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, stdout=None):
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
             or receipt["kernel_sha256"] != boot["kernel_sha256"]
+            or receipt["initrd_sha256"] != boot["initrd_sha256"]
             or goal["module_sha256"] != module or goal["counts"] != list(trial.counts)
             or goal["read_bytes"] != goal["module_bytes"] or goal["cpu_ns"] <= 0
             or stdout is not None and stdout != output):
@@ -145,6 +146,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, stdout=None):
     return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel,
             "counts": goal["counts"], "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
+            "initrd_sha256": receipt["initrd_sha256"],
             "guest_cpu_ns": goal["cpu_ns"], "elapsed_ns": elapsed, "host_usage": host_usage, "score": goal["score"], "result_sha256": goal["result_sha256"]}
 
 
