@@ -1,3 +1,4 @@
+mod goal_query;
 mod network;
 
 use clv_abi::agent::{
@@ -11,32 +12,20 @@ use clv_abi::agent::{
     RUN_WASM_FILE_WITH_ARGS, RUN_WASM_METERED, RUN_WASM_WITH_ARGS, SHA256_BYTES,
     decode_granted_file_pair, decode_rename_pair,
 };
-use clv_abi::audit::{
-    DelegationDenial, EgressOperation, EncodedDenialSnapshot, EncodedPublicationRecord,
-    EncodedPublicationRecordWithDigest, EncodedPublicationRecordWithStager, GOAL_AUDIT_EGRESS,
-    GOAL_AUDIT_FILE_GRANTS, GOAL_AUDIT_HTTPS, GOAL_AUDIT_HTTPS_DENIALS, GOAL_AUDIT_REFLEXES,
-    PUBLICATION_AUDIT_WITH_DIGEST, PUBLICATION_AUDIT_WITH_STAGER, PublicationAuditView,
-    ReadAuditView, ReadLimitScope,
-};
+use clv_abi::audit::{DelegationDenial, EncodedDenialSnapshot};
 use clv_abi::bridge::{BridgeFailure, MAX_FRAME_BYTES, POLL, SUBMIT, SUBMIT_TOOL, WAIT_FOR_REPLY};
-use clv_abi::budget::{
-    CPU_TIME_NANOSECONDS, CPU_TIME_USAGE, GoalBudgetScope, HTTPS_RX_BUDGET, HTTPS_TX_BUDGET,
-    READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
-};
 use clv_abi::goal::{
     APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_METRICS,
     DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_DELETION,
     DISCARDED_REPLACEMENT, DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange,
-    FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
-    GOAL_STATUS_EGRESS, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GOAL_STATUS_HTTPS_FINGERPRINT,
-    GRANT_FILE_CREATION, GRANT_FILE_DELETION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT,
-    GoalCreateRequest, GoalCreateSupport, GoalMonitorKind, GoalMonitorOptions,
-    PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_DELETION, PREVIEW_GRANTED_RENAME,
-    PREVIEW_GRANTED_REPLACEMENT, PROBE_GOAL_CREATE_SUPPORT, READ_GRANTED_ORIGINAL,
-    REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES, RENAME_DIFF_HEADER_BYTES,
-    RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation, ReviewToken,
-    STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT, STAGE_GRANTED_CREATION,
-    STAGE_GRANTED_DELETION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
+    FileRecipient, GOAL_CANCEL_CHECKPOINT, GRANT_FILE_CREATION, GRANT_FILE_DELETION,
+    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, GoalCreateSupport,
+    GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_DELETION,
+    PREVIEW_GRANTED_RENAME, PREVIEW_GRANTED_REPLACEMENT, PROBE_GOAL_CREATE_SUPPORT,
+    READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES,
+    RENAME_DIFF_HEADER_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, RenameDelegation,
+    ReviewToken, STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT,
+    STAGE_GRANTED_CREATION, STAGE_GRANTED_DELETION, STAGE_GRANTED_FILE_PAIR, STAGE_GRANTED_RENAME,
     STAGE_GRANTED_REPLACEMENT, STAGE_PROPOSED_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
     WAIT_DENIAL_WATCH_UPDATE,
 };
@@ -503,147 +492,12 @@ pub(crate) fn dispatch(
                     result as usize
                 })
         }
-        SYS_GOAL_BUDGET => GoalBudgetScope::from_register(a2)
-            .and_then(|scope| scheduler.goal_budgets(a0, scope))
-            .map_or(SYSCALL_ERROR, |budgets| match a1 {
-                HTTPS_TX_BUDGET => {
-                    let (flags, remaining, sent) = budgets.https_tx.registers();
-                    frame.results()[1] = remaining;
-                    frame.results()[2] = sent;
-                    flags
-                }
-                HTTPS_RX_BUDGET => {
-                    let (flags, remaining, received) = budgets.https_rx.registers();
-                    frame.results()[1] = remaining;
-                    frame.results()[2] = received;
-                    flags
-                }
-                CPU_TIME_USAGE => {
-                    let divisor = match a3 {
-                        0 => core::time::Duration::from_millis(1).as_nanos() as usize,
-                        CPU_TIME_NANOSECONDS => 1,
-                        _ => return SYSCALL_ERROR,
-                    };
-                    frame.results()[1] = budgets.cpu.limit_ns.unwrap_or(0) / divisor;
-                    frame.results()[2] = budgets.helper_cpu.used_ns / divisor;
-                    frame.results()[3] = budgets.helper_cpu.limit_ns.unwrap_or(0) / divisor;
-                    budgets.cpu.used_ns / divisor
-                }
-                READ_BYTES_BUDGET => {
-                    let budget = match a3 {
-                        scope if scope == ReadLimitScope::Goal as usize => budgets.read,
-                        scope if scope == ReadLimitScope::Helper as usize => budgets.helper_read,
-                        _ => return SYSCALL_ERROR,
-                    };
-                    let (flags, limit, spent) = budget.registers();
-                    frame.results()[1] = limit;
-                    frame.results()[2] = spent;
-                    flags
-                }
-                REPLACEMENT_BYTES_BUDGET => {
-                    let (flags, limit, staged) = budgets.replacement.registers();
-                    frame.results()[1] = limit;
-                    frame.results()[2] = staged;
-                    flags
-                }
-                _ => {
-                    let (flags, available, reserved, spent) = budgets.reply.registers();
-                    frame.results()[1] = available;
-                    frame.results()[2] = reserved;
-                    frame.results()[3] = spent;
-                    flags
-                }
-            }),
-        SYS_GOAL_AUDIT => {
-            let copy = |bytes: &[u8]| memory.copy_to_user(bytes, a1, a2);
-            let snapshot = match a3 {
-                0 => scheduler.goal_delegation_audit(a0, copy),
-                GOAL_AUDIT_EGRESS => {
-                    let operation = match a4 {
-                        0 => Some(None),
-                        code => EgressOperation::from_code(code as u64).map(Some),
-                    };
-                    operation
-                        .and_then(|operation| scheduler.goal_egress_audit(a0, operation, copy))
-                        .map(|(count, overwritten, total)| {
-                            frame.results()[2] = total;
-                            (count, overwritten)
-                        })
-                }
-                GOAL_AUDIT_REFLEXES => scheduler.goal_reflex_audit(a0, copy),
-                GOAL_AUDIT_HTTPS => scheduler.goal_https_audit(a0, a4, copy),
-                GOAL_AUDIT_HTTPS_DENIALS => {
-                    let operation = match a4 {
-                        0 => Some(None),
-                        code => clv_abi::net::HttpsRequest::from_raw(code - 1).map(Some),
-                    };
-                    operation
-                        .and_then(|operation| scheduler.goal_https_denials(a0, operation, copy))
-                        .map(|(count, overwritten, total)| {
-                            frame.results()[2] = total;
-                            (count, overwritten)
-                        })
-                }
-                GOAL_AUDIT_FILE_GRANTS if a4 == 0 => scheduler.goal_file_grant_audit(a0, copy),
-                clv_abi::wasm::GOAL_AUDIT_WASM => scheduler.goal_wasm_audit(a0, a4, copy),
-                _ => None,
-            };
-            write_audit_result(frame, snapshot)
-        }
-        SYS_GOAL_REPLY_AUDIT => scheduler
-            .goal_reply_audit(a0, |bytes| memory.copy_to_user(bytes, a1, a2))
-            .map_or(SYSCALL_ERROR, |(count, overwritten, denials)| {
-                frame.results()[1] = overwritten;
-                frame.results()[2] = denials;
-                count
-            }),
-        SYS_GOAL_RENAME_AUDIT => write_audit_result(
-            frame,
-            scheduler.goal_staging_audit(a0, a3, |bytes| memory.copy_to_user(bytes, a1, a2)),
-        ),
-        SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER => {
-            let selector = a4;
-            let record_bytes = if selector & PUBLICATION_AUDIT_WITH_DIGEST != 0 {
-                size_of::<EncodedPublicationRecordWithDigest>()
-            } else if selector & PUBLICATION_AUDIT_WITH_STAGER != 0 {
-                size_of::<EncodedPublicationRecordWithStager>()
-            } else {
-                size_of::<EncodedPublicationRecord>()
-            };
-            PublicationAuditView::from_register(
-                selector & !(PUBLICATION_AUDIT_WITH_STAGER | PUBLICATION_AUDIT_WITH_DIGEST),
-            )
-            .and_then(|view| {
-                scheduler.goal_publication_audit(a0, a3, view, record_bytes, |bytes| {
-                    memory.copy_to_user(bytes, a1, a2)
-                })
-            })
-            .map_or(SYSCALL_ERROR, |(count, overwritten, reviewer)| {
-                frame.results()[1] = overwritten;
-                frame.results()[2] = reviewer;
-                frame.results()[3] = a0;
-                count
-            })
-        }
-        SYS_GOAL_READ_AUDIT => ReadAuditView::from_register(a3)
-            .and_then(|view| {
-                let selector = match a4 {
-                    0 => None,
-                    code => Some(
-                        GoalMonitorKind::from_register(code)
-                            .filter(|kind| kind.is_read_denial_watch())?,
-                    ),
-                };
-                scheduler.goal_read_audit(a0, view, selector, |bytes| {
-                    memory.copy_to_user(bytes, a1, a2)
-                })
-            })
-            .map_or(SYSCALL_ERROR, |(count, overwritten, spent, denials)| {
-                frame.results()[1] = overwritten;
-                frame.results()[2] = spent;
-                frame.results()[3] = denials;
-                count
-            }),
+        SYS_GOAL_BUDGET => goal_query::budget(scheduler, frame),
+        SYS_GOAL_AUDIT
+        | SYS_GOAL_REPLY_AUDIT
+        | SYS_GOAL_RENAME_AUDIT
+        | SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER
+        | SYS_GOAL_READ_AUDIT => goal_query::audit(number, scheduler, memory, frame),
         SYS_GOAL_GRANT_FILE_FOR_RENAME if a4 == GRANT_FILE_REPLACEMENT => {
             GrantReplacement::copy_from(a3, |contents| {
                 contents.is_empty() || memory.copy_from_user(a2, contents)
@@ -719,82 +573,7 @@ pub(crate) fn dispatch(
                     0
                 })
         }
-        SYS_GOAL_STATUS if a1 == GOAL_STATUS_GUEST_ONLY => scheduler
-            .goal_egress(a0)
-            .map_or(SYSCALL_ERROR, |policy| usize::from(policy.is_guest_only())),
-        SYS_GOAL_STATUS if a1 == GOAL_STATUS_EGRESS => scheduler
-            .goal_egress(a0)
-            .map_or(SYSCALL_ERROR, |policy| policy as usize),
-        SYS_GOAL_STATUS if a1 == GOAL_STATUS_HTTPS => {
-            scheduler
-                .goal_https_status(a0)
-                .map_or(SYSCALL_ERROR, |(peer, grants, timeout_ms)| {
-                    frame.results()[1] = usize::from(grants);
-                    frame.results()[2] = timeout_ms;
-                    peer as usize
-                })
-        }
-        SYS_GOAL_STATUS if a1 == GOAL_STATUS_HTTPS_FINGERPRINT => scheduler
-            .goal_https_fingerprint(a0, |digest| memory.copy_to_user(digest, a2, a3))
-            .map_or(SYSCALL_ERROR, |()| SHA256_BYTES),
-        SYS_GOAL_STATUS if a1 == GOAL_STATUS_DURABLE => {
-            if a0 == 0 {
-                scheduler
-                    .durable_rename_status()
-                    .map_or(SYSCALL_ERROR, |status| {
-                        let (format, writable, generation, checksum) = status.registers();
-                        frame.results()[3] = checksum;
-                        write_status(frame, (format, writable, generation))
-                    })
-            } else {
-                SYSCALL_ERROR
-            }
-        }
-        SYS_GOAL_STATUS if a1 == clv_abi::goal::GOAL_STATUS_DURABLE_HEALTH => {
-            if a0 == 0 {
-                scheduler
-                    .durable_rename_health()
-                    .map_or(SYSCALL_ERROR, |health| {
-                        let (writes, sector, generation, checksum) = health.registers();
-                        frame.results()[3] = checksum;
-                        write_status(frame, (writes, sector, generation))
-                    })
-            } else {
-                SYSCALL_ERROR
-            }
-        }
-        SYS_GOAL_STATUS if a1 == GOAL_STATUS_DURABLE_DIGEST => {
-            if a0 == 0 {
-                scheduler
-                    .durable_rename_status()
-                    .and_then(|status| {
-                        let receipt = status.receipt?;
-                        let (digest, revision) = fs.durable_batch()?;
-                        memory
-                            .copy_to_user(digest, a2, a3)
-                            .then_some((receipt, revision))
-                    })
-                    .map_or(SYSCALL_ERROR, |(receipt, revision)| {
-                        frame.results()[3] = revision.map_or(0, |revision| revision.get() as usize);
-                        write_status(
-                            frame,
-                            (
-                                SHA256_BYTES,
-                                receipt.generation.get() as usize,
-                                receipt.checksum as usize,
-                            ),
-                        )
-                    })
-            } else {
-                SYSCALL_ERROR
-            }
-        }
-        SYS_GOAL_STATUS => scheduler
-            .goal_status(a0)
-            .map_or(SYSCALL_ERROR, |(status, deadline)| {
-                frame.results()[3] = deadline.register();
-                write_status(frame, status.registers())
-            }),
+        SYS_GOAL_STATUS => goal_query::status(scheduler, fs, memory, frame),
         SYS_GOAL_CLOSE => scheduler
             .close_goal(a0, fs)
             .map_or(SYSCALL_ERROR, |result| result as usize),
@@ -1187,7 +966,7 @@ pub(crate) fn dispatch(
         }
         _ => SYSCALL_ERROR,
     };
-    // ECALL is a 32-bit instruction, including on cores with compressed code.
+    // Let the architecture advance past the syscall instruction after a synchronous result.
     frame.advance_syscall();
     Outcome::Resume { deadline_ns }
 }
@@ -1219,13 +998,6 @@ fn copy_rename_diff(
         }
     }
     Some((length, changes.map_or(0, StagedFileChanges::len)))
-}
-
-fn write_audit_result(frame: &mut TrapFrame, snapshot: Option<(usize, usize)>) -> usize {
-    snapshot.map_or(SYSCALL_ERROR, |(count, overwritten)| {
-        frame.results()[1] = overwritten;
-        count
-    })
 }
 
 fn write_status(frame: &mut TrapFrame, (state, child, value): (usize, usize, usize)) -> usize {
