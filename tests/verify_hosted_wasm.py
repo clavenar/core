@@ -110,17 +110,29 @@ def confirm_wasm_handoff(runtime, launcher, worker, daemon, restored, producer, 
     exports = runtime / "successor"
     with serve(runtime, "--state", restored, "--publish-dir", exports, "--sandbox", profile, daemon=daemon):
         goal = create(runtime, "Read recovered output in Wasm")
-        issued = require(runtime, "goal-grant-publication-input", "goal-input", id=goal,
-                         source_goal=producer, review_sha256=review, archive_manifest_sha256=pin)["input"]
+        operation = {"id": goal, "source_goal": producer, "review_sha256": review,
+                     "archive_manifest_sha256": pin}
+        issued = require(runtime, "goal-grant-publication-input", "goal-input", **operation)["input"]
         assert issued["sha256"] == sha256(output).hexdigest(), issued
         assert issued["publication"]["archive_manifest_sha256"] == pin, issued
+        require(runtime, "goal-pause", "goal", id=goal)
+        checkpoint = require(runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+        checkpoint_pin = checkpoint["sha256"]
+        claim = require(runtime, "checkpoint-claim", "checkpoint", id=goal, generation=1,
+                        checkpoint_sha256=checkpoint_pin)["checkpoint"]["claim"]["id"]
+    with serve(runtime, "--state", restored, "--publish-dir", exports, "--sandbox", profile, daemon=daemon):
+        require(runtime, "goal-resume", "goal", id=goal, generation=1, checkpoint_sha256=checkpoint_pin,
+                claim_id=claim)
+        sealed = require(runtime, "goal-grant-publication-input", "goal-input", **operation)["input"]
+        assert issued["sha256"] == sealed["sha256"] and issued["grant_id"] != sealed["grant_id"], sealed
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
         assert summary["state"] == "succeeded", summary
         outcome = require(runtime, "goal-result", "goal-result", id=goal)
         expected = (output[0] + len(output)).to_bytes(4, "little")
         assert bytes.fromhex(outcome["stdout_hex"]) == expected, outcome
-    return {"input_sha256": issued["sha256"], "output_sha256": sha256(expected).hexdigest()}
+    return {"input_sha256": issued["sha256"], "output_sha256": sha256(expected).hexdigest(),
+            "checkpoint_sha256": checkpoint_pin}
 
 
 def confirm_portable_audit(runtime, goal, summary):
