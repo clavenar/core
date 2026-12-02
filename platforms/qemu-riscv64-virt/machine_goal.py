@@ -239,7 +239,11 @@ RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, NATIVE_INSPECT_GOAL: native_
                   "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 NATIVE_CHECKPOINT_GOAL = "native-record-search"
-NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call", NATIVE_CHECKPOINT_GOAL: "mcp-call"}
+NATIVE_ORGANIZER_GOAL = "native-organize"
+ORGANIZER_SOURCE = "approved Hello from work"
+ORGANIZER_OUTPUT = "/work/final.txt"
+NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call",
+                NATIVE_CHECKPOINT_GOAL: "mcp-call", NATIVE_ORGANIZER_GOAL: "mcp-call"}
 NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
                  "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
 DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
@@ -298,15 +302,21 @@ def native_steps(spec, release):
     elif failure == "mcp-tool-failed":
         audit += b" collected=yes"
     audit += rb"\r?$"
+    network = (f"--allow-{operation} --https-peer {peer} --https-tx-bytes {tx_limit} "
+               f"--https-rx-bytes {rx_limit} --timeout-ms {timeout}")
+    peer_status = (
+        "goal status --https",
+        rb"(?m)^https_peer=" + peer.encode("ascii") + b" grants=" + operation.encode("ascii")
+        + rb"\r?\nhttps_timeout_ms=(?P<peer_timeout>[0-9]+)\r?\n"
+          rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$",
+    )
+    if spec["definition"] == NATIVE_ORGANIZER_GOAL:
+        return native_organizer_steps(network, peer_status, audit), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
-        (f"goal create --reply-bytes {reply_bytes} --allow-{operation} --https-peer {peer} "
-         f"--https-tx-bytes {tx_limit} --https-rx-bytes {rx_limit} --timeout-ms {timeout}", CREATED),
-        ("goal status --https",
-         rb"(?m)^https_peer=" + peer.encode("ascii") + b" grants=" + operation.encode("ascii")
-         + rb"\r?\nhttps_timeout_ms=(?P<peer_timeout>[0-9]+)\r?\n"
-           rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$"),
+        (f"goal create --reply-bytes {reply_bytes} {network}", CREATED),
+        peer_status,
         (f"agent run {checkpoint}hello --{operation}", LAUNCHED),
         ("wait hello", b"hello exited 0x000000000000000" + exit_code),
         ("recv hello", reply_pattern),
@@ -316,6 +326,30 @@ def native_steps(spec, release):
          else "goal audit --https --last-closed", audit),
     )
     return steps, expectation
+
+
+def native_organizer_steps(network, peer_status, audit):
+    source = "/work/source.txt"
+    write = f"write {source} {ORGANIZER_SOURCE}"
+    return (
+        (None, b"durable rename journal ready"),
+        ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
+        (write, rb"(?m)^" + re.escape(write.encode("ascii")) + rb"\r?$"),
+        (f"cat {source}", rb"(?m)^" + ORGANIZER_SOURCE.encode("ascii") + rb"\r?$"),
+        ("goal create --durable --children 2 --allow-tool text.search@1 --reply-bytes 1042 "
+         f"--read-under /work --read-bytes 64 --rename-under /work --preserve-file {source} "
+         f"--require-rename-review echo {network}", CREATED),
+        peer_status,
+        (f"goal grant-file --stage-rename --destination final.txt --delegate-to grep --argument Hello {source}",
+         b"file granted"),
+        ("agent run hello --plan organize-file@5", LAUNCHED),
+        ("wait hello", rb"(?m)^hello exited 0x0000000000000000\r?$"),
+        ("goal audit --https-results", audit),
+        ("goal diff --digest", BATCH),
+        ("goal diff --via echo", REVIEW),
+        ("goal commit --digest {batch_sha256}", b"rename committed"),
+        ("goal close", b"goal closed"),
+    )
 
 
 def inspect_tree(spec, tree):
@@ -438,7 +472,7 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
     elif name == "native-probe":
         spec.update(peer="primary", reply="Hello from native HTTPS")
-    elif name in ("native-search", NATIVE_CHECKPOINT_GOAL):
+    elif name in ("native-search", NATIVE_CHECKPOINT_GOAL, NATIVE_ORGANIZER_GOAL):
         spec.update(peer="primary", reply="Hello from MCP")
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
@@ -485,6 +519,10 @@ class MachineGoal:
             self.steps = rank_steps(spec, release)
         elif spec["definition"] in NATIVE_GOALS:
             self.steps, network_expectation = native_steps(spec, release)
+            if spec["definition"] == NATIVE_ORGANIZER_GOAL:
+                self.output_path = ORGANIZER_OUTPUT
+                self.output_data = ORGANIZER_SOURCE.encode("ascii") + b"\r\n"
+                self.output_sha256 = sha256(self.output_data).hexdigest()
         elif spec["definition"] == "reflex-revoke":
             self.steps = reflex_steps(spec)
         elif set(spec) == {"schema", "definition"}:

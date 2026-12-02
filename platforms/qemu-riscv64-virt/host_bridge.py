@@ -33,7 +33,7 @@ from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_ba
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
-from machine_goal import DEFINITIONS, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
+from machine_goal import DEFINITIONS, NATIVE_CHECKPOINT_GOAL, NATIVE_GOALS, NATIVE_INSPECT_GOAL, NATIVE_ORGANIZER_GOAL, NETWORK_PEERS, READ_ONLY_RECOVERY_GOALS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
 from machine_lease import notify_ready, owned_command, supervise
 from mcp_backend import search_fixture
 from ollama_backend import (
@@ -881,6 +881,8 @@ def main() -> int:
         definition = goal.receipt["definition"]
         if definition in NATIVE_GOALS and not args.native_tap:
             parser.error("this goal requires --native-tap")
+        if definition == NATIVE_ORGANIZER_GOAL and base is not None:
+            parser.error("native-organize requires a blank scratch tree")
         if definition == "reflex-revoke" and release is not None and release.get("reflex_recipe") != 1:
             parser.error("this native bundle does not provide the managed reflex recipe")
         if definition == NATIVE_CHECKPOINT_GOAL and not args.scratch_checkpoint:
