@@ -7,12 +7,11 @@ from pathlib import Path
 import re
 import sys
 
-from native_policy import CASES
-
 PLATFORM = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 from boot_bundle import read_limited
 from host_json import decode_json
+from native_policy import CASES
 
 IDENTITY = ("revision", "core_version", "abi_version", "abi_source_sha256")
 MATRIX = {("rv64", "tcg"), ("amd64", "tcg")}

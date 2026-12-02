@@ -6,7 +6,9 @@ from pathlib import Path
 from subprocess import check_output
 import tomllib
 
-CASES = tuple((Path(__file__).with_name("native_policy_cases.txt")).read_text().splitlines())
+from qemu_artifacts import native_abi_sha256, native_policy_cases
+
+CASES = native_policy_cases()
 
 
 def source_identity(root):
@@ -17,8 +19,6 @@ def source_identity(root):
     for key, path in (("core_version", "native/kernel/Cargo.toml"), ("abi_version", "crates/clv-abi/Cargo.toml")):
         with (root / path).open("rb") as manifest:
             versions[key] = tomllib.load(manifest)["package"]["version"]
-    from qemu_artifacts import native_abi_sha256
-
     return {"revision": revision, "abi_source_sha256": native_abi_sha256(root), **versions}
 
 

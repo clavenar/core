@@ -19,6 +19,14 @@ def native_abi_sha256(root=ROOT):
     return digest.hexdigest()
 
 
+def native_policy_cases(root=ROOT):
+    return tuple((root / "tests/native_policy_cases.txt").read_text(encoding="ascii").splitlines())
+
+
+def policy_cases_sha256(cases):
+    return sha256(b"clavenar-native-policy-v1\0" + "\n".join(cases).encode("ascii")).hexdigest()
+
+
 def build_cargo_example(target_dir, example, *, target=TARGET):
     amd64 = target == "x86_64-unknown-none"
     script = "external.ld" if amd64 else "user.ld"
