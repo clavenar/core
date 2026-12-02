@@ -149,3 +149,4 @@ mcp-modern tls_leaf_rotation_both_certificates
 mcp-call mcp_independent_agent_digest
 mcp-call mcp_independent_organizer_and_reviewer
 mcp-call mcp_invocation_authentication_required_call
+mcp-call mcp_invocation_authentication_required_list
