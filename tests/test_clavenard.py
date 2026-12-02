@@ -167,6 +167,14 @@ class ControlPlaneTest(unittest.TestCase):
             database.execute("CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, owner INTEGER NOT NULL, summary TEXT NOT NULL) STRICT")
             database.execute("INSERT INTO goals VALUES (?, ?, ?)", (goal_id, os.geteuid(), json.dumps(summary)))
         path.chmod(0o600)
+        path.chmod(0o600)
+        upgraded = self.runtime / "legacy-copy"
+        receipt = backup_and_restore(self.runtime, state, upgraded)
+        self.assertEqual(receipt["backup"]["schema"], 1)
+        with sqlite3.connect(path) as database:
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 1)
+        state = upgraded
+        path = state / "goals.sqlite3"
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
