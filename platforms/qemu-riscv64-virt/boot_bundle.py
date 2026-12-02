@@ -6,6 +6,7 @@ import re
 import stat
 
 from host_json import decode_json
+from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_native import TARGETS
 
@@ -58,6 +59,12 @@ def boot_bundle(directory, expected=None):
         if (metadata.get("local_checkpoint_template") != name or sums.get(name) != sha256(EMPTY_CHECKPOINT).hexdigest()
                 or read_limited(directory / name, len(EMPTY_CHECKPOINT)) != EMPTY_CHECKPOINT):
             raise ValueError("the packaged local checkpoint template must be an empty native journal")
+    if "extended_tree_template" in metadata:
+        name = "ramfs-extended.img"
+        if (metadata["extended_tree_template"] != name or sums.get(name) != sha256(EMPTY_EXTENDED_TREE).hexdigest()
+                or read_limited(directory / name, len(EMPTY_EXTENDED_TREE)) != EMPTY_EXTENDED_TREE):
+            raise ValueError("the packaged extended tree template must be an empty native journal")
+        release["extended_tree_template"] = name
     if "reflex_recipe" in metadata:
         if type(metadata["reflex_recipe"]) is not int or metadata["reflex_recipe"] != 1:
             raise ValueError("unrecognized native reflex recipe version")

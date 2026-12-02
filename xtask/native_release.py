@@ -20,7 +20,7 @@ from amd64_media import build_uefi_media
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "platforms" / "qemu-riscv64-virt"))
 from machine_checkpoint import EMPTY_CHECKPOINT
-from machine_artifact import EMPTY_TREE
+from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import build_cargo_example, build_wasm_fixture, build_wasm_module, newc_archive
 
@@ -115,6 +115,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "portable_initrd": "portable.cpio",
         "ramfs_journal_template": "ramfs-tree.img",
         "reflex_recipe": 1,
+        "extended_tree_template": "ramfs-extended.img",
         "local_checkpoint_template": "local-checkpoint.img",
     }
     if network is not None:
@@ -129,6 +130,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         elf = output / f"{name}.elf"
         copyfile(image, elf)
         (output / metadata["ramfs_journal_template"]).write_bytes(EMPTY_TREE)
+        (output / metadata["extended_tree_template"]).write_bytes(EMPTY_EXTENDED_TREE)
         (output / metadata["local_checkpoint_template"]).write_bytes(EMPTY_CHECKPOINT)
         modules = {}
         for field, fixture in (
@@ -225,6 +227,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             f"{disk_launch}\n"
             "\nExpect durable rename journal ready and the portable files under /initrd.\n"
             "Keep ramfs-work.img for the next boot.\n"
+            "\nUse the extended template to retain up to eight mutable files.\n"
+            "cp ramfs-extended.img ramfs-extended-work.img\n"
+            f"{disk_launch.replace('ramfs-work.img', 'ramfs-extended-work.img')}\n"
             "\nFor a protected local search checkpoint, start with a private copy.\n"
             "cp local-checkpoint.img search-work.img\n"
             f"{disk_launch.replace('ramfs-work.img', 'search-work.img')}\n"
