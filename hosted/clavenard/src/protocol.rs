@@ -2,7 +2,7 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
-use crate::events::EventLog;
+use crate::events::{EventLog, EventQuery};
 use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::publication::Publication;
@@ -125,6 +125,8 @@ pub enum Operation {
     },
     GoalEvents {
         id: GoalId,
+        #[serde(default)]
+        query: EventQuery,
     },
     GoalUsage {
         id: GoalId,

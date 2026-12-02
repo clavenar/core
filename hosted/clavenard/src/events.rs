@@ -36,11 +36,32 @@ pub struct DenialEvent {
     pub reason: ErrorCode,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventQuery {
+    #[serde(default)]
+    pub after: i64,
+    pub limit: Option<u8>,
+    pub category: Option<EventCategory>,
+    pub reason: Option<ErrorCode>,
+}
+
+impl EventQuery {
+    pub fn valid(&self) -> bool {
+        self.after >= 0
+            && self
+                .limit
+                .is_none_or(|limit| (1..=RETAINED_EVENTS).contains(&i64::from(limit)))
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventLog {
     pub last_sequence: i64,
     pub overwritten: i64,
+    pub next_after: i64,
+    pub has_more: bool,
     pub events: Vec<DenialEvent>,
 }
 
@@ -106,16 +127,28 @@ pub fn record(
     tx.commit().map_err(io::Error::other)
 }
 
-pub fn log(database: &Connection, goal: &GoalId) -> io::Result<EventLog> {
+pub fn log(database: &Connection, goal: &GoalId, query: &EventQuery) -> io::Result<EventLog> {
     let last_sequence = latest(database, goal)?;
-    let mut statement = database
-        .prepare(
-            "SELECT sequence,category,reason FROM goal_events WHERE goal_id=?1
-        ORDER BY sequence LIMIT ?2",
-        )
-        .map_err(io::Error::other)?;
+    let limit = query.limit.map_or(RETAINED_EVENTS, i64::from);
+    let category = query
+        .category
+        .map(|value| serde_json::to_string(&value))
+        .transpose()?;
+    let reason = query
+        .reason
+        .map(|value| serde_json::to_string(&value))
+        .transpose()?;
+    let mut statement = database.prepare("SELECT sequence,category,reason FROM goal_events
+        WHERE goal_id=?1 AND sequence>?2 AND (?3 IS NULL OR category=?3) AND (?4 IS NULL OR reason=?4)
+        ORDER BY sequence LIMIT ?5").map_err(io::Error::other)?;
     let mut rows = statement
-        .query(params![goal.as_str(), RETAINED_EVENTS])
+        .query(params![
+            goal.as_str(),
+            query.after,
+            category,
+            reason,
+            limit + 1
+        ])
         .map_err(io::Error::other)?;
     let mut events = Vec::new();
     while let Some(row) = rows.next().map_err(io::Error::other)? {
@@ -127,9 +160,23 @@ pub fn log(database: &Connection, goal: &GoalId) -> io::Result<EventLog> {
             reason: serde_json::from_str(&reason)?,
         });
     }
+    let has_more = events.len() > limit as usize;
+    if has_more {
+        events.pop();
+    }
+    let next_after = if has_more {
+        events
+            .last()
+            .expect("query has at least one event")
+            .sequence
+    } else {
+        last_sequence.max(query.after)
+    };
     Ok(EventLog {
         last_sequence,
         overwritten: (last_sequence - RETAINED_EVENTS).max(0),
+        next_after,
+        has_more,
         events,
     })
 }

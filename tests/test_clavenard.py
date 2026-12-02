@@ -404,6 +404,29 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-events", "goal-events", id=goal)["log"], audit)
 
+    def test_denial_events_can_be_paged_and_filtered(self):
+        with serve(self.runtime, "--state", self.runtime / "state"):
+            goal = create(self.runtime)
+            for _ in range(3):
+                require(self.runtime, "goal-grant-input", "error", id=goal, data_hex="Z")
+                require(self.runtime, "model-reserve", "error", id=goal, request_id="invalid", tokens=30)
+            query = {"category": "input-grant", "reason": "invalid-request", "limit": 2}
+            initial = require(self.runtime, "goal-events", "goal-events", id=goal, query=query)["log"]
+            self.assertEqual([row["sequence"] for row in initial["events"]], [1, 3])
+            self.assertTrue(initial["has_more"])
+            self.assertEqual(initial["next_after"], 3)
+            final = require(self.runtime, "goal-events", "goal-events", id=goal,
+                            query=query | {"after": initial["next_after"]})["log"]
+            self.assertEqual([row["sequence"] for row in final["events"]], [5])
+            self.assertFalse(final["has_more"])
+            self.assertEqual(final["next_after"], 6)
+            reply = run([DAEMON, "goal", self.runtime, "events", goal, "--after", "3",
+                         "--limit", "2", "--category", "input-grant", "--reason", "invalid-request"],
+                        capture_output=True, check=True, timeout=3)
+            self.assertEqual(json.loads(reply.stdout)["result"]["log"], final)
+            self.assertEqual(require(self.runtime, "goal-events", "error", id=goal,
+                                     query={"limit": 33})["code"], "invalid-request")
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

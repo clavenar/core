@@ -18,6 +18,7 @@ mod store;
 mod tool_ledger;
 
 use definitions::DefinitionPin;
+use events::EventQuery;
 use goals::GoalId;
 use protocol::{Operation, Reply};
 use std::ffi::OsString;
@@ -28,7 +29,8 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|events|input-status|revoke-input> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
@@ -68,12 +70,12 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 data_hex: protocol::encode_hex(&bytes),
             })
         }
+        [action, value, options @ ..] if action == "events" => event_query(value, options),
         [action, value] => {
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             match action.as_str() {
                 "cancel" => Ok(Operation::GoalCancel { id }),
-                "events" => Ok(Operation::GoalEvents { id }),
                 "usage" => Ok(Operation::GoalUsage { id }),
                 "result" => Ok(Operation::GoalResult { id }),
                 "revoke-input" => Ok(Operation::GoalRevokeInput { id }),
@@ -87,6 +89,41 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     }
+}
+
+fn event_query(raw_id: &str, values: &[String]) -> io::Result<Operation> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    let id = GoalId::try_from(raw_id.to_owned())
+        .map_err(|detail| io::Error::new(io::ErrorKind::InvalidInput, detail))?;
+    let mut query = EventQuery::default();
+    let mut after = None;
+    let pairs = values.chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err(invalid());
+    }
+    for [flag, value] in pairs.map(|pair| [&pair[0], &pair[1]]) {
+        match flag.as_str() {
+            "--after" if after.is_none() => after = Some(value.parse().map_err(|_| invalid())?),
+            "--limit" if query.limit.is_none() => {
+                query.limit = Some(value.parse().map_err(|_| invalid())?)
+            }
+            "--category" if query.category.is_none() => {
+                query.category = Some(
+                    serde_json::from_value(serde_json::Value::String(value.clone()))
+                        .map_err(|_| invalid())?,
+                );
+            }
+            "--reason" if query.reason.is_none() => {
+                query.reason = Some(
+                    serde_json::from_value(serde_json::Value::String(value.clone()))
+                        .map_err(|_| invalid())?,
+                );
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    query.after = after.unwrap_or_default();
+    Ok(Operation::GoalEvents { id, query })
 }
 
 fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {

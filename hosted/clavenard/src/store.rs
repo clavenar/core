@@ -2,7 +2,7 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::definitions::ModelResult;
-use crate::events::{self, EventCategory, EventLog};
+use crate::events::{self, EventCategory, EventLog, EventQuery};
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
@@ -334,8 +334,8 @@ impl Store {
         events::record(&self.connection, id, category, reason)
     }
 
-    pub fn event_log(&self, id: &GoalId) -> io::Result<EventLog> {
-        events::log(&self.connection, id)
+    pub fn event_log(&self, id: &GoalId, query: &EventQuery) -> io::Result<EventLog> {
+        events::log(&self.connection, id, query)
     }
 
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {

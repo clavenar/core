@@ -3,7 +3,7 @@
 use crate::broker::{ActiveEffect, Broker, EffectKind, ProviderOutcome};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
-use crate::events;
+use crate::events::{self, EventQuery};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::publication::{Publication, PublicationRoot, PublicationState, valid_target};
@@ -317,7 +317,7 @@ impl Goals {
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
-            Operation::GoalEvents { id } => self.event_log(owner, id),
+            Operation::GoalEvents { id, query } => self.event_log(owner, id, &query),
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
             Operation::GoalRevokeInput { id } => self.revoke_input(owner, id),
@@ -379,14 +379,20 @@ impl Goals {
         }
     }
 
-    fn event_log(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+    fn event_log(&self, owner: libc::uid_t, id: GoalId, query: &EventQuery) -> Reply {
         if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         }
         let Some(store) = &self.store else {
             return Reply::error(ErrorCode::Unavailable, "goal events need durable state");
         };
-        match store.event_log(&id) {
+        if !query.valid() {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "invalid audit cursor or page limit",
+            );
+        }
+        match store.event_log(&id, query) {
             Ok(log) => Reply::GoalEvents { id, log },
             Err(error) => persistence_error(error),
         }
