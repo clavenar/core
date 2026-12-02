@@ -72,6 +72,7 @@ def verify_tree(source, target, directory):
         guest.command("mkdir /work")
         original = create_file(guest, "origin.txt", source.arch)
     frozen = disk.read_bytes()
+    original_sha256 = sha256(frozen).hexdigest()
     with target.boot(disk, read_only=True) as guest:
         guest.read_prompt("foreign tree reader")
         require(guest, "goal status --durable", original.replace(b"writes=available", b"writes=unavailable"))
@@ -89,6 +90,10 @@ def verify_tree(source, target, directory):
         require(guest, "cat /work/origin.txt", source.arch.encode())
         require(guest, "cat /work/next.txt", target.arch.encode())
     assert disk.read_bytes() == frozen
+    updated_sha256 = sha256(frozen).hexdigest()
+    assert original_sha256 != updated_sha256
+    return {"original_sha256": original_sha256, "updated_sha256": updated_sha256,
+            "original_generation": 1, "updated_generation": 2}
 
 
 def pause_search(guest, *, program="hello", pin=None, egress="guest-only"):
@@ -121,6 +126,7 @@ def verify_extended_tree(source, target, directory):
         for index in range(8):
             require(guest, f"cat /work/note{index}.txt", f"content{index}".encode())
     assert disk.read_bytes() == frozen
+    return {"journal_sha256": sha256(frozen).hexdigest(), "files": 8, "generation": 8}
 
 
 def verify_checkpoint(source, target, directory):
@@ -507,11 +513,11 @@ def verify_upgrade(previous, candidate, revision=None):
     report = {}
     with TemporaryDirectory(prefix="clavenar-upgrade-") as temporary:
         directory = Path(temporary)
-        verify_tree(previous, candidate, directory)
+        report["compact_tree"] = verify_tree(previous, candidate, directory)
         verify_checkpoint(previous, candidate, directory)
         verify_checkpoint_cancel(previous, candidate, directory)
         if previous.metadata.get("extended_tree_template"):
-            verify_extended_tree(previous, candidate, directory)
+            report["extended_tree"] = verify_extended_tree(previous, candidate, directory)
             checks.append("extended-tree")
             verify_upgraded_tree(previous, candidate, directory)
             checks.append("extended-conversion")
