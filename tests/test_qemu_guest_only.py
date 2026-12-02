@@ -957,6 +957,14 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("goal budget", f"available={4 - spent} reserved=0 spent={spent}".encode())
                 self.expect_line("goal close", b"goal closed")
 
+    def test_external_elf_discovers_native_goal_layouts(self):
+        image = build_cargo_example(TARGET_DIR, "abi_probe")
+        with self.boot_shell(qemu_args=("-initrd", str(image))) as boot:
+            self.assertIn(b" program=external", boot)
+            output = self.shell.command("run external")
+            output += self.expect_line("wait external", b"external exited 0x0000000000000000")
+            self.assertNotIn(b"user probe", output)
+
     def test_external_elf_loads_from_a_valid_newc_archive(self):
         with TemporaryDirectory(prefix="clavenar-initramfs-") as directory:
             path = Path(directory) / "external.elf"
