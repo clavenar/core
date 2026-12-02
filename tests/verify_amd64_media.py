@@ -10,6 +10,8 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from test_amd64 import boot_until, pci_disk
+from verify_native_pair import managed, release
+from machine_goal import public_rank_result
 from boot_bundle import boot_bundle, verify_release_files
 from boot_images import snapshot
 from uefi_media import verify_payloads
@@ -62,8 +64,30 @@ def verify_journal(image, code, initial_variables, directory, banner, template, 
             "read_only_recovery": "usb" if usb_recovery else "optical"}
 
 
+def uefi_options(medium, firmware, variables):
+    return ("--uefi-boot", medium, "--uefi-code", firmware.path, "--uefi-code-sha256", firmware.digest,
+            "--uefi-vars", variables.path, "--uefi-vars-sha256", variables.digest)
+
+
+def verify_managed_rank(bundle, scratch, identity, firmware, variables, loader, kernel, initrd, *, usb):
+    results = {}
+    for medium in ("optical", "usb") if usb else ("optical",):
+        record = managed(bundle, scratch / f"rank-{medium}", "local-rank",
+                         *uefi_options(medium, firmware, variables))
+        expected = {"medium": medium, "image_sha256": identity["boot_media"]["sha256"],
+                    "code_sha256": firmware.digest, "variables_sha256": variables.digest,
+                    "efi_loader_sha256": loader}
+        if (record.get("firmware") != expected or record["kernel_sha256"] != kernel
+                or record["initrd_sha256"] != initrd or public_rank_result(record) != b"\x09\0\0\0"):
+            raise ValueError(f"managed UEFI {medium} boot differs from the admitted release")
+        results[medium] = {"result_sha256": record["goal"]["result_sha256"], "firmware": expected,
+                           "cpu_ns": record["goal"]["cpu_ns"]}
+    return results
+
+
 def verify_media(directory, code, initial_variables, revision=None, *,
-                 require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False):
+                 require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
+                 managed_boot=False):
     manifest, _ = verify_release_files(directory, manifest_sha256)
     target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
@@ -83,7 +107,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         firmware = snapshot(code, scratch / "code.fd", None, maximum=8 * 1024 * 1024)
         variables = snapshot(initial_variables, scratch / "initial-vars.fd", None, maximum=8 * 1024 * 1024)
         code, initial_variables = firmware.path, variables.path
-        loader = verify_payloads(image, scratch, kernel_pin, initrd_pin) if check_contents else None
+        checked = check_contents or managed_boot
+        loader = verify_payloads(image, scratch, kernel_pin, initrd_pin) if checked else None
         model_size = (directory / "text_rank.wasm").stat().st_size
         launch = (
             f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
@@ -105,12 +130,17 @@ def verify_media(directory, code, initial_variables, revision=None, *,
                                  directory / metadata["ramfs_journal_template"], usb_recovery=usb)
         if usb:
             boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
+        managed_result = None
+        if managed_boot:
+            native = release(directory, manifest)
+            managed_result = verify_managed_rank(native, scratch, identity, firmware, variables, loader,
+                                                 kernel_pin, initrd_pin, usb=usb)
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
             "efi_loader_sha256": loader,
-            "accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "usb": usb, "checked_contents": check_contents,
-            "score": 9, "journal": journal}
+            "accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "usb": usb, "checked_contents": checked,
+            "score": 9, "journal": journal, "managed_rank": managed_result}
 
 
 if __name__ == "__main__":
@@ -123,11 +153,12 @@ if __name__ == "__main__":
     parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
     parser.add_argument("--check-contents", action="store_true", help="measure the kernel, archive and EFI loaders inside the ISO with xorriso and mtools")
     parser.add_argument("--usb", action="store_true", help="also boot the same image as USB mass storage")
+    parser.add_argument("--managed", action="store_true", help="also qualify the leased standalone firmware path")
     parser.add_argument("--json", action="store_true", help="print the measured firmware acceptance result")
     args = parser.parse_args()
     receipt = verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
                  require_reproducible=args.require_reproducible, usb=args.usb,
-                           manifest_sha256=args.manifest_sha256, check_contents=args.check_contents)
+                           manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed)
     if args.json:
         print(json.dumps(receipt, sort_keys=True))
     else:
