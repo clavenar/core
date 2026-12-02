@@ -736,8 +736,11 @@ def select_tree_file(base, path, tree):
 
 
 def tree_origin_machine(machine):
-    restored = machine.get("restored_from", {})
-    return restored.get("origin_machine_id", restored.get("source_machine_id", machine["machine_id"]))
+    for operation in ("restored_from", "upgraded_from", "pruned_from"):
+        if operation in machine:
+            provenance = machine[operation]
+            return provenance.get("origin_machine_id", provenance["source_machine_id"])
+    return machine["machine_id"]
 
 
 def export_tree_file(directory, digest, path, destination, expected=None):

@@ -103,16 +103,19 @@ def upgrade_tree(directory, digest, target, review_ms=None):
     provenance = {}
     if publication is not None:
         provenance["publication"] = verified_organizer_publication(image, publication)
+    lineage = {"source_machine_id": machine["machine_id"], "tree_sha256": digest,
+               "origin_machine_id": tree_origin_machine(machine)}
     return retain_offline_tree(target, image, storage, "offline-format-upgrade", review_ms,
-                               upgraded_from={"source_machine_id": machine["machine_id"], "tree_sha256": digest},
-                               **provenance)
+                               upgraded_from=lineage, **provenance)
 
 
 def prune_tree_history(directory, digest, target, review_ms=None):
     original, machine = approved_tree(directory, digest)
     image = pruned_tree_image(original)
+    lineage = {"source_machine_id": machine["machine_id"], "tree_sha256": digest,
+               "origin_machine_id": tree_origin_machine(machine)}
     return retain_offline_tree(target, image, machine["storage"], "offline-history-prune", review_ms,
-                               pruned_from={"source_machine_id": machine["machine_id"], "tree_sha256": digest})
+                               pruned_from=lineage)
 
 
 def backup_tree(directory, digest, output):
