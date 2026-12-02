@@ -32,18 +32,21 @@ def boot_options(directory, pin, accel, receipt):
     return arch, release, options
 
 
-def verify_tiny_allowance(options, directory, request, tap, peer, reply):
+def verify_tiny_allowance(options, directory, request, tap, peer, reply, definition, persistence):
     denied = directory / "budget-denied.json"
-    denied.write_text(json.dumps({"schema": 1, "definition": "native-record-search",
+    denied.write_text(json.dumps({"schema": 1, "definition": definition,
                                   "peer": peer, "reply": reply, "tx_bytes": 1}))
     arguments = [*options[:-1], request]
     completed = run([sys.executable, "-B", PLATFORM / "host_bridge.py", *arguments,
-                     "--native-tap", tap, "--goal-spec", denied, "--scratch-checkpoint", "--retain-checkpoint"],
+                     "--native-tap", tap, "--goal-spec", denied, *persistence],
                     cwd=ROOT, capture_output=True, timeout=25)
     assert completed.returncode == 1, completed.stderr
     record = status("--machine-status", request)
     assert record["state"] == "failed" and record["goal"]["tx_limit"] == 1
     assert "reply_sha256" not in record["goal"] and not (request / "checkpoint.img").exists()
+    if definition == NATIVE_ORGANIZER_GOAL:
+        assert record["storage"]["state"] == "discarded" and record["artifact"]["state"] == "unavailable"
+        assert not (request / "tree.img").exists() and not (request / "candidate.bin").exists()
 
 
 def archive_and_restore(root, producer, machine, saved):
@@ -145,6 +148,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
             if organizer:
                 recover_organizer(producer, machine, consumer, target_args, recover_backup)
+                verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
+                                      tap, peer, reply, definition, persistence)
                 print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)
                 continue
             checkpoint = machine["checkpoint"]
@@ -178,7 +183,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert (source_directory / "checkpoint.img").read_bytes() == saved
             assert status("--cancel-machine", source_directory)["checkpoint"]["state"] == "revoked"
             assert not (source_directory / "checkpoint.img").exists()
-            verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}", tap, peer, reply)
+            verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
+                                  tap, peer, reply, definition, persistence)
             print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
 
 
