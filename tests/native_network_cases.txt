@@ -51,3 +51,4 @@ ethernet ethernet_arp_icmp_udp_tcp
 ethernet ethernet_idle_netd_and_shell_deadline
 ethernet silent_ethernet_peer_boot
 http http_framing_body_and_timeout
+rng crypto_entropy_split_reads
