@@ -231,3 +231,8 @@ fn first_tool_id_decodes_as_64_bits() {
     let request = decode_goal_fields(1, 11, &[(2, 1 << 4), (4, id)]).unwrap();
     assert!(request.policy.allowed_tools == [Some(clv_abi::tool::ToolId(id)), None]);
 }
+
+#[test]
+fn second_tool_requires_first_tool() {
+    assert!(decode_goal_fields(3, 13, &[(12, 0x2_0000_0001)]).is_none());
+}
