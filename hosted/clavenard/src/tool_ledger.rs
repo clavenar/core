@@ -5,7 +5,26 @@ use crate::goals::GoalId;
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::io;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolEvidence {
+    pub request_id: String,
+    pub plan_id: String,
+    pub result_sha256: String,
+}
+
+impl ToolEvidence {
+    pub fn from_text(request_id: String, plan_id: String, text: &str) -> Self {
+        Self {
+            request_id,
+            plan_id,
+            result_sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+        }
+    }
+}
 
 pub const CREATE_LEDGER: &str = "CREATE TABLE tool_operations (
     goal_id TEXT NOT NULL,

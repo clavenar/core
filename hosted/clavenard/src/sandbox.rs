@@ -3,6 +3,7 @@
 use crate::cgroup::{Delegation, Domain, ResourceLimits, ResourceUsage};
 use crate::linux_elf;
 use crate::seccomp::SyscallProfile;
+use crate::tool_ledger::ToolEvidence;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::CStr;
@@ -63,6 +64,8 @@ pub struct InputReceipt {
     pub sha256: String,
     pub bytes: u16,
     pub state: InputState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolEvidence>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -87,7 +90,7 @@ impl InputGrant {
         }
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+    pub fn from_bytes(bytes: &[u8], tool: Option<ToolEvidence>) -> io::Result<Self> {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -100,12 +103,14 @@ impl InputGrant {
                 sha256: format!("{:x}", Sha256::digest(bytes)),
                 bytes: bytes.len() as u16,
                 state: InputState::Issued,
+                tool,
             },
         })
     }
 
-    pub fn matches(&self, bytes: &[u8]) -> bool {
-        usize::from(self.receipt.bytes) == bytes.len()
+    pub fn matches(&self, bytes: &[u8], tool: Option<&ToolEvidence>) -> bool {
+        tool == self.receipt.tool.as_ref()
+            && usize::from(self.receipt.bytes) == bytes.len()
             && self.receipt.sha256 == format!("{:x}", Sha256::digest(bytes))
     }
 

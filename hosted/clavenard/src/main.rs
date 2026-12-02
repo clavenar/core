@@ -28,6 +28,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
        clavenard model ABSOLUTE_RUNTIME_DIR budget GOAL
@@ -48,6 +49,14 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
     match arguments.as_slice() {
         [action] if action == "list" => Ok(Operation::GoalList {}),
         [action, name, options @ ..] if action == "create" => goal_create(name, options),
+        [action, raw_id, request_id] if action == "grant-tool-input" => {
+            let id = GoalId::try_from(raw_id.clone())
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            Ok(Operation::GoalGrantToolInput {
+                id,
+                request_id: request_id.clone(),
+            })
+        }
         [action, raw_id, path] if action == "grant-input" => {
             let id = GoalId::try_from(raw_id.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

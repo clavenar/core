@@ -5,14 +5,13 @@ use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
-use crate::publication::{
-    Publication, PublicationRoot, PublicationState, ToolEvidence, valid_target,
-};
+use crate::publication::{Publication, PublicationRoot, PublicationState, valid_target};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
 use crate::sandbox::{InputGrant, MAX_INPUT_BYTES};
 use crate::store::Store;
+use crate::tool_ledger::ToolEvidence;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -305,6 +304,9 @@ impl Goals {
             Operation::GoalResult { id } => self.result(owner, id),
             Operation::GoalRevokeInput { id } => self.revoke_input(owner, id),
             Operation::GoalInputStatus { id } => self.input_status(owner, id),
+            Operation::GoalGrantToolInput { id, request_id } => {
+                self.grant_tool_input(owner, id, &request_id)
+            }
             Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::Definitions {} => Reply::Definitions {
@@ -1287,6 +1289,34 @@ impl Goals {
     }
 
     fn grant_input(&mut self, owner: libc::uid_t, id: GoalId, encoded: &str) -> Reply {
+        let Some(data) = crate::protocol::decode_hex(encoded, MAX_INPUT_BYTES) else {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "expected up to 2048 input bytes as lowercase hexadecimal",
+            );
+        };
+        self.grant_input_data(owner, id, &data, None)
+    }
+
+    fn grant_tool_input(&mut self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        match self.approved_tool_text(goal, request) {
+            Ok((evidence, text)) => {
+                self.grant_input_data(owner, id, text.as_bytes(), Some(evidence))
+            }
+            Err(reply) => reply,
+        }
+    }
+
+    fn grant_input_data(
+        &mut self,
+        owner: libc::uid_t,
+        id: GoalId,
+        data: &[u8],
+        tool: Option<ToolEvidence>,
+    ) -> Reply {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
@@ -1296,16 +1326,10 @@ impl Goals {
                 "the goal cannot accept a new input grant",
             );
         }
-        let Some(data) = crate::protocol::decode_hex(encoded, MAX_INPUT_BYTES) else {
-            return Reply::error(
-                ErrorCode::InvalidRequest,
-                "expected up to 2048 input bytes as lowercase hexadecimal",
-            );
-        };
         if let Some(grant) = &goal.input
             && grant.receipt.state == InputState::Issued
         {
-            return if grant.matches(&data) {
+            return if grant.matches(data, tool.as_ref()) {
                 Reply::GoalInput {
                     id,
                     input: grant.receipt.clone(),
@@ -1317,7 +1341,7 @@ impl Goals {
                 )
             };
         }
-        match InputGrant::from_bytes(&data) {
+        match InputGrant::from_bytes(data, tool) {
             Ok(grant) => {
                 let input = grant.receipt.clone();
                 if let Err(error) =

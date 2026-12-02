@@ -108,6 +108,10 @@ pub enum Operation {
     GoalInputStatus {
         id: GoalId,
     },
+    GoalGrantToolInput {
+        id: GoalId,
+        request_id: String,
+    },
     GoalGrantInput {
         id: GoalId,
         data_hex: String,

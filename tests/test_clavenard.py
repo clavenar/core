@@ -889,7 +889,7 @@ class SandboxTest(unittest.TestCase):
                 "provider": {"kind": "mock", "action": "search", "prompt_tokens": 8, "generation_tokens": 4},
                 "mcp": {"tool": "text.search@1", "protocol": "2025-11-25", "port": port, "calls": 1},
             }]}))
-            self.start_profile("workspace", "--state", self.runtime / "state", "--publish-dir", exports,
+            self.start_profile("input", "--state", self.runtime / "state", "--publish-dir", exports,
                                "--agents", agents, "--broker", ROOT / "hosted/broker_effect.py")
             definition, = require(self.runtime, "definitions", "definitions")["agents"]
             goal_id = create(self.runtime, definition=definition["pin"])
@@ -904,6 +904,11 @@ class SandboxTest(unittest.TestCase):
                 self.assertLess(monotonic(), deadline)
                 sleep(0.02)
 
+            grant = require(self.runtime, "goal-grant-tool-input", "goal-input", id=goal_id, request_id=tool)
+            self.assertEqual(grant["input"]["sha256"], sha256(HOST_SEARCH_TEXT).hexdigest())
+            self.assertEqual(grant["input"]["tool"]["request_id"], tool)
+            self.assertEqual(require(self.runtime, "goal-grant-input", "error", id=goal_id,
+                                     data_hex=HOST_SEARCH_TEXT.hex())["code"], "invalid-state")
             require(self.runtime, "goal-start", "goal", id=goal_id)
             self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
             denied = require(self.runtime, "publication-stage", "error", id=goal_id, target="greeting.txt",
@@ -918,7 +923,7 @@ class SandboxTest(unittest.TestCase):
             published = require(self.runtime, "publication-commit", "publication", id=goal_id,
                                 review_sha256=staged["review_sha256"])["receipt"]
             self.assertEqual(published["scope"]["tool"], evidence)
-            self.assertEqual((exports / "greeting.txt").read_bytes(), b"Hello from the private workspace\n")
+            self.assertEqual((exports / "greeting.txt").read_bytes(), HOST_SEARCH_TEXT)
             self.assertEqual(len(calls), 1)
 
     def test_worker_reads_only_the_sealed_input(self):
