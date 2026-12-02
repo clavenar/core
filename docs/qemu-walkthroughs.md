@@ -2036,6 +2036,9 @@ In each direction, an organizer searches its scratch file with a scoped
 helper and invokes the approved remote MCP tool using guest HTTPS. The
 supervisor checks the reply digest. A separate reviewer and publication
 monitor confirm the rename to `/work/reviewed-note.txt` and its committed batch.
+The current TLS bundle supplies the measured organizer ELF as
+`external2`. The launcher verifies its boot measurement and checks the
+suspended plan before letting the worker run.
 The host verifies the file export after owner approval, archives the
 approved tree, and revokes the original producer. The other architecture
 inspects the restored tree read-only after a new owner approval. Add

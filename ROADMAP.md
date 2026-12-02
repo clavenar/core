@@ -146,6 +146,20 @@ fixture jobs. [Published RV64 workflow](https://github.com/clavenar/core/actions
 
 [Paired native recovery](tests/verify_native_pair.py) · [Native TAP qualification](tests/verify_native_tap.py) · [Deployment verifier](tests/verify_deployment_release.py)
 
+## Standalone release qualification
+
+The Phase 15 check covers RV64 TCG and AMD64 TCG and KVM on an
+operator-configured Linux TAP. The reproducible 0.7.25 TLS bundles
+contain a separate organizer ELF, the plan it runs and the measured
+portable initrd. The managed verifier checks the guest measurement and
+the suspended plan before resuming the organizer.
+
+Each producer makes one approved native MCP call over guest DNS and
+HTTPS, then commits the independently reviewed rename. The peer sees
+two calls across the pair. The verifier also exercises a local miss
+and a transmit allowance denial, owner-approved export, archival and
+read-only recovery on the other architecture. [Native organizer qualification](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
