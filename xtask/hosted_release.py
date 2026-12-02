@@ -112,6 +112,10 @@ def verify_bundle(directory, expected=None):
             or any(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", metadata.get(key, ""))
                    for key in ("hosted_version", "core_kernel_version", "rust_toolchain"))):
         raise ValueError("invalid Hosted release metadata")
+    if "core_abi_version" in metadata:
+        abi = metadata["core_abi_version"]
+        if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
+            raise ValueError("invalid Hosted Core ABI version")
     module = metadata.get("portable_classifier_sha256")
     if module is not None and (not isinstance(module, str) or admitted.get("assets/text_rank.wasm") != module):
         raise ValueError("the packaged classifier differs from the release metadata")
@@ -209,6 +213,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         raise ValueError("the Hosted binary version differs from its manifest")
     schema = int(check_output([binaries["clavenard"], "--ledger-schema"], text=True).strip())
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
+                "core_abi_version": package_version("crates/clv-abi/Cargo.toml"),
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
