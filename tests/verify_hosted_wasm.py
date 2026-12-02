@@ -18,7 +18,7 @@ def build_runner():
     return BUILD / "release" / "clavenar-wasm-worker"
 
 
-def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *, pinned=False):
+def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *, pinned=False, stdin=None):
     profile = runtime / "profile.json"
     worker_sha256 = sha256(worker.read_bytes()).hexdigest()
     config = {
@@ -37,10 +37,11 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
             assert sandbox["module_sha256"] == module_sha256, sandbox
             path.write_bytes(b"changed after daemon startup")
         goal = create(runtime)
-        if not pinned:
+        payload = stdin if pinned else module
+        if payload is not None:
             grant = require(runtime, "goal-grant-input", "goal-input", id=goal,
-                            data_hex=module.hex())["input"]
-            assert grant["sha256"] == module_sha256
+                            data_hex=payload.hex())["input"]
+            assert grant["sha256"] == sha256(payload).hexdigest()
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
         assert summary["state"] == state and summary["exit_code"] == exit_code, summary
@@ -65,6 +66,13 @@ def verify(launcher):
         execute(runtime, launcher, worker, command, ["command", "a" * 64], "failed", b"", 1)
         execute(runtime, launcher, worker, module, ["--module", "run", "4", "1"],
                 "succeeded", b"\x09\x00\x00\x00", 0, pinned=True)
+        stdin = build_wasm_fixture(runtime, "stdin").read_bytes()
+        execute(runtime, launcher, worker, stdin, ["--module", "run-stdin", "0"],
+                "succeeded", (69).to_bytes(4, "little"), 0, pinned=True, stdin=b"ABCD")
+        execute(runtime, launcher, worker, stdin, ["--module", "run-stdin", "0"],
+                "failed", b"", 1, pinned=True)
+        execute(runtime, launcher, worker, stdin, ["--module", "run-stdin", "0"],
+                "failed", b"", 1, pinned=True, stdin=b"A" * 65)
         return {"module_sha256": sha256(module).hexdigest(), "result": 9}
 
 

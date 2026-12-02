@@ -1,8 +1,8 @@
 //! The Hosted sandbox entry point for the shared bounded Wasm interpreter.
 
 use clv_wasm::{
-    Error, Fuel, MAX_EXECUTION_STEPS, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDOUT_BYTES, Module,
-    WasiBindings,
+    Error, Fuel, MAX_EXECUTION_STEPS, MAX_MODULE_BYTES, MAX_PARAMETERS, MAX_STDIN_BYTES,
+    MAX_STDOUT_BYTES, Module, WasiBindings,
 };
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -59,9 +59,27 @@ fn run() -> Result<Outcome, Error> {
     };
     let bytes = read_bounded(module, MAX_MODULE_BYTES).map_err(|_| Error::InvalidModule)?;
     match mode.as_str() {
-        "run" => {
-            let value =
-                Module::parse(&bytes)?.run_i32_metered(&integer_arguments(values)?, &mut fuel)?;
+        "run" | "run-stdin" => {
+            let (module, input) = if mode == "run-stdin" {
+                if module == "/input" {
+                    return Err(Error::MissingStdin);
+                }
+                let bytes_in =
+                    read_bounded("/input", MAX_STDIN_BYTES).map_err(|_| Error::MissingStdin)?;
+                let bindings = WasiBindings {
+                    stdin: true,
+                    stdout: false,
+                };
+                (Module::parse_with_wasi(&bytes, bindings)?, Some(bytes_in))
+            } else {
+                (Module::parse(&bytes)?, None)
+            };
+            let (value, _) = module.run_i32_with_wasi(
+                &integer_arguments(values)?,
+                &mut fuel,
+                input.as_deref(),
+                None,
+            )?;
             Ok(Outcome {
                 status: 0,
                 bytes: value.to_le_bytes().to_vec(),
