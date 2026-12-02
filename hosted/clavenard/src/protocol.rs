@@ -73,6 +73,8 @@ pub struct Response {
 pub enum Reply {
     Features {
         backend: String,
+        #[serde(default)]
+        persistent_goals: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sandbox: Option<SandboxInfo>,
     },

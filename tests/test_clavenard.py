@@ -108,6 +108,29 @@ class ControlPlaneTest(unittest.TestCase):
             require(self.runtime, "goal-forget", "goal-forgotten", id=goal_id)
             self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [])
 
+    def test_goal_records_survive_a_daemon_restart(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state) as process:
+            self.assertTrue(require(self.runtime, "features", "features")["persistent_goals"])
+            goal_id = create(self.runtime)
+            closed = require(self.runtime, "goal-close", "goal", id=goal_id)
+            process.kill()
+            process.wait(timeout=3)
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id), closed)
+            require(self.runtime, "goal-forget", "goal-forgotten", id=goal_id)
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [])
+
+    def test_a_state_directory_has_one_writer(self):
+        state = self.runtime / "state"
+        other_runtime = self.runtime / "second"
+        with serve(self.runtime, "--state", state):
+            other = run([DAEMON, "serve", other_runtime, "--state", state], capture_output=True, timeout=3)
+            self.assertNotEqual(other.returncode, 0)
+            self.assertIn(b"already in use", other.stderr)
+            self.assertEqual(stat.S_IMODE((state / "goals.sqlite3").stat().st_mode), 0o600)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
@@ -178,6 +201,23 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(bytes.fromhex(result["stdout_hex"]), original)
         received = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)
         self.assertEqual(received["input"]["state"], "dispatched")
+
+    def test_interrupted_worker_is_never_relaunched(self):
+        state = self.runtime / "state"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["child"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        with serve(self.runtime, "--sandbox", profile, "--state", state) as process:
+            goal_id = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            process.kill()
+            process.wait(timeout=3)
+        with serve(self.runtime, "--sandbox", profile, "--state", state):
+            goal = require(self.runtime, "goal-status", "goal", id=goal_id)["goal"]
+            self.assertEqual(goal["outcome"], "interrupted")
+            self.assertEqual(require(self.runtime, "goal-start", "error", id=goal_id)["code"], "invalid-state")
 
     def test_static_worker_uses_the_default_syscall_filter(self):
         self.start_profile("seccomp")

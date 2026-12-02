@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+rusqlite = { version = "0.39", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 serde_json = { version = "1", features = ["raw_value"] }

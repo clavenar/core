@@ -5,12 +5,13 @@ use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
 use crate::sandbox::{InputGrant, MAX_INPUT_BYTES};
+use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
 
-const MAX_GOALS: usize = 64;
+pub const MAX_GOALS: usize = 64;
 const MAX_NAME_BYTES: usize = 48;
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -18,6 +19,10 @@ const MAX_NAME_BYTES: usize = 48;
 pub struct GoalId(String);
 
 impl GoalId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     fn random() -> io::Result<Self> {
         let mut bytes = [0u8; 16];
         File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -68,6 +73,7 @@ pub enum GoalState {
     OutputLimit,
     Cancelled,
     Revoked,
+    Interrupted,
     Closed,
 }
 
@@ -117,14 +123,42 @@ impl Goal {
 pub struct Goals {
     goals: BTreeMap<GoalId, Goal>,
     sandbox: Option<Sandbox>,
+    store: Option<Store>,
 }
 
 impl Goals {
-    pub fn new(sandbox: Option<Sandbox>) -> Self {
-        Self {
-            goals: BTreeMap::new(),
-            sandbox,
+    pub fn new(
+        sandbox: Option<Sandbox>,
+        store: Option<Store>,
+        owner: libc::uid_t,
+    ) -> io::Result<Self> {
+        let mut goals = BTreeMap::new();
+        if let Some(store) = &store {
+            for mut summary in store.load(owner)? {
+                if summary.state == GoalState::Running {
+                    summary.state = GoalState::Interrupted;
+                    summary.outcome = Some(GoalState::Interrupted);
+                    summary.exit_code = None;
+                    store.update(owner, &summary)?;
+                }
+                goals.insert(
+                    summary.id.clone(),
+                    Goal {
+                        owner,
+                        summary,
+                        run: None,
+                        output: None,
+                        input: None,
+                        usage: None,
+                    },
+                );
+            }
         }
+        Ok(Self {
+            goals,
+            sandbox,
+            store,
+        })
     }
 
     pub fn wait_targets(&self) -> Option<WorkerWait<'_>> {
@@ -158,6 +192,9 @@ impl Goals {
                 }
             };
             goal.finish(state, exit_code, output);
+            if let Err(error) = persist_summary(self.store.as_ref(), goal.owner, &goal.summary) {
+                let _ = persistence_error(error);
+            }
         }
     }
 
@@ -165,6 +202,7 @@ impl Goals {
         match operation {
             Operation::Features {} => Reply::Features {
                 backend: "linux".into(),
+                persistent_goals: self.store.is_some(),
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
@@ -252,6 +290,11 @@ impl Goals {
             outcome: None,
             exit_code: None,
         };
+        if let Some(store) = &self.store
+            && let Err(error) = store.insert(owner, &summary)
+        {
+            return persistence_error(error);
+        }
         slot.insert(Goal {
             owner,
             summary: summary.clone(),
@@ -290,6 +333,9 @@ impl Goals {
         let receipt = input.receipt.clone();
         if was_running {
             goal.finish(GoalState::Revoked, None, None);
+            if let Err(error) = persist_summary(self.store.as_ref(), owner, &goal.summary) {
+                return persistence_error(error);
+            }
         }
         Reply::GoalInput { id, input: receipt }
     }
@@ -371,8 +417,13 @@ impl Goals {
                 "this daemon has no configured sandbox",
             );
         };
+        let mut admitted = goal.summary.clone();
+        admitted.state = GoalState::Running;
+        if let Err(error) = persist_summary(self.store.as_ref(), owner, &admitted) {
+            return persistence_error(error);
+        }
         match sandbox.spawn(
-            &id.0,
+            id.as_str(),
             goal.summary.timeout_ms,
             goal.summary.cpu_ms,
             goal.input.as_ref(),
@@ -382,13 +433,19 @@ impl Goals {
                 if let Some(input) = goal.input.as_mut() {
                     input.dispatch();
                 }
-                goal.summary.state = GoalState::Running;
+                goal.summary = admitted;
                 Reply::Goal {
                     goal: goal.summary.clone(),
                 }
             }
             Err(error) => {
                 eprintln!("clavenard worker launch: {error}");
+                if let Err(error) = persist_summary(self.store.as_ref(), owner, &goal.summary) {
+                    admitted.state = GoalState::Interrupted;
+                    admitted.outcome = Some(GoalState::Interrupted);
+                    goal.summary = admitted;
+                    return persistence_error(error);
+                }
                 Reply::error(ErrorCode::Unavailable, "the sandbox could not start")
             }
         }
@@ -410,6 +467,9 @@ impl Goals {
             _ => return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome"),
         }
         goal.finish(GoalState::Cancelled, None, None);
+        if let Err(error) = persist_summary(self.store.as_ref(), owner, &goal.summary) {
+            return persistence_error(error);
+        }
         Reply::Goal {
             goal: goal.summary.clone(),
         }
@@ -421,8 +481,13 @@ impl Goals {
                 if goal.run.is_some() {
                     return Reply::error(ErrorCode::InvalidState, "the worker is still running");
                 }
+                let mut summary = goal.summary.clone();
+                summary.state = GoalState::Closed;
+                if let Err(error) = persist_summary(self.store.as_ref(), owner, &summary) {
+                    return persistence_error(error);
+                }
                 goal.discard_unstarted_input();
-                goal.summary.state = GoalState::Closed;
+                goal.summary = summary;
                 Reply::Goal {
                     goal: goal.summary.clone(),
                 }
@@ -444,6 +509,11 @@ impl Goals {
                 ErrorCode::InvalidState,
                 "close the goal before forgetting it",
             );
+        }
+        if let Some(store) = &self.store
+            && let Err(error) = store.remove(owner, &id)
+        {
+            return persistence_error(error);
         }
         slot.remove();
         Reply::GoalForgotten { id }
@@ -502,4 +572,17 @@ impl Goals {
             None => Reply::error(ErrorCode::NotFound, "goal does not exist"),
         }
     }
+}
+
+fn persist_summary(
+    store: Option<&Store>,
+    owner: libc::uid_t,
+    summary: &GoalSummary,
+) -> io::Result<()> {
+    store.map_or(Ok(()), |store| store.update(owner, summary))
+}
+
+fn persistence_error(error: io::Error) -> Reply {
+    eprintln!("clavenard durable state: {error}");
+    Reply::error(ErrorCode::Unavailable, "could not commit Hosted goal state")
 }

@@ -8,6 +8,8 @@ mod sandbox;
 mod seccomp;
 mod signals;
 
+mod store;
+
 use goals::GoalId;
 use protocol::{Operation, Reply};
 use std::ffi::OsString;
@@ -15,7 +17,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE]
+const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY]
        clavenard features ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
@@ -107,12 +109,19 @@ fn run() -> io::Result<ExitCode> {
     };
     let operation = match command.as_deref().and_then(|value| value.to_str()) {
         Some("serve") => {
-            let profile = match (args.next(), args.next(), args.next()) {
-                (None, None, None) => None,
-                (Some(flag), Some(path), None) if flag == "--sandbox" => Some(PathBuf::from(path)),
-                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
-            };
-            local::serve(&runtime, profile.as_deref())?;
+            let mut profile = None;
+            let mut state = None;
+            while let Some(flag) = args.next() {
+                let Some(path) = args.next().map(PathBuf::from) else {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
+                };
+                match flag.to_str() {
+                    Some("--sandbox") if profile.is_none() => profile = Some(path),
+                    Some("--state") if state.is_none() => state = Some(path),
+                    _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+                }
+            }
+            local::serve(&runtime, profile.as_deref(), state.as_deref())?;
             return Ok(ExitCode::SUCCESS);
         }
         Some("features") if args.next().is_none() => Operation::Features {},

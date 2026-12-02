@@ -4,6 +4,7 @@ use crate::goals::Goals;
 use crate::protocol::{self, ErrorCode, Operation, Reply, Request, Response, VERSION};
 use crate::sandbox::Sandbox;
 use crate::signals::{ClientWait, Shutdown, Wake};
+use crate::store::Store;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, BufReader, Read};
 use std::os::fd::{AsFd, AsRawFd};
@@ -16,23 +17,13 @@ const SOCKET_NAME: &str = "clavenard.sock";
 const MAX_CONNECTIONS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn serve(runtime: &Path, profile: Option<&Path>) -> io::Result<()> {
-    if !runtime.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "runtime directory must be absolute",
-        ));
-    }
-    match DirBuilder::new().mode(0o700).create(runtime) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    verify_runtime(runtime)?;
+pub fn serve(runtime: &Path, profile: Option<&Path>, state: Option<&Path>) -> io::Result<()> {
+    ensure_private_directory(runtime)?;
     let shutdown = Shutdown::register()?;
     let sandbox = profile.map(Sandbox::load).transpose()?;
+    let store = state.map(Store::open).transpose()?;
+    let mut goals = Goals::new(sandbox, store, effective_uid())?;
     let endpoint = Endpoint::bind(runtime)?;
-    let mut goals = Goals::new(sandbox);
     let mut clients: Vec<Client> = Vec::new();
 
     loop {
@@ -112,33 +103,7 @@ struct Endpoint {
 
 impl Endpoint {
     fn bind(runtime: &Path) -> io::Result<Self> {
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(runtime.join("clavenard.lock"))?;
-        let info = lock.metadata()?;
-        if !info.is_file() || info.uid() != effective_uid() || info.mode() & 0o077 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "invalid runtime lock file",
-            ));
-        }
-        // SAFETY: The open descriptor remains owned by Endpoint until shutdown.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let error = io::Error::last_os_error();
-            return if error.kind() == io::ErrorKind::WouldBlock {
-                Err(io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    "runtime directory is already in use",
-                ))
-            } else {
-                Err(error)
-            };
-        }
-
+        let lock = lock_directory(runtime, "clavenard.lock")?;
         let socket = runtime.join(SOCKET_NAME);
         remove_stale_socket(&socket)?;
         let listener = UnixListener::bind(&socket)?;
@@ -289,6 +254,61 @@ fn frame_reader(stream: &UnixStream) -> BufReader<TimedRead<'_>> {
         stream,
         deadline: Instant::now() + TIMEOUT,
     })
+}
+
+pub fn ensure_private_directory(runtime: &Path) -> io::Result<()> {
+    if !runtime.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory must be absolute",
+        ));
+    }
+    match DirBuilder::new().mode(0o700).create(runtime) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    verify_runtime(runtime)
+}
+
+pub fn open_private_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file()
+        || info.uid() != effective_uid()
+        || info.mode() & 0o077 != 0
+        || info.nlink() != 1
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "expected a private regular file owned by this user",
+        ));
+    }
+    Ok(file)
+}
+
+pub fn lock_directory(directory: &Path, name: &str) -> io::Result<File> {
+    let lock = open_private_file(&directory.join(name))?;
+    // SAFETY: The caller holds the descriptor for the whole exclusive session.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::WouldBlock {
+            Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "directory is already in use",
+            ))
+        } else {
+            Err(error)
+        };
+    }
+    Ok(lock)
 }
 
 fn verify_runtime(runtime: &Path) -> io::Result<()> {
