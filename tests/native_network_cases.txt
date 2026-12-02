@@ -127,3 +127,4 @@ mcp-modern mcp_credentials_stop_at_tls_rejection
 mcp-modern mcp_modern_mcp_call_annotated_pattern
 mcp-modern mcp_modern_mcp_call_bearer
 mcp-modern mcp_modern_mcp_call_forbidden_call
+mcp-modern mcp_modern_mcp_call_input_required
