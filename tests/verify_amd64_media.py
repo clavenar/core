@@ -226,10 +226,19 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     plan_path.write_text(json.dumps(plan, sort_keys=True))
     output = scratch / "file-experiment"
     command = [sys.executable, "-B", ROOT / "xtask/rank_experiment.py", plan_path]
-    limits = ("--resources",) if resources else ()
-    executed = check_output([*command, "--rv64-bundle", rv64.directory, "--amd64-bundle", amd64.directory,
-                             "--output", output, "--workers", "2", "--tree-from-machine", approved, *limits], timeout=50)
-    report = json.loads(executed)
+    launch = [*command, "--rv64-bundle", rv64.directory, "--amd64-bundle", amd64.directory,
+              "--workers", "2", "--tree-from-machine", approved]
+    if measured:
+        merge = [*command, "--merge-output", output]
+        for index in range(2):
+            shard = scratch / f"file-shard-{index}"
+            executed = check_output([*launch, "--output", shard, "--shard", str(index), "2"], timeout=50)
+            result = json.loads(executed)
+            merge.extend(["--merge-report", shard / "report.json", result["report_sha256"]])
+        report = json.loads(check_output(merge, timeout=10))
+    else:
+        limits = ("--resources",) if resources else ()
+        report = json.loads(check_output([*launch, "--output", output, *limits], timeout=50))
     if (len(report["trials"]) != len(platforms)
             or any(trial["result_sha256"] != measurements["result_sha256"] for trial in report["trials"])):
         raise ValueError("the word-count experiment differs from the restored firmware measurement")
