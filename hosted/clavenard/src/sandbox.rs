@@ -36,6 +36,7 @@ struct Profile {
     worker: Image,
     module: Option<Image>,
     limits: Option<ResourceLimits>,
+    input_max_bytes: Option<u16>,
     #[serde(default)]
     syscalls: SyscallProfile,
     #[serde(default)]
@@ -75,6 +76,8 @@ pub struct SandboxInfo {
     workspace_bytes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limits: Option<ResourceLimits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_max_bytes: Option<u16>,
     syscalls: SyscallProfile,
 }
 
@@ -322,6 +325,9 @@ impl Sandbox {
         if profile.version != 1
             || !profile.launcher.is_absolute()
             || !profile.launcher.metadata()?.is_file()
+            || profile
+                .input_max_bytes
+                .is_some_and(|maximum| usize::from(maximum) > MAX_INPUT_BYTES)
             || profile.arguments.len() > MAX_ARGUMENTS
             || profile
                 .arguments
@@ -363,6 +369,10 @@ impl Sandbox {
             policy.update(b"\0wasm-module-sha256\0");
             policy.update(module.sha256.as_bytes());
         }
+        if let Some(maximum) = profile.input_max_bytes {
+            policy.update(b"\0input-max-bytes\0");
+            policy.update(maximum.to_le_bytes());
+        }
         let policy_sha256 = format!("{:x}", policy.finalize());
         let filter = seal_bytes(c"clavenar-syscalls", &profile.syscalls.filter()?)?;
         Ok(Self {
@@ -379,6 +389,7 @@ impl Sandbox {
                 policy_sha256,
                 workspace_bytes: WORKSPACE_BYTES,
                 limits: profile.limits,
+                input_max_bytes: profile.input_max_bytes,
                 syscalls: profile.syscalls,
             },
         })
@@ -400,6 +411,10 @@ impl Sandbox {
         &self.info.worker_sha256
     }
 
+    pub(super) fn input_max_bytes(&self) -> Option<usize> {
+        self.info.input_max_bytes.map(usize::from)
+    }
+
     pub fn limits(&self) -> Option<ResourceLimits> {
         self.info.limits
     }
@@ -415,6 +430,14 @@ impl Sandbox {
         cpu_ms: Option<u32>,
         input: Option<&InputGrant>,
     ) -> io::Result<Run> {
+        if let (Some(grant), Some(maximum)) = (input, self.input_max_bytes())
+            && usize::from(grant.receipt.bytes) > maximum
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the sealed input exceeds this execution profile's byte limit",
+            ));
+        }
         let procs = domain.as_ref().map(Domain::procs).transpose()?;
         let procs_fd = procs.as_ref().map(AsRawFd::as_raw_fd);
         // Opening the sealed inode again gives each launch its own cursor.
