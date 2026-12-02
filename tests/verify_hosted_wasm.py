@@ -7,7 +7,8 @@ from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
 
-from test_clavenard import BUILD, ROOT, await_outcome, build_daemon, create, require, serve
+from test_clavenard import BUILD, DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
+from hosted_package import add_package_arguments, checked_package
 from qemu_artifacts import build_wasm_fixture, build_wasm_module
 
 
@@ -18,7 +19,7 @@ def build_runner():
     return BUILD / "release" / "clavenar-wasm-worker"
 
 
-def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *, pinned=False, stdin=None):
+def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *, pinned=False, stdin=None, daemon=DAEMON):
     profile = runtime / "profile.json"
     worker_sha256 = sha256(worker.read_bytes()).hexdigest()
     config = {
@@ -32,7 +33,8 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         config["module"] = {"file": str(path), "sha256": module_sha256}
     profile.write_text(json.dumps(config))
     exports = runtime / "published"
-    with serve(runtime, "--sandbox", profile, "--state", runtime / "state", "--publish-dir", exports):
+    with serve(runtime, "--sandbox", profile, "--state", runtime / "state", "--publish-dir", exports,
+               daemon=daemon):
         if pinned:
             sandbox = require(runtime, "features", "features")["sandbox"]
             assert sandbox["module_sha256"] == module_sha256, sandbox
@@ -99,28 +101,37 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score):
             "result_sha256": goal["result_sha256"], "cpu_ns": goal["cpu_ns"]}
 
 
-def verify(launcher, *, amd64=None, rv64=None, kvm=False):
-    build_daemon()
-    worker = build_runner()
+def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
+    if hosted_bundle:
+        daemon = hosted_bundle / "bin/clavenard"
+        worker = hosted_bundle / "bin/clavenar-wasm-worker"
+    else:
+        build_daemon()
+        daemon = DAEMON
+        worker = build_runner()
     with TemporaryDirectory(prefix="clv-hosted-wasm-") as directory:
         runtime = Path(directory)
-        module = build_wasm_module(runtime, "text_rank", ROOT / "userspace/portable/text_rank.rs").read_bytes()
-        execute(runtime, launcher, worker, module, ["run", "4", "1"], "succeeded", b"\x09\x00\x00\x00", 0)
-        execute(runtime, launcher, worker, module, ["run", "4"], "failed", b"", 1)
-        execute(runtime, launcher, worker, module, ["--fuel", "1", "run", "4", "1"], "failed", b"", 2)
-        execute(runtime, launcher, worker, module, ["--fuel", "1025", "run", "4", "1"], "failed", b"", 1)
+        module_path = (hosted_bundle / "assets/text_rank.wasm" if hosted_bundle else
+                       build_wasm_module(runtime, "text_rank", ROOT / "userspace/portable/text_rank.rs"))
+        module = module_path.read_bytes()
+        from functools import partial
+        launch = partial(execute, runtime, launcher, worker, daemon=daemon)
+        launch(module, ["run", "4", "1"], "succeeded", b"\x09\x00\x00\x00", 0)
+        launch(module, ["run", "4"], "failed", b"", 1)
+        launch(module, ["--fuel", "1", "run", "4", "1"], "failed", b"", 2)
+        launch(module, ["--fuel", "1025", "run", "4", "1"], "failed", b"", 1)
         command = build_wasm_fixture(runtime, "command").read_bytes()
-        execute(runtime, launcher, worker, command, ["command", "hey"], "failed", b"exit!\n", 116)
-        execute(runtime, launcher, worker, command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
-        execute(runtime, launcher, worker, command, ["command", "a" * 64], "failed", b"", 1)
-        execute(runtime, launcher, worker, module, ["--module", "run", "4", "1"],
+        launch(command, ["command", "hey"], "failed", b"exit!\n", 116)
+        launch(command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
+        launch(command, ["command", "a" * 64], "failed", b"", 1)
+        launch(module, ["--module", "run", "4", "1"],
                 "succeeded", b"\x09\x00\x00\x00", 0, pinned=True)
         stdin = build_wasm_fixture(runtime, "stdin").read_bytes()
-        execute(runtime, launcher, worker, stdin, ["--module", "run-stdin", "0"],
+        launch(stdin, ["--module", "run-stdin", "0"],
                 "succeeded", (69).to_bytes(4, "little"), 0, pinned=True, stdin=b"ABCD")
-        execute(runtime, launcher, worker, stdin, ["--module", "run-stdin", "0"],
+        launch(stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True)
-        execute(runtime, launcher, worker, stdin, ["--module", "run-stdin", "0"],
+        launch(stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True, stdin=b"A" * 65)
         hosted = {"module_sha256": sha256(module).hexdigest(), "result": 9}
         hosted["native"] = [
@@ -138,8 +149,9 @@ if __name__ == "__main__":
     parser.add_argument("--rv64-bundle", type=Path)
     parser.add_argument("--amd64-bundle", type=Path)
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest")
+    add_package_arguments(parser)
     args = parser.parse_args()
     if args.kvm and args.amd64_bundle is None:
         parser.error("--kvm requires --amd64-bundle")
     print(json.dumps(verify(args.bubblewrap, amd64=args.amd64_bundle, rv64=args.rv64_bundle,
-                            kvm=args.kvm)))
+                            kvm=args.kvm, hosted_bundle=checked_package(parser, args))))
