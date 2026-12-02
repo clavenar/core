@@ -77,4 +77,5 @@ syscall_numbers! {
     SYS_GOAL_RENAME_AUDIT = 65,
     SYS_GOAL_DISCARD = 66,
     SYS_GOAL_LAUNCH_OBSERVER = 67,
+    SYS_GOAL_OBSERVE = 68,
 }
