@@ -147,8 +147,12 @@ def published_tree(payload):
 
 
 def renamed_files(base, source, destination):
+    source_path = source.encode("utf-8")
+    output_path = destination.encode("utf-8")
+    if output_path in base.files or output_path in base.directories:
+        raise ValueError("the rename destination already exists in the approved tree")
     files = base.files.copy()
-    files[destination.encode("utf-8")] = files.pop(source.encode("utf-8"))
+    files[output_path] = files.pop(source_path)
     return files
 
 

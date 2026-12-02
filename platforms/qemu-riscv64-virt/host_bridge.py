@@ -766,13 +766,13 @@ def main() -> int:
             parser.error("goal specification SHA-256 mismatch")
         if args.artifact_path and args.artifact_path != goal.output_path:
             parser.error("artifact path differs from the declared goal output")
-        if definition == "rename-input":
-            goal.expected_tree_files = renamed_files(base, provenance["guest_path"], goal.output_path)
-        if args.add_to_tree and definition == "publish-note":
-            try:
+        try:
+            if definition == "rename-input":
+                goal.expected_tree_files = renamed_files(base, provenance["guest_path"], goal.output_path)
+            if args.add_to_tree and definition == "publish-note":
                 goal.expected_tree_files = added_file(base, goal.output_path, goal.output_data)
-            except ValueError as error:
-                parser.error(str(error))
+        except ValueError as error:
+            parser.error(str(error))
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     if tree_source and (not args.standalone or args.machine_dir is None):
