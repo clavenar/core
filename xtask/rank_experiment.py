@@ -314,7 +314,7 @@ def load_report(path, expected):
     return record
 
 
-def verify_report(confirmed, expected, report, trials, boots=None):
+def verify_report(confirmed, expected, report, trials, boots=None, source=None):
     if (confirmed.get("shard") != report.get("shard")
             or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
@@ -337,6 +337,13 @@ def verify_report(confirmed, expected, report, trials, boots=None):
                 length = receipt["input_bytes"]
                 workload_matches &= (isinstance(identifier, str) and re.fullmatch(r"[a-f0-9]{32}", identifier)
                                      is not None and type(length) is int and 0 <= length <= 40)
+            if source is not None:
+                approval = source["approval"]
+                workload_matches &= (value == source["words"]
+                                     and receipt.get("input_bytes", source["bytes"]) == source["bytes"])
+                if "source_machine_id" in receipt:
+                    workload_matches &= (receipt["source_machine_id"] == approval["source_machine_id"]
+                                         and receipt.get("backup_sha256") == approval.get("backup_sha256"))
         machine = receipt["machine_id"]
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
@@ -428,7 +435,9 @@ def main():
         plan_sha256, trials, declared, selected = read_plan(options.plan)
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a version 2 file plan")
-        source = admit_file(options.tree_from_machine, selected) if selected is not None and options.output else None
+        source = None
+        if selected is not None and (options.output or options.tree_from_machine):
+            source = admit_file(options.tree_from_machine, selected)
         if options.merge_report:
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
@@ -464,7 +473,7 @@ def main():
         report["module_sha256"] = module
         if options.verify_report is not None:
             report = verify_report(load_report(options.verify_report, options.report_sha256),
-                                   options.report_sha256, report, trials, boots)
+                                   options.report_sha256, report, trials, boots, source)
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
