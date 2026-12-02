@@ -552,6 +552,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn protects_reply_details_without_losing_delivery_state() {
+        let reply = EvaluationReply::new(ReplyKind::WasmOutput, 8, true).unwrap();
+        let hidden = reply.redacted();
+        let [tag, delivery] = hidden.encode();
+        let decoded = EvaluationReply::decode(tag, delivery).unwrap();
+        assert!(decoded.kind.is_none());
+        assert_eq!(decoded.bytes, 0);
+        assert!(decoded.queued && !decoded.collected);
+        let collected =
+            EvaluationReply::decode(tag | EvaluationReply::COLLECTED, delivery).unwrap();
+        assert!(collected.collected);
+        assert!(EvaluationReply::decode(tag | EvaluationReply::COLLECTED, 0).is_none());
+        assert!(EvaluationReply::decode(tag, delivery | 1).is_none());
+    }
+
+    #[test]
     fn validates_wasm_launch_audit_words() {
         let mut row = LaunchAudit {
             agent: 17,
