@@ -325,6 +325,17 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
     if (confirmed.get("shard") != report.get("shard")
             or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
+    if "source_reports" in confirmed:
+        sources = confirmed["source_reports"]
+        if (not isinstance(sources, list) or not 2 <= len(sources) <= len(trials)
+                or any(not isinstance(pin, str) or not DIGEST.fullmatch(pin) for pin in sources)
+                or len(set(sources)) != len(sources) or "shard" in confirmed
+                or {"workers", "elapsed_ns"} & confirmed.keys()):
+            raise ValueError("invalid pinned rank shard sources")
+    else:
+        workers, elapsed = confirmed.get("workers"), confirmed.get("elapsed_ns")
+        if type(workers) is not int or workers not in (1, 2) or type(elapsed) is not int or elapsed <= 0:
+            raise ValueError("invalid rank report execution measurements")
     entries = confirmed["trials"]
     if not isinstance(entries, list) or len(entries) != len(trials):
         raise ValueError("rank report has missing or extra trials")
