@@ -1777,6 +1777,13 @@ class SandboxTest(unittest.TestCase):
                                      **options, review_sha256=digest), result)
             wrong_origin = require(self.runtime, "goal-grant-input", "error", id=target, data_hex="00ff0a")
             self.assertEqual(wrong_origin["code"], "invalid-state")
+        with serve(self.runtime, *args):
+            refused = require(self.runtime, "goal-grant-input", "error", id=target, data_hex="00ff0a")
+            self.assertEqual(refused["code"], "forbidden")
+            reissued = require(self.runtime, "goal-grant-publication-input", "goal-input",
+                               **options, review_sha256=digest)
+            self.assertEqual(reissued["input"]["publication"], evidence)
+            self.assertNotEqual(reissued["input"]["grant_id"], result["input"]["grant_id"])
             (exports / "source.bin").write_bytes(b"changed after admission")
             require(self.runtime, "goal-start", "goal", id=target)
             self.assertEqual(await_outcome(self.runtime, target)["state"], "succeeded")

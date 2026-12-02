@@ -744,6 +744,16 @@ impl Goals {
                 );
             }
         }
+        if let Some(previous) = goal.input_receipt()
+            && previous.state == InputState::Discarded
+            && previous.publication.is_some()
+            && !previous.matches_payload(data, &origin)
+        {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "reissue the same published input or revoke its discarded grant",
+            );
+        }
         if let Some(grant) = &goal.input
             && grant.receipt.state == InputState::Issued
         {
