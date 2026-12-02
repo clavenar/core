@@ -21,15 +21,42 @@ const SOCKET_NAME: &str = "clavenard.sock";
 const MAX_CONNECTIONS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn serve(
-    runtime: &Path,
-    profile: Option<&Path>,
-    machine: Option<&Path>,
-    state: Option<&Path>,
-    agents: Option<&Path>,
-    broker: Option<&Path>,
-    publish_dir: Option<&Path>,
-) -> io::Result<()> {
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServeSettings {
+    version: u16,
+    pub sandbox: Option<PathBuf>,
+    pub machine: Option<PathBuf>,
+    pub agents: Option<PathBuf>,
+    pub broker: Option<PathBuf>,
+    pub publish_dir: Option<PathBuf>,
+}
+
+impl ServeSettings {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let bytes = crate::sandbox::read_regular(path, 4096)?;
+        let result: Self = serde_json::from_slice(&bytes)?;
+        let paths = [
+            &result.sandbox,
+            &result.machine,
+            &result.agents,
+            &result.broker,
+            &result.publish_dir,
+        ];
+        if result.version != 1 || paths.into_iter().flatten().any(|path| !path.is_absolute()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a version 1 service configuration with absolute paths",
+            ));
+        }
+        Ok(result)
+    }
+}
+
+pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> io::Result<()> {
+    let (profile, machine) = (settings.sandbox.as_deref(), settings.machine.as_deref());
+    let (agents, broker) = (settings.agents.as_deref(), settings.broker.as_deref());
+    let publish_dir = settings.publish_dir.as_deref();
     ensure_private_directory(runtime)?;
     let shutdown = Shutdown::register()?;
     let store = state.map(Store::open).transpose()?;

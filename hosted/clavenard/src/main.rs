@@ -31,7 +31,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
+const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE | --sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
@@ -463,35 +463,49 @@ fn run() -> io::Result<ExitCode> {
         }
         Some("verify-audit") => return verify_audit(runtime, args),
         Some("serve") => {
-            let mut profile = None;
-            let mut machine = None;
+            let mut settings = local::ServeSettings::default();
             let mut state = None;
-            let mut agents = None;
-            let mut broker = None;
-            let mut publish_dir = None;
+            let mut config = None;
             while let Some(flag) = args.next() {
                 let Some(path) = args.next().map(PathBuf::from) else {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
                 };
                 match flag.to_str() {
-                    Some("--sandbox") if profile.is_none() => profile = Some(path),
-                    Some("--machine") if machine.is_none() => machine = Some(path),
+                    Some("--config") if config.is_none() => config = Some(path),
                     Some("--state") if state.is_none() => state = Some(path),
-                    Some("--agents") if agents.is_none() => agents = Some(path),
-                    Some("--broker") if broker.is_none() => broker = Some(path),
-                    Some("--publish-dir") if publish_dir.is_none() => publish_dir = Some(path),
+                    Some("--sandbox") if settings.sandbox.is_none() => {
+                        settings.sandbox = Some(path)
+                    }
+                    Some("--machine") if settings.machine.is_none() => {
+                        settings.machine = Some(path)
+                    }
+                    Some("--agents") if settings.agents.is_none() => settings.agents = Some(path),
+                    Some("--broker") if settings.broker.is_none() => settings.broker = Some(path),
+                    Some("--publish-dir") if settings.publish_dir.is_none() => {
+                        settings.publish_dir = Some(path)
+                    }
                     _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
                 }
             }
-            local::serve(
-                &runtime,
-                profile.as_deref(),
-                machine.as_deref(),
-                state.as_deref(),
-                agents.as_deref(),
-                broker.as_deref(),
-                publish_dir.as_deref(),
-            )?;
+            if let Some(config) = config {
+                if [
+                    &settings.sandbox,
+                    &settings.machine,
+                    &settings.agents,
+                    &settings.broker,
+                    &settings.publish_dir,
+                ]
+                .into_iter()
+                .any(Option::is_some)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "--config supplies all execution and provider settings",
+                    ));
+                }
+                settings = local::ServeSettings::load(&config)?;
+            }
+            local::serve(&runtime, state.as_deref(), &settings)?;
             return Ok(ExitCode::SUCCESS);
         }
         Some("definitions") if args.next().is_none() => Operation::Definitions {},

@@ -800,6 +800,18 @@ class ControlPlaneTest(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"failed verification", refused.stderr)
 
+    def test_versioned_service_configuration_controls_publication_scope(self):
+        state = self.runtime / "state"
+        config = self.runtime / "service.json"
+        config.write_text(json.dumps({"version": 1, "publish_dir": str(self.runtime / "published")}))
+        with serve(self.runtime, "--state", state, "--config", config):
+            features = require(self.runtime, "features", "features")
+            self.assertTrue(features["publication"] and features["persistent_goals"])
+        config.write_text('{"version":1,"sandbox":"relative/profile.json"}')
+        refused = run([DAEMON, "serve", self.runtime, "--config", config], capture_output=True, timeout=3)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"absolute paths", refused.stderr)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
