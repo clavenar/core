@@ -125,6 +125,22 @@ def archive_managed_tree(bundle, scratch, published, *boot_options):
     return restored, receipt
 
 
+def measure_restored_file(bundle, scratch, name, tree_options, boot_options):
+    metrics = {}
+    for metric, field, value in (("bytes", "text_bytes_module", 8), ("words", "text_words_module", 1)):
+        if field not in bundle.metadata:
+            continue
+        measured = managed(bundle, scratch / f"managed-{name}-{metric}", "measure-input",
+                           *tree_options, *boot_options, "--tree-file", "/work/note.txt", "--input-metric", metric)
+        result = measured["goal"]
+        if (measured["storage"]["state"] != "unchanged" or result[f"measured_{metric}"] != value
+                or result["input_sha256"] != sha256(b"approved").hexdigest()
+                or result["module_sha256"] != bundle.metadata[f"{field}_sha256"]):
+            raise ValueError(f"{name} did not measure the approved native file as {metric}")
+        metrics[metric] = {key: result[key] for key in ("input_sha256", "input_bytes", "module_sha256", "result_sha256")}
+    return metrics
+
+
 def recover_managed_tree(bundle, scratch, source, approval, *boot_options, name):
     tree = approval["tree"]
     frozen = (source / "tree.img").read_bytes()
@@ -135,7 +151,8 @@ def recover_managed_tree(bundle, scratch, source, approval, *boot_options, name)
             or recovered["input_tree"]["machine_id"] != approval["machine_id"]
             or (source / "tree.img").read_bytes() != frozen):
         raise ValueError("managed UEFI recovery differs from the approved read-only journal")
-    return {"tree_sha256": tree["sha256"], "batch_sha256": tree["batch_sha256"],
+    metrics = measure_restored_file(bundle, scratch, name, options, boot_options)
+    return {"tree_sha256": tree["sha256"], "batch_sha256": tree["batch_sha256"], "file_measurements": metrics,
             "producer": approval["restored_from"]["source_machine_id"],
             "approved_source": approval["machine_id"], "consumer": recovered["machine_id"],
             "backup_sha256": approval["restored_from"]["backup_sha256"],
