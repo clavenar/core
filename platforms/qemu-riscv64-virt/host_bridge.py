@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
 from machine_artifact import (
-    approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status,
+    approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, select_tree_file,
 )
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
@@ -587,6 +587,7 @@ def main() -> int:
     lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
     seeds.add_argument("--tree-from-machine", type=Path, help="seed private scratch with an approved tree snapshot")
     lease_options.add_argument("--tree-sha256", type=digest_argument, help="pin the retained RamFS journal")
+    lease_options.add_argument("--rename-tree-path", type=artifact_path, help="rename one file from the approved tree")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
     lease_options.add_argument("--retain-tree", action="store_true", help="retain the confirmed private RamFS journal for owner review")
@@ -715,6 +716,13 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
+    if args.rename_tree_path:
+        if tree_source is None or not args.retain_tree:
+            parser.error("--rename-tree-path requires an approved tree and --retain-tree")
+        try:
+            provenance = select_tree_file(base, args.rename_tree_path, tree_source)
+        except ValueError as error:
+            parser.error(str(error))
     if args.scratch_base_sha256 and not args.scratch_base:
         parser.error("--scratch-base-sha256 requires --scratch-base")
     if args.scratch_base:
@@ -759,8 +767,11 @@ def main() -> int:
         args.artifact_path = goal.output_path
     if tree_source and (not args.standalone or args.machine_dir is None):
         parser.error("tree handoff requires a standalone machine record")
-    if tree_source and goal and goal.output_path:
+    tree_read_only = tree_source is not None and args.rename_tree_path is None
+    if tree_read_only and goal and goal.output_path:
         parser.error("approved tree handoff is read-only")
+    if args.rename_tree_path and definition != "rename-input":
+        parser.error("--rename-tree-path requires the rename-input goal")
     if args.rank_result and (definition != "local-rank" or goal.receipt["private"]
                              or any((args.scratch_tree, args.scratch_checkpoint, args.checkpoint_disk,
                                      args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):
@@ -836,7 +847,8 @@ def main() -> int:
             record.update("starting", input_artifact=provenance)
         if record and tree_source:
             record.update("starting", input_tree=tree_source)
-            worker_args.append("--durable-read-only")
+            if tree_read_only:
+                worker_args.append("--durable-read-only")
         if record and release:
             record.update("starting", release=release)
         journal = None
@@ -857,7 +869,7 @@ def main() -> int:
             code = supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
-                             checkpoint=checkpoint, keep_tree=args.retain_tree, tree_read_only=tree_source is not None,
+                             checkpoint=checkpoint, keep_tree=args.retain_tree, tree_read_only=tree_read_only,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
             if args.rank_result and code == 0:

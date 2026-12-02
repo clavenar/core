@@ -450,6 +450,14 @@ def approved_tree_seed(directory, digest):
     }
 
 
+def select_tree_file(base, path, tree):
+    data = base.files.get(path.encode("utf-8"))
+    if data is None:
+        raise ValueError("the selected file is absent from the approved tree")
+    return {"guest_path": path, "sha256": sha256(data).hexdigest(),
+            "tree_sha256": tree["sha256"], "machine_id": tree["machine_id"]}
+
+
 def export_tree(directory, digest, destination):
     image, machine = approved_tree(directory, digest)
     tree = machine["tree"]
