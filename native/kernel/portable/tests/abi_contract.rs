@@ -422,3 +422,39 @@ fn goal_deadlines_check_conversion_and_addition() {
     assert!(GoalDeadline::after_millis(0, usize::MAX).is_none());
     assert!(GoalDeadline::after_millis(0, (u64::MAX / 1_000_000) as usize).is_some());
 }
+
+#[test]
+fn https_peer_bits_select_four_exact_slots() {
+    use clv_abi::net::HttpsPeer;
+    for (flags, peer) in [
+        (0, HttpsPeer::Primary),
+        (1 << 12, HttpsPeer::Secondary),
+        (1 << 16, HttpsPeer::Tertiary),
+        ((1 << 12) | (1 << 16), HttpsPeer::Quaternary),
+    ] {
+        let request = decode_goal_fields(7, 17, &[(2, flags)]).unwrap();
+        assert!(request.policy.https_peer == peer);
+        assert!(!request.policy.allow_https_probe);
+    }
+}
+
+#[test]
+fn goal_byte_limits_have_independent_flags() {
+    let request = decode_goal_fields(1, 11, &[(2, 0x0d), (3, 0), (5, 0), (6, 17)]).unwrap();
+    assert_eq!(request.policy.options.reply_limit, Some(0));
+    assert_eq!(request.policy.read_limits.goal, Some(0));
+    assert_eq!(request.policy.read_limits.helpers, Some(17));
+}
+
+#[test]
+fn native_egress_selector_values_are_stable() {
+    for (raw, policy) in [
+        (0, EgressPolicy::Scoped),
+        (1, EgressPolicy::GuestOnly),
+        (2, EgressPolicy::Offline),
+    ] {
+        assert_eq!(EgressPolicy::from_raw(raw), Some(policy));
+        assert_eq!(policy as usize, raw);
+    }
+    assert_eq!(EgressPolicy::from_raw(3), None);
+}
