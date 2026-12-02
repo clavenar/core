@@ -16,4 +16,5 @@ syscall_numbers! {
     SYS_READ_CONSOLE = 4,
     SYS_OPEN = 5,
     SYS_READ = 6,
+    SYS_READDIR = 7,
 }
