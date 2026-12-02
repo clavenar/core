@@ -457,6 +457,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle):
         ("recv external", rb"(?m)^Wasm result (?P<measured_bytes>[0-9]+)\r?$"),
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
         ("goal audit --wasm", audit),
+        ("goal budget", rb"(?m)^available=0 reserved=0 spent=4\r?$"),
         ("goal close", b"goal closed"),
     )
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
