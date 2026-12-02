@@ -283,6 +283,7 @@ def verify_managed_tree_backup(source, target, root):
 
 
 def verify_managed_checkpoint(source, target, root):
+    terminals = {}
     for action, phase in (("resume-search", "completed"), ("cancel-search", "cancelled")):
         producer = root / ("producer-" + phase)
         paused = managed(source, producer, "pause-search", "--scratch-checkpoint", "--retain-checkpoint")
@@ -310,6 +311,10 @@ def verify_managed_checkpoint(source, target, root):
         assert settled["checkpoint"]["completion"] == outcome
         assert settled["checkpoint"]["state"] == "claimed"
         managed(source, root / ("repeat-" + phase), "resume-search", *options, succeeds=False)
+        terminals[phase] = {"producer": paused["machine_id"], "consumer": terminal["machine_id"],
+                            "source_sha256": digest, "generation": outcome["generation"],
+                            "checksum": outcome["checksum"]}
+    return terminals
 
 
 def verify_reviewed_tree_updates(source, target, root):
