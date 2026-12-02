@@ -157,7 +157,7 @@ def inspect_tree(spec, tree):
         raise ValueError("inspect-tree requires an approved tree snapshot")
     checkpoint = f"generation={tree['generation']:#018x} checksum={int(tree['checksum'], 16):#018x}"
     status = (
-        f"durable_format=full-tree journal_writes=unavailable {checkpoint} "
+        f"durable_format={tree['format']} journal_writes=unavailable {checkpoint} "
         f"batch_sha256={tree['batch_sha256']} revision={tree['revision']}"
     )
     return (

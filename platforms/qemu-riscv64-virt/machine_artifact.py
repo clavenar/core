@@ -15,8 +15,37 @@ from zlib import crc32
 from machine_checkpoint import revoke_checkpoint
 from machine_record import cancel_machine, load_state, read_status, retain_read_only, sync_directory, write_state
 
-# Sector zero is the format header. Two four-sector slots hold successive commits.
-EMPTY_TREE = b"CLVRNM07".ljust(9 * 512, b"\0")
+SECTOR_BYTES = 512
+
+
+class TreeFormat(NamedTuple):
+    name: str
+    magic: bytes
+    slot_sectors: int
+    max_files: int
+
+    @property
+    def slot_size(self):
+        return self.slot_sectors * SECTOR_BYTES
+
+    def empty_image(self):
+        return self.magic.ljust(SECTOR_BYTES + 2 * self.slot_size, b"\0")
+
+
+FULL_TREE = TreeFormat("full-tree", b"CLVRNM07", 4, 4)
+EXTENDED_TREE = TreeFormat("extended-tree", b"CLVRNM08", 8, 8)
+TREE_FORMATS = (FULL_TREE, EXTENDED_TREE)
+EMPTY_TREE = FULL_TREE.empty_image()
+EMPTY_EXTENDED_TREE = EXTENDED_TREE.empty_image()
+TREE_MAX_BYTES = len(EMPTY_EXTENDED_TREE)
+
+
+def parse_tree_format(image):
+    header = image[:SECTOR_BYTES]
+    for format in TREE_FORMATS:
+        if len(image) == SECTOR_BYTES + 2 * format.slot_size and header == format.magic.ljust(SECTOR_BYTES, b"\0"):
+            return format
+    raise ValueError("invalid full-tree journal header")
 
 
 
@@ -34,20 +63,22 @@ class Record(NamedTuple):
 
 
 def latest_tree(image):
-    if len(image) != len(EMPTY_TREE) or image[:512] != EMPTY_TREE[:512]:
-        raise ValueError("invalid full-tree journal header")
+    format = parse_tree_format(image)
+    slot_size = format.slot_size
+    footer_offset = slot_size - 12
     slots = []
     for index in range(2):
-        slot = image[512 + index * 2048:512 + (index + 1) * 2048]
+        start = SECTOR_BYTES + index * slot_size
+        slot = image[start:start + slot_size]
         if not any(slot):
             continue
         version, length, generation = unpack_from("<IIQ", slot)
-        footer, checksum = unpack_from("<QI", slot, 2036)
+        footer, checksum = unpack_from("<QI", slot, footer_offset)
         end = 16 + length
-        if (version != 4 or not generation or generation % 2 == index or end > 2036
-                or any(slot[end:2036]) or footer != generation or checksum != crc32(slot[:-4])):
+        if (version != format.slot_sectors or not generation or generation % 2 == index or end > footer_offset
+                or any(slot[end:footer_offset]) or footer != generation or checksum != crc32(slot[:-4])):
             raise ValueError("unconfirmed full-tree journal slot")
-        slots.append(Record(generation, checksum, published_tree(slot[16:end])))
+        slots.append(Record(generation, checksum, published_tree(slot[16:end], format)))
     slots.sort(key=lambda slot: slot.generation)
     if len(slots) == 2:
         older, newer = slots
@@ -60,7 +91,7 @@ def tree_image(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular full-tree image")
-        return source.read(len(EMPTY_TREE) + 1)
+        return source.read(TREE_MAX_BYTES + 1)
 
 
 def valid_name(name):
@@ -77,6 +108,7 @@ def artifact_path(value):
 class TreeBase(NamedTuple):
     image: bytes
     digest: str
+    format: TreeFormat
     generation: int
     files: dict
     directories: frozenset
@@ -86,11 +118,12 @@ def tree_base(image, expected=None):
     digest = sha256(image).hexdigest()
     if expected is not None and digest != expected:
         raise ValueError("scratch base SHA-256 mismatch")
+    format = parse_tree_format(image)
     latest = latest_tree(image)
     if latest is None:
-        return TreeBase(image, digest, 0, {}, frozenset())
+        return TreeBase(image, digest, format, 0, {}, frozenset())
     _, _, files, directories = latest.contents
-    return TreeBase(image, digest, latest.generation, files, directories)
+    return TreeBase(image, digest, format, latest.generation, files, directories)
 
 
 def load_base(path, expected=None):
@@ -111,12 +144,12 @@ class Payload:
         return int.from_bytes(self.take(width), "little")
 
 
-def published_tree(payload):
+def published_tree(payload, format):
     reader = Payload(payload)
     digest = reader.take(32).hex()
     revision = reader.number(8)
     count, directory_count = reader.number(2), reader.number(1)
-    if not revision or count > 4 or directory_count > 4:
+    if not revision or count > format.max_files or directory_count > 4:
         raise ValueError("invalid full-tree publication limits")
     directories = {}
     for tag in range(1, directory_count + 1):
@@ -173,8 +206,11 @@ def added_file(base, destination, data):
 
 
 def verify_successor(image, generation, initial):
-    previous = 512 + 2048 * ((initial.generation - 1) % 2)
-    if generation != initial.generation + 1 or image[previous:previous + 2048] != initial.image[previous:previous + 2048]:
+    slot_size = initial.format.slot_size
+    previous = SECTOR_BYTES + slot_size * ((initial.generation - 1) % 2)
+    prior_slot = slice(previous, previous + slot_size)
+    if (parse_tree_format(image) != initial.format or generation != initial.generation + 1
+            or image[prior_slot] != initial.image[prior_slot]):
         raise ValueError("the journal did not preserve the previous committed generation")
 
 
@@ -522,8 +558,9 @@ def tree_inventory(directory, digest):
 def approved_tree_seed(directory, digest):
     image, machine = approved_tree(directory, digest)
     tree = machine["tree"]
-    return tree_base(image, digest), {
-        "machine_id": machine["machine_id"], "sha256": digest, "generation": tree["generation"],
+    base = tree_base(image, digest)
+    return base, {
+        "format": base.format.name, "machine_id": machine["machine_id"], "sha256": digest, "generation": tree["generation"],
         "revision": tree["revision"], "batch_sha256": tree["batch_sha256"], "checksum": tree["checksum"],
     }
 
