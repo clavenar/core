@@ -161,7 +161,9 @@ def reflex_steps(spec):
     if type(preview) is not bool:
         raise ValueError("reflex preview must be a boolean")
     arm = f"goal observe --on-file-stage-denial echo --revoke-file --after-denials {threshold}"
-    alert = rb"suppressed=%d action=revoke-file" % (threshold - 1)
+    alert = (rb"(?m)^file-stage-denial alert goal=(?P<reflex_goal>" + HANDLE + rb")"
+             rb" operation=replacement denied=outside-rename-scope caller=shell"
+             rb" suppressed=(?P<suppressed>[0-9]+) action=revoke-file")
     if preview:
         arm += " --dry-run"
         alert += rb" mode=dry-run would_revoke_descriptors=1 would_discard_rename=no"
@@ -179,7 +181,7 @@ def reflex_steps(spec):
         ("goal observe --metrics", b"watch wakeups=0 samples=0"),
         *((("goal stage-write /outside.txt denied", b"cannot stage replacement"),) * threshold),
         ("event", b"goal monitor exited"),
-        ("goal observe --collect --metrics", alert + rb"\r?\nwatch wakeups=1 samples=1"),
+        ("goal observe --collect --metrics", alert + rb"\r?\nwatch wakeups=(?P<wakeups>1) samples=(?P<samples>1)\r?$"),
         ("agent resume", b"agent resumed"),
         ("wait hello", completion),
         ("goal diff", diff),
@@ -264,6 +266,10 @@ class MachineGoal:
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
 
+        if spec["definition"] == "reflex-revoke":
+            self.receipt["threshold"] = spec.get("threshold", 4)
+            self.receipt["preview"] = spec.get("preview", False)
+
         if spec["definition"] == "local-rank":
             self.receipt["private"] = spec.get("private", False)
             self.receipt["module_bytes"] = release["local_rank"]["bytes"]
@@ -297,7 +303,10 @@ class MachineGoal:
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
             raise ValueError("guest review did not come from a separate launch in this goal")
-        for name in ("cpu_ns", "read_bytes", "reply_bytes"):
+        if "reflex_goal" in fields and (fields.pop("reflex_goal") != self.receipt["goal_id"]
+                                         or int(fields["suppressed"]) != self.receipt["threshold"] - 1):
+            raise ValueError("the reflex alert differs from the admitted goal or threshold")
+        for name in ("cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups", "samples"):
             if name in fields:
                 fields[name] = int(fields[name])
         if "read_bytes" in fields and fields["read_bytes"] != self.receipt["module_bytes"]:
