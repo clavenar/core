@@ -4,10 +4,14 @@ import argparse
 import json
 from pathlib import Path
 from subprocess import check_output, run
+import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from test_clavenard import ROOT, create, require, serve
+
+sys.path.insert(0, str(ROOT / "xtask"))
+from hosted_release import verify_bundle
 
 
 def install(bundle, prefix, pin):
@@ -121,10 +125,14 @@ def measured_service(unit, prefix, expected):
 def verify_switch(bundle, pin, previous, previous_pin):
     if pin == previous_pin:
         raise ValueError("use two distinct Hosted release manifests")
+    previous_schema = verify_bundle(previous, previous_pin)["build"].get("ledger_schema")
+    next_schema = verify_bundle(bundle, pin)["build"].get("ledger_schema")
+    migration = (previous_schema is not None and next_schema is not None
+                 and next_schema > previous_schema)
     with TemporaryDirectory(prefix="clv-hosted-switch-") as directory:
         root = Path(directory)
         prefix, runtime, state = root / "prefix", root / "run", root / "state"
-        install(previous, prefix, previous_pin)
+        previous_daemon = install(previous, prefix, previous_pin).resolve() / "bin/clavenard"
         unit = start_service(prefix, runtime, state)
         try:
             measured_service(unit, prefix, previous_pin)
@@ -133,6 +141,12 @@ def verify_switch(bundle, pin, previous, previous_pin):
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
         finally:
             stop_service(unit)
+        snapshot_pin = None
+        if migration:
+            snapshot = root / "pre-upgrade-backup"
+            backup = run([previous_daemon, "backup", state, snapshot], check=True,
+                         capture_output=True, timeout=5)
+            snapshot_pin = json.loads(backup.stdout)["manifest_sha256"]
         install(bundle, prefix, pin)
         unit = start_service(prefix, runtime, state)
         try:
@@ -140,8 +154,16 @@ def verify_switch(bundle, pin, previous, previous_pin):
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
         finally:
             stop_service(unit)
-        rolled_back = installation_command("--rollback", "--prefix", prefix,
-                                           "--manifest-sha256", previous_pin, "--current-sha256", pin)
+        rollback = ("--rollback", "--prefix", prefix,
+                    "--manifest-sha256", previous_pin, "--current-sha256", pin)
+        if migration:
+            refused = installation_command(*rollback, "--state", state)
+            assert refused.returncode != 0 and b"cannot open ledger schema" in refused.stderr, refused.stderr
+            state = root / "restored-state"
+            run([previous_daemon, "restore", snapshot, state, "--sha256", snapshot_pin],
+                check=True, capture_output=True, timeout=5)
+        guard = ("--state", state) if previous_schema is not None else ()
+        rolled_back = installation_command(*rollback, *guard)
         rolled_back.check_returncode()
         assert json.loads(rolled_back.stdout)["current"]["manifest_sha256"] == previous_pin
         unit = start_service(prefix, runtime, state)
@@ -150,8 +172,11 @@ def verify_switch(bundle, pin, previous, previous_pin):
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
         finally:
             stop_service(unit)
-        return {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
-                "audit_sha256": audit["sha256"]}
+        result = {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
+                  "audit_sha256": audit["sha256"], "rollback_state": "in-place"}
+        if migration:
+            result.update(rollback_state="pre-upgrade-backup", pre_upgrade_backup_sha256=snapshot_pin)
+        return result
 
 
 def verify(bundle, pin):
