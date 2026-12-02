@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, reconcile_checkpoint
 from machine_artifact import (
-    added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file, tree_inventory,
+    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file, tree_base, tree_inventory,
 )
 from machine_tree_backup import backup_tree, restore_tree_backup, verify_tree_backup
 from machine_record import MachineRecord
@@ -599,6 +599,7 @@ def main() -> int:
     checkpoints.add_argument("--checkpoint-from-machine", type=Path, help="copy an owner-retained local checkpoint")
     lease_options.add_argument("--checkpoint-sha256", type=digest_argument, help="required digest of the source checkpoint")
     checkpoints.add_argument("--scratch-checkpoint", action="store_true", help="attach a disposable local checkpoint journal")
+    lease_options.add_argument("--extended-tree", action="store_true", help="use the eight-file format for a blank scratch tree")
     lease_options.add_argument("--scratch-tree", action="store_true", help="attach a blank, private RamFS journal")
     parser = argparse.ArgumentParser(description=__doc__, parents=[lease_options], allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
@@ -848,6 +849,12 @@ def main() -> int:
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
     if args.tree_review_ms is not None and not args.retain_tree:
         parser.error("--tree-review-ms requires --retain-tree or --restore-tree-backup")
+    if args.extended_tree:
+        if not args.scratch_tree or base is not None:
+            parser.error("--extended-tree requires a blank scratch tree")
+        base = tree_base(EMPTY_EXTENDED_TREE)
+    if base and base.format == EXTENDED_TREE and release is not None and not release.get("extended_tree_template"):
+        parser.error("this native bundle does not provide the extended tree format")
     if args.retain_tree and (goal is None or goal.output_path is None):
         parser.error("--retain-tree requires a managed guest publication")
     if args.retain_checkpoint and definition != "pause-search":
