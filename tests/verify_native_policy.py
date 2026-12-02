@@ -1,0 +1,75 @@
+"""Compare pinned QEMU policy receipts from one native source revision."""
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import sys
+
+from native_policy import CASES
+
+PLATFORM = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt"
+sys.path.insert(0, str(PLATFORM))
+from boot_bundle import read_limited
+from host_json import decode_json
+
+IDENTITY = ("revision", "core_version", "abi_version", "abi_source_sha256")
+MATRIX = {("rv64", "tcg"), ("amd64", "tcg")}
+
+
+def verified_report(path, expected):
+    raw = read_limited(path, 32768)
+    if sha256(raw).hexdigest() != expected:
+        raise ValueError("native policy receipt differs from its manifest pin")
+    report = decode_json(raw)
+    if (not isinstance(report, dict)
+            or set(report) != {"schema", *IDENTITY, "architecture", "accelerator", "base_kernel_sha256", "cases"}
+            or type(report["schema"]) is not int or report["schema"] != 1
+            or report["cases"] != list(CASES)):
+        raise ValueError("native policy receipt has an unexpected schema or case set")
+    for key, pattern in (("revision", r"[0-9a-f]{40}"), ("core_version", r"[0-9]+\.[0-9]+\.[0-9]+"),
+                         ("abi_version", r"[0-9]+\.[0-9]+\.[0-9]+"), ("abi_source_sha256", r"[0-9a-f]{64}"),
+                         ("base_kernel_sha256", r"[0-9a-f]{64}")):
+        if not isinstance(report[key], str) or re.fullmatch(pattern, report[key]) is None:
+            raise ValueError(f"invalid native policy {key}")
+    return report
+
+
+def qualify(artifacts, *, revision=None, require_kvm=False):
+    identities = []
+    platforms = {}
+    for path, pin in artifacts:
+        report = verified_report(path, pin)
+        platform = (report["architecture"], report["accelerator"])
+        if (platform not in MATRIX | {("amd64", "kvm")} or platform in platforms):
+            raise ValueError("unexpected or repeated native policy platform")
+        identity = {key: report[key] for key in IDENTITY}
+        if (identities and identity != identities[0]) or (revision and report["revision"] != revision):
+            raise ValueError("native policy receipts do not share the approved source and ABI")
+        identities.append(identity)
+        platforms[platform] = {"architecture": platform[0], "accelerator": platform[1],
+                               "receipt_sha256": pin, "base_kernel_sha256": report["base_kernel_sha256"]}
+    required = MATRIX | ({("amd64", "kvm")} if require_kvm else set())
+    if not required <= platforms.keys():
+        raise ValueError("native policy receipts do not cover the required platform matrix")
+    return {**identities[0], "cases": len(CASES),
+            "platforms": [platforms[key] for key in sorted(platforms)]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--receipt", metavar=("FILE", "SHA256"), nargs=2, action="append", required=True)
+    parser.add_argument("--revision")
+    parser.add_argument("--require-kvm", action="store_true")
+    args = parser.parse_args()
+    try:
+        report = qualify(((Path(path), pin) for path, pin in args.receipt),
+                         revision=args.revision, require_kvm=args.require_kvm)
+    except (OSError, ValueError, TypeError) as error:
+        parser.error(str(error))
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
