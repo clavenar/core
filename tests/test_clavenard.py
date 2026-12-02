@@ -1264,7 +1264,7 @@ class SandboxTest(unittest.TestCase):
             "version": 1,
             "launcher": LAUNCHER,
             "worker": {"file": str(self.worker), "sha256": self.worker_pin},
-            "arguments": ["spin"],
+            "arguments": ["burn"],
             "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 50},
         }))
         with serve(self.runtime, "--state", state, "--sandbox", profile):
@@ -1291,7 +1291,7 @@ class SandboxTest(unittest.TestCase):
             "version": 1,
             "launcher": LAUNCHER,
             "worker": {"file": str(self.worker), "sha256": self.worker_pin},
-            "arguments": ["spin"],
+            "arguments": ["burn"],
             "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 50},
         }))
         membership = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
@@ -1382,6 +1382,31 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=second)["goal"]["state"], "running")
             self.assertTrue((parent / f"clv-goal-{second}").exists())
             require(self.runtime, "goal-cancel", "goal", id=second)
+
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_recover_two_interrupted_domains_in_the_same_delegated_service(self):
+        config, parent = self.delegated_profile("burn")
+        state = self.runtime / "state"
+        args = ("--config", config, "--state", state)
+        with serve(self.runtime, *args) as daemon:
+            goals = [create(self.runtime, name) for name in ("First active worker", "Second active worker")]
+            groups = []
+            for goal in goals:
+                require(self.runtime, "goal-start", "goal", id=goal)
+                groups.append(parent / f"clv-goal-{goal}")
+            self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 2)
+            daemon.kill()
+            daemon.wait(timeout=3)
+        self.assertTrue(all(group.exists() for group in groups))
+        with serve(self.runtime, *args):
+            for goal, group in zip(goals, groups, strict=True):
+                interrupted = require(self.runtime, "goal-status", "goal", id=goal)["goal"]
+                self.assertEqual(interrupted["state"], "interrupted")
+                usage = require(self.runtime, "goal-usage", "goal-usage", id=goal)
+                self.assertTrue(usage["complete"])
+                self.assertGreater(usage["usage"]["cpu_usec"], 0)
+                self.assertFalse(group.exists())
+            self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 0)
 
     def test_staged_publication_binds_output_and_keeps_the_destination_empty(self):
         exports = self.runtime / "exports"
