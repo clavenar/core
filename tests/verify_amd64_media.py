@@ -42,7 +42,7 @@ def boot_media(image, code, initial_variables, directory, banner, *, commands, d
 
 
 def checked_media_contents(image, directory, kernel_pin, initrd_pin):
-    files = ("boot/clavenar.elf", "boot/portable.cpio")
+    files = ("boot/clavenar.elf", "boot/portable.cpio", "boot/efi.img", "EFI/BOOT/BOOTX64.EFI")
     arguments = []
     for name in files:
         arguments.extend(("-extract", "/" + name, directory / Path(name).name))
@@ -51,6 +51,11 @@ def checked_media_contents(image, directory, kernel_pin, initrd_pin):
         with (directory / Path(name).name).open("rb") as extracted:
             if file_digest(extracted, "sha256").hexdigest() != expected:
                 raise ValueError(f"the UEFI image contains a different {name}")
+    loader = directory / "esp-bootx64.efi"
+    run(["mcopy", "-i", directory / "efi.img", "::/EFI/BOOT/BOOTX64.EFI", loader],
+        check=True, capture_output=True, timeout=15)
+    if loader.read_bytes() != (directory / "BOOTX64.EFI").read_bytes():
+        raise ValueError("the EFI partition loader differs from the ISO boot loader")
 
 
 def verify_journal(image, code, initial_variables, directory, banner, template):
@@ -129,7 +134,7 @@ if __name__ == "__main__":
     parser.add_argument("--manifest-sha256", help="pin the exact AMD64 checksum manifest")
     parser.add_argument("--revision", help="expected full Git revision of the release")
     parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
-    parser.add_argument("--check-contents", action="store_true", help="measure the actual kernel and archive inside the ISO with xorriso")
+    parser.add_argument("--check-contents", action="store_true", help="measure the kernel, archive and EFI loaders inside the ISO with xorriso and mtools")
     parser.add_argument("--usb", action="store_true", help="also boot the same image as USB mass storage")
     args = parser.parse_args()
     verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
