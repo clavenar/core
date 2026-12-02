@@ -721,6 +721,10 @@ def approved_tree_seed(directory, digest):
         "format": base.format.name, "machine_id": machine["machine_id"], "sha256": digest, "generation": tree["generation"],
         "revision": tree["revision"], "batch_sha256": tree["batch_sha256"], "checksum": tree["checksum"],
     }
+    provenance["source_machine_id"] = tree_origin_machine(machine)
+    restored = machine.get("restored_from")
+    if restored is not None:
+        provenance["backup_sha256"] = restored["backup_sha256"]
     publication = organizer_publication(image, machine)
     if publication is not None:
         provenance["publication"] = publication
