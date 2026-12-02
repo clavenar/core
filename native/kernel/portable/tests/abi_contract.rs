@@ -261,3 +261,11 @@ fn goal_zero_directory_handle_is_present() {
             .all(|word| *word == u64::MAX.to_le_bytes())
     );
 }
+
+#[test]
+fn goal_preserved_file_order_is_stable() {
+    let request = decode_goal_fields(2, 12, &[(9, 2), (11, 0)]).unwrap();
+    assert_eq!(request.files.rename.preserve_files, [Some(2), Some(0)]);
+    let legacy = decode_goal_fields(1, 11, &[(9, 2)]).unwrap();
+    assert_eq!(legacy.files.rename.preserve_files, [Some(2), None]);
+}
