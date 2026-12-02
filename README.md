@@ -455,8 +455,16 @@ under the systemd wrapper above. It runs two trials per platform across
 two shards and verifies their reports against the original machine records.
 [Native file experiment](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines)
 
+To verify a native upgrade, add one `--previous-native ARCH DIRECTORY SHA256`
+for each of `rv64` and `amd64`. The two bundles must come from the same
+previous release. With `--bubblewrap`, the verifier exercises both same-CPU
+upgrades and both cross-CPU handoffs. It checks read-only rollback inspection,
+reviewed file publication, protected checkpoint resume and cancellation, and
+the confirmed outcome of an interrupted claim.
+
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
+When you provide both previous native bundles, use the matching Hosted package.
 
 For the full Phase 15 gate, add `--qualify-standalone` and
 `--native-tap "$native_tap"`. Build both native packages with the same
