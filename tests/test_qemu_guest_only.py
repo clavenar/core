@@ -4972,13 +4972,22 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("cat /work/source.txt", b"private bytes")
 
     def test_durable_creation_recovers_contents_and_batch_digest(self):
+        self.check_durable_creation()
+
+    def test_offline_reviewed_publication_recovers(self):
+        self.check_durable_creation(offline=True)
+
+    def check_durable_creation(self, *, offline=False):
         with TemporaryDirectory(prefix="clavenar-durable-creation-") as directory:
             journal = Path(directory) / "tree.img"
             journal.write_bytes(b"CLVRNM05".ljust(9 * 512, b"\0"))
             with self.boot_shell(journal):
                 self.shell.command("mkdir /work")
                 self.shell.command("mkdir /work/output")
-                self.create_goal("--durable --publish-under /work/output --require-rename-review echo")
+                egress = " --egress offline" if offline else ""
+                self.create_goal(f"--durable --publish-under /work/output --require-rename-review echo{egress}")
+                if offline:
+                    self.expect_line("goal status", b"egress=offline")
                 self.expect_line('goal stage-create report.txt "new output"', b"creation staged")
                 self.expect_line("cat /work/output/report.txt", b"cannot open path")
                 self.assertIn(b"goal child=0x", self.shell.command("goal run echo"))
