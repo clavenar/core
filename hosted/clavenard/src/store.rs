@@ -524,6 +524,61 @@ impl Store {
         .map(Some)
     }
 
+    pub fn forget_audited(
+        &self,
+        owner: libc::uid_t,
+        id: &GoalId,
+        expected: &str,
+    ) -> io::Result<()> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let packet = self
+            .audit(owner, id)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "goal does not exist"))?;
+        if packet.verify(Some(expected)).is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the audit digest differs from the current goal",
+            ));
+        }
+        if packet
+            .record
+            .model_operations
+            .iter()
+            .any(|operation| operation.charged_tokens.is_none())
+            || packet
+                .record
+                .tool_operations
+                .iter()
+                .any(|operation| operation.charged_calls.is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the goal has unresolved provider reservations",
+            ));
+        }
+        tx.execute(
+            "DELETE FROM tool_operations WHERE goal_id=?1",
+            [id.as_str()],
+        )
+        .map_err(io::Error::other)?;
+        tx.execute(
+            "DELETE FROM model_operations WHERE goal_id=?1",
+            [id.as_str()],
+        )
+        .map_err(io::Error::other)?;
+        let changed = tx
+            .execute(
+                "DELETE FROM goals WHERE id=?1 AND owner=?2",
+                params![id.as_str(), owner],
+            )
+            .map_err(io::Error::other)?;
+        verify_change(changed)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {
         let changed = self
             .connection

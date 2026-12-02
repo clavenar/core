@@ -33,11 +33,12 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|pause|cancel|result|usage|input-status|audit> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|result|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
        clavenard goal ABSOLUTE_RUNTIME_DIR release-claim ID GENERATION CLAIM
        clavenard goal ABSOLUTE_RUNTIME_DIR claim ID GENERATION CHECKPOINT_SHA256
+       clavenard goal ABSOLUTE_RUNTIME_DIR forget ID [--audit-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID
        clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH] [--claim-id CLAIM]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
@@ -133,6 +134,18 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             };
             Ok(Operation::GoalRevokeInput { id, grant_id })
         }
+        [action, value, options @ ..] if action == "forget" => {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            let audit_sha256 = match options {
+                [] => None,
+                [flag, hash] if flag == "--audit-sha256" => Some(hash.clone()),
+                _ => return Err(invalid()),
+            };
+            Ok(Operation::GoalForget {
+                id: GoalId::try_from(value.clone()).map_err(|_| invalid())?,
+                audit_sha256,
+            })
+        }
         [action, value] => {
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -147,7 +160,6 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 "start" => Ok(Operation::GoalStart { id }),
                 "status" => Ok(Operation::GoalStatus { id }),
                 "close" => Ok(Operation::GoalClose { id }),
-                "forget" => Ok(Operation::GoalForget { id }),
                 _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
             }
         }

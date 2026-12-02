@@ -235,6 +235,12 @@ class ControlPlaneTest(unittest.TestCase):
                     request_id="2"*32, tokens=9)
             require(self.runtime, "goal-close", "goal", id=goal)
             self.assertEqual(require(self.runtime, "goal-forget", "error", id=goal)["code"], "conflict")
+            packet = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+            self.assertEqual(require(self.runtime, "goal-forget", "error", id=goal,
+                                     audit_sha256="0"*64)["code"], "conflict")
+            require(self.runtime, "goal-forget", "goal-forgotten", id=goal, audit_sha256=packet["sha256"])
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            self.assertEqual(require(self.runtime, "goal-status", "error", id=goal)["code"], "not-found")
 
     def test_cancellation_releases_only_reserved_tokens(self):
         agents = self.runtime / "agents.json"
@@ -321,6 +327,13 @@ class ControlPlaneTest(unittest.TestCase):
             require(self.runtime, "goal-close", "goal", id=goal)
             self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
                                      request_id=request), receipt)
+            audit = require(self.runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+            blocked = require(self.runtime, "goal-forget", "error", id=goal, audit_sha256=audit["sha256"])
+            self.assertEqual(blocked["code"], "conflict")
+            self.assertIn("unresolved", blocked["message"])
+            self.assertEqual(require(self.runtime, "model-status", "model-operation", id=goal,
+                                     request_id=request), receipt)
+
 
     def test_agent_definitions_pin_the_local_search_tool(self):
         agents = self.runtime / "agents.json"

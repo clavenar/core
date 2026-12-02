@@ -428,7 +428,9 @@ impl Goals {
                 definition,
             } => self.create(owner, name, timeout_ms, cpu_ms, definition),
             Operation::GoalClose { id } => self.close(owner, &id),
-            Operation::GoalForget { id } => self.forget(owner, id),
+            Operation::GoalForget { id, audit_sha256 } => {
+                self.forget(owner, id, audit_sha256.as_deref())
+            }
             Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
         }
@@ -1711,7 +1713,7 @@ impl Goals {
         }
     }
 
-    fn forget(&mut self, owner: libc::uid_t, id: GoalId) -> Reply {
+    fn forget(&mut self, owner: libc::uid_t, id: GoalId, audit_sha256: Option<&str>) -> Reply {
         let std::collections::btree_map::Entry::Occupied(slot) = self.goals.entry(id.clone())
         else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
@@ -1725,7 +1727,30 @@ impl Goals {
                 "close the goal before forgetting it",
             );
         }
-        if let Some(store) = &self.store {
+        if let Some(digest) = audit_sha256 {
+            let Some(store) = &self.store else {
+                return Reply::error(
+                    ErrorCode::Unavailable,
+                    "audited removal needs durable state",
+                );
+            };
+            match store.forget_audited(owner, &id, digest) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                    return Reply::error(
+                        ErrorCode::Conflict,
+                        "the current goal audit digest differs",
+                    );
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Reply::error(
+                        ErrorCode::Conflict,
+                        "the goal has unresolved provider reservations",
+                    );
+                }
+                Err(error) => return persistence_error(error),
+            }
+        } else if let Some(store) = &self.store {
             match store.has_model_operations(&id) {
                 Ok(true) => {
                     return Reply::error(

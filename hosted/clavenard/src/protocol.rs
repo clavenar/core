@@ -102,6 +102,7 @@ pub enum Operation {
     },
     GoalForget {
         id: GoalId,
+        audit_sha256: Option<String>,
     },
     GoalList {},
     GoalStatus {
