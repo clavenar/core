@@ -165,3 +165,15 @@ fn goal_creation_capability_registers_stay_stable() {
     );
     assert_eq!(GoalCreateSupport::from_registers([42, 0, 0, 0]), None);
 }
+
+#[test]
+fn reads_sparse_goal_creation_capabilities() {
+    let support = GoalCreateSupport::from_registers([0x434c_5647, 0xa, 0x5, 280]).unwrap();
+    assert!(support.supports_version(2));
+    assert!(support.supports_version(4));
+    assert!(!support.supports_version(1));
+    assert!(!support.supports_version(3));
+    assert!(support.supports_egress(EgressPolicy::Scoped));
+    assert!(support.supports_egress(EgressPolicy::Offline));
+    assert!(!support.supports_egress(EgressPolicy::GuestOnly));
+}
