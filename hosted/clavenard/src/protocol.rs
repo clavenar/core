@@ -5,7 +5,7 @@ use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::sandbox::{InputReceipt, SandboxInfo};
-use crate::tool_ledger::ToolReceipt;
+use crate::tool_ledger::{ToolBudget, ToolReceipt};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Read, Write};
@@ -38,6 +38,9 @@ pub enum Operation {
     ToolCancel {
         id: GoalId,
         request_id: String,
+    },
+    ToolBudget {
+        id: GoalId,
     },
     ToolStatus {
         id: GoalId,
@@ -126,6 +129,10 @@ pub enum Reply {
     ModelBudget {
         id: GoalId,
         budget: ModelBudget,
+    },
+    ToolBudget {
+        id: GoalId,
+        budget: ToolBudget,
     },
     ToolOperation {
         id: GoalId,

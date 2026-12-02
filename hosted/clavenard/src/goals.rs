@@ -312,6 +312,7 @@ impl Goals {
                 self.dispatch_tool(owner, id, &request_id)
             }
             Operation::ToolCancel { id, request_id } => self.cancel_tool(owner, id, &request_id),
+            Operation::ToolBudget { id } => self.tool_budget(owner, id),
             Operation::ToolStatus { id, request_id } => self.tool_status(owner, id, &request_id),
             Operation::ModelReserve {
                 id,
@@ -484,6 +485,27 @@ impl Goals {
                 Reply::ToolOperation { id, operation }
             }
             Ok(None) => Reply::error(ErrorCode::NotFound, "tool operation does not exist"),
+            Err(error) => persistence_error(error),
+        }
+    }
+
+    fn tool_budget(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        let Some(pin) = goal.summary.definition.as_ref() else {
+            return Reply::error(ErrorCode::InvalidState, "the goal has no tool definition");
+        };
+        let Some(store) = &self.store else {
+            return Reply::error(ErrorCode::Unavailable, "tool budgets need durable state");
+        };
+        let limit = self
+            .definitions
+            .lookup(pin)
+            .and_then(|definition| definition.mcp.as_ref())
+            .map(|tool| tool.calls);
+        match store.tool_budget(&id, limit) {
+            Ok(budget) => Reply::ToolBudget { id, budget },
             Err(error) => persistence_error(error),
         }
     }

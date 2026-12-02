@@ -6,7 +6,7 @@ use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
-use crate::tool_ledger::{self, ToolReceipt, ToolResult};
+use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fs::File;
 use std::io;
@@ -249,6 +249,10 @@ impl Store {
 
     pub fn cancel_tool(&mut self, goal: &GoalId, request: &str) -> io::Result<Option<ToolReceipt>> {
         tool_ledger::cancel(&mut self.connection, goal, request)
+    }
+
+    pub fn tool_budget(&self, goal: &GoalId, limit: Option<u8>) -> io::Result<ToolBudget> {
+        tool_ledger::budget(&self.connection, goal, limit)
     }
 
     pub fn tool_operation(&self, goal: &GoalId, request: &str) -> io::Result<Option<ToolReceipt>> {

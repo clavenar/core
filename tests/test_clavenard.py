@@ -603,6 +603,9 @@ class McpTest(unittest.TestCase):
                 settled = self.settle(goal)
                 operation = settled["operation"]
                 self.assertEqual(operation["result"], {"used_calls": 1, "text": HOST_SEARCH_TEXT.decode("ascii")})
+                budget = require(self.runtime, "tool-budget", "tool-budget", id=goal)["budget"]
+                self.assertEqual((budget["charged_calls"], budget["held_calls"], budget["available_calls"]),
+                                 (1, 0, 0))
                 self.assertEqual((operation["state"], operation["charged_calls"]), ("completed", 1))
                 self.assertEqual(require(self.runtime, "tool-dispatch", "tool-operation", id=goal,
                                          request_id=self.request_id), settled)
@@ -627,6 +630,9 @@ class McpTest(unittest.TestCase):
                     require(self.runtime, "goal-close", "goal", id=goal)
                     receipt = self.settle(goal)
                     self.assertEqual(receipt["operation"]["state"], "unknown")
+                    budget = require(self.runtime, "tool-budget", "tool-budget", id=goal)["budget"]
+                    self.assertEqual((budget["charged_calls"], budget["held_calls"], budget["available_calls"]),
+                                     (0, 1, 0))
                     self.assertNotIn("charged_calls", receipt["operation"])
                 release.set()
                 with serve(self.runtime, *args):

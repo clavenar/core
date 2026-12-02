@@ -56,6 +56,42 @@ pub struct ToolReceipt {
     pub result: Option<ToolResult>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolBudget {
+    pub charged_calls: u32,
+    pub held_calls: u32,
+    pub operations: u32,
+    pub limit_calls: Option<u8>,
+    pub available_calls: Option<u32>,
+}
+
+pub fn budget(database: &Connection, goal: &GoalId, limit: Option<u8>) -> io::Result<ToolBudget> {
+    let (operations, charged_calls, held_calls) = database
+        .query_row(
+            "SELECT count(*), coalesce(sum(coalesce(charged_calls,0)),0),
+                coalesce(sum(CASE WHEN charged_calls IS NULL THEN 1 ELSE 0 END),0)
+         FROM tool_operations WHERE goal_id=?1",
+            [goal.as_str()],
+            |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    row.get::<_, u32>(1)?,
+                    row.get::<_, u32>(2)?,
+                ))
+            },
+        )
+        .map_err(io::Error::other)?;
+    Ok(ToolBudget {
+        charged_calls,
+        held_calls,
+        operations,
+        limit_calls: limit,
+        available_calls: limit
+            .map(|limit| u32::from(limit).saturating_sub(charged_calls.saturating_add(held_calls))),
+    })
+}
+
 pub fn reserve(
     database: &mut Connection,
     goal: &GoalId,
@@ -89,11 +125,8 @@ pub fn reserve(
         return Err(ReserveError::Conflict);
     }
 
-    let (count, spent): (u32, u32) = tx.query_row(
-        "SELECT count(*), coalesce(sum(coalesce(charged_calls,1)),0) FROM tool_operations WHERE goal_id=?1",
-        [goal.as_str()], |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if count >= 8 || spent >= u32::from(limit) {
+    let available = budget(&tx, goal, Some(limit)).map_err(ReserveError::Storage)?;
+    if available.operations >= 8 || available.available_calls == Some(0) {
         return Err(ReserveError::Limit);
     }
 

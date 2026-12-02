@@ -32,6 +32,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard model ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard model ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
        clavenard tool ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST PLAN
+       clavenard tool ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
@@ -149,6 +150,9 @@ fn tool_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
             request_id: request_id.clone(),
             plan_id: plan_id.clone(),
+        }),
+        [verb, goal] if verb == "budget" => Ok(Operation::ToolBudget {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
         }),
         [verb, goal, request_id] => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
