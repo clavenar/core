@@ -47,6 +47,8 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply, definit
     if definition == NATIVE_ORGANIZER_GOAL:
         assert record["storage"]["state"] == "discarded" and record["artifact"]["state"] == "unavailable"
         assert not (request / "tree.img").exists() and not (request / "candidate.bin").exists()
+        return {"machine_id": record["machine_id"], "state": record["state"],
+                "storage": record["storage"]["state"], "artifact": record["artifact"]["state"], "tx_limit": 1}
 
 
 def verify_local_miss(options, request, tap, workload):
@@ -61,6 +63,8 @@ def verify_local_miss(options, request, tap, workload):
     assert observed["state"] == "failed" and observed["storage"]["state"] == "discarded", observed
     assert observed["artifact"]["state"] == "unavailable" and "reply_sha256" not in observed["goal"], observed
     assert not (request / "candidate.bin").exists() and not (request / "tree.img").exists()
+    return {"machine_id": observed["machine_id"], "state": observed["state"],
+            "storage": observed["storage"]["state"], "artifact": observed["artifact"]["state"]}
 
 
 def archive_and_restore(root, producer, machine, saved):
@@ -286,10 +290,11 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             if organizer:
                 report = recover_organizer(producer, machine, consumer, target_args,
                                            recover_backup, workload, target_release, hosted, hosted_identity)
-                reports.append({"producer": arch, "consumer": target_arch, **report})
-                verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
-                                      tap, peer, reply, definition, persistence)
-                verify_local_miss(source_args, root / f"local-miss-{index}", tap, workload)
+                allowance = verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
+                                                  tap, peer, reply, definition, persistence)
+                miss = verify_local_miss(source_args, root / f"local-miss-{index}", tap, workload)
+                reports.append({"producer": arch, "consumer": target_arch, **report,
+                                "refusals": {"transmit_limit": allowance, "local_miss": miss}})
                 if progress:
                     print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)
                 continue
