@@ -1,6 +1,6 @@
 //! Owned goal records for the Linux control plane.
 
-use crate::broker::{ActiveModel, Broker, ProviderOutcome};
+use crate::broker::{ActiveEffect, Broker, EffectKind, ProviderOutcome};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
@@ -136,7 +136,7 @@ pub struct Goals {
     store: Option<Store>,
     definitions: Definitions,
     broker: Option<Broker>,
-    active_model: Option<ActiveModel>,
+    active_effect: Option<ActiveEffect>,
 }
 
 impl Goals {
@@ -187,14 +187,14 @@ impl Goals {
             store,
             definitions,
             broker,
-            active_model: None,
+            active_effect: None,
         })
     }
 
     pub fn wait_targets(&self) -> [Option<WorkerWait<'_>>; 2] {
         [
             self.worker_wait(),
-            self.active_model.as_ref().map(ActiveModel::wait_targets),
+            self.active_effect.as_ref().map(ActiveEffect::wait_targets),
         ]
     }
 
@@ -233,45 +233,56 @@ impl Goals {
                 let _ = persistence_error(error);
             }
         }
-        self.reap_model();
+        self.reap_effect();
     }
 
-    fn reap_model(&mut self) {
-        let Some(active) = self.active_model.as_mut() else {
+    fn reap_effect(&mut self) {
+        let Some(active) = self.active_effect.as_mut() else {
             return;
         };
         let outcome = match active.poll() {
             Ok(None) => return,
             Ok(Some(outcome)) => outcome,
             Err(error) => {
-                eprintln!("clavenard model provider: {error}");
-                ProviderOutcome::Unknown {}
+                eprintln!("clavenard provider reply: {error}");
+                ProviderOutcome::Unknown
             }
         };
         let active = self
-            .active_model
+            .active_effect
             .take()
-            .expect("active model was polled above");
+            .expect("active provider was polled above");
         let store = self
             .store
             .as_mut()
             .expect("provider runs require durable state");
         let settled = match outcome {
-            ProviderOutcome::Measured { result } => store
+            ProviderOutcome::Model(result) => store
                 .complete_model(&active.goal, &active.request_id, result)
-                .map(Some),
-            ProviderOutcome::Unknown {} => store.cancel_model(&active.goal, &active.request_id),
+                .map(drop),
+            ProviderOutcome::Tool(result) => store
+                .complete_tool(&active.goal, &active.request_id, result)
+                .map(drop),
+            ProviderOutcome::Unknown if active.kind == EffectKind::Model => store
+                .cancel_model(&active.goal, &active.request_id)
+                .map(drop),
+            ProviderOutcome::Unknown => store
+                .cancel_tool(&active.goal, &active.request_id)
+                .map(drop),
         };
         if let Err(error) = settled {
             let _ = persistence_error(error);
         }
     }
 
-    fn stop_model(&mut self, goal: &GoalId, request: Option<&str>) {
-        if self.active_model.as_ref().is_some_and(|active| {
-            &active.goal == goal && request.is_none_or(|request| request == active.request_id)
+    fn stop_effect(&mut self, goal: &GoalId, request: Option<(EffectKind, &str)>) {
+        if self.active_effect.as_ref().is_some_and(|active| {
+            &active.goal == goal
+                && request.is_none_or(|(kind, request)| {
+                    kind == active.kind && request == active.request_id
+                })
         }) {
-            self.active_model = None;
+            self.active_effect = None;
         }
     }
 
@@ -297,6 +308,10 @@ impl Goals {
                 request_id,
                 plan_id,
             } => self.reserve_tool(owner, id, request_id, plan_id),
+            Operation::ToolDispatch { id, request_id } => {
+                self.dispatch_tool(owner, id, &request_id)
+            }
+            Operation::ToolCancel { id, request_id } => self.cancel_tool(owner, id, &request_id),
             Operation::ToolStatus { id, request_id } => self.tool_status(owner, id, &request_id),
             Operation::ModelReserve {
                 id,
@@ -371,6 +386,105 @@ impl Goals {
                 "the tool requires a confirmed search decision owned by this goal",
             ),
             Err(error) => reservation_error(error),
+        }
+    }
+
+    fn dispatch_tool(&mut self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if !ledger::valid_id(request) {
+            return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
+        }
+        let Some(definition) = goal
+            .summary
+            .definition
+            .as_ref()
+            .and_then(|pin| self.definitions.lookup(pin))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "this goal has no available tool definition",
+            );
+        };
+        let Some(tool) = &definition.mcp else {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "the current definition has no approved MCP tool",
+            );
+        };
+        let Some(store) = self.store.as_mut() else {
+            return Reply::error(ErrorCode::Unavailable, "tool dispatch needs durable state");
+        };
+        let prior = match store.tool_operation(&id, request) {
+            Ok(Some(prior)) => prior,
+            Ok(None) => return Reply::error(ErrorCode::NotFound, "tool operation does not exist"),
+            Err(error) => return persistence_error(error),
+        };
+        if prior.state != EffectState::Reserved {
+            return Reply::ToolOperation {
+                id,
+                operation: prior,
+            };
+        }
+        let Some(broker) = &self.broker else {
+            return Reply::error(ErrorCode::Unavailable, "this daemon has no provider worker");
+        };
+        if goal.summary.state != GoalState::Ready || self.active_effect.is_some() {
+            return Reply::error(
+                ErrorCode::Limit,
+                "no provider worker is available for this goal",
+            );
+        }
+        match store.dispatch_tool(&id, request, &definition.pin.sha256) {
+            Ok(Dispatch::Previous(operation)) => Reply::ToolOperation { id, operation },
+            Ok(Dispatch::Started(operation)) => {
+                match broker.search(
+                    id.clone(),
+                    operation.request_id.clone(),
+                    definition.workflow,
+                    tool.port,
+                ) {
+                    Ok(worker) => {
+                        self.active_effect = Some(worker);
+                        Reply::ToolOperation { id, operation }
+                    }
+                    Err(error) => {
+                        eprintln!("clavenard tool provider launch: {error}");
+                        match store.cancel_tool(&id, request) {
+                            Ok(Some(operation)) => Reply::ToolOperation { id, operation },
+                            Ok(None) => {
+                                Reply::error(ErrorCode::NotFound, "tool operation disappeared")
+                            }
+                            Err(error) => persistence_error(error),
+                        }
+                    }
+                }
+            }
+            Err(error) => reservation_error(error),
+        }
+    }
+
+    fn cancel_tool(&mut self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        if !ledger::valid_id(request) {
+            return Reply::error(ErrorCode::InvalidRequest, "invalid tool request ID");
+        }
+        let Some(store) = self.store.as_mut() else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "tool reservations need durable state",
+            );
+        };
+        match store.cancel_tool(&id, request) {
+            Ok(Some(operation)) => {
+                self.stop_effect(&id, Some((EffectKind::Tool, request)));
+                Reply::ToolOperation { id, operation }
+            }
+            Ok(None) => Reply::error(ErrorCode::NotFound, "tool operation does not exist"),
+            Err(error) => persistence_error(error),
         }
     }
 
@@ -496,7 +610,7 @@ impl Goals {
             if self.broker.is_none() {
                 return Reply::error(ErrorCode::Unavailable, "this daemon has no provider worker");
             }
-            if goal.summary.state != GoalState::Ready || self.active_model.is_some() {
+            if goal.summary.state != GoalState::Ready || self.active_effect.is_some() {
                 return Reply::error(
                     ErrorCode::Limit,
                     "no provider worker is available for this goal",
@@ -527,7 +641,7 @@ impl Goals {
                             *port,
                         ) {
                             Ok(worker) => {
-                                self.active_model = Some(worker);
+                                self.active_effect = Some(worker);
                                 return Reply::ModelOperation {
                                     id,
                                     operation: started,
@@ -565,7 +679,7 @@ impl Goals {
         };
         match store.cancel_model(&id, request_id) {
             Ok(Some(operation)) => {
-                self.stop_model(&id, Some(request_id));
+                self.stop_effect(&id, Some((EffectKind::Model, request_id)));
                 Reply::ModelOperation { id, operation }
             }
             Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
@@ -814,13 +928,13 @@ impl Goals {
 
     fn start(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
         if self
-            .active_model
+            .active_effect
             .as_ref()
             .is_some_and(|active| &active.goal == id)
         {
             return Reply::error(
                 ErrorCode::InvalidState,
-                "the goal has an in-flight model operation",
+                "the goal has an in-flight provider operation",
             );
         }
         let already_running = self.worker_wait().is_some();
@@ -931,7 +1045,7 @@ impl Goals {
         let reply = Reply::Goal {
             goal: goal.summary.clone(),
         };
-        self.stop_model(id, None);
+        self.stop_effect(id, None);
         reply
     }
 
@@ -959,7 +1073,7 @@ impl Goals {
                 let reply = Reply::Goal {
                     goal: goal.summary.clone(),
                 };
-                self.stop_model(id, None);
+                self.stop_effect(id, None);
                 reply
             }
             None => Reply::error(ErrorCode::NotFound, "goal does not exist"),

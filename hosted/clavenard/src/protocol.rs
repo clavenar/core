@@ -31,6 +31,14 @@ pub enum Operation {
         request_id: String,
         plan_id: String,
     },
+    ToolDispatch {
+        id: GoalId,
+        request_id: String,
+    },
+    ToolCancel {
+        id: GoalId,
+        request_id: String,
+    },
     ToolStatus {
         id: GoalId,
         request_id: String,

@@ -6,7 +6,7 @@ use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
-use crate::tool_ledger::{self, ToolReceipt};
+use crate::tool_ledger::{self, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fs::File;
 use std::io;
@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -45,7 +45,10 @@ impl Store {
             )
             .map_err(io::Error::other)?;
         initialize(&mut connection).map_err(io::Error::other)?;
-        ledger::recover_unconfirmed(&connection).map_err(io::Error::other)?;
+        let tx = connection.transaction().map_err(io::Error::other)?;
+        ledger::recover_unconfirmed(&tx).map_err(io::Error::other)?;
+        tool_ledger::recover_unconfirmed(&tx).map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)?;
         Ok(Self {
             connection,
             _lock: lock,
@@ -145,6 +148,7 @@ impl Store {
         verify_change(changed)?;
         if !matches!(summary.state, GoalState::Ready | GoalState::Running) {
             ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
+            tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         }
         tx.commit().map_err(io::Error::other)
     }
@@ -168,6 +172,7 @@ impl Store {
             params![summary.id.as_str(), owner, text, stdout, usage, input]).map_err(io::Error::other)?;
         verify_change(changed)?;
         ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
+        tool_ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
         tx.commit().map_err(io::Error::other)
     }
 
@@ -224,6 +229,28 @@ impl Store {
         tool_ledger::reserve(&mut self.connection, goal, request, plan, pin, limit)
     }
 
+    pub fn dispatch_tool(
+        &mut self,
+        goal: &GoalId,
+        request: &str,
+        pin: &str,
+    ) -> Result<Dispatch<ToolReceipt>, ReserveError> {
+        tool_ledger::dispatch(&mut self.connection, goal, request, pin)
+    }
+
+    pub fn complete_tool(
+        &mut self,
+        goal: &GoalId,
+        request: &str,
+        result: ToolResult,
+    ) -> io::Result<ToolReceipt> {
+        tool_ledger::complete(&mut self.connection, goal, request, result)
+    }
+
+    pub fn cancel_tool(&mut self, goal: &GoalId, request: &str) -> io::Result<Option<ToolReceipt>> {
+        tool_ledger::cancel(&mut self.connection, goal, request)
+    }
+
     pub fn tool_operation(&self, goal: &GoalId, request: &str) -> io::Result<Option<ToolReceipt>> {
         tool_ledger::get(&self.connection, goal, request)
     }
@@ -263,7 +290,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=5)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=6)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -296,7 +323,11 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     } else if version == 4 {
         tx.execute_batch("ALTER TABLE model_operations ADD COLUMN result TEXT;")?;
     }
-    tx.execute_batch(tool_ledger::CREATE_LEDGER)?;
+    if version < 6 {
+        tx.execute_batch(tool_ledger::CREATE_LEDGER)?;
+    } else {
+        tx.execute_batch("ALTER TABLE tool_operations ADD COLUMN result TEXT;")?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }

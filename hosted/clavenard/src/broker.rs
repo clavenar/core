@@ -3,6 +3,7 @@
 use crate::definitions::{ModelResult, OLLAMA_GENERATION_TOKENS, OLLAMA_PROMPT_TOKENS, Workflow};
 use crate::goals::GoalId;
 use crate::sandbox::{Completion, Run, WorkerWait, read_regular};
+use crate::tool_ledger::ToolResult;
 use serde::Deserialize;
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -30,7 +31,38 @@ impl Broker {
         workflow: Workflow,
         model: &str,
         port: u16,
-    ) -> io::Result<ActiveModel> {
+    ) -> io::Result<ActiveEffect> {
+        self.spawn(
+            goal,
+            request_id,
+            EffectKind::Model,
+            ["plan", workflow.name(), model, &port.to_string()],
+        )
+    }
+
+    pub fn search(
+        &self,
+        goal: GoalId,
+        request_id: String,
+        workflow: Workflow,
+        port: u16,
+    ) -> io::Result<ActiveEffect> {
+        let operation = format!("{}/{}", goal.as_str(), request_id);
+        self.spawn(
+            goal,
+            request_id,
+            EffectKind::Tool,
+            ["search", workflow.name(), &operation, &port.to_string()],
+        )
+    }
+
+    fn spawn(
+        &self,
+        goal: GoalId,
+        request_id: String,
+        kind: EffectKind,
+        args: [&str; 4],
+    ) -> io::Result<ActiveEffect> {
         let mut command = Command::new("/usr/bin/python3");
         command
             .env_clear()
@@ -38,7 +70,7 @@ impl Broker {
             .stderr(Stdio::null())
             .args(["-I", "-B"])
             .arg(&self.script)
-            .args(["plan", workflow.name(), model, &port.to_string()]);
+            .args(args);
         let parent = std::process::id() as libc::pid_t;
         // SAFETY: The child applies the parent-death signal using Linux system calls.
         unsafe {
@@ -53,28 +85,42 @@ impl Broker {
             });
         }
         let run = Run::spawn(&mut command, None, PROVIDER_WALL_MS, None)?;
-        Ok(ActiveModel {
+        Ok(ActiveEffect {
             goal,
             request_id,
+            kind,
             run,
         })
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum EffectKind {
+    Model,
+    Tool,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum ProviderOutcome {
-    Measured { result: ModelResult },
+enum WorkerOutcome<T> {
+    Measured { result: T },
     Unknown {},
 }
 
-pub struct ActiveModel {
+pub enum ProviderOutcome {
+    Model(ModelResult),
+    Tool(ToolResult),
+    Unknown,
+}
+
+pub struct ActiveEffect {
     pub goal: GoalId,
     pub request_id: String,
+    pub kind: EffectKind,
     run: Run,
 }
 
-impl ActiveModel {
+impl ActiveEffect {
     pub fn wait_targets(&self) -> WorkerWait<'_> {
         self.run.wait_targets()
     }
@@ -83,23 +129,35 @@ impl ActiveModel {
         let Some(completion) = self.run.poll()? else {
             return Ok(None);
         };
-        let outcome = match completion {
-            Completion::Exit {
-                code: Some(0),
-                stdout,
-            } => serde_json::from_slice(&stdout)?,
-            _ => ProviderOutcome::Unknown {},
+        let Completion::Exit {
+            code: Some(0),
+            stdout,
+        } = completion
+        else {
+            return Ok(Some(ProviderOutcome::Unknown));
         };
-        match outcome {
-            ProviderOutcome::Measured { result }
-                if result.prompt_tokens > OLLAMA_PROMPT_TOKENS
-                    || result.generation_tokens > OLLAMA_GENERATION_TOKENS
-                    || result.action.is_some()
-                        && (result.prompt_tokens == 0 || result.generation_tokens == 0) =>
-            {
-                Ok(Some(ProviderOutcome::Unknown {}))
+        let outcome = match self.kind {
+            EffectKind::Model => {
+                match serde_json::from_slice::<WorkerOutcome<ModelResult>>(&stdout)? {
+                    WorkerOutcome::Measured { result }
+                        if result.prompt_tokens <= OLLAMA_PROMPT_TOKENS
+                            && result.generation_tokens <= OLLAMA_GENERATION_TOKENS
+                            && (result.action.is_none()
+                                || result.prompt_tokens > 0 && result.generation_tokens > 0) =>
+                    {
+                        ProviderOutcome::Model(result)
+                    }
+                    _ => ProviderOutcome::Unknown,
+                }
             }
-            outcome => Ok(Some(outcome)),
-        }
+            EffectKind::Tool => match serde_json::from_slice::<WorkerOutcome<ToolResult>>(&stdout)?
+            {
+                WorkerOutcome::Measured { result } if result.valid() => {
+                    ProviderOutcome::Tool(result)
+                }
+                _ => ProviderOutcome::Unknown,
+            },
+        };
+        Ok(Some(outcome))
     }
 }

@@ -165,9 +165,9 @@ pub fn get(
         .optional()
 }
 
-pub enum Dispatch {
-    Started(Reservation),
-    Previous(Reservation),
+pub enum Dispatch<T = Reservation> {
+    Started(T),
+    Previous(T),
 }
 
 pub fn dispatch(

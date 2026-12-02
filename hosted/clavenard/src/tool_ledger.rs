@@ -2,7 +2,7 @@
 
 use crate::definitions::PlanAction;
 use crate::goals::GoalId;
-use crate::ledger::{self, EffectState, ReserveError};
+use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -14,10 +14,34 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE tool_operations (
     definition_sha256 TEXT NOT NULL CHECK(length(definition_sha256) = 64),
     charged_calls INTEGER CHECK(charged_calls IN (0,1)),
     state TEXT NOT NULL,
+    result TEXT,
     PRIMARY KEY (goal_id,request_id),
     UNIQUE (goal_id,plan_id),
     FOREIGN KEY (goal_id,plan_id) REFERENCES model_operations(goal_id,request_id) ON DELETE RESTRICT
 ) STRICT;";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolResult {
+    pub used_calls: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+impl ToolResult {
+    pub fn valid(&self) -> bool {
+        self.used_calls <= 1
+            && self.text.as_ref().is_none_or(|text| {
+                self.used_calls == 1
+                    && text.len() <= 64
+                    && text
+                        .strip_suffix('\n')
+                        .unwrap_or(text)
+                        .bytes()
+                        .all(|byte| (32..=126).contains(&byte))
+            })
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +52,8 @@ pub struct ToolReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charged_calls: Option<u8>,
     pub state: EffectState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ToolResult>,
 }
 
 pub fn reserve(
@@ -83,19 +109,120 @@ pub fn reserve(
         definition_sha256: pin.into(),
         charged_calls: None,
         state: EffectState::Reserved,
+        result: None,
     })
 }
 
 pub fn get(database: &Connection, goal: &GoalId, request: &str) -> io::Result<Option<ToolReceipt>> {
     database
         .query_row(
-            "SELECT request_id,plan_id,definition_sha256,charged_calls,state FROM tool_operations
+            "SELECT request_id,plan_id,definition_sha256,charged_calls,state,result FROM tool_operations
          WHERE goal_id=?1 AND request_id=?2",
             params![goal.as_str(), request],
             decode,
         )
         .optional()
         .map_err(io::Error::other)
+}
+
+pub fn dispatch(
+    database: &mut Connection,
+    goal: &GoalId,
+    request: &str,
+    digest: &str,
+) -> Result<Dispatch<ToolReceipt>, ReserveError> {
+    let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut operation) = get(&tx, goal, request).map_err(ReserveError::Storage)? else {
+        return Err(ReserveError::NotFound);
+    };
+    if operation.definition_sha256 != digest {
+        return Err(ReserveError::Conflict);
+    }
+    if operation.state != EffectState::Reserved {
+        return Ok(Dispatch::Previous(operation));
+    }
+    tx.execute(
+        "UPDATE tool_operations SET state='dispatched' WHERE goal_id=?1 AND request_id=?2",
+        params![goal.as_str(), request],
+    )?;
+    tx.commit()?;
+    operation.state = EffectState::Dispatched;
+    Ok(Dispatch::Started(operation))
+}
+
+pub fn complete(
+    database: &mut Connection,
+    goal: &GoalId,
+    request: &str,
+    result: ToolResult,
+) -> io::Result<ToolReceipt> {
+    let tx = database
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    let mut operation = get(&tx, goal, request)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "tool reservation disappeared"))?;
+    if operation.state != EffectState::Dispatched || !result.valid() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid tool settlement",
+        ));
+    }
+    let state = if result.text.is_some() {
+        "completed"
+    } else {
+        "failed"
+    };
+    let encoded = serde_json::to_string(&result)?;
+    tx.execute("UPDATE tool_operations SET charged_calls=?3,state=?4,result=?5 WHERE goal_id=?1 AND request_id=?2",
+        params![goal.as_str(), request, result.used_calls, state, encoded]).map_err(io::Error::other)?;
+    tx.commit().map_err(io::Error::other)?;
+    operation.state = EffectState::from_db(state).map_err(io::Error::other)?;
+    operation.charged_calls = Some(result.used_calls);
+    operation.result = Some(result);
+    Ok(operation)
+}
+
+pub fn cancel(
+    database: &mut Connection,
+    goal: &GoalId,
+    request: &str,
+) -> io::Result<Option<ToolReceipt>> {
+    let tx = database
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    tx.execute(
+        "UPDATE tool_operations SET state='cancelled',charged_calls=0
+                 WHERE goal_id=?1 AND request_id=?2 AND state='reserved'",
+        params![goal.as_str(), request],
+    )
+    .map_err(io::Error::other)?;
+    tx.execute(
+        "UPDATE tool_operations SET state='unknown'
+                 WHERE goal_id=?1 AND request_id=?2 AND state='dispatched'",
+        params![goal.as_str(), request],
+    )
+    .map_err(io::Error::other)?;
+    let result = get(&tx, goal, request)?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(result)
+}
+
+pub fn release_pending(database: &Connection, goal: &GoalId) -> rusqlite::Result<()> {
+    database.execute("UPDATE tool_operations SET state='cancelled',charged_calls=0 WHERE goal_id=?1 AND state='reserved'",
+        [goal.as_str()])?;
+    database.execute(
+        "UPDATE tool_operations SET state='unknown' WHERE goal_id=?1 AND state='dispatched'",
+        [goal.as_str()],
+    )?;
+    Ok(())
+}
+
+pub fn recover_unconfirmed(database: &Connection) -> rusqlite::Result<()> {
+    database.execute(
+        "UPDATE tool_operations SET state='unknown' WHERE state='dispatched'",
+        [],
+    )?;
+    Ok(())
 }
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<ToolReceipt> {
@@ -105,5 +232,17 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<ToolReceipt> {
         definition_sha256: row.get(2)?,
         charged_calls: row.get(3)?,
         state: EffectState::from_db(&row.get::<_, String>(4)?)?,
+        result: row
+            .get::<_, Option<String>>(5)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    5,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
     })
 }
