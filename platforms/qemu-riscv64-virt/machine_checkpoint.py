@@ -21,6 +21,10 @@ SLOT_HEADER = Struct("<IIQ")
 SLOT_CHECKSUM_OFFSET = SECTOR - 4
 GUEST_ONLY_PAUSED = 0x81
 GUEST_ONLY_COMPLETED = 0x83
+NATIVE_PENDING = 9
+NATIVE_COMPLETED = 10
+NATIVE_HEADER_BYTES = 34
+NATIVE_PEERS = ("primary", "secondary", "tertiary", "quaternary")
 CANCELLED = b"\x04"
 # Tag and 34-byte definition pin, then three u64 fields before spent and reserved.
 REPLY_BALANCE_OFFSET = 1 + 34 + 3 * 8
@@ -154,6 +158,35 @@ def reconcile_checkpoint(directory, digest, consumer_directory):
             claim["completion"] = completion
             write_state(directory, machine)
         return machine
+
+
+def native_checkpoint_receipt(data):
+    if len(data) != MIN_BYTES or data[:SECTOR] != HEADER:
+        raise ValueError("expected a bounded local native MCP journal")
+    pending = _slot_payload(data[SECTOR:2 * SECTOR], 1)
+    terminal = _slot_payload(data[2 * SECTOR:], 2)
+    if (pending is None or len(pending) != NATIVE_HEADER_BYTES or pending[0] != NATIVE_PENDING
+            or pending[1] >= len(NATIVE_PEERS) or terminal is None
+            or len(terminal) <= NATIVE_HEADER_BYTES + 16 or terminal[0] != NATIVE_COMPLETED
+            or pending[1:] != terminal[1:NATIVE_HEADER_BYTES]):
+        raise ValueError("native MCP journal does not contain a matching pending and completed pair")
+    tx, rx = unpack_from("<QQ", terminal, NATIVE_HEADER_BYTES)
+    reply = terminal[NATIVE_HEADER_BYTES + 16:]
+    if not 1 <= len(reply) <= 63 or any(not 0x20 <= byte <= 0x7e for byte in reply) or not tx or not rx:
+        raise ValueError("invalid native MCP terminal checkpoint payload")
+    checksum = unpack_from("<I", data, len(data) - 4)[0]
+    return {"phase": "native-completed", "generation": 2, "bytes": len(data),
+            "sha256": sha256(data).hexdigest(), "checksum": f"{checksum:08x}",
+            "peer": NATIVE_PEERS[pending[1]], "peer_policy_sha256": pending[2:].hex(),
+            "network_tx": tx, "network_rx": rx, "reply_sha256": sha256(reply).hexdigest()}
+
+
+def confirm_native_checkpoint(path, goal):
+    receipt = native_checkpoint_receipt(checkpoint_image(path))
+    for key in ("peer", "peer_policy_sha256", "network_tx", "network_rx", "reply_sha256"):
+        if receipt[key] != goal.get(key):
+            raise ValueError("native MCP journal differs from the completed guest audit")
+    return receipt
 
 
 def revoke_checkpoint(directory, machine):

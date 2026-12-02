@@ -201,7 +201,8 @@ CANCEL_SEARCH = (
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call"}
+NATIVE_CHECKPOINT_GOAL = "native-record-search"
+NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call", NATIVE_CHECKPOINT_GOAL: "mcp-call"}
 NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
                  "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
 DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
@@ -237,6 +238,7 @@ def native_steps(spec, release):
         + rb" status=complete tx_bytes=(?P<network_tx>[1-9][0-9]*) rx_bytes=(?P<network_rx>[1-9][0-9]*)"
           rb" elapsed_ms=(?P<network_elapsed>[0-9]+)\r?$"
     )
+    checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
         (None, b"Clavenar kernel booted"),
         (f"goal create --reply-bytes {len(wire_reply)} --allow-{operation} --https-peer {peer} "
@@ -245,7 +247,7 @@ def native_steps(spec, release):
          rb"(?m)^https_peer=" + peer.encode("ascii") + b" grants=" + operation.encode("ascii")
          + rb"\r?\nhttps_timeout_ms=(?P<peer_timeout>[0-9]+)\r?\n"
            rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$"),
-        (f"agent run hello --{operation}", LAUNCHED),
+        (f"agent run {checkpoint}hello --{operation}", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("recv hello", reply_pattern),
         ("goal budget", rb"(?m)^available=0 reserved=0 spent=" + str(len(wire_reply)).encode("ascii") + rb"\r?$"),
@@ -375,7 +377,7 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
     elif name == "native-probe":
         spec.update(peer="primary", reply="Hello from native HTTPS")
-    elif name == "native-search":
+    elif name in ("native-search", NATIVE_CHECKPOINT_GOAL):
         spec.update(peer="primary", reply="Hello from MCP")
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
@@ -490,6 +492,9 @@ class MachineGoal:
         if (self.index == 0 and self.receipt["definition"] in NATIVE_GOALS
                 and b"netd ready\r\n" not in self.buffer):
             return
+        if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
+                and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
+            raise ValueError("the managed native search was dispatched without a confirmed checkpoint")
         fields = {key: value.decode("ascii") for key, value in match.groupdict().items()}
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
