@@ -841,9 +841,9 @@ class GuestOnlyShellTest(unittest.TestCase):
                 for bindings, fd, rights in (
                     ("--wasi-stdout", 1, 81),
                     ("--wasi-stdout", 0, -8),
-                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 38),
+                    (f"--wasi-stdin empty.bin --stdin-sha256 {empty_pin}", 0, 2097190),
                     ("--wasi-stdin empty.bin", 1, -8),
-                    ("--wasi-stdin empty.bin --wasi-stdout", 0, 38),
+                    ("--wasi-stdin empty.bin --wasi-stdout", 0, 2097190),
                     ("--wasi-stdin empty.bin --wasi-stdout", 1, 81),
                     ("--wasi-stdin empty.bin --wasi-stdout", 3, -8),
                 ):

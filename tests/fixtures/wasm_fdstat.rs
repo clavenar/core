@@ -11,10 +11,10 @@ unsafe extern "C" {
 pub extern "C" fn run(fd: i32) -> i32 {
     let mut stat = MaybeUninit::<[u8; 24]>::uninit();
     let result = stat.as_mut_ptr().cast::<u8>();
-    // On success the Preview 1 record includes the low byte of base rights at offset 8.
+    // The base rights exercised by this fixture fit in the low word at offset 8.
     unsafe {
         let errno = fd_fdstat_get(fd as u32, result);
-        if errno == 0 { i32::from(*result.add(8)) } else { -errno }
+        if errno == 0 { result.add(8).cast::<i32>().read_unaligned() } else { -errno }
     }
 }
 

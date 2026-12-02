@@ -13,12 +13,15 @@ const IOVEC_BYTES: usize = 8;
 const STDIN_FD: i32 = 0;
 const STDOUT_FD: i32 = 1;
 const FDSTAT_BYTES: usize = 24;
+const FILESTAT_BYTES: usize = 64;
+const FILETYPE_REGULAR_FILE: u8 = 4;
 const FD_DATASYNC: u64 = 1 << 0;
 const FD_READ: u64 = 1 << 1;
 const FD_SEEK: u64 = 1 << 2;
 const FD_SYNC: u64 = 1 << 4;
 const FD_TELL: u64 = 1 << 5;
 const FD_WRITE: u64 = 1 << 6;
+const FD_FILESTAT_GET: u64 = 1 << 21;
 
 const SUCCESS: i32 = 0;
 const BADF: i32 = 8;
@@ -39,6 +42,7 @@ pub(crate) enum Import {
     Write,
     Close,
     Stat,
+    FileStat,
     Tell,
     Seek,
     Sync,
@@ -60,6 +64,7 @@ impl Import {
             b"fd_write" => Self::Write,
             b"fd_close" => Self::Close,
             b"fd_fdstat_get" => Self::Stat,
+            b"fd_filestat_get" => Self::FileStat,
             b"fd_tell" => Self::Tell,
             b"fd_seek" => Self::Seek,
             b"fd_sync" => Self::Sync,
@@ -83,6 +88,7 @@ impl Import {
             Self::PrestatName => (&[I32; 3], true),
             Self::Close | Self::Sync | Self::DataSync => (&[I32], true),
             Self::Stat
+            | Self::FileStat
             | Self::Tell
             | Self::Prestat
             | Self::ArgSizes
@@ -108,7 +114,13 @@ impl Import {
         match self {
             Self::Read | Self::Pread if bindings.stdin => required.stdin = true,
             Self::Write if bindings.stdout => required.stdout = true,
-            Self::Close | Self::Stat | Self::Tell | Self::Seek | Self::Sync | Self::DataSync
+            Self::Close
+            | Self::Stat
+            | Self::FileStat
+            | Self::Tell
+            | Self::Seek
+            | Self::Sync
+            | Self::DataSync
                 if bindings.stdin || bindings.stdout || entry == EntryKind::Command => {}
             Self::Exit
             | Self::ArgSizes
@@ -171,21 +183,19 @@ impl Import {
                 memory,
                 fuel,
             )?,
-            Self::Tell => match stdin.as_ref() {
-                Some(input) if arguments[0] == STDIN_FD && !input.closed => {
-                    write_descriptor_result(
+            Self::Tell | Self::Seek | Self::FileStat => match stdin.as_mut() {
+                Some(input) if arguments[0] == STDIN_FD && !input.closed => match self {
+                    Self::Tell => write_descriptor_result(
                         arguments[1],
                         &input.position.to_le_bytes(),
                         memory,
                         fuel,
-                    )?
-                }
-                _ => BADF,
-            },
-            Self::Seek => match stdin.as_mut() {
-                Some(input) if arguments[0] == STDIN_FD && !input.closed => {
-                    input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
-                }
+                    )?,
+                    Self::Seek => {
+                        input.seek(operands[1], arguments[2], arguments[3], memory, fuel)?
+                    }
+                    _ => input.filestat(arguments[1], memory, fuel)?,
+                },
                 _ => BADF,
             },
             Self::Sync | Self::DataSync => sync_stdout(arguments[0], stdout.as_ref()),
@@ -317,15 +327,19 @@ fn fdstat(
     memory: &mut Memory,
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
-    let rights = match fd {
-        STDIN_FD if stdin.is_some_and(|input| !input.closed) => FD_READ | FD_SEEK | FD_TELL,
+    let (file_type, rights) = match fd {
+        STDIN_FD if stdin.is_some_and(|input| !input.closed) => (
+            FILETYPE_REGULAR_FILE,
+            FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET,
+        ),
         STDOUT_FD if stdout.is_some_and(|output| !output.closed) => {
-            FD_WRITE | FD_SYNC | FD_DATASYNC
+            (0, FD_WRITE | FD_SYNC | FD_DATASYNC)
         }
         _ => return Ok(BADF),
     };
-    // Unknown file type, zero flags and no inheriting rights for in-memory streams.
+    // Both streams have zero flags and no inheriting rights.
     let mut stat = [0; FDSTAT_BYTES];
+    stat[0] = file_type;
     stat[8..16].copy_from_slice(&rights.to_le_bytes());
     write_descriptor_result(result, &stat, memory, fuel)
 }
@@ -395,6 +409,14 @@ impl<'a> Stdin<'a> {
             position: 0,
             closed: false,
         })
+    }
+
+    fn filestat(&self, result: i32, memory: &mut Memory, fuel: &mut Fuel) -> Result<i32, Error> {
+        // The sealed view exposes its size and type with no underlying filesystem metadata.
+        let mut stat = [0; FILESTAT_BYTES];
+        stat[16] = FILETYPE_REGULAR_FILE;
+        stat[32..40].copy_from_slice(&(self.bytes.len() as u64).to_le_bytes());
+        write_descriptor_result(result, &stat, memory, fuel)
     }
 
     fn seek(
@@ -598,7 +620,9 @@ mod tests {
         let mut observed = [255; FDSTAT_BYTES];
         memory.read(8, 0, &mut observed).unwrap();
         let mut expected = [0; FDSTAT_BYTES];
-        expected[8..16].copy_from_slice(&(FD_READ | FD_SEEK | FD_TELL).to_le_bytes());
+        expected[0] = FILETYPE_REGULAR_FILE;
+        expected[8..16]
+            .copy_from_slice(&(FD_READ | FD_SEEK | FD_TELL | FD_FILESTAT_GET).to_le_bytes());
         assert_eq!(observed, expected);
         assert_eq!(close(0, Some(&mut input), None), SUCCESS);
         assert_eq!(
