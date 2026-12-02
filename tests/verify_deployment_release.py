@@ -1,8 +1,11 @@
 """Check that the Hosted and two native release bundles share one Core build."""
 
 import argparse
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
+from subprocess import run
 import sys
 
 from test_clavenard import ROOT
@@ -43,6 +46,25 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
 
 
+def verify_firmware(report, result_sha256, options):
+    amd64 = report["native"]["amd64"]
+    command = [sys.executable, "-B", ROOT / "tests/verify_amd64_media.py", options.amd64_bundle,
+               "--firmware-code", options.uefi_code, "--firmware-vars", options.uefi_vars,
+               "--revision", report["revision"], "--manifest-sha256", amd64["manifest_sha256"],
+               "--require-reproducible", "--check-contents", "--usb", "--json"]
+    environment = os.environ | {"CLV_AMD64_ACCEL": "kvm" if options.kvm else "tcg"}
+    executed = run(command, capture_output=True, timeout=160, env=environment)
+    if executed.returncode:
+        raise ValueError(f"AMD64 firmware acceptance failed {executed.stderr.decode(errors='replace').strip()}")
+    observed = json.loads(executed.stdout)
+    score = observed["score"].to_bytes(4, "little", signed=True)
+    if (observed["manifest_sha256"] != amd64["manifest_sha256"]
+            or observed["kernel_sha256"] != amd64["kernel_sha256"]
+            or sha256(score).hexdigest() != result_sha256):
+        raise ValueError("the UEFI deployment differs from the measured AMD64 release and portable result")
+    return observed
+
+
 def run_acceptance(report, options):
     from verify_hosted_service import verify_direct
     from verify_hosted_wasm import verify as verify_wasm
@@ -80,6 +102,8 @@ def run_acceptance(report, options):
             if archived.get("output_sha256") != machine["result_sha256"]:
                 raise ValueError("the restored Hosted Goal Machine artifact differs from its guest result")
         acceptance["hosted_kvm"] = machine
+    if options.uefi_code is not None:
+        acceptance["amd64_uefi"] = verify_firmware(report, portable["native"][1]["result_sha256"], options)
     return acceptance
 
 
@@ -94,7 +118,13 @@ def main():
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
+    parser.add_argument("--uefi-code", type=Path, help="check the AMD64 ISO with this OVMF code image")
+    parser.add_argument("--uefi-vars", type=Path, help="initial OVMF variable store")
     options = parser.parse_args()
+    if (options.uefi_code is None) != (options.uefi_vars is None):
+        parser.error("--uefi-code and --uefi-vars are used together")
+    if options.uefi_code is not None and options.bubblewrap is None:
+        parser.error("UEFI acceptance requires deployment execution with --bubblewrap")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None:
