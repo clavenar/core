@@ -650,6 +650,12 @@ class MachineGoal:
         if (self.index == 0 and self.receipt["definition"] in NATIVE_GOALS
                 and b"netd ready\r\n" not in self.buffer):
             return
+        worker_pin = self.receipt.get("expected_worker_sha256")
+        if self.index == 0 and worker_pin:
+            measurement = f"User ELF measured program={self.receipt['agent_program']} sha256={worker_pin}".encode("ascii")
+            if measurement not in response.splitlines():
+                raise ValueError("the booted organizer ELF differs from its measured release")
+            self.receipt["worker_sha256"] = worker_pin
         if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
             raise ValueError("the managed native search was dispatched without a confirmed checkpoint")
