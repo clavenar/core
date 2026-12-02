@@ -183,3 +183,4 @@ mcp-call mcp_invocation_sse_incomplete
 mcp-call mcp_invocation_sse_notifications
 mcp-call mcp_invocation_sse_request
 mcp-call mcp_invocation_stateful
+mcp-call mcp_invocation_stateless_not_found
