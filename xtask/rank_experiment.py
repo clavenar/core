@@ -373,7 +373,8 @@ def load_report(path, expected):
 
 
 def verify_report(confirmed, expected, report, trials, boots=None, source=None):
-    if (confirmed.get("shard") != report.get("shard")
+    if ("measured_resources" in confirmed and confirmed["measured_resources"] is not True
+            or confirmed.get("shard") != report.get("shard")
             or any(confirmed.get(field) != value for field, value in report.items())):
         raise ValueError("rank report differs from the approved experiment")
     if "source_reports" in confirmed:
@@ -569,6 +570,8 @@ def main():
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
             root = {"plan_sha256": plan_sha256, "module_sha256": declared}
+            if measured:
+                root["measured_resources"] = True
             if selected is not None:
                 root["input"] = selected
             merged = merge_reports(options.merge_report, root, trials)
@@ -582,6 +585,8 @@ def main():
             print(json.dumps(merged, sort_keys=True))
             return
         report = {"plan_sha256": plan_sha256}
+        if measured:
+            report["measured_resources"] = True
         if selected is not None:
             report["input"] = selected
         if options.shard:
