@@ -177,3 +177,4 @@ mcp-call mcp_invocation_session_expired_call
 mcp-call mcp_invocation_session_expired_list
 mcp-call mcp_invocation_session_restored_list
 mcp-call mcp_invocation_short_budget
+mcp-call mcp_invocation_sse
