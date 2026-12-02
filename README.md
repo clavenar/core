@@ -236,6 +236,24 @@ temporary state and publication directory. The daemon accepts `--state`
 to keep goal records and `--publish-dir` to configure the approved export
 directory for another run.
 
+### Verify a Hosted denial reflex
+
+The Hosted state database can retain a one-shot denial watch for an
+owned goal. A watch counts new matching denials and records one
+snapshot at its threshold. An explicit revocation mode binds the
+current grant ID and drains the worker holding it. Preview shows
+the predicted action while the worker keeps its grant.
+
+```sh
+CLV_HOSTED_BWRAP="$(command -v bwrap)" python3 -B tests/test_clavenard.py \
+  SandboxTest.test_denial_threshold_previews_then_drains_a_running_worker
+```
+
+The test drives 32 matching denials at threshold 16 in both modes.
+Each run records one snapshot and 31 coalesced denials. The owner can
+read the counters with `clavenard reflex RUNTIME metrics GOAL` and
+collect the snapshot once using the watch generation.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,

@@ -66,6 +66,12 @@ file. Its durable ledger accounts for confirmed use and holds the
 reservation for an interrupted provider call. The reviewed file and
 receipts survive daemon restart. [Hosted organizer](README.md#verify-the-hosted-organizer)
 
+Hosted also verifies an owner-bound denial watch on a real Linux worker.
+Both preview and apply record one snapshot for a 32-denial burst. Apply
+drains the worker holding the exact armed input grant, and restart
+reconciles an unfinished action from the recorded grant state.
+[Hosted reflex](README.md#verify-a-hosted-denial-reflex)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
