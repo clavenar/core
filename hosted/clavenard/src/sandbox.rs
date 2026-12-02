@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -140,9 +140,18 @@ impl Sandbox {
                 Ok(())
             });
         }
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
+        let pidfd = match open_pidfd(child.id()) {
+            Ok(pidfd) => pidfd,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         let mut run = Run {
             child,
+            pidfd,
             deadline: Instant::now() + WALL_LIMIT,
             stdout: None,
             output: Vec::new(),
@@ -210,6 +219,22 @@ fn seal_image(bytes: &[u8]) -> io::Result<File> {
     Ok(image)
 }
 
+fn open_pidfd(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: Linux accepts a live child PID and zero flags, and returns a new descriptor.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: A successful pidfd_open returns a close-on-exec descriptor owned by the caller.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+}
+
+pub struct WorkerWait<'a> {
+    pub process: BorrowedFd<'a>,
+    pub stdout: Option<BorrowedFd<'a>>,
+    pub deadline: Instant,
+}
+
 pub enum Completion {
     Exit { code: Option<i32>, stdout: Vec<u8> },
     Deadline,
@@ -218,12 +243,21 @@ pub enum Completion {
 
 pub struct Run {
     child: Child,
+    pidfd: OwnedFd,
     deadline: Instant,
     stdout: Option<ChildStdout>,
     output: Vec<u8>,
 }
 
 impl Run {
+    pub fn wait_targets(&self) -> WorkerWait<'_> {
+        WorkerWait {
+            process: self.pidfd.as_fd(),
+            stdout: self.stdout.as_ref().map(AsFd::as_fd),
+            deadline: self.deadline,
+        }
+    }
+
     pub fn terminate(&mut self) -> io::Result<()> {
         if self.child.try_wait()?.is_none() {
             if let Err(error) = self.child.kill()

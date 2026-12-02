@@ -1,7 +1,7 @@
 //! Owned goal records for the Linux control plane.
 
 use crate::protocol::{ErrorCode, Operation, Reply};
-use crate::sandbox::{Completion, Run, Sandbox};
+use crate::sandbox::{Completion, Run, Sandbox, WorkerWait};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -89,8 +89,10 @@ impl Goals {
         }
     }
 
-    pub fn has_running(&self) -> bool {
-        self.goals.values().any(|goal| goal.run.is_some())
+    pub fn wait_targets(&self) -> Option<WorkerWait<'_>> {
+        self.goals
+            .values()
+            .find_map(|goal| goal.run.as_ref().map(Run::wait_targets))
     }
 
     pub fn reap(&mut self) {
@@ -180,7 +182,7 @@ impl Goals {
     }
 
     fn start(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
-        let already_running = self.has_running();
+        let already_running = self.wait_targets().is_some();
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };

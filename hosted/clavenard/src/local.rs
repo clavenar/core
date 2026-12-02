@@ -35,9 +35,9 @@ pub fn serve(runtime: &Path, profile: Option<&Path>) -> io::Result<()> {
 
     loop {
         goals.reap();
-        match shutdown.wait(&endpoint.listener, goals.has_running())? {
+        match shutdown.wait(&endpoint.listener, goals.wait_targets())? {
             Wake::Shutdown => break,
-            Wake::WorkerTick => {}
+            Wake::WorkerChanged => {}
             Wake::Connection => {
                 let (connection, _) = endpoint.listener.accept()?;
                 if let Err(error) = serve_connection(connection, &mut goals) {
