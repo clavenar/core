@@ -717,10 +717,14 @@ def approved_tree_seed(directory, digest):
     image, machine = approved_tree(directory, digest)
     tree = machine["tree"]
     base = tree_base(image, digest)
-    return base, {
+    provenance = {
         "format": base.format.name, "machine_id": machine["machine_id"], "sha256": digest, "generation": tree["generation"],
         "revision": tree["revision"], "batch_sha256": tree["batch_sha256"], "checksum": tree["checksum"],
     }
+    publication = organizer_publication(image, machine)
+    if publication is not None:
+        provenance["publication"] = publication
+    return base, provenance
 
 
 def select_tree_file(base, path, tree):
