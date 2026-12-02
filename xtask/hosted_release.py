@@ -273,6 +273,7 @@ def read_selection(prefix):
     return pair[1], pair[2]
 
 
+# The current link selects both release identities. All nested links are prepared first.
 def write_selection(prefix, chosen, previous):
     if chosen == previous:
         return
@@ -295,6 +296,7 @@ def write_selection(prefix, chosen, previous):
     with TemporaryDirectory(prefix=".hosted-activate-", dir=prefix) as directory:
         pointer = Path(directory) / "current"
         pointer.symlink_to(target, target_is_directory=True)
+        sync_directory(pointer.parent)
         os.replace(pointer, prefix / "current")
         sync_directory(prefix)
 
