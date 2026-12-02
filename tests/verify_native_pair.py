@@ -218,9 +218,19 @@ def review_tree(directory, digest, *, approve=True):
     return owner_action(action, directory, "--tree-sha256", digest)["tree"]
 
 
+def verify_egress_policy(bundle, record, expected):
+    if bundle.metadata.get("offline_goal_policy") == 1:
+        policy = record["goal"].get("egress_policy")
+        if policy != expected:
+            raise ValueError(f"{bundle.arch} guest did not confirm {expected} egress")
+        return {"egress_policy": policy}
+    return {}
+
+
 def verify_managed_tree(source, target, root):
     producer = root / "tree-producer"
     initial = managed(source, producer, "publish-note", "--retain-tree")
+    producer_policy = verify_egress_policy(source, initial, "offline")
     frozen = (producer / "tree.img").read_bytes()
     receipt = initial["tree"]
     digest = sha256(frozen).hexdigest()
@@ -236,6 +246,7 @@ def verify_managed_tree(source, target, root):
     successor = root / "tree-successor"
     published = managed(target, successor, "rename-input", *options,
                         "--rename-tree-path", "/work/note.txt", "--retain-tree")
+    successor_policy = verify_egress_policy(target, published, "offline")
     assert published["input_tree"]["sha256"] == digest
     assert published["tree"]["generation"] == receipt["generation"] + 1
     assert published["tree"]["batch_sha256"] == published["goal"]["batch_sha256"]
@@ -248,6 +259,7 @@ def verify_managed_tree(source, target, root):
     returned = managed(source, root / "successor-inspected", "inspect-tree", *back)
     assert returned["storage"]["revision"] == tree["revision"]
     assert (producer / "tree.img").read_bytes() == frozen
+    return {"producer": producer_policy, "successor": successor_policy}
 
 
 def verify_managed_tree_backup(source, target, root):
@@ -292,6 +304,7 @@ def verify_managed_checkpoint(source, target, root):
         image = producer / "checkpoint.img"
         digest = sha256(image.read_bytes()).hexdigest()
         assert paused["checkpoint"]["sha256"] == digest
+        policy = verify_egress_policy(source, paused, "guest-only")
         options = ("--checkpoint-from-machine", producer, "--checkpoint-sha256", digest)
         managed(target, root / ("wrong-" + phase), action, *options[:-1], "0" * 64, succeeds=False)
         if target.arch == "rv64":
@@ -301,6 +314,8 @@ def verify_managed_checkpoint(source, target, root):
         assert inspected["checkpoint_source"]["machine_id"] == paused["machine_id"]
         directory = root / phase
         terminal = managed(target, directory, action, *options)
+        if action == "resume-search":
+            policy.update(verify_egress_policy(target, terminal, "guest-only"))
         assert terminal["checkpoint"] == {"state": "discarded", "phase": phase, "generation": 2}
         assert not (directory / "checkpoint.img").exists() and sha256(image.read_bytes()).hexdigest() == digest
         claim = json.loads((producer / "machine.json").read_bytes())["checkpoint"]
@@ -315,7 +330,7 @@ def verify_managed_checkpoint(source, target, root):
         managed(source, root / ("repeat-" + phase), "resume-search", *options, succeeds=False)
         terminals[phase] = {"producer": paused["machine_id"], "consumer": terminal["machine_id"],
                             "source_sha256": digest, "generation": outcome["generation"],
-                            "checksum": outcome["checksum"]}
+                            "checksum": outcome["checksum"], **policy}
     return terminals
 
 
@@ -461,7 +476,7 @@ def verify_pair(first, second, revision=None):
             assert banner in guest.read_prompt("paired release boot").splitlines()
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
-            verify_managed_tree(source, target, Path(directory))
+            publication = verify_managed_tree(source, target, Path(directory))
             backup = verify_managed_tree_backup(source, target, Path(directory))
             checkpoint = verify_managed_checkpoint(source, target, Path(directory))
             interrupted = verify_interrupted_checkpoint(source, target, Path(directory))
@@ -474,7 +489,8 @@ def verify_pair(first, second, revision=None):
             verify_extended_tree(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
             directions.append({"source": source.arch, "target": target.arch, "backup": backup,
-                               "checkpoint": checkpoint, "interrupted": interrupted})
+                               "checkpoint": checkpoint, "interrupted": interrupted,
+                               "publication_policy": publication})
     return {"revision": first.metadata["git_revision"], "core_version": first.metadata["kernel_version"],
             "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "directions": directions,
             "manifests": {bundle.arch: bundle.manifest_sha256 for bundle in (first, second)}}
