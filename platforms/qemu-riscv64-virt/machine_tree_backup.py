@@ -8,16 +8,17 @@ import re
 from boot_bundle import read_limited
 from host_json import decode_json
 
-from machine_artifact import EMPTY_TREE, approved_tree, image_inventory, install_verified, retain_tree, tree_receipt
+from machine_artifact import TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, retain_tree, tree_receipt
 from machine_record import MachineRecord, runtime_directory
 
 
 STORAGE_RECEIPT = ("state", "generation", "checksum", "revision", "batch_sha256")
+MAX_BACKUP_BYTES = 4 * ((TREE_MAX_BYTES + 2) // 3) + 2048
 TREE_RECEIPT = ("generation", "checksum", "revision", "batch_sha256", "bytes", "sha256", "files")
 
 
 def load_tree_backup(path, pin):
-    encoded = read_limited(path, 8192)
+    encoded = read_limited(path, MAX_BACKUP_BYTES)
     if sha256(encoded).hexdigest() != pin:
         raise ValueError("tree backup SHA-256 mismatch")
     document = decode_json(encoded)
@@ -30,7 +31,7 @@ def load_tree_backup(path, pin):
     if not isinstance(document["image_base64"], str):
         raise ValueError("invalid native tree backup image")
     image = b64decode(document["image_base64"], validate=True)
-    if len(image) != len(EMPTY_TREE) or b64encode(image).decode("ascii") != document["image_base64"]:
+    if len(image) > TREE_MAX_BYTES or b64encode(image).decode("ascii") != document["image_base64"]:
         raise ValueError("invalid native tree backup image")
     storage, tree = document["storage"], document["tree"]
     if not isinstance(storage, dict) or set(storage) != set(STORAGE_RECEIPT) or not isinstance(tree, dict):
