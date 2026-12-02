@@ -1,3 +1,4 @@
+mod cgroup;
 mod goals;
 mod local;
 mod protocol;

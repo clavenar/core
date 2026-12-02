@@ -1,0 +1,163 @@
+//! Admission to a delegated cgroup v2 domain before the worker can execute.
+
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+const CGROUP2_MAGIC: libc::c_long = 0x63677270;
+const CPU_PERIOD_US: u32 = 100_000;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceLimits {
+    pub tasks: u16,
+    pub memory_mib: u16,
+    pub cpu_percent: u16,
+}
+
+pub struct Delegation {
+    parent: PathBuf,
+    limits: ResourceLimits,
+}
+
+impl Delegation {
+    pub fn discover(limits: ResourceLimits) -> io::Result<Self> {
+        if !(8..=64).contains(&limits.tasks)
+            || !(16..=1024).contains(&limits.memory_mib)
+            || !(1..=100).contains(&limits.cpu_percent)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid sandbox resource limits",
+            ));
+        }
+        let membership = fs::read_to_string("/proc/self/cgroup")?;
+        let relative = membership
+            .lines()
+            .find_map(|line| line.strip_prefix("0::/"))
+            .map(Path::new)
+            .filter(|path| {
+                path.components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            })
+            .ok_or_else(missing_delegation)?;
+        let manager = Path::new(CGROUP_ROOT).join(relative);
+        let parent = manager.parent().ok_or_else(missing_delegation)?;
+        // SAFETY: geteuid has no arguments.
+        let uid = unsafe { libc::geteuid() };
+        if manager.file_name().and_then(|name| name.to_str()) != Some("manager")
+            || !parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".service"))
+            || fs::metadata(parent)?.uid() != uid
+            || !fs::read_to_string(parent.join("cgroup.procs"))?
+                .trim()
+                .is_empty()
+        {
+            return Err(missing_delegation());
+        }
+        let directory = File::open(parent)?;
+        let mut info = MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: The open directory and writable statfs buffer remain live for the call.
+        if unsafe { libc::fstatfs(directory.as_raw_fd(), info.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fstatfs initialized info on success.
+        if unsafe { info.assume_init() }.f_type as libc::c_long != CGROUP2_MAGIC {
+            return Err(missing_delegation());
+        }
+        fs::write(parent.join("cgroup.subtree_control"), "+cpu +memory +pids")?;
+        Ok(Self {
+            parent: parent.to_owned(),
+            limits,
+        })
+    }
+
+    pub fn create(&self, id: &str) -> io::Result<Domain> {
+        let path = self.parent.join(format!("clv-goal-{id}"));
+        fs::create_dir(&path)?;
+        let domain = Domain { path };
+        let limits = self.limits;
+        let memory = u64::from(limits.memory_mib) * 1024 * 1024;
+        let quota = u32::from(limits.cpu_percent) * (CPU_PERIOD_US / 100);
+        fs::write(domain.path.join("memory.max"), memory.to_string())?;
+        fs::write(domain.path.join("memory.swap.max"), "0")?;
+        fs::write(domain.path.join("memory.oom.group"), "1")?;
+        fs::write(domain.path.join("pids.max"), limits.tasks.to_string())?;
+        fs::write(
+            domain.path.join("cpu.max"),
+            format!("{quota} {CPU_PERIOD_US}"),
+        )?;
+        OpenOptions::new()
+            .write(true)
+            .open(domain.path.join("cgroup.kill"))?;
+        Ok(domain)
+    }
+}
+
+fn missing_delegation() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "run in a cgroup v2 service with Delegate=yes and DelegateSubgroup=manager",
+    )
+}
+
+pub struct Domain {
+    path: PathBuf,
+}
+
+impl Domain {
+    pub fn procs(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .open(self.path.join("cgroup.procs"))
+    }
+
+    pub fn drain(&self) -> io::Result<()> {
+        if !self.populated()? {
+            return Ok(());
+        }
+        fs::write(self.path.join("cgroup.kill"), "1")?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.populated()? {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "worker domain is still populated",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    fn populated(&self) -> io::Result<bool> {
+        let events = fs::read_to_string(self.path.join("cgroup.events"))?;
+        let value = events
+            .lines()
+            .find_map(|line| line.strip_prefix("populated "));
+        match value {
+            Some("0") => Ok(false),
+            Some("1") => Ok(true),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing cgroup population counter",
+            )),
+        }
+    }
+}
+
+impl Drop for Domain {
+    fn drop(&mut self) {
+        if let Err(error) = self.drain().and_then(|_| fs::remove_dir(&self.path)) {
+            eprintln!("clavenard worker domain cleanup: {error}");
+        }
+    }
+}

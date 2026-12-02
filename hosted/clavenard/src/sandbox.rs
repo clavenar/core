@@ -1,5 +1,6 @@
 //! Launch the operator-pinned Linux worker in a private namespace.
 
+use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -24,6 +25,7 @@ struct Profile {
     version: u16,
     launcher: PathBuf,
     worker: Worker,
+    limits: Option<ResourceLimits>,
     #[serde(default)]
     arguments: Vec<String>,
 }
@@ -40,12 +42,15 @@ struct Worker {
 pub struct SandboxInfo {
     profile: String,
     worker_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limits: Option<ResourceLimits>,
 }
 
 pub struct Sandbox {
     launcher: PathBuf,
     image: File,
     arguments: Vec<String>,
+    delegation: Option<Delegation>,
     info: SandboxInfo,
 }
 
@@ -86,9 +91,11 @@ impl Sandbox {
             launcher: profile.launcher,
             image: seal_image(&bytes)?,
             arguments: profile.arguments,
+            delegation: profile.limits.map(Delegation::discover).transpose()?,
             info: SandboxInfo {
                 profile: "linux-static-v1".into(),
                 worker_sha256: digest,
+                limits: profile.limits,
             },
         })
     }
@@ -97,7 +104,14 @@ impl Sandbox {
         self.info.clone()
     }
 
-    pub fn spawn(&self) -> io::Result<Run> {
+    pub fn spawn(&self, id: &str) -> io::Result<Run> {
+        let domain = self
+            .delegation
+            .as_ref()
+            .map(|delegation| delegation.create(id))
+            .transpose()?;
+        let procs = domain.as_ref().map(Domain::procs).transpose()?;
+        let procs_fd = procs.as_ref().map(AsRawFd::as_raw_fd);
         // Opening the sealed inode again gives each launch its own cursor.
         let image = File::open(format!("/proc/self/fd/{}", self.image.as_raw_fd()))?;
         let image_fd = image.as_raw_fd();
@@ -131,9 +145,14 @@ impl Sandbox {
             ])
             .args(&self.arguments);
 
-        // SAFETY: The child applies only fcntl to the still-open image descriptor.
+        // SAFETY: The child uses only fcntl and write on descriptors held until spawn returns.
         unsafe {
             command.pre_exec(move || {
+                if let Some(fd) = procs_fd
+                    && libc::write(fd, b"0".as_ptr().cast(), 1) != 1
+                {
+                    return Err(io::Error::last_os_error());
+                }
                 if libc::fcntl(image_fd, libc::F_SETFD, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -152,6 +171,7 @@ impl Sandbox {
         let mut run = Run {
             child,
             pidfd,
+            domain,
             deadline: Instant::now() + WALL_LIMIT,
             stdout: None,
             output: Vec::new(),
@@ -244,6 +264,7 @@ pub enum Completion {
 pub struct Run {
     child: Child,
     pidfd: OwnedFd,
+    domain: Option<Domain>,
     deadline: Instant,
     stdout: Option<ChildStdout>,
     output: Vec<u8>,
@@ -259,6 +280,9 @@ impl Run {
     }
 
     pub fn terminate(&mut self) -> io::Result<()> {
+        if let Some(domain) = &self.domain {
+            domain.drain()?;
+        }
         if self.child.try_wait()?.is_none() {
             if let Err(error) = self.child.kill()
                 && self.child.try_wait()?.is_none()

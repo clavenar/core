@@ -201,7 +201,7 @@ impl Goals {
                 "this daemon has no configured sandbox",
             );
         };
-        match sandbox.spawn() {
+        match sandbox.spawn(&id.0) {
             Ok(run) => {
                 goal.run = Some(run);
                 goal.summary.state = GoalState::Running;
