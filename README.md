@@ -246,6 +246,32 @@ python3 -B tests/verify_hosted_wasm.py --bubblewrap "$(command -v bwrap)" \
   --hosted-bundle "$bundle" --manifest-sha256 "$manifest_digest"
 ```
 
+#### Run a packaged AMD64 Goal Machine
+
+Build or obtain a measured AMD64 native bundle and set `amd64_bundle`
+and `amd64_pin` to its path and checksum manifest digest. Generate a
+profile from the verified Hosted installation. It pins the Python
+launcher and imported modules, the native bundle and the portable
+classifier.
+
+```sh
+machine_run=$(mktemp -d)
+python3 -B xtask/hosted_release.py --machine-profile "$prefix/current" \
+  --manifest-sha256 "$manifest_digest" --native-bundle "$amd64_bundle" \
+  --native-sha256 "$amd64_pin" > "$machine_run/machine.json"
+printf 'Runtime directory %s\n' "$machine_run/run"
+"$prefix/current/bin/clavenard" inspect-machine "$machine_run/machine.json"
+systemd-run --user --wait --pipe --collect -p Delegate=yes -p DelegateSubgroup=manager \
+  "$prefix/current/bin/clavenard" serve "$machine_run/run" \
+  --state "$machine_run/state" --machine "$machine_run/machine.json"
+```
+
+The Hosted user needs access to `/dev/kvm`. From another terminal, use
+`clavenard goal DIRECTORY create`, `start` and `result`, with the runtime
+directory printed or saved from `machine_run`. The classifier runs in
+an offline guest and returns the sample score `09000000`. The daemon
+uses a private copy of the measured launcher for the life of the runtime.
+
 ### Back up Hosted state
 
 Stop the daemon before copying its SQLite ledger. For the packaged
