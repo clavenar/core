@@ -243,6 +243,20 @@ report digest.
 
 ### Measure an approved file across native machines
 
+A version 3 measured plan pins the restored archive, module and per-trial
+kernel and initrd. Set `resources` to `true`. Each trial runs in the
+configured delegated cgroup and retains its exact machine record digest,
+guest CPU charge and monotonic lease duration. Repeated trials report
+minima and maxima for guest CPU, lease duration and cgroup CPU. The
+optional firmware deployment gate measures two trials per platform
+through two independently executed shards.
+
+Pass `--verify-records DIR` along with `--verify-report`, its SHA-256 and
+`--tree-from-machine DIR` to check the original machine records against
+the report. Repeat `--verify-records` for the two shard directories when
+verifying a merged report. A newly approved restore of the same archive
+can verify or resume a shard while preserving the original trial receipts.
+
 A version 2 plan runs the packaged `text_words.wasm` module on one
 approved file. Set `module_sha256` to that module's pin, omit `counts`
 from each trial, and add an `input` object with `guest_path`,
