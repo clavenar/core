@@ -132,4 +132,5 @@ macro_rules! goal_create_layouts {
 
 goal_create_layouts! {
     goal_create_v1(1, 88),
+    goal_create_v2(2, 96),
 }
