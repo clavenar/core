@@ -41,6 +41,18 @@ def boot_media(image, code, initial_variables, directory, banner, *, commands, d
                       required=[banner, b"Multiboot2 usable RAM=", b"W^X enabled"])
 
 
+def checked_media_contents(image, directory, kernel_pin, initrd_pin):
+    files = ("boot/clavenar.elf", "boot/portable.cpio")
+    arguments = []
+    for name in files:
+        arguments.extend(("-extract", "/" + name, directory / Path(name).name))
+    run(["xorriso", "-osirrox", "on", "-indev", image, *arguments], check=True, capture_output=True, timeout=30)
+    for name, expected in zip(files, (kernel_pin, initrd_pin)):
+        with (directory / Path(name).name).open("rb") as extracted:
+            if file_digest(extracted, "sha256").hexdigest() != expected:
+                raise ValueError(f"the UEFI image contains a different {name}")
+
+
 def verify_journal(image, code, initial_variables, directory, banner, template):
     journal = directory / "uefi-tree.img"
     copyfile(template, journal)
@@ -69,9 +81,9 @@ def verify_journal(image, code, initial_variables, directory, banner, template):
 
 
 def verify_media(directory, code, initial_variables, revision=None, *,
-                 require_reproducible=False, usb=False, manifest_sha256=None):
+                 require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False):
     manifest, sums = verify_release_files(directory, manifest_sha256)
-    target, _, _, _, _, identity = boot_bundle(directory, manifest)
+    target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
     if target != "amd64" or (revision and identity["revision"] != revision):
         raise ValueError("the UEFI bundle differs from its expected target or revision")
@@ -84,6 +96,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
     banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
     with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
         scratch = Path(scratch)
+        if check_contents:
+            checked_media_contents(image, scratch, kernel_pin, initrd_pin)
         model_size = (image.parent / "text_rank.wasm").stat().st_size
         launch = (
             f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
@@ -115,7 +129,9 @@ if __name__ == "__main__":
     parser.add_argument("--manifest-sha256", help="pin the exact AMD64 checksum manifest")
     parser.add_argument("--revision", help="expected full Git revision of the release")
     parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
+    parser.add_argument("--check-contents", action="store_true", help="measure the actual kernel and archive inside the ISO with xorriso")
     parser.add_argument("--usb", action="store_true", help="also boot the same image as USB mass storage")
     args = parser.parse_args()
     verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
-                 require_reproducible=args.require_reproducible, usb=args.usb, manifest_sha256=args.manifest_sha256)
+                 require_reproducible=args.require_reproducible, usb=args.usb,
+                 manifest_sha256=args.manifest_sha256, check_contents=args.check_contents)
