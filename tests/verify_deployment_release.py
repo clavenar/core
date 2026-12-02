@@ -477,6 +477,12 @@ def main():
                                 require_reproducible=options.require_reproducible)
         if options.previous_native:
             report["previous_native"] = previous_native_identity(report, options.previous_native)
+            if options.previous_hosted_bundle is not None:
+                host = verify_bundle(options.previous_hosted_bundle.resolve(), options.previous_hosted_sha256)["build"]
+                previous = report["previous_native"]
+                if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
+                        or host.get("core_abi_version") != previous["abi_version"]):
+                    raise ValueError("the previous Hosted and native bundles do not form the same release")
         if options.policy_receipt:
             report["native_policy"] = verify_policy_receipts(report, options)
         if options.qualify_standalone:
