@@ -458,3 +458,18 @@ fn native_egress_selector_values_are_stable() {
     }
     assert_eq!(EgressPolicy::from_raw(3), None);
 }
+
+#[test]
+fn goal_child_limit_is_checked_before_encoding_and_after_copy() {
+    let mut output = [[0; 8]; 35];
+    for children in [0, 4, u64::MAX] {
+        assert!(decode_goal_fields(1, 11, &[(1, children)]).is_none());
+        let mut request = decode_goal_fields(7, 17, &[]).unwrap();
+        request.policy.options.child_limit = children as usize;
+        assert!(request.encode(&mut output).is_none());
+    }
+    for children in 1..=3 {
+        let request = decode_goal_fields(7, 17, &[(1, children)]).unwrap();
+        assert!(request.encode(&mut output).is_some());
+    }
+}

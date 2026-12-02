@@ -797,7 +797,9 @@ impl CreateOptions {
         reply_limit: usize,
         selector: usize,
     ) -> Option<Self> {
-        if flags & !(Self::REPLY_LIMIT | Self::ALLOWED_HELPER) != 0 {
+        if !(1..=MAX_CHILDREN).contains(&child_limit)
+            || flags & !(Self::REPLY_LIMIT | Self::ALLOWED_HELPER) != 0
+        {
             return None;
         }
         let allowed_helper = if flags & Self::ALLOWED_HELPER != 0 {
@@ -1220,7 +1222,8 @@ impl GoalCreateRequest {
             first_file,
             second_file,
         ];
-        if handles.contains(&Some(NO_RAMFS_HANDLE))
+        if !(1..=MAX_CHILDREN).contains(&self.policy.options.child_limit)
+            || handles.contains(&Some(NO_RAMFS_HANDLE))
             || self.timeout_ms == Some(0)
             || [self.policy.cpu_limit_ms, self.policy.helper_cpu_limit_ms]
                 .into_iter()
