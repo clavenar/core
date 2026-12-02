@@ -143,3 +143,14 @@ goal_create_layouts! {
     goal_create_v10(10, 248),
     goal_create_v11(11, 280),
 }
+
+#[test]
+fn rejects_unadvertised_goal_creation_layouts() {
+    for version in [0, 12, 64, u64::MAX] {
+        let wire = goal_create_wire(version);
+        assert!(GoalCreateRequest::decode(&wire[..11]).is_none());
+    }
+    for version in [0, 12, 64, u32::MAX] {
+        assert!(!GoalCreateSupport::CURRENT.supports_version(version));
+    }
+}
