@@ -18,4 +18,5 @@ syscall_numbers! {
     SYS_READ = 6,
     SYS_READDIR = 7,
     SYS_CLOSE = 8,
+    SYS_WRITE = 9,
 }
