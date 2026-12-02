@@ -35,7 +35,7 @@ KERNEL = TARGET_DIR / TARGET / "release" / "clavenar-kernel"
 
 import bridge_protocol as bridge
 import host_bridge
-from native_policy import CASES as NATIVE_POLICY_CASES
+from native_policy import CASES as NATIVE_POLICY_CASES, source_identity, write_report
 from network_fixture import check_ethernet_echo
 from ollama_backend import read_decision
 from qemu_artifacts import build_cargo_example as compile_example, build_wasm_fixture, newc_archive
@@ -7841,6 +7841,18 @@ class GuestOnlyShellTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--native-policy"]:
+    native_policy = sys.argv[1:] == ["--native-policy"]
+    receipt = os.getenv("CLV_NATIVE_POLICY_REPORT")
+    if receipt and not native_policy:
+        raise SystemExit("CLV_NATIVE_POLICY_REPORT requires --native-policy")
+    identity = source_identity(ROOT) if receipt else None
+    if native_policy:
         sys.argv[1:] = [f"GuestOnlyShellTest.test_{name}" for name in NATIVE_POLICY_CASES]
-    unittest.main()
+    result = unittest.main(exit=False).result
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    if receipt:
+        if result.testsRun != len(NATIVE_POLICY_CASES) or result.skipped or result.expectedFailures:
+            raise SystemExit("the native policy suite did not confirm every case")
+        accelerator = os.getenv("CLV_AMD64_ACCEL", "tcg") if ARCH == "amd64" else "tcg"
+        write_report(ROOT, receipt, identity, KERNEL, ARCH, accelerator)
