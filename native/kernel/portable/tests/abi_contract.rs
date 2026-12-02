@@ -288,3 +288,9 @@ fn unknown_goal_policy_bits_are_rejected() {
 fn conflicting_egress_flags_are_rejected() {
     assert!(decode_goal_fields(7, 17, &[(2, (1 << 14) | (1 << 20))]).is_none());
 }
+
+#[test]
+fn offline_wire_policy_has_stable_bit() {
+    let request = decode_goal_fields(7, 17, &[(2, 1 << 20)]).unwrap();
+    assert_eq!(request.policy.egress, EgressPolicy::Offline);
+}
