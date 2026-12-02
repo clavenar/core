@@ -204,3 +204,10 @@ fn goal_read_limit_is_independent() {
     assert_eq!(request.policy.read_limits.goal, Some(0));
     assert_eq!(request.policy.read_limits.helpers, None);
 }
+
+#[test]
+fn helper_read_limit_is_independent() {
+    let request = decode_goal_fields(1, 11, &[(2, 1 << 3), (6, 17)]).unwrap();
+    assert_eq!(request.policy.read_limits.goal, None);
+    assert_eq!(request.policy.read_limits.helpers, Some(17));
+}
