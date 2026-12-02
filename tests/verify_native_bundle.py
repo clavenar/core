@@ -280,13 +280,17 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata, journal):
             cases += tuple(("local_rank_model", f"--fuel 32 {positive} {negative}", 0,
                             pack("<i", score), (f"Wasm result {score}".encode(),))
                            for positive, negative, score in ((4, 1, 9), (0, 3, -9), (2, 2, 0)))
+        if "text_words_module" in metadata:
+            cases += (("text_words_module", f"--wasi-stdin {stdin_name} --stdin-sha256 {stdin_pin}",
+                       0, pack("<i", 1), (b"Wasm result 1",)),)
+        stdin_cases = {"wasi_stream_fixture", "text_words_module"}
         for fixture, options, worker_status, payload, expected in cases:
             name = metadata[fixture]
             module = (bundle / name).read_bytes()
             pin = metadata.get(f"{fixture}_sha256")
             assert sha256(module).hexdigest() == pin, f"build.json digest differs for {name}"
             assert name.encode() in listing, listing
-            read_bytes = len(module) + (len(stdin) if fixture == "wasi_stream_fixture" else 0)
+            read_bytes = len(module) + (len(stdin) if fixture in stdin_cases else 0)
             reply_bytes = len(payload)
             result_fingerprint = b"result_sha256=" + sha256(payload).hexdigest().encode()
             goal = (
@@ -305,7 +309,7 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata, journal):
                 assert f"expected_sha256={pin}".encode() in queued, queued
                 assert f"verified_module_bytes={len(module)}".encode() in queued, queued
                 assert result_fingerprint in queued, queued
-                if fixture == "wasi_stream_fixture":
+                if fixture in stdin_cases:
                     assert f"expected_stdin_sha256={stdin_pin}".encode() in queued, queued
                     assert f"verified_stdin_bytes={len(stdin)}".encode() in queued, queued
 

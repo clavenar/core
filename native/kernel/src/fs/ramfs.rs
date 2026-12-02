@@ -19,8 +19,8 @@ pub(crate) const HELLO_FILE_CONTENTS: &[u8] = b"Hello from RamFS\r\n";
 const GUEST_ONLY_FILE_NAME: &[u8] = b"guest-only.txt";
 const INITRD_DIRECTORY_NAME: &[u8] = b"initrd";
 const INITRD_FILE_MAX_BYTES: usize = clv_abi::wasm::MAX_MODULE_BYTES;
-// Four portable smoke programs, the trained ranker and a scoped stdin asset.
-pub(crate) const INITRD_FILE_COUNT: usize = 6;
+// Four smoke programs, two portable workloads and a scoped stdin asset.
+pub(crate) const INITRD_FILE_COUNT: usize = 7;
 
 pub(crate) struct InitrdAssets([Option<InitrdFile>; INITRD_FILE_COUNT]);
 
