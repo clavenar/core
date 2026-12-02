@@ -495,3 +495,19 @@ fn durable_goal_accepts_offline_policy_without_accepting_guest_only() {
     assert!(allowed.encode(&mut output).is_none());
     assert!(decode_goal_fields(7, 17, &[(2, (1 << 7) | (1 << 14))]).is_none());
 }
+
+#[test]
+fn capability_query_checks_wire_alignment_without_capping_future_decoders() {
+    let expected = 0x434c_5647;
+    for length in [0, 80, 89, 279, usize::MAX] {
+        assert_eq!(
+            GoalCreateSupport::from_registers([expected, 1, 1, length]),
+            None
+        );
+    }
+    let current = GoalCreateSupport::from_registers([expected, 1, 1, 88]).unwrap();
+    assert_eq!(current.maximum_bytes, 88);
+    let future = GoalCreateSupport::from_registers([expected, 1 << 11, 0x7, 312]).unwrap();
+    assert!(future.supports_version(12));
+    assert_eq!(future.maximum_bytes, 312);
+}

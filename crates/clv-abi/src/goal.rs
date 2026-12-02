@@ -1178,7 +1178,11 @@ impl GoalCreateSupport {
     pub fn from_registers(
         [marker, versions, egress_policies, maximum_bytes]: [usize; 4],
     ) -> Option<Self> {
-        if marker != PROBE_GOAL_CREATE_SUPPORT {
+        let word_bytes = size_of::<[u8; 8]>();
+        if marker != PROBE_GOAL_CREATE_SUPPORT
+            || maximum_bytes < GOAL_CREATE_V1_WORDS * word_bytes
+            || !maximum_bytes.is_multiple_of(word_bytes)
+        {
             return None;
         }
         Some(Self {
