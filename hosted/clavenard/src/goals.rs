@@ -74,6 +74,7 @@ impl Goals {
             },
             Operation::GoalCreate { name } => self.create(owner, name),
             Operation::GoalClose { id } => self.close(owner, &id),
+            Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
         }
     }
@@ -123,6 +124,16 @@ impl Goals {
             }
             None => Reply::error(ErrorCode::NotFound, "goal does not exist"),
         }
+    }
+
+    fn list(&self, owner: libc::uid_t) -> Reply {
+        let goals = self
+            .goals
+            .values()
+            .filter(|goal| goal.owner == owner)
+            .map(|goal| goal.summary.clone())
+            .collect();
+        Reply::GoalList { goals }
     }
 
     fn status(&self, owner: libc::uid_t, id: &GoalId) -> Reply {

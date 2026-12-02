@@ -20,6 +20,7 @@ pub struct Request {
 pub enum Operation {
     Features {},
     GoalCreate { name: String },
+    GoalList {},
     GoalStatus { id: GoalId },
     GoalClose { id: GoalId },
 }
@@ -36,6 +37,7 @@ pub struct Response {
 pub enum Reply {
     Features { backend: String },
     Goal { goal: GoalSummary },
+    GoalList { goals: Vec<GoalSummary> },
     Error { code: ErrorCode, message: String },
 }
 

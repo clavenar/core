@@ -13,11 +13,15 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard <serve|features> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close> ID";
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(mut args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
     let action = args.next();
     let value = args.next().and_then(|value| value.into_string().ok());
+    if action.as_deref() == Some("list".as_ref()) && value.is_none() && args.next().is_none() {
+        return Ok(Operation::GoalList {});
+    }
     let Some(value) = value.filter(|_| args.next().is_none()) else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     };
