@@ -130,6 +130,14 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         output.mkdir()
         elf = output / f"{name}.elf"
         copyfile(image, elf)
+        if network is not None:
+            plan = "organize-file-v5.toml"
+            definition = (ROOT / "userspace/hello/definitions" / plan).read_bytes()
+            (output / plan).write_bytes(definition)
+            metadata["native_organizer"] = {
+                "definition": "organize-file@5", "plan_file": plan,
+                "plan_sha256": sha256(definition).hexdigest(),
+            }
         (output / metadata["ramfs_journal_template"]).write_bytes(EMPTY_TREE)
         (output / metadata["extended_tree_template"]).write_bytes(EMPTY_EXTENDED_TREE)
         (output / metadata["local_checkpoint_template"]).write_bytes(EMPTY_CHECKPOINT)
