@@ -77,8 +77,10 @@ def retain_offline_tree(directory, image, storage, transport, review_ms, **prove
 
 def restore_tree_backup(path, pin, directory, review_ms=None):
     image, document = load_tree_backup(path, pin)
+    provenance = {"publication": document["publication"]} if document["schema"] == 2 else {}
     return retain_offline_tree(directory, image, document["storage"], "offline-restore", review_ms,
-                               restored_from={"source_machine_id": document["source_machine_id"], "backup_sha256": pin})
+                               restored_from={"source_machine_id": document["source_machine_id"], "backup_sha256": pin},
+                               **provenance)
 
 
 def upgrade_tree(directory, digest, target, review_ms=None):
