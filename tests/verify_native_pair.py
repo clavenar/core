@@ -426,6 +426,8 @@ def verify_interrupted_checkpoint(source, target, root):
     assert settled["checkpoint"]["state"] == "revoked"
     assert settled["checkpoint"]["completion"] == expired["checkpoint_completion"]
     managed(target, root / "interrupted-retry", "resume-search", *options, succeeds=False)
+    return {"producer": paused["machine_id"], "consumer": expired["machine_id"],
+            "source_sha256": digest, "state": "unconfirmed", "claim": "revoked"}
 
 
 def verify_pair(first, second, revision=None):
