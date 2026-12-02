@@ -128,3 +128,4 @@ mcp-modern mcp_modern_mcp_call_annotated_pattern
 mcp-modern mcp_modern_mcp_call_bearer
 mcp-modern mcp_modern_mcp_call_forbidden_call
 mcp-modern mcp_modern_mcp_call_input_required
+mcp-modern mcp_modern_mcp_call_input_required_incomplete
