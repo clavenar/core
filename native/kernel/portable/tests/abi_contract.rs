@@ -307,3 +307,11 @@ fn durable_goal_requires_builtin_review_by_default() {
     assert!(request.policy.durable);
     assert!(request.policy.publication_reviewer() == Some(clv_abi::Program::Echo));
 }
+
+#[test]
+fn external_reviewer_requires_the_extended_layout() {
+    let flags = (1 << 5) | (1 << 17);
+    assert!(decode_goal_fields(6, 16, &[(2, flags)]).is_none());
+    let request = decode_goal_fields(7, 17, &[(2, flags)]).unwrap();
+    assert!(request.policy.required_reviewer == Some(clv_abi::Program::External));
+}
