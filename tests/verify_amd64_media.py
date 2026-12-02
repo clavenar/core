@@ -99,6 +99,23 @@ def publish_managed_tree(bundle, scratch, firmware, variables):
     return published
 
 
+def recover_managed_tree(bundle, scratch, published, firmware, variables, *, usb):
+    producer = scratch / "managed-tree"
+    tree = published["tree"]
+    frozen = (producer / "tree.img").read_bytes()
+    options = ("--tree-from-machine", producer, "--tree-sha256", tree["sha256"])
+    medium = "usb" if usb else "optical"
+    recovered = managed(bundle, scratch / "managed-recovery", "inspect-tree",
+                        *options, *uefi_options(medium, firmware, variables))
+    if (recovered["storage"]["state"] != "unchanged" or recovered["goal"]["tree_sha256"] != tree["sha256"]
+            or recovered["input_tree"]["machine_id"] != published["machine_id"]
+            or (producer / "tree.img").read_bytes() != frozen):
+        raise ValueError("managed UEFI recovery differs from the approved read-only journal")
+    return {"tree_sha256": tree["sha256"], "batch_sha256": tree["batch_sha256"],
+            "producer": published["machine_id"], "consumer": recovered["machine_id"],
+            "medium": recovered["firmware"]["medium"]}
+
+
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
                  managed_boot=False):
@@ -151,8 +168,7 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             managed_result = verify_managed_rank(native, scratch, identity, firmware, variables, loader,
                                                  kernel_pin, initrd_pin, usb=usb)
             published = publish_managed_tree(native, scratch, firmware, variables)
-            managed_tree = {"tree_sha256": published["tree"]["sha256"],
-                            "batch_sha256": published["tree"]["batch_sha256"]}
+            managed_tree = recover_managed_tree(native, scratch, published, firmware, variables, usb=usb)
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
