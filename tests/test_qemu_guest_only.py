@@ -2027,7 +2027,12 @@ class GuestOnlyShellTest(unittest.TestCase):
             self.expect_line("recv hello", b"helper-cpu-budget")
             audit = self.expect_line("goal audit", b"goal=%s entries=1 overwritten=0" % goal)
             self.assertIn(b"caller=agent caller_child=" + agent, audit)
-            self.expect_line("goal budget", b"helper_cpu_ms=1 helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0")
+            elapsed = self.shell.command("goal budget --cpu-ns")
+            charged = re.search(rb"helper_cpu_ns=([0-9]+) helper_cpu_limit_ns=1000000\r?\n", elapsed)
+            self.assertIsNotNone(charged, elapsed)
+            self.assertGreaterEqual(int(charged[1]), 1_000_000)
+            balance = self.shell.command("goal budget")
+            self.assertRegex(balance, rb"(?m)^helper_cpu_ms=[0-9]+ helper_cpu_limit_ms=1 helper_cpu_remaining_ms=0\r?$")
             self.expect_line("goal close", b"goal closed")
 
     def wait_for_goal_expiry(self):
