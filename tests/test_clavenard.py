@@ -850,6 +850,19 @@ class SandboxTest(unittest.TestCase):
                     require(self.runtime, "publication-commit", "publication", id=goal_id, review_sha256=digest)
                 self.assertEqual(path.read_bytes(), b"original" if expected == "conflict" else b"\0\xff\n")
 
+    def test_each_worker_gets_a_fresh_bounded_workspace(self):
+        self.start_profile("workspace")
+        sandbox = require(self.runtime, "features", "features")["sandbox"]
+        self.assertEqual(sandbox["workspace_bytes"], 64 * 1024)
+        outputs = []
+        for _ in range(2):
+            goal_id = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+            result = require(self.runtime, "goal-result", "goal-result", id=goal_id)
+            outputs.append(bytes.fromhex(result["stdout_hex"]))
+        self.assertEqual(outputs, [b"Hello from the private workspace\n"] * 2)
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

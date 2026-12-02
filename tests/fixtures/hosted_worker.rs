@@ -55,6 +55,15 @@ fn main() -> ExitCode {
             assert!(std::fs::OpenOptions::new().write(true).open("/input").is_err());
             io::stdout().write_all(&input).unwrap();
         }
+        Some("workspace") => {
+            let note = std::path::Path::new("/work/note");
+            assert!(!note.exists());
+            std::fs::write(note, b"Hello from the private workspace\n").unwrap();
+            let too_large = vec![b'a'; 128 * 1024];
+            let failure = std::fs::write("/work/large", too_large).unwrap_err();
+            assert_eq!(failure.raw_os_error(), Some(28));
+            io::stdout().write_all(&std::fs::read(note).unwrap()).unwrap();
+        }
         Some("binary") => io::stdout().write_all(b"\0\xff\n").unwrap(),
         Some("limit") => io::stdout().write_all(&[b'x'; 4096]).unwrap(),
         Some("flood") => io::stdout().write_all(&[b'x'; 4097]).unwrap(),

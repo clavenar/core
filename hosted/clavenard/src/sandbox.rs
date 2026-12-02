@@ -16,6 +16,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const MAX_INPUT_BYTES: usize = 2048;
+const WORKSPACE_BYTES: u32 = 64 * 1024;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARGUMENTS: usize = 16;
@@ -49,6 +50,8 @@ struct Worker {
 pub struct SandboxInfo {
     profile: String,
     worker_sha256: String,
+    #[serde(default)]
+    workspace_bytes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limits: Option<ResourceLimits>,
     syscalls: SyscallProfile,
@@ -186,6 +189,7 @@ impl Sandbox {
             info: SandboxInfo {
                 profile: "linux-static-v1".into(),
                 worker_sha256: digest,
+                workspace_bytes: WORKSPACE_BYTES,
                 limits: profile.limits,
                 syscalls: profile.syscalls,
             },
@@ -248,7 +252,9 @@ impl Sandbox {
                 "--ro-bind-data",
             ])
             .arg(image_fd.to_string())
-            .args(["/worker", "--dir", "/work", "--chdir", "/work"]);
+            .args(["/worker", "--perms", "0700", "--size"])
+            .arg(WORKSPACE_BYTES.to_string())
+            .args(["--tmpfs", "/work", "--chdir", "/work"]);
         command.arg("--seccomp").arg(filter_fd.to_string());
         if let Some(fd) = input_fd {
             command
