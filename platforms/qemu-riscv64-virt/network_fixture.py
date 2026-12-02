@@ -692,7 +692,7 @@ def send_dns_answer(host, query, address, profile=default_https):
 
 
 def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout_ms=None,
-                     allowance=None, peer=None, tx_limit=None, rx_limit=None, guest_only=False,
+                     allowance=None, peer=None, tx_limit=None, rx_limit=None, egress=None,
                      bearer=None, program="hello", agent_digest=None, checkpoint=False,
                      replace_checkpoint=None):
     if allowance is None:
@@ -708,8 +708,8 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         command += f" --https-tx-bytes {tx_limit}"
     if rx_limit is not None:
         command += f" --https-rx-bytes {rx_limit}"
-    if guest_only:
-        command += " --egress guest-only"
+    if egress is not None:
+        command += f" --egress {egress}"
     if timeout_ms is not None:
         command += f" --timeout-ms {timeout_ms}"
     if agent_digest is not None:
@@ -725,11 +725,12 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
         output = wait_for_shell(guest)
         if token in output or b"MCP token set" not in output.splitlines():
             raise RuntimeError("The guest did not accept the bearer token silently")
-    if guest_only:
+    if egress == "guest-only":
         granted_file = guest_command(guest, "goal grant-file /guest-only.txt")
         if b"file granted" not in granted_file:
             raise RuntimeError("Could not grant the protected file to the HTTPS goal")
         log.extend(granted_file)
+    if egress is not None:
         armed = guest_command(guest, "goal observe --on-egress-denial echo")
         if b"goal monitor=0x" not in armed:
             raise RuntimeError("Could not arm the HTTPS goal's egress denial watch")
@@ -747,7 +748,7 @@ def start_https_goal(guest, log, *, operation="https-probe", grant=True, timeout
 
 
 def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, cancel_reason=None,
-                      expected_denial=None, https_status=(), https_outcome=None, https_elapsed=None,
+                      expected_denial=None, protected=False, https_status=(), https_outcome=None, https_elapsed=None,
                       log=None, program="hello"):
     def command(text):
         output = guest_command(guest, text)
@@ -767,10 +768,9 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
                 return rows
         raise RuntimeError(f"Incomplete HTTPS audit transcript: {rows!r}")
 
-    guest_only = expected_denial is not None
-    collect = "--show-protected " if guest_only else ""
+    collect = "--show-protected " if protected else ""
     status = command(f"wait {collect}{program}")
-    if guest_only:
+    if protected:
         withheld = command(f"recv {program}")
         if b"protected reply pending" not in withheld or expected in withheld.splitlines():
             raise RuntimeError("Unexpected result from the protected HTTPS reply check")
@@ -785,10 +785,11 @@ def finish_https_goal(guest, expected, *, spent=1, allowance=24, exit_status=1, 
                for line in lines) != 1:
             raise RuntimeError("The TLS build did not report a peer policy fingerprint")
     audit = command("goal audit --egress")
-    audit_counts = f"entries={int(guest_only)} overwritten=0".encode()
-    if audit_counts not in audit or (guest_only and expected_denial not in audit.splitlines()):
+    denied_locally = expected_denial is not None
+    audit_counts = f"entries={int(denied_locally)} overwritten=0".encode()
+    if audit_counts not in audit or (denied_locally and expected_denial not in audit.splitlines()):
         raise RuntimeError("Unexpected HTTPS egress audit")
-    if guest_only:
+    if denied_locally:
         goal = re.search(rb"(?m)^goal=(0x[0-9a-f]{16}) ", audit)
         alert = command("goal observe --collect")
         expected_alert = b"egress-denial alert goal=%s %s suppressed=0"
@@ -1288,33 +1289,33 @@ def check_https_authority(host, guest, log, *, grant, profile=default_https, cac
         raise RuntimeError("An ungranted or expired goal sent network traffic")
 
 
-def check_guest_only_https(host, guest, log, *, operation, profile=default_https, tx_limit=None,
-                           program="hello", agent_digest=None):
+def check_egress_denial(host, guest, log, *, operation, policy="guest-only",
+                        profile=default_https, tx_limit=None, program="hello", agent_digest=None):
     log_start = len(log)
     allowance = start_https_goal(
-        guest, log, operation=operation, peer=profile.selection, tx_limit=tx_limit, guest_only=True,
+        guest, log, operation=operation, peer=profile.selection, tx_limit=tx_limit, egress=policy,
         program=program, agent_digest=agent_digest,
     )
     launch = re.search(rb"^agent=0x[0-9a-f]{16} child=(0x[0-9a-f]{16})\r?$", log[log_start:], re.MULTILINE)
     if launch is None:
         raise RuntimeError(f"Could not identify the caller of the denied {operation} request")
     expected_denial = (
-        f"operation={operation} denied=guest-only caller=agent caller_child=".encode() + launch[1]
+        f"operation={operation} denied={policy} caller=agent caller_child=".encode() + launch[1]
     )
     label = b"HTTPS probe" if operation == "https-probe" else operation.replace("mcp-", "MCP ").encode()
     budget = finish_https_goal(
-        guest, label + b" denied by guest-only egress policy",
-        allowance=allowance, expected_denial=expected_denial, program=program,
+        guest, label + f" denied by {policy} egress policy".encode(),
+        allowance=allowance, expected_denial=expected_denial, protected=policy == "guest-only", program=program,
     )
     local_denials = guest_command(guest, "goal audit --https-denials --last-closed")
     peer = profile.selection or "primary"
-    expected_status = f" operation={operation} peer={peer} status=denied by guest-only egress policy".encode()
+    expected_status = f" operation={operation} peer={peer} status=denied by {policy} egress policy".encode()
     if b"child=" + launch[1] + expected_status not in local_denials.splitlines():
-        raise RuntimeError("The admission audit did not record the guest-only denial")
+        raise RuntimeError(f"The admission audit did not record the {policy} denial")
     require_transmit_balance(budget, 0, tx_limit)
     require_receive_balance(budget, 0)
     if select([host], [], [], 0.1)[0]:
-        raise RuntimeError(f"The denied guest-only {operation} sent network traffic")
+        raise RuntimeError(f"The denied {policy} {operation} sent network traffic")
     return budget
 
 
@@ -1624,7 +1625,7 @@ def check_mcp_peer(host, guest, log, *, credentials, case, operation="mcp-init",
                    profile=default_https, cached=False, tx_limit=None, program="hello", agent_digest=None,
                    checkpoint=False, hold_tool_reply=None, timeout_ms=None, replace_checkpoint=None):
     if case == "guest-only":
-        return check_guest_only_https(host, guest, log, operation=operation, profile=profile,
+        return check_egress_denial(host, guest, log, operation=operation, profile=profile,
                                       tx_limit=tx_limit, program=program, agent_digest=agent_digest)
 
     reply_limit = {"short-budget": 13, "max-result": 64,
@@ -3083,9 +3084,15 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
 
         if smoke:
             wrong_name = leaf("wrong-name", "other.clavenar.test", "fixture", 2)
-            for identity, outcome in ((valid, "complete"), (wrong_name, "rejected")):
-                boot(image, extra_args=system_rng + rtc(now),
-                     verify=partial(check_tls_peer, credentials=identity, case=outcome))
+            def verify_policy_and_peer(host, guest, log):
+                for policy in ("offline", "guest-only"):
+                    for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
+                        check_egress_denial(host, guest, log, operation=operation, policy=policy, tx_limit=32768)
+                check_tls_peer(host, guest, log, credentials=valid, case="complete")
+
+            boot(image, extra_args=system_rng + rtc(now), verify=verify_policy_and_peer)
+            boot(image, extra_args=system_rng + rtc(now),
+                 verify=partial(check_tls_peer, credentials=wrong_name, case="rejected"))
             print("Host verified native DNS, an authenticated HTTPS response and a rejected peer name",
                   flush=True)
             return
@@ -3417,7 +3424,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         def check_guest_only_then_get(host, guest, log):
             tx_limit = 32768
             for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
-                check_guest_only_https(host, guest, log, operation=operation, tx_limit=tx_limit)
+                check_egress_denial(host, guest, log, operation=operation, tx_limit=tx_limit)
                 print(f"Host verified guest-only {operation} sent zero frames", flush=True)
             link = CountingLink(host)
             budget = check_tls_peer(link, guest, log, credentials=valid, case="complete", tx_limit=tx_limit,
