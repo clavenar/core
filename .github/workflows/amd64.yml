@@ -50,7 +50,7 @@ jobs:
           pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)
           python3 -B tests/verify_native_bundle.py "$bundle" --revision "$GITHUB_SHA" --manifest-sha256 "$pin"
           python3 -B tests/verify_amd64_media.py "$bundle" --revision "$GITHUB_SHA" --manifest-sha256 "$pin" \
-            --require-reproducible --check-contents --usb --json
+            --require-reproducible --check-contents --usb --managed --json
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
       - name: Upload the tested AMD64 boot bundle
