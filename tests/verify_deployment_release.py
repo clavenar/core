@@ -77,6 +77,10 @@ def verify_firmware(report, result_sha256, options):
     if options.managed_uefi:
         command.extend(["--managed", "--rv64-bundle", options.rv64_bundle,
                         "--rv64-sha256", report["native"]["rv64"]["manifest_sha256"]])
+    if options.file_experiment:
+        command.append("--file-experiment")
+    if options.experiment_resources:
+        command.append("--experiment-resources")
     hosted_input = (options.managed_uefi and report["native_tree_input"] == 1
                     and report["file_counter_sha256"] is not None)
     if hosted_input:
@@ -117,6 +121,14 @@ def verify_firmware(report, result_sha256, options):
                 or origin["approved_machine_id"] != tree["approved_source"]
                 or origin["source_machine_id"] != tree["producer"]):
             raise ValueError("the Hosted measurement does not bind the recovered firmware file")
+    if options.file_experiment:
+        experiment = observed["managed_tree"]["file_experiment"]
+        required = {("rv64", "tcg"), ("amd64", "tcg")}
+        if options.kvm:
+            required.add(("amd64", "kvm"))
+        platforms = {(trial["architecture"], trial["accelerator"]) for trial in experiment["trials"]}
+        if platforms != required or experiment["module_sha256"] != report["word_counter_sha256"]:
+            raise ValueError("the file experiment differs from the paired native release matrix")
     return observed
 
 
@@ -214,6 +226,8 @@ def main():
     parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the firmware code image")
     parser.add_argument("--uefi-vars-sha256", type=digest_argument, help="pin the initial firmware variable store")
     parser.add_argument("--managed-uefi", action="store_true", help="qualify the managed UEFI goals and RV64 journal recovery")
+    parser.add_argument("--file-experiment", action="store_true", help="compare native word-count trials from the approved firmware archive")
+    parser.add_argument("--experiment-resources", action="store_true", help="include delegated cgroup usage in the file trials")
     options = parser.parse_args()
     if (options.previous_hosted_bundle is None) != (options.previous_hosted_sha256 is None):
         parser.error("--previous-hosted-bundle and --previous-hosted-sha256 are used together")
@@ -227,6 +241,10 @@ def main():
         parser.error("firmware pins require the OVMF code and variable files")
     if options.managed_uefi and options.uefi_code is None:
         parser.error("--managed-uefi requires the OVMF code and variable files")
+    if options.file_experiment and not options.managed_uefi:
+        parser.error("--file-experiment requires --managed-uefi")
+    if options.experiment_resources and not options.file_experiment:
+        parser.error("--experiment-resources requires --file-experiment")
     if options.native_tap is not None and options.bubblewrap is None:
         parser.error("native organizer acceptance requires deployment execution with --bubblewrap")
     if options.hosted_kvm and options.bubblewrap is None:
