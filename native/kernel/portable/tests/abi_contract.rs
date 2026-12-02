@@ -1,0 +1,13 @@
+// Released native call numbers are shared by the independent RV64 and AMD64 ELFs.
+macro_rules! syscall_numbers {
+    ($($name:ident = $expected:literal),+ $(,)?) => {
+        #[test]
+        fn native_call_numbers_stay_stable() {
+            $(assert_eq!(clv_abi::$name, $expected, stringify!($name));)+
+        }
+    };
+}
+
+syscall_numbers! {
+    SYS_PROBE = 0,
+}

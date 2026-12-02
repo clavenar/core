@@ -3,3 +3,6 @@ name = "clavenar-kernel-portable"
 version = "0.0.0"
 edition = "2024"
 publish = false
+
+[dev-dependencies]
+clv-abi = { path = "../../../crates/clv-abi" }
