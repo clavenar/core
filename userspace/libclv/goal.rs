@@ -1393,7 +1393,7 @@ pub fn take_denial_outcome(handle: usize) -> Option<DenialOutcome> {
     })
 }
 
-/// Waits for an authenticated count newer than the monitor's last sample.
+/// Waits for the authenticated count when the monitor reaches its threshold.
 pub fn wait_denial_snapshot() -> Option<DenialSnapshot> {
     let mut bytes = [0; size_of::<EncodedDenialSnapshot>()];
     let length = syscall(

@@ -1211,15 +1211,12 @@ containing the selector, threshold (1–16) and action in that order. The
 selector uses the trigger
 code. The action is 0 for notification, 1 for file-grant revocation or 2
 for a dry run of file-grant revocation. Actions 1 and 2 are available for
-triggers 3–5 and 16. The first matching denial wakes the monitor.
-The watch retains that event and a saturating 32-bit count of matching
-denials. `echo` evaluates the rule against the authenticated snapshots.
+triggers 3–5 and 16. The watch retains the first matching event and a
+saturating 32-bit count. The threshold crossing wakes the monitor.
 
-After receiving the request, `echo` uses call 71, operation 3 to wait for
-a newer count. It passes a stack destination in `a0` and capacity in
-`a1`. The kernel tracks the last delivered count. The call returns 40
-bytes when the count advances and otherwise sleeps until a denial. The
-last delivered count must be below the threshold. The first four
+After receiving the request, `echo` uses call 71, operation 3. It passes
+a stack destination in `a0` and capacity in `a1`. The call returns one
+40-byte authenticated snapshot when the count reaches the threshold. The first four
 little-endian RV64 words hold the first matching event. The fifth holds
 the current count. For a read or reply denial, the event holds the goal
 handle, child launch handle, requested bytes and reason code. The code
@@ -1230,8 +1227,8 @@ shell, [egress operation code](#egress-denial-audit) and reason code 4.
 For file staging, the event holds the goal handle, caller's child launch
 handle or zero for the shell, [staging denial code](#rename-staging-audit)
 and event code 5 for a rename or 6 for a replacement.
-Each sample can cover several denials. `echo` uses the configured
-threshold as its loop limit, with a maximum of 16 samples.
+The snapshot can cover several denials. An authorized replacement monitor
+receives its own snapshot.
 
 `echo` sends a `DenialAlert` through call 26 once its sample reaches
 the threshold. The kernel checks the grant, the delivered count and the

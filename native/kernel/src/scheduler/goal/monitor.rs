@@ -203,7 +203,7 @@ impl Scheduler {
         };
         // The replacement must receive its own authenticated sample.
         watch.last_sample = 0;
-        if watch.first.is_some() {
+        if watch.threshold_met() {
             self.tasks[GOAL_MONITOR_TASK_INDEX]
                 .state
                 .wake_from(TaskState::WaitingForGoal(watch.goal));
@@ -300,9 +300,13 @@ impl Scheduler {
         };
         watch.first.get_or_insert(event);
         watch.denials = watch.denials.saturating_add(1);
-        self.tasks[GOAL_MONITOR_TASK_INDEX]
-            .state
-            .wake_from(TaskState::WaitingForGoal(event.goal));
+        if matches!(watch.state, DenialWatchState::Armed { .. })
+            && watch.denials == u32::from(watch.rule.threshold)
+        {
+            self.tasks[GOAL_MONITOR_TASK_INDEX]
+                .state
+                .wake_from(TaskState::WaitingForGoal(event.goal));
+        }
     }
 
     fn active_denial_watch(&mut self) -> Option<&mut DenialWatch> {
@@ -326,7 +330,7 @@ impl Scheduler {
         if watch.last_sample >= u32::from(watch.rule.threshold) {
             return WaitResult::Unavailable;
         }
-        if watch.denials > watch.last_sample
+        if watch.threshold_met()
             && let Some(first) = watch.first
         {
             let snapshot = DenialSnapshot {
