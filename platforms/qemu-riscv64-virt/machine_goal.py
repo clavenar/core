@@ -203,7 +203,14 @@ NATIVE_INSPECT_GOAL = "inspect-native-search"
 READ_ONLY_RECOVERY_GOALS = ("inspect-search", NATIVE_INSPECT_GOAL)
 INSPECT_NATIVE_SEARCH = (
     (None, b"agent native MCP checkpoint completed"),
-    ("agent status", b"checkpoint=native-completed journal_writes=unavailable"),
+    ("agent status",
+     rb"(?ms)^checkpoint=native-completed journal_writes=unavailable\r?$"
+     rb".*^checkpoint_generation=(?P<checkpoint_generation>" + HANDLE + rb")\r?$"
+     rb".*^checkpoint_https_peer=(?P<checkpoint_peer>[a-z]+) "
+     rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
+     rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$"),
+    ("recv --checkpoint hello",
+     rb"(?m)^(?P<checkpoint_reply>[ -~]{1,63})\r?\nread_bytes=0 reply_bytes=(?P<checkpoint_reply_bytes>[0-9]+)\r?$"),
 )
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, NATIVE_INSPECT_GOAL: INSPECT_NATIVE_SEARCH,
@@ -529,6 +536,11 @@ class MachineGoal:
             if not -(2**31) <= score < 2**31 or sha256(score.to_bytes(4, "little", signed=True)).hexdigest() != self.receipt["result_sha256"]:
                 raise ValueError("local inference reply differs from its guest audit")
             fields["score"] = score
+        if "checkpoint_reply" in fields:
+            reply = fields.pop("checkpoint_reply").encode("ascii")
+            if len(reply) != int(fields.pop("checkpoint_reply_bytes")):
+                raise ValueError("recovered native reply length differs from its guest report")
+            fields["reply_sha256"] = sha256(reply).hexdigest()
         self.receipt.update(fields)
         self.index += 1
         self.receipt["steps_completed"] = self.index

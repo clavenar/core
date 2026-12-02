@@ -214,6 +214,15 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     try:
                         if checkpoint_image(checkpoint_disk) != checkpoint:
                             raise ValueError("read-only native checkpoint changed")
+                        source = record.data["checkpoint_source"]
+                        recovered = goal.receipt
+                        actual = (int(recovered["checkpoint_generation"], 16), recovered["checkpoint_peer"],
+                                  recovered["checkpoint_policy"], int(recovered["checkpoint_tx"]),
+                                  int(recovered["checkpoint_rx"]), recovered["reply_sha256"])
+                        expected = (source["generation"], source["peer"], source["peer_policy_sha256"],
+                                    source["network_tx"], source["network_rx"], source["reply_sha256"])
+                        if actual != expected:
+                            raise ValueError("recovered native checkpoint differs from the admitted receipt")
                         disposition = {"state": "discarded", "phase": "read-only-inspection"}
                     except (OSError, ValueError):
                         code, result = 1, "failed"
