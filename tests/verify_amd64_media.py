@@ -228,6 +228,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     command = [sys.executable, "-B", ROOT / "xtask/rank_experiment.py", plan_path]
     launch = [*command, "--rv64-bundle", rv64.directory, "--amd64-bundle", amd64.directory,
               "--workers", "2", "--tree-from-machine", approved]
+    receipts = []
     if measured:
         merge = [*command, "--merge-output", output]
         for index in range(2):
@@ -235,6 +236,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
             executed = check_output([*launch, "--output", shard, "--shard", str(index), "2"], timeout=50)
             result = json.loads(executed)
             merge.extend(["--merge-report", shard / "report.json", result["report_sha256"]])
+            receipts.extend(["--verify-records", shard])
         report = json.loads(check_output(merge, timeout=10))
     else:
         limits = ("--resources",) if resources else ()
@@ -244,7 +246,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         raise ValueError("the word-count experiment differs from the restored firmware measurement")
     saved = output / "report.json"
     verified = check_output([*command, "--verify-report", saved, "--report-sha256", report["report_sha256"],
-                             "--tree-from-machine", approved], timeout=10)
+                             "--tree-from-machine", approved, *receipts], timeout=10)
     if json.loads(verified) != report:
         raise ValueError("the saved firmware file experiment differs from its measured report")
     return report
