@@ -45,3 +45,4 @@ tls tls_chain_appended_other_rejected
 tls tls_rejects_expired_certificate
 tls tls_rejects_untrusted_ca
 tls tls_rejects_wrong_certificate_name
+tls tls_requires_clock
