@@ -31,3 +31,4 @@ tls https_response_truncated
 tls https_response_unexpected_upgrade
 tls https_response_unsupported_encoding
 tls https_response_wrong_body
+tls https_rx_drops_frame_and_recovers
