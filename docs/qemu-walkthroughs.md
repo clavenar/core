@@ -170,6 +170,52 @@ A `--goal-spec` file can choose its own counts or withhold the score.
 {"schema":1,"definition":"local-rank","greetings":0,"farewells":3,"fuel":32,"private":true}
 ```
 
+## Compare standalone rank trials across native machines
+
+Build or extract both native bundles. Set `rv64_bundle` and
+`amd64_bundle` to their absolute directories. Use an AMD64 Linux host
+with access to `/dev/kvm` for the accelerated trial. Each trial boots
+without a NIC or host service device. The coordinator admits at most
+eight trials and runs at most two at a time.
+
+```sh
+out=$(mktemp -d)
+python3 - "$rv64_bundle" "$amd64_bundle" > "$out/plan.json" <<'PY'
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+
+rv64, amd64 = map(Path, sys.argv[1:])
+selections = [
+    ("rv64", "tcg", rv64, [4, 1]),
+    ("amd64", "tcg", amd64, [4, 1]),
+    ("amd64", "kvm", amd64, [4, 1]),
+]
+trials = [
+    {"name": f"{arch}-{accel}", "arch": arch, "accel": accel, "counts": counts,
+     "bundle_sha256": sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()}
+    for arch, accel, bundle, counts in selections
+]
+print(json.dumps({"version": 1, "trials": trials}))
+PY
+systemd-run --user --wait --pipe --collect \
+  -p Delegate=yes -p DelegateSubgroup=manager \
+  /usr/bin/python3 -B "$PWD/xtask/rank_experiment.py" "$out/plan.json" \
+  --rv64-bundle "$rv64_bundle" --amd64-bundle "$amd64_bundle" \
+  --output "$out/results" --workers 2 --resources
+```
+
+All three trials should return score 9 with the same digest. The report
+records guest CPU time and Linux cgroup counters for each machine, as
+well as elapsed wall time. These measurements cover the same input and
+module under three configurations on one host. Use `--resume` with the
+same plan and resource mode after an interrupted coordinator. It reuses
+completed machine receipts and starts trials whose directories are absent.
+The printed report digest can verify the retained results file using
+`--verify-report "$out/results/report.json" --report-sha256 "$digest"`
+instead of the output and execution options.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

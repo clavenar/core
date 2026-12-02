@@ -99,5 +99,11 @@ and guest result separately from the cgroup's host usage.
 | 17 · AMD64 conformance | The QEMU PC runs the shared native policy suite under TCG and boots under KVM. Paired releases transfer protected search checkpoints and reviewed file trees in both directions. | [Native release interoperability](docs/qemu-walkthroughs.md#exchange-journals-between-native-releases) |
 | 18 · Portable execution | Both native targets run integer Wasm, scoped WASI commands and a small trained classifier. QEMU records per-goal user-mode CPU charges. Physical device measurements and larger models remain open. | [Portable worker](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf) · [Wasm audit](docs/native-syscall-abi.md#webassembly-launch-audit) |
 
+The Phase 19 research experiment distributes bounded rank trials across
+disposable native machines on one host. It checks matching score digests
+under RV64 TCG, AMD64 TCG and AMD64 KVM, records per-machine resource
+usage and supports resuming from confirmed results.
+[Native rank experiment](docs/qemu-walkthroughs.md#compare-standalone-rank-trials-across-native-machines)
+
 Section 24 maps the file-organizer scenarios to their QEMU walkthroughs and
 records the scope of each demonstration. [MVP scenario status](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#241-demonstration-scenario)
