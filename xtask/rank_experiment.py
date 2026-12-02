@@ -22,7 +22,7 @@ sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
 from host_json import decode_json
 from machine_goal import public_rank_result
-from machine_record import sync_directory
+from machine_record import read_status, sync_directory
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
@@ -117,13 +117,18 @@ def measure(trial, bundle, module, directory, resources):
     if result.returncode:
         raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
     receipt = decode_json(read_regular(record / "machine.json", 16384))
+    observed = confirm(trial, receipt, module, resources, elapsed, result.stdout)
+    return observed
+
+
+def confirm(trial, receipt, module, resources, elapsed, stdout=None):
     output = public_rank_result(receipt)
     goal = receipt["goal"]
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
             or goal["module_sha256"] != module or goal["counts"] != list(trial.counts)
             or goal["read_bytes"] != goal["module_bytes"] or goal["cpu_ns"] <= 0
-            or result.stdout != output):
+            or stdout is not None and stdout != output):
         raise ValueError(f"rank trial {trial.name} differs from the admitted plan")
     host_usage = receipt.get("resource_usage") if resources else None
     if resources and (not host_usage or host_usage["cpu_usec"] <= 0
@@ -151,9 +156,17 @@ def compare(results):
     return comparisons
 
 
+def complete_trial(trial, bundles, module, directory, resources):
+    record = directory / trial.name
+    if record.exists():
+        receipt = read_status(record)
+        return confirm(trial, receipt, module, resources, None)
+    return measure(trial, bundles[trial.arch], module, directory, resources)
+
+
 def execute(trials, bundles, module, directory, workers, resources):
     def launch(trial):
-        return measure(trial, bundles[trial.arch], module, directory, resources)
+        return complete_trial(trial, bundles, module, directory, resources)
 
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -178,13 +191,29 @@ def write_record(directory, name, data):
 
 def run_experiment(options, report, trials, bundles, module):
     directory = options.output.absolute()
-    directory.mkdir(mode=0o700)
-    sync_directory(directory.parent)
+    if options.resume:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError("expected a private, owner-controlled experiment directory")
+    else:
+        directory.mkdir(mode=0o700)
+        sync_directory(directory.parent)
     lock = directory / "experiment.lock"
-    with lock.open("xb") as owner:
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    if not options.resume:
+        flags |= os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(lock, flags, 0o600), "rb") as owner:
+        if not stat.S_ISREG(os.fstat(owner.fileno()).st_mode):
+            raise ValueError("expected a regular experiment lock")
         flock(owner, LOCK_EX | LOCK_NB)
         identity = {"version": 1, **report, "resources": options.resources}
-        write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
+        if options.resume:
+            if decode_json(read_regular(directory / "plan.json", MAX_PLAN_BYTES)) != identity:
+                raise ValueError("experiment plan or resource mode differs")
+            if (directory / "report.json").exists():
+                raise ValueError("the experiment already has a completed report")
+        else:
+            write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources))
         encoded = json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
         write_record(directory, "report.json", encoded)
@@ -199,7 +228,10 @@ def main():
     parser.add_argument("--output", type=Path, help="execute into a new private experiment directory")
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--resources", action="store_true", help="measure each delegated machine cgroup")
+    parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
     options = parser.parse_args()
+    if options.resume and options.output is None:
+        parser.error("--resume requires the existing --output directory")
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
@@ -212,7 +244,7 @@ def main():
         else:
             run_experiment(options, report, trials, bundles, module)
         print(json.dumps(report, sort_keys=True))
-    except (OSError, ValueError, RecursionError, TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
 
 
