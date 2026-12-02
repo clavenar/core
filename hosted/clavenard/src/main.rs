@@ -50,6 +50,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard goal ABSOLUTE_RUNTIME_DIR forget ID [--audit-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID
        clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH] [--claim-id CLAIM]
+       clavenard goal DIRECTORY grant-publication-input GOAL_ID SOURCE_ID --review-sha256 HASH
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
@@ -80,6 +81,16 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             Ok(Operation::GoalGrantToolInput {
                 id,
                 request_id: request_id.clone(),
+            })
+        }
+        [action, target, source, flag, digest]
+            if action == "grant-publication-input" && flag == "--review-sha256" =>
+        {
+            let invalid = |detail| io::Error::new(io::ErrorKind::InvalidInput, detail);
+            Ok(Operation::GoalGrantPublicationInput {
+                id: GoalId::try_from(target.clone()).map_err(invalid)?,
+                source_goal: GoalId::try_from(source.clone()).map_err(invalid)?,
+                review_sha256: digest.clone(),
             })
         }
         [action, raw_id, path] if action == "grant-input" => {

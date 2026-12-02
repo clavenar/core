@@ -1766,7 +1766,10 @@ class SandboxTest(unittest.TestCase):
             options = {"id": target, "source_goal": producer}
             denied = require(self.runtime, "goal-grant-publication-input", "error", **options, review_sha256="0" * 64)
             self.assertEqual(denied["code"], "conflict")
-            result = require(self.runtime, "goal-grant-publication-input", "goal-input", **options, review_sha256=digest)
+            granted = run([DAEMON, "goal", self.runtime, "grant-publication-input", target, producer,
+                           "--review-sha256", digest], capture_output=True, timeout=4, check=True)
+            result = json.loads(granted.stdout)["result"]
+            self.assertEqual(result["kind"], "goal-input")
             evidence = {"goal_id": producer, "review_sha256": digest, "target": "source.bin"}
             self.assertEqual(result["input"]["publication"], evidence)
             self.assertEqual(result["input"]["sha256"], stage["scope"]["output_sha256"])
