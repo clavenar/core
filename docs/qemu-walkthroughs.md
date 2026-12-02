@@ -1974,6 +1974,14 @@ limits for a native goal, use `--goal-spec` with these fields.
 {"schema":1,"definition":"native-record-search","peer":"primary","reply":"Hello from MCP","timeout_ms":5000,"tx_bytes":32768,"rx_bytes":32768}
 ```
 
+For a known failure instead of a successful tool result, replace `reply`
+in the JSON file with `"expected_failure":"mcp-tool-failed"`. Use a peer
+that returns an authenticated MCP tool error. A second accepted failure
+is `checkpoint-reply-limit`, which uses a one-byte reply allowance and
+requires a longer tool result. The terminal checkpoint records the
+reason and traffic totals. A lost or unconfirmed exchange remains
+unavailable for inspection.
+
 Use the paired acceptance script with the same TAP to exercise both
 architectures. The service should observe one tool invocation per
 producer, for a total of two.

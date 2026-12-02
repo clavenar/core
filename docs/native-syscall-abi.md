@@ -2064,6 +2064,14 @@ record after the live goal is closed. Cancellation flushes tag 13 for
 identity. The next boot reports `checkpoint=native-cancelled`. The
 operator can then authorize a fresh goal with its own call grant.
 
+The native checkpoint view distinguishes pending, completed, failed and
+cancelled records. A confirmed failure retains the original peer
+fingerprint and traffic totals. Native metadata flags 0 and 1 retain the
+peer match and traffic indicators. Bits 2 and 3 carry 0 for no failure,
+1 for an MCP tool failure, or 2 for an exceeded checkpoint reply
+allowance. A nonzero reason requires recorded traffic. `agent status`
+reports the reason for a failed checkpoint without a reply body.
+
 A successful native exchange appends tag 10 with the same peer binding,
 two little-endian 64-bit frame byte totals (transmit and receive), and the
 verified reply as one UTF-8 line of up to 64 bytes. The kernel waits for the
