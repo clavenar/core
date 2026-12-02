@@ -66,7 +66,9 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources):
             digest = sha256(expected.encode()).hexdigest()
             assert grant["input"]["sha256"] == digest, grant
             require(runtime, "goal-start", "goal", id=goal)
-            assert await_outcome(runtime, goal)["state"] == "succeeded"
+            completed = await_outcome(runtime, goal)
+            assert completed["state"] == "succeeded"
+            assert completed["worker_sha256"] == sandbox["worker"]["sha256"], completed
             if resources:
                 usage = require(runtime, "goal-usage", "goal-usage", id=goal)
                 assert usage["complete"] and usage["usage"]["cpu_usec"] > 0, usage
@@ -74,6 +76,8 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources):
             path = exports / "greeting.txt"
             stage = require(runtime, "publication-stage", "publication", id=goal,
                             target=path.name, tool_request_id=tool)["receipt"]
+            assert stage["scope"]["worker_sha256"] == completed["worker_sha256"], stage
+            assert stage["scope"]["input_sha256"] == digest, stage
             diff = require(runtime, "publication-diff", "publication-diff", id=goal)
             assert bytes.fromhex(diff["created_hex"]) == expected.encode(), diff
             assert diff["receipt"] == stage and not path.exists(), diff

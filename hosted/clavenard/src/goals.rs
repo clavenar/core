@@ -61,6 +61,8 @@ pub struct GoalSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<DefinitionPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<GoalState>,
@@ -406,7 +408,18 @@ impl Goals {
             Ok(tool) => tool.map(|(evidence, _)| evidence),
             Err(reply) => return reply,
         };
-        let receipt = match root.review(id, target, output, tool) {
+        let input_sha256 = goal
+            .input_receipt()
+            .filter(|input| input.state == InputState::Dispatched)
+            .map(|input| input.sha256.clone());
+        let receipt = match root.review(
+            id,
+            target,
+            output,
+            tool,
+            goal.summary.worker_sha256.clone(),
+            input_sha256,
+        ) {
             Ok(receipt) => receipt,
             Err(error) => return publication_error(error),
         };
@@ -1214,6 +1227,7 @@ impl Goals {
             state: GoalState::Ready,
             timeout_ms,
             definition,
+            worker_sha256: None,
             cpu_ms,
             outcome: None,
             exit_code: None,
@@ -1411,6 +1425,7 @@ impl Goals {
         };
         let mut admitted = goal.summary.clone();
         admitted.state = GoalState::Running;
+        admitted.worker_sha256 = Some(sandbox.worker_sha256().into());
         let mut dispatched = goal.input_receipt().cloned();
         if let Some(receipt) = &mut dispatched
             && receipt.state == InputState::Issued

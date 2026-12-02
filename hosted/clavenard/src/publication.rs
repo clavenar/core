@@ -36,6 +36,10 @@ pub struct ReviewScope {
     pub bytes: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_sha256: Option<String>,
 }
 
 impl ReviewScope {
@@ -113,6 +117,8 @@ impl PublicationRoot {
         target: String,
         output: &[u8],
         tool: Option<ToolEvidence>,
+        worker_sha256: Option<String>,
+        input_sha256: Option<String>,
     ) -> io::Result<Publication> {
         let scope = ReviewScope {
             id,
@@ -121,6 +127,8 @@ impl PublicationRoot {
             output_sha256: format!("{:x}", Sha256::digest(output)),
             bytes: u16::try_from(output.len()).map_err(io::Error::other)?,
             tool,
+            worker_sha256,
+            input_sha256,
         };
         Ok(Publication {
             review_sha256: review_sha256(&scope)?,

@@ -205,6 +205,10 @@ impl Sandbox {
         self.info.clone()
     }
 
+    pub fn worker_sha256(&self) -> &str {
+        &self.info.worker_sha256
+    }
+
     pub fn limits(&self) -> Option<ResourceLimits> {
         self.info.limits
     }
