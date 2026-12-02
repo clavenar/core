@@ -41,3 +41,4 @@ tls tls_chain_2_fixture_complete
 tls tls_chain_2_other_rejected
 tls tls_chain_3_fixture_rejected
 tls tls_chain_appended_fixture_complete
+tls tls_chain_appended_other_rejected
