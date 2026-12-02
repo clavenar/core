@@ -197,3 +197,8 @@ mcp-call mcp_organizer_denial_reflex_revokes_grant
 mcp-call mcp_organizer_rejects_early_tool_and_stage
 mcp-call mcp_organizer_requires_both_searches
 mcp-call mcp_rejects_unconfigured_peer
+netd-restart-entropy idle_entropy_no_syscalls_or_timer
+netd-restart-entropy restart_entropy_wait_0
+netd-restart-entropy restart_entropy_wait_1
+netd-restart-entropy restart_idle_entropy_0
+netd-restart-entropy restart_idle_entropy_1
