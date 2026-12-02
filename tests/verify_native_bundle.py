@@ -329,8 +329,31 @@ def verify_packaged_wasm(kernel, worker, bundle, metadata, journal):
                 assert b"queued=yes collected=yes completion=exited" in saved, saved
                 assert result_fingerprint in saved, saved
             print(f"{ARCH} guest CPU for {name} (ns) {samples}")
+        if "text_words_module" in metadata:
+            verify_word_fuel_denial(guest, digest, bundle, metadata, len(stdin))
         verify_protected_wasm_reply(guest, digest, bundle, metadata, len(stdin))
     assert journal.read_bytes() == saved_image
+
+
+def verify_word_fuel_denial(guest, worker, bundle, metadata, stdin_bytes):
+    name = metadata["text_words_module"]
+    module = metadata["text_words_module_sha256"]
+    read_bytes = (bundle / name).stat().st_size + stdin_bytes
+    start = (f"goal create --agent-sha256 {worker} --read-under /initrd "
+             f"--read-bytes {read_bytes} --reply-bytes 4")
+    assert b"goal created" in guest.command(start)
+    assert b"file granted" in guest.command("goal grant-file --directory /initrd")
+    launch = (
+        f"agent run external --wasm-file {name} --module-sha256 {module} --fuel 1 "
+        f"--wasi-stdin {metadata['wasi_stream_input']} --stdin-sha256 {metadata['wasi_stream_input_sha256']}"
+    )
+    assert b"agent=0x" in guest.command(launch)
+    assert b"external exited 0x0000000000000001" in guest.command("wait external")
+    assert b"Wasm execution limit reached" in guest.command("recv external")
+    assert b"available=4 reserved=0 spent=0" in guest.command("goal budget")
+    assert b"goal closed" in guest.command("goal close")
+    saved = guest.command("goal audit --last-closed --wasm")
+    assert b"fuel=1" in saved and b"reply=fuel-exhausted reply_bytes=0" in saved, saved
 
 
 def verify_protected_wasm_reply(guest, worker_pin, bundle, metadata, stdin_bytes):
