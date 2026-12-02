@@ -131,8 +131,30 @@ def confirm_wasm_handoff(runtime, launcher, worker, daemon, restored, producer, 
         outcome = require(runtime, "goal-result", "goal-result", id=goal)
         expected = (output[0] + len(output)).to_bytes(4, "little")
         assert bytes.fromhex(outcome["stdout_hex"]) == expected, outcome
+        next_review = require(runtime, "publication-stage", "publication", id=goal,
+                              target="followup.bin")["receipt"]["review_sha256"]
+        require(runtime, "publication-approve", "publication", id=goal, review_sha256=next_review)
+        require(runtime, "publication-commit", "publication", id=goal, review_sha256=next_review)
+        assert (exports / "followup.bin").read_bytes() == expected
+        require(runtime, "goal-close", "goal", id=goal)
+        pins = {}
+        for role, goal_id in (("source", producer), ("result", goal)):
+            packet = run([daemon, "goal", runtime, "audit", goal_id],
+                         capture_output=True, check=True, timeout=8).stdout
+            audit_path = runtime / (role + "-audit.json")
+            audit_path.write_bytes(packet)
+            pins[role] = audit_path, json.loads(packet)["result"]["packet"]["sha256"]
+    source_path, source_sha = pins["source"]
+    result_path, result_sha = pins["result"]
+    checked = run([daemon, "verify-audit", result_path, "--sha256", result_sha,
+                   "--source-audit", source_path, "--source-sha256", source_sha, "--backup", backup],
+                  capture_output=True, check=True, timeout=8)
+    proof = json.loads(checked.stdout)
+    assert proof["source_review_sha256"] == review and proof["archive_manifest_sha256"] == pin, proof
     return {"input_sha256": issued["sha256"], "output_sha256": sha256(expected).hexdigest(),
-            "checkpoint_sha256": checkpoint_pin}
+            "checkpoint_sha256": checkpoint_pin, "source_review_sha256": review,
+            "archive_manifest_sha256": pin, "source_audit_sha256": source_sha, "audit_sha256": result_sha,
+            "review_sha256": next_review}
 
 
 def confirm_portable_audit(runtime, goal, summary):
