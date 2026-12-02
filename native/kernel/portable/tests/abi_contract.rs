@@ -350,3 +350,13 @@ fn v9_zero_replacement_limit_is_present() {
     assert!(request.files.rename.required_text.is_none());
     assert_eq!(request.files.rename.replacement_limit, Some(0));
 }
+
+#[test]
+fn replacement_flag_requires_version_ten() {
+    assert!(decode_goal_fields(9, 27, &[(2, 1 << 18)]).is_none());
+}
+
+#[test]
+fn inactive_replacement_field_must_be_zero() {
+    assert!(decode_goal_fields(10, 31, &[(26, 1)]).is_none());
+}
