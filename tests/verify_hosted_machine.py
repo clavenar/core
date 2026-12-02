@@ -52,6 +52,14 @@ def verify(bundle):
             assert proof["state"] == "finished" and proof["transport"] == "standalone", proof
             assert proof["release"]["manifest_sha256"] == config["bundle_sha256"], proof
             assert proof["goal"]["result_sha256"] == sha256(bytes.fromhex(result["stdout_hex"])).hexdigest()
+            limited = create(runtime, "CPU-limited machine", cpu_ms=1)
+            require(runtime, "goal-start", "goal", id=limited)
+            exhausted = await_outcome(runtime, limited)
+            assert exhausted["state"] == "cpu-limit", exhausted
+            limited_usage = require(runtime, "goal-usage", "goal-usage", id=limited)
+            assert limited_usage["complete"] and limited_usage["usage"]["cpu_usec"] >= 1000, limited_usage
+            absent = require(runtime, "goal-result", "error", id=limited)
+            assert absent["code"] == "invalid-state", absent
             require(runtime, "goal-close", "goal", id=goal)
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
         with serve(runtime, "--state", state):

@@ -7,10 +7,14 @@ use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+// Linux uapi/linux/kvm.h, _IO(KVMIO, 0x00).
+const KVM_GET_API_VERSION: libc::c_ulong = 0xae00;
+const KVM_API_VERSION: libc::c_int = 12;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
 
@@ -123,7 +127,7 @@ impl Machine {
         }
         let plan = MachinePlan::read(path)?;
         let info = plan.check()?;
-        OpenOptions::new().read(true).write(true).open("/dev/kvm")?;
+        check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
         let records = state.join("machines");
         crate::local::ensure_private_directory(&records)?;
@@ -193,6 +197,32 @@ impl Machine {
         }
         Run::spawn(&mut command, domain, timeout_ms, cpu_ms)
     }
+}
+
+fn check_kvm() -> io::Result<()> {
+    // SAFETY: geteuid has no arguments.
+    if unsafe { libc::geteuid() } == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "run Goal Machines as a non-root user",
+        ));
+    }
+    let device = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open("/dev/kvm")?;
+    // SAFETY: KVM_GET_API_VERSION accepts a device descriptor and no payload.
+    let version = unsafe { libc::ioctl(device.as_raw_fd(), KVM_GET_API_VERSION) };
+    if version < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if version != KVM_API_VERSION {
+        return Err(invalid(
+            "the Goal Machine requires the stable Linux KVM API",
+        ));
+    }
+    Ok(())
 }
 
 fn digest_valid(value: &str) -> bool {
