@@ -19,14 +19,14 @@ BATCH = rb"(?m)^file batch base=[0-9]+ entries=1 sha256=(?P<batch_sha256>[0-9a-f
 REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
           + HANDLE + rb").*ready to commit")
 
-def read_goal(path, provenance=None, release=None):
+def read_goal(path, provenance=None, release=None, tree=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise ValueError("expected a regular goal specification")
         data = source.read(4097)
     if len(data) > 4096:
         raise ValueError("goal specification exceeds 4096 bytes")
-    return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release)
+    return MachineGoal(decode_json(data), source=data, provenance=provenance, release=release, tree=tree)
 
 
 def publication(spec):
@@ -147,8 +147,22 @@ CANCEL_SEARCH = (
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-DEFINITIONS = ("publish-note", "rename-input", "local-rank", "reflex-revoke", *SEARCHES)
+DEFINITIONS = ("publish-note", "rename-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
+
+
+def inspect_tree(spec, tree):
+    if set(spec) != {"schema", "definition"} or tree is None:
+        raise ValueError("inspect-tree requires an approved tree snapshot")
+    checkpoint = f"generation={tree['generation']:#018x} checksum={int(tree['checksum'], 16):#018x}"
+    status = (
+        f"durable_format=full-tree journal_writes=unavailable {checkpoint} "
+        f"batch_sha256={tree['batch_sha256']} revision={tree['revision']}"
+    )
+    return (
+        (None, b"durable rename recovered " + checkpoint.encode("ascii")),
+        ("goal status --durable", rb"(?m)^" + re.escape(status.encode("ascii")) + rb"\r?$"),
+    )
 
 
 def reflex_steps(spec):
@@ -245,7 +259,7 @@ def public_rank_result(record):
     return encoded
 
 
-def default_goal(name, provenance=None, release=None, rank_counts=(4, 1)):
+def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=None):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":
         spec.update(name="note.txt", text="approved")
@@ -253,11 +267,11 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1)):
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], destination="final.txt")
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
-    return MachineGoal(spec, provenance=provenance, release=release)
+    return MachineGoal(spec, provenance=provenance, release=release, tree=tree)
 
 
 class MachineGoal:
-    def __init__(self, spec, *, source=None, provenance=None, release=None):
+    def __init__(self, spec, *, source=None, provenance=None, release=None, tree=None):
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
@@ -266,6 +280,8 @@ class MachineGoal:
             self.steps, self.output_path, self.output_sha256 = publication(spec)
         elif spec["definition"] == "rename-input":
             self.steps, self.output_path, self.output_sha256 = rename_input(spec, provenance)
+        elif spec["definition"] == "inspect-tree":
+            self.steps = inspect_tree(spec, tree)
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
         elif spec["definition"] == "reflex-revoke":
@@ -280,6 +296,9 @@ class MachineGoal:
             source = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("ascii")
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
+
+        if spec["definition"] == "inspect-tree":
+            self.receipt["tree_sha256"] = tree["sha256"]
 
         if spec["definition"] == "reflex-revoke":
             self.receipt["threshold"] = spec.get("threshold", 4)

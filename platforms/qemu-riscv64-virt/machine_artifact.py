@@ -446,7 +446,7 @@ def approved_tree_seed(directory, digest):
     tree = machine["tree"]
     return tree_base(image, digest), {
         "machine_id": machine["machine_id"], "sha256": digest, "generation": tree["generation"],
-        "revision": tree["revision"], "batch_sha256": tree["batch_sha256"],
+        "revision": tree["revision"], "batch_sha256": tree["batch_sha256"], "checksum": tree["checksum"],
     }
 
 

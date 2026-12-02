@@ -733,8 +733,8 @@ def main() -> int:
         if args.machine_dir is None:
             parser.error("a managed goal requires --machine-dir for the result")
         try:
-            goal = read_goal(args.goal_spec, provenance, release) if args.goal_spec else default_goal(
-                args.run_goal, provenance, release, args.rank_counts or (4, 1))
+            goal = read_goal(args.goal_spec, provenance, release, tree=tree_source) if args.goal_spec else default_goal(
+                args.run_goal, provenance, release, args.rank_counts or (4, 1), tree=tree_source)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]
