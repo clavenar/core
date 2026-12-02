@@ -149,6 +149,12 @@ def renamed_files(base, source, destination):
     return files
 
 
+def verify_successor(image, generation, initial):
+    previous = 512 + 2048 * ((initial.generation - 1) % 2)
+    if generation != initial.generation + 1 or image[previous:previous + 2048] != initial.image[previous:previous + 2048]:
+        raise ValueError("the journal did not preserve the previous committed generation")
+
+
 def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None, expected_batch=None,
                     expected_files=None):
     image = tree_image(path)
@@ -164,8 +170,10 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
         if image != initial.image:
             raise ValueError("scratch journal rolled back or changed its base generation")
         return {**receipt, "state": "unchanged"}, None
-    if expected_files is not None and files != expected_files:
-        raise ValueError("the journal changed files outside the declared update")
+    if expected_files is not None:
+        verify_successor(image, latest.generation, initial)
+        if files != expected_files:
+            raise ValueError("the journal changed files outside the declared update")
     if requested is None or requested.encode() not in files:
         return receipt, None
     data = files[requested.encode()]
