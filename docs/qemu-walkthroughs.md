@@ -329,6 +329,14 @@ the measured records, and matches them against its recovered file and
 the plan's boot pins. The merged report keeps the package and report
 digests in shard order.
 
+Version 5 also binds each executor to a distinct Ed25519 public key in
+the plan's `executor_keys` object. Use the executor name as the key and
+the first two fields of its OpenSSH public key as the value. With
+`ssh-keygen` available, export using `--executor NAME` and add
+`--signing-key PATH` for the executor's key. On the coordinator, the
+same `--merge-shard` command verifies each signature against the key
+approved in the plan. [OpenSSH signing and verification](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS)
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

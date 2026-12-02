@@ -469,10 +469,11 @@ input approval. Optionally pin the two
 firmware files with `--uefi-code-sha256` and `--uefi-vars-sha256`.
 
 Add `--file-experiment` to compare word counts from the approved archive.
-With the current bundles, `--experiment-resources` uses a version 3 plan
-under the systemd wrapper above. It runs two trials per platform across
-two shards and verifies their reports against the original machine records.
-[Native file experiment](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines)
+With the current bundles, `--experiment-resources` uses a version 5 plan
+under the systemd wrapper above. It runs two trials per platform with
+pinned boot measurements, delegated cgroup limits and signed shard
+packages. Install OpenSSH's `ssh-keygen` for this check.
+[Transfer measured shards](docs/qemu-walkthroughs.md#transfer-measured-shard-results)
 
 To verify a native upgrade, add one `--previous-native ARCH DIRECTORY SHA256`
 for each of `rv64` and `amd64`. The two bundles must come from the same

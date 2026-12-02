@@ -13,7 +13,7 @@ from subprocess import TimeoutExpired, run
 import re
 import stat
 import sys
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic_ns
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,8 +30,11 @@ MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
 MAX_REPORT_BYTES = 16384
 MAX_MACHINE_RECORD_BYTES = 16384
+MAX_SIGNATURE_BYTES = 2048
 MAX_SHARD_BYTES = 4 * (MAX_TRIALS * ((MAX_MACHINE_RECORD_BYTES + 2) // 3)
-                       + (MAX_REPORT_BYTES + 2) // 3) + 4096
+                       + (MAX_REPORT_BYTES + 2) // 3 + (MAX_SIGNATURE_BYTES + 2) // 3) + 4096
+SHARD_SIGNATURE_NAMESPACE = "rank-shard-v1@clavenar.com"
+ED25519_KEY_PREFIX = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
 WORD_COUNTER, MAX_WORD_INPUT_BYTES = INPUT_METRICS["words"]
 HOST_LIMITS = {"pids_max": 32, "memory_bytes": 384 * 1024**2, "swap_bytes": 0, "cpu_percent": 100}
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -50,6 +53,19 @@ def valid_digest(value):
 
 def valid_machine_id(value):
     return isinstance(value, str) and MACHINE_ID.fullmatch(value) is not None
+
+
+def valid_executor_key(key):
+    if not isinstance(key, str):
+        return False
+    algorithm, _, encoded = key.partition(" ")
+    if algorithm != "ssh-ed25519" or len(encoded) != 68:
+        return False
+    try:
+        blob = b64decode(encoded, validate=True)
+    except ValueError:
+        return False
+    return blob.startswith(ED25519_KEY_PREFIX) and len(blob) == len(ED25519_KEY_PREFIX) + 32
 
 
 @dataclass(frozen=True)
@@ -108,17 +124,19 @@ def read_plan(path):
     data = read_regular(path, MAX_PLAN_BYTES)
     value = decode_json(data)
     version = value.get("version") if isinstance(value, dict) else None
-    if type(version) is not int or version not in (1, 2, 3, 4):
-        raise ValueError("expected a version 1 through 4 rank experiment plan")
+    if type(version) is not int or version not in (1, 2, 3, 4, 5):
+        raise ValueError("expected a version 1 through 5 rank experiment plan")
     file_input = version >= 2
     measured = version >= 3
-    named = version == 4
+    named = version >= 4
     fields = {"version", "trials", "module_sha256", "input"} if file_input else {"version", "trials"}
     keys = set(value) if file_input else set(value) - {"module_sha256"}
     if measured:
         fields.add("resources")
         if value.get("resources") is not True:
             raise ValueError("a measured plan requires delegated resources")
+    if version == 5:
+        fields.add("executor_keys")
     if keys != fields or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS:
         raise ValueError("expected a rank plan with two to eight trials")
     selected = value.get("input") if file_input else None
@@ -140,13 +158,20 @@ def read_plan(path):
         raise ValueError("rank trial names must be distinct")
     if named and len(executor_names(trials)) < 2:
         raise ValueError("a worker-assigned plan requires at least two executors")
+    executor_keys = {}
+    if version == 5:
+        executor_keys = value["executor_keys"]
+        if (not isinstance(executor_keys, dict) or set(executor_keys) != set(executor_names(trials))
+                or not all(valid_executor_key(key) for key in executor_keys.values())
+                or len(set(executor_keys.values())) != len(executor_keys)):
+            raise ValueError("a signed plan requires one distinct Ed25519 public key per executor")
     if measured:
         admitted = {}
         for trial in trials:
             inputs = (trial.bundle_sha256, trial.boot)
             if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical boot pins")
-    return sha256(data).hexdigest(), trials, declared, selected, measured
+    return sha256(data).hexdigest(), trials, declared, selected, measured, executor_keys
 
 
 def approve(trials, bundles):
@@ -449,28 +474,62 @@ def decode_shard_bytes(encoded, limit):
     return data
 
 
-def load_shard(path, expected):
+def verify_shard_signature(document, signature, executor, public_key):
+    with TemporaryDirectory(prefix="clv-shard-signature-") as temporary:
+        signature_path = Path(temporary) / "shard.sig"
+        allowed = Path(temporary) / "allowed_signers"
+        signature_path.write_bytes(signature)
+        allowed.write_text(f"{executor} {public_key}\n", encoding="ascii")
+        checked = run(["ssh-keygen", "-Y", "verify", "-I", executor, "-f", allowed,
+                       "-n", SHARD_SIGNATURE_NAMESPACE, "-s", signature_path],
+                      input=report_bytes(document), capture_output=True, timeout=5)
+    if checked.returncode:
+        raise ValueError("the rank shard signature differs from the executor's approved key")
+
+
+def load_shard(path, expected, executor_keys):
     data = read_regular(path, MAX_SHARD_BYTES)
     if sha256(data).hexdigest() != expected:
         raise ValueError("rank shard SHA-256 differs")
     document = decode_json(data)
-    if (not isinstance(document, dict) or set(document) != {"version", "report", "machine_records"}
-            or type(document["version"]) is not int or document["version"] != 1):
-        raise ValueError("expected a version 1 rank shard package")
+    fields = {"version", "report", "machine_records"}
+    version = 2 if executor_keys else 1
+    if executor_keys:
+        fields.add("signature")
+    if (not isinstance(document, dict) or set(document) != fields
+            or type(document["version"]) is not int or document["version"] != version):
+        raise ValueError(f"expected a version {version} rank shard package")
     encoded = document["machine_records"]
     if not isinstance(encoded, dict) or not 1 <= len(encoded) <= MAX_TRIALS:
         raise ValueError("invalid rank shard machine records")
-    report = decode_shard_bytes(document["report"], MAX_REPORT_BYTES)
+    encoded_report = decode_shard_bytes(document["report"], MAX_REPORT_BYTES)
+    report = parse_report(encoded_report)
+    if executor_keys:
+        shard = report.get("shard")
+        executor = shard.get("executor") if isinstance(shard, dict) else None
+        if not isinstance(executor, str) or executor not in executor_keys:
+            raise ValueError("the signed rank shard names an unapproved executor")
+        signature = decode_shard_bytes(document.pop("signature"), MAX_SIGNATURE_BYTES)
+        verify_shard_signature(document, signature, executor, executor_keys[executor])
     records = {name: decode_shard_bytes(data, MAX_MACHINE_RECORD_BYTES) for name, data in encoded.items()}
-    return parse_report(report), sha256(report).hexdigest(), records
+    return report, sha256(encoded_report).hexdigest(), records
 
 
-def export_shard(path, report, records):
-    encoded = report_bytes({
-        "version": 1,
+def export_shard(path, report, records, *, signer=None):
+    document = {
+        "version": 2 if signer else 1,
         "report": b64encode(report).decode("ascii"),
         "machine_records": {name: b64encode(data).decode("ascii") for name, data in records.items()},
-    })
+    }
+    if signer:
+        key_path, executor, public_key = signer
+        signed = run(["ssh-keygen", "-Y", "sign", "-f", key_path, "-n", SHARD_SIGNATURE_NAMESPACE],
+                     input=report_bytes(document), capture_output=True, timeout=5)
+        if signed.returncode or not 1 <= len(signed.stdout) <= MAX_SIGNATURE_BYTES:
+            raise ValueError("could not sign the rank shard with the selected key")
+        verify_shard_signature(document, signed.stdout, executor, public_key)
+        document["signature"] = b64encode(signed.stdout).decode("ascii")
+    encoded = report_bytes(document)
 
     def confirm(existing):
         if read_regular(existing, MAX_SHARD_BYTES) != encoded:
@@ -640,7 +699,7 @@ def shard_trials(trials, index, total):
     return [trial for trial in trials if trial.executor == executor], shard | {"executor": executor}
 
 
-def merge_reports(inputs, report, trials, *, packaged=False, source=None):
+def merge_reports(inputs, report, trials, *, packaged=False, source=None, executor_keys=None):
     total = len(inputs)
     if not 2 <= total <= len(trials):
         raise ValueError("merge requires one report per shard")
@@ -650,7 +709,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None):
     merged = {}
     for path, pin in inputs:
         if packaged:
-            record, digest, records = load_shard(Path(path), pin)
+            record, digest, records = load_shard(Path(path), pin, executor_keys)
         else:
             record, digest = load_report(Path(path), pin), pin
         shard = record.get("shard")
@@ -700,8 +759,9 @@ def main():
     partition = parser.add_mutually_exclusive_group()
     partition.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
                            help="run one deterministic zero-based partition of the plan")
-    partition.add_argument("--executor", help="select the trials assigned to this executor by a version 4 plan")
+    partition.add_argument("--executor", help="select the trials assigned to this executor by the plan")
     parser.add_argument("--export-shard", type=Path, help="export a verified shard and its machine records")
+    parser.add_argument("--signing-key", type=Path, help="sign a version 5 plan's shard with an enrolled key")
     merge = parser.add_mutually_exclusive_group()
     merge.add_argument("--merge-report", action="append", nargs=2, metavar=("FILE", "SHA256"),
                        help="verify and merge one report per planned shard")
@@ -717,6 +777,8 @@ def main():
         parser.error("--verify-records requires a pinned report and approved file input")
     if options.export_shard and (not options.verify_records or (options.shard is None and not options.executor)):
         parser.error("--export-shard requires a verified partition of a multi-shard plan")
+    if options.signing_key and not options.export_shard:
+        parser.error("--signing-key requires --export-shard")
     if options.merge_shard and options.tree_from_machine is None:
         parser.error("--merge-shard requires --tree-from-machine to verify the approved input")
     merge_inputs = options.merge_report or options.merge_shard
@@ -728,7 +790,11 @@ def main():
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
     try:
-        plan_sha256, trials, declared, selected, measured = read_plan(options.plan)
+        plan_sha256, trials, declared, selected, measured, executor_keys = read_plan(options.plan)
+        if executor_keys and options.merge_report:
+            raise ValueError("a signed plan requires one signed package from each executor")
+        if options.export_shard and bool(options.signing_key) != bool(executor_keys):
+            raise ValueError("use --signing-key for shard exports from a version 5 plan")
         if measured:
             options.resources = True
         elif options.verify_records or options.merge_shard:
@@ -742,6 +808,8 @@ def main():
         executors = executor_names(trials)
         if executors:
             report["executors"] = executors
+        if executor_keys:
+            report["signed_shards"] = True
         if measured:
             report["measured_resources"] = True
         if selected is not None:
@@ -750,7 +818,8 @@ def main():
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
             report["module_sha256"] = declared
-            merged = merge_reports(merge_inputs, report, trials, packaged=bool(options.merge_shard), source=source)
+            merged = merge_reports(merge_inputs, report, trials, packaged=bool(options.merge_shard), source=source,
+                                   executor_keys=executor_keys)
             if options.merge_output:
                 directory = options.merge_output.absolute()
                 directory.mkdir(mode=0o700)
@@ -790,7 +859,10 @@ def main():
                 records = read_machine_records(options.verify_records, trials)
                 verify_machine_records(records, trials, report, source)
                 if options.export_shard:
-                    report["shard_sha256"] = export_shard(options.export_shard.absolute(), encoded, records)
+                    signer = None
+                    if executor_keys:
+                        signer = options.signing_key.absolute(), options.executor, executor_keys[options.executor]
+                    report["shard_sha256"] = export_shard(options.export_shard.absolute(), encoded, records, signer=signer)
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:

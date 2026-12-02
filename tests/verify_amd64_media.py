@@ -225,12 +225,23 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
                 trial["boot"] = {"kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
                 trial["executor"] = name
             trials.append(trial)
-    plan = {"version": 4 if measured else 2, "module_sha256": measurements["module_sha256"],
+    plan = {"version": 5 if measured else 2, "module_sha256": measurements["module_sha256"],
             "input": {"guest_path": "/work/note.txt", "tree_sha256": tree["tree_sha256"],
                       "sha256": measurements["input_sha256"], "backup_sha256": tree["backup_sha256"]},
             "trials": trials}
+    executors = sorted((f"{bundle.arch}-{accel}", bundle) for bundle, accel in platforms)
+    signing_keys = {}
     if measured:
         plan["resources"] = True
+        key_directory = scratch / "file-executor-keys"
+        key_directory.mkdir(mode=0o700)
+        plan["executor_keys"] = {}
+        for executor, _ in executors:
+            key = key_directory / executor
+            run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True, timeout=5)
+            public = key.with_suffix(".pub").read_text(encoding="ascii").split()
+            plan["executor_keys"][executor] = " ".join(public[:2])
+            signing_keys[executor] = key
     plan_path = scratch / "file-experiment.json"
     plan_path.write_text(json.dumps(plan, sort_keys=True))
     output = scratch / "file-experiment"
@@ -247,7 +258,6 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         review_tree(source, tree["tree_sha256"])
         merge = [*command, "--merge-output", output, "--tree-from-machine", source]
         packages = []
-        executors = sorted((f"{bundle.arch}-{accel}", bundle) for bundle, accel in platforms)
         for executor, bundle in executors:
             shard = scratch / f"file-shard-{executor}"
             executed = check_output([*command, f"--{bundle.arch}-bundle", bundle.directory,
@@ -258,15 +268,20 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
             if [trial["name"] for trial in result["trials"]] != expected:
                 raise ValueError("a worker ran trials outside its assigned shard")
             package = coordinator / f"shard-{executor}.json"
-            exported = check_output([*command, "--executor", executor, "--tree-from-machine", approved,
-                                     "--verify-report", shard / "report.json", "--report-sha256", result["report_sha256"],
-                                     "--verify-records", shard, "--export-shard", package], timeout=10)
+            export = [*command, "--executor", executor, "--tree-from-machine", approved,
+                      "--verify-report", shard / "report.json", "--report-sha256", result["report_sha256"],
+                      "--verify-records", shard, "--export-shard", package]
+            if not packages:
+                wrong = run([*export, "--signing-key", signing_keys[executors[1][0]]], capture_output=True, timeout=10)
+                if wrong.returncode == 0 or package.exists() or b"executor's approved key" not in wrong.stderr:
+                    raise ValueError("a worker exported a shard under a different signing key")
+            exported = check_output([*export, "--signing-key", signing_keys[executor]], timeout=10)
             pin = json.loads(exported)["shard_sha256"]
             packages.append((package, pin))
             merge.extend(["--merge-shard", package, pin])
             receipts.extend(["--verify-records", shard])
         report = json.loads(check_output(merge, timeout=10))
-        if report["source_shards"] != [pin for _, pin in packages]:
+        if report["signed_shards"] is not True or report["source_shards"] != [pin for _, pin in packages]:
             raise ValueError("the coordinator report differs from the transferred shard packages")
         other_shards = []
         for package, pin in packages[1:]:
@@ -280,7 +295,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
                       "--merge-shard", missing_record, sha256(encoded).hexdigest(),
                       *other_shards],
                      capture_output=True, timeout=10)
-        if denied.returncode == 0 or b"rank shard has missing or extra machine records" not in denied.stderr:
+        if denied.returncode == 0 or b"executor's approved key" not in denied.stderr:
             raise ValueError("the coordinator admitted a shard with a missing machine record")
         package = json.loads(packages[0][0].read_bytes())
         relabelled = json.loads(b64decode(package["report"], validate=True))
@@ -293,7 +308,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
                       "--merge-shard", wrong_executor, sha256(encoded).hexdigest(),
                       *other_shards],
                      capture_output=True, timeout=10)
-        if denied.returncode == 0 or b"rank report differs from the approved experiment" not in denied.stderr:
+        if denied.returncode == 0 or b"executor's approved key" not in denied.stderr:
             raise ValueError("the coordinator admitted a result under a different executor")
     else:
         limits = ("--resources",) if resources else ()
