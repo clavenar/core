@@ -969,6 +969,7 @@ def main() -> int:
             anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
             if not args.bundle_sha256 or anchors.get(section) != checkpoint_source["trust_anchor_sha256"]:
                 parser.error("native checkpoint inspection requires a pinned bundle with the same peer trust anchor")
+            goal.expect_native_inspection(checkpoint_source)
         _, worker_args = lease_options.parse_known_args()
         if args.native_tap is not None:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])

@@ -499,6 +499,17 @@ class MachineGoal:
                 self.receipt["module_sha256"] = release["local_rank"]["sha256"]
             self.receipt["fuel_limit"] = spec.get("fuel", 32)
 
+    def expect_native_inspection(self, receipt):
+        status = receipt.get("terminal_status")
+        if status is None:
+            return
+        if status not in NATIVE_FAILURE_REPLIES:
+            raise ValueError("unknown retained native checkpoint outcome")
+        reason = re.escape(NATIVE_FAILURE_REPLIES[status])
+        self.steps = (*INSPECT_NATIVE_SEARCH[:-1],
+                      ("recv --checkpoint hello", rb"(?m)^" + reason + rb"\r?\nread_bytes=0 reply_bytes=1\r?$"))
+        self.receipt["expected_failure"] = status
+
     def use_standalone(self):
         if self.receipt["definition"] in SERVICE_MODES:
             raise ValueError("the selected goal requires a service transport")

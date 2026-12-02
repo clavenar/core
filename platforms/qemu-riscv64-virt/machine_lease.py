@@ -223,9 +223,11 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                         recovered = goal.receipt
                         actual = (int(recovered["checkpoint_generation"], 16), recovered["checkpoint_peer"],
                                   recovered["checkpoint_policy"], int(recovered["checkpoint_tx"]),
-                                  int(recovered["checkpoint_rx"]), recovered["reply_sha256"])
+                                  int(recovered["checkpoint_rx"]), recovered.get("reply_sha256"),
+                                  recovered.get("terminal_status"))
                         expected = (source["generation"], source["peer"], source["peer_policy_sha256"],
-                                    source["network_tx"], source["network_rx"], source["reply_sha256"])
+                                    source["network_tx"], source["network_rx"], source.get("reply_sha256"),
+                                    source.get("terminal_status"))
                         if actual != expected:
                             raise ValueError("recovered native checkpoint differs from the admitted receipt")
                         disposition = {"state": "discarded", "phase": "read-only-inspection"}
