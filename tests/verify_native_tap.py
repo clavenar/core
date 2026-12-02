@@ -172,7 +172,13 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     if hosted is not None:
         from verify_hosted_wasm import verify_file_counter
 
-        hosted_result = verify_file_counter(*hosted, approved_data)
+        recovered = consumer.with_suffix(".approved-file")
+        selected = status("--export-tree", source, "--tree-sha256", pin, "--tree-file", guest_path,
+                          "--artifact-sha256", artifact_pin, "--output", recovered)
+        assert selected["machine_id"] == source_id and selected["publication"] == publication
+        recovered_data = recovered.read_bytes()
+        assert recovered_data == approved_data
+        hosted_result = verify_file_counter(*hosted, recovered_data)
         if hosted_result != result:
             raise ValueError("the Hosted measurement differs from the offline native result")
         report["hosted_file_measurement"] = hosted_result
