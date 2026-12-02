@@ -257,7 +257,7 @@ def native_steps(spec, release):
     fields = set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"}
     organizer = spec["definition"] == NATIVE_ORGANIZER_GOAL
     if organizer:
-        fields -= {"destination", "source_name", "text"}
+        fields -= {"destination", "source_name", "text", "input_sha256"}
     required = {"schema", "definition", "peer"}
     failure = spec.get("expected_failure")
     if fields == required | {"expected_failure"} and spec["definition"] == NATIVE_CHECKPOINT_GOAL:
@@ -322,7 +322,11 @@ def native_steps(spec, release):
         source_text = spec.get("text", ORGANIZER_SOURCE)
         if not isinstance(source_text, str) or not re.fullmatch(r"[ -~]{1,62}", source_text):
             raise ValueError("expected 1 to 62 printable ASCII characters for the organizer source")
-        expectation["publication_path"] = "/work/" + destination
+        input_digest = sha256(source_text.encode("ascii") + b"\r\n").hexdigest()
+        if "input_sha256" in spec and spec["input_sha256"] != input_digest:
+            raise ValueError("the organizer scratch data differs from its declared SHA-256")
+        expectation.update(source_path="/work/" + source_name, input_sha256=input_digest,
+                           publication_path="/work/" + destination)
         return native_organizer_steps(network, peer_status, audit, source_name, destination, source_text), expectation
     checkpoint = "--checkpoint " if spec["definition"] == NATIVE_CHECKPOINT_GOAL else ""
     steps = (
