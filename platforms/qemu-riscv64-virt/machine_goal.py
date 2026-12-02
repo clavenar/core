@@ -201,7 +201,7 @@ CANCEL_SEARCH = (
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-NATIVE_GOALS = {"native-probe": "https-probe"}
+NATIVE_GOALS = {"native-probe": "https-probe", "native-search": "mcp-call"}
 NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
                  "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
 DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
@@ -218,7 +218,7 @@ def native_steps(spec, release):
     if not isinstance(reply, str) or not re.fullmatch(r"[ -~]{1,63}", reply):
         raise ValueError("expected 1 to 63 printable ASCII characters for the native response")
     operation = NATIVE_GOALS[spec["definition"]]
-    wire_reply = reply.encode("ascii") + b"\n"
+    wire_reply = reply.encode("ascii") + (b"\n" if operation == "https-probe" else b"")
     reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
     audit = (
         rb"(?m)^goal=(?P<network_goal>" + HANDLE + rb") entries=1 overwritten=0\r?\n"
@@ -361,6 +361,8 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
     elif name == "native-probe":
         spec.update(peer="primary", reply="Hello from native HTTPS")
+    elif name == "native-search":
+        spec.update(peer="primary", reply="Hello from MCP")
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
     return MachineGoal(spec, provenance=provenance, release=release, tree=tree)
