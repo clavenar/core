@@ -54,6 +54,18 @@ def sync_directory(directory):
         os.close(fd)
 
 
+def retain_read_only(path, destination):
+    with path.open("rb") as source:
+        os.fchmod(source.fileno(), 0o400)
+        os.fsync(source.fileno())
+    os.link(path, destination)
+    try:
+        sync_directory(destination.parent)
+    except OSError:
+        destination.unlink()
+        raise
+
+
 def write_state(directory, data):
     temporary = directory / ".machine.json.tmp"
     with temporary.open("w") as out:
@@ -77,7 +89,8 @@ def clear_runtime(directory, *, interrupted):
     if path.is_dir() and not path.is_symlink():
         if interrupted:
             # Only retract a publication linked from this runtime directory.
-            for name, staged_name in (("candidate.bin", "candidate.data"), ("checkpoint.img", "checkpoint.img")):
+            for name, staged_name in (("candidate.bin", "candidate.data"), ("checkpoint.img", "checkpoint.img"),
+                                      ("tree.img", "scratch-tree.img")):
                 partial, staged = directory / name, path / staged_name
                 if partial.exists() and staged.exists() and partial.samefile(staged):
                     partial.unlink()

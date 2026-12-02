@@ -583,6 +583,7 @@ def main() -> int:
     lease_options.add_argument("--input-sha256", type=digest_argument, help="required digest of the approved source file")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
+    lease_options.add_argument("--retain-tree", action="store_true", help="retain the confirmed private RamFS journal for owner review")
     lease_options.add_argument("--retain-checkpoint", action="store_true", help="keep a verified paused search in the private machine directory")
     checkpoints = lease_options.add_mutually_exclusive_group()
     checkpoints.add_argument("--checkpoint-from-machine", type=Path, help="copy an owner-retained local checkpoint")
@@ -725,6 +726,8 @@ def main() -> int:
                                      args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):
         parser.error("--rank-result requires a public rank goal without attached data disks")
     args.mode = args.mode or ("probe-only" if args.standalone else "search")
+    if args.retain_tree and (goal is None or goal.output_path is None):
+        parser.error("--retain-tree requires a managed guest publication")
     if args.retain_checkpoint and definition != "pause-search":
         parser.error("--retain-checkpoint requires the pause-search goal")
     if (definition in RECOVERY_GOALS) != bool(args.checkpoint_from_machine):
@@ -811,7 +814,7 @@ def main() -> int:
             code = supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
-                             checkpoint=checkpoint,
+                             checkpoint=checkpoint, keep_tree=args.retain_tree,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
             if args.rank_result and code == 0:

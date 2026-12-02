@@ -7,7 +7,7 @@ import stat
 from struct import Struct, pack_into, unpack_from
 from zlib import crc32
 
-from machine_record import load_state, read_status, sync_directory, write_state
+from machine_record import load_state, read_status, retain_read_only, sync_directory, write_state
 
 
 SECTOR = 512
@@ -67,16 +67,7 @@ def pause_receipt(data):
 
 def retain_pause(path, directory):
     receipt = pause_receipt(checkpoint_image(path))
-    with path.open("rb") as source:
-        os.fchmod(source.fileno(), 0o400)
-        os.fsync(source.fileno())
-    retained = directory / "checkpoint.img"
-    os.link(path, retained)
-    try:
-        sync_directory(directory)
-    except OSError:
-        retained.unlink()
-        raise
+    retain_read_only(path, directory / "checkpoint.img")
     return receipt
 
 

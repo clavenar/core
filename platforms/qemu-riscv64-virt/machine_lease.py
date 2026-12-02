@@ -13,7 +13,7 @@ import time
 
 from machine_account import accounting
 from machine_checkpoint import checkpoint_image, confirm_terminal, retain_pause
-from machine_artifact import EMPTY_TREE, inspect_scratch, review_deadline
+from machine_artifact import EMPTY_TREE, inspect_scratch, retain_tree, review_deadline
 from machine_record import cancellation_requested, control_endpoint, runtime_directory
 from machine_resources import Limits, counters, cpu_exhausted, drain, worker_group
 
@@ -78,7 +78,8 @@ def record_readiness(events, record):
 
 
 def supervise(command, milliseconds, record=None, *, scratch=False, artifact_path=None, goal=None, journal=None,
-              cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None, retain_checkpoint=False):
+              cgroup_parent=None, limits=Limits(), base=None, review_ms=None, checkpoint=None,
+              retain_checkpoint=False, keep_tree=False):
     deadline = lease_clock() + milliseconds / 1000
     stopped = None
 
@@ -223,6 +224,11 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                     except ValueError:
                         storage = {"state": "unconfirmed"}
                     if artifact_path and artifact is None:
+                        code, result = 1, "failed"
+                if keep_tree and result == "finished":
+                    try:
+                        record.data["tree"] = retain_tree(disk, record.directory, storage)
+                    except (OSError, ValueError):
                         code, result = 1, "failed"
                 record.data["storage"] = storage
                 if artifact and review_ms is not None:

@@ -13,7 +13,7 @@ from typing import NamedTuple
 from zlib import crc32
 
 from machine_checkpoint import revoke_checkpoint
-from machine_record import cancel_machine, load_state, read_status, sync_directory, write_state
+from machine_record import cancel_machine, load_state, read_status, retain_read_only, sync_directory, write_state
 
 # Sector zero is the format header. Two four-sector slots hold successive commits.
 EMPTY_TREE = b"CLVRNM07".ljust(9 * 512, b"\0")
@@ -176,6 +176,25 @@ def inspect_scratch(path, directory, requested, expected_sha256=None, initial=No
     sync_directory(directory)
     return receipt, {"state": "pending", "guest_path": requested, "bytes": len(data),
                      "sha256": digest}
+
+def tree_receipt(image, storage):
+    latest = latest_tree(image)
+    if latest is None or storage.get("state") != "committed":
+        raise ValueError("the retained tree requires a confirmed guest commit")
+    revision, batch, files = published_files(latest.payload)
+    receipt = {"generation": latest.generation, "checksum": f"{latest.checksum:08x}",
+               "revision": revision, "batch_sha256": batch, "bytes": len(image),
+               "sha256": sha256(image).hexdigest(), "files": len(files)}
+    if any(receipt[key] != storage.get(key) for key in ("generation", "checksum", "revision", "batch_sha256")):
+        raise ValueError("the retained tree differs from the confirmed guest commit")
+    return receipt
+
+
+def retain_tree(path, directory, storage):
+    receipt = tree_receipt(tree_image(path), storage)
+    retain_read_only(path, directory / "tree.img")
+    return {"state": "pending", **receipt}
+
 
 def verified_bytes(path, artifact):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
