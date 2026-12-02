@@ -118,6 +118,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             Ok(Operation::GoalGrantInput {
                 id,
                 data_hex: protocol::encode_hex(&bytes),
+                native_tree: None,
             })
         }
         [action, value, generation, claim] if action == "release-claim" => {

@@ -21,7 +21,7 @@ use std::path::Path;
 use std::time::Duration;
 
 pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -670,7 +670,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=12)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=13)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -720,8 +720,8 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if version < 11 {
         tx.execute_batch(reflex::CREATE_LEDGER)?;
     }
-    tx.execute_batch(checkpoint::CREATE_LEDGER)?;
     if version < 13 {
+        tx.execute_batch(checkpoint::CREATE_LEDGER)?;
         tx.execute_batch(
             "CREATE TABLE worker_domains (
                 goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,

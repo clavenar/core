@@ -10,7 +10,7 @@ use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
 use crate::publication::Publication;
 use crate::reflex::{Metrics, Rule, Watch};
-use crate::sandbox::InputReceipt;
+use crate::sandbox::{InputReceipt, NativeTreeSource};
 use crate::tool_ledger::{ToolBudget, ToolReceipt};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -129,6 +129,8 @@ pub enum Operation {
     GoalGrantInput {
         id: GoalId,
         data_hex: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_tree: Option<NativeTreeSource>,
     },
     GoalResume {
         id: GoalId,

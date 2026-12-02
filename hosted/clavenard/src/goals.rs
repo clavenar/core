@@ -425,7 +425,11 @@ impl Goals {
                 &review_sha256,
                 archive_manifest_sha256.as_deref(),
             ),
-            Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
+            Operation::GoalGrantInput {
+                id,
+                data_hex,
+                native_tree,
+            } => self.grant_input(owner, id, &data_hex, native_tree),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::Definitions {} => Reply::Definitions {
                 agents: self.definitions.list(),
@@ -684,14 +688,31 @@ impl Goals {
         }
     }
 
-    fn grant_input(&mut self, owner: libc::uid_t, id: GoalId, encoded: &str) -> Reply {
+    fn grant_input(
+        &mut self,
+        owner: libc::uid_t,
+        id: GoalId,
+        encoded: &str,
+        native_tree: Option<crate::sandbox::NativeTreeSource>,
+    ) -> Reply {
         let Some(data) = crate::protocol::decode_hex(encoded, MAX_INPUT_BYTES) else {
             return Reply::error(
                 ErrorCode::InvalidRequest,
                 "expected up to 2048 input bytes as lowercase hexadecimal",
             );
         };
-        self.grant_input_data(owner, id, &data, InputOrigin::Direct)
+        let origin = if let Some(source) = native_tree {
+            if !source.matches_bytes(&data) {
+                return Reply::error(
+                    ErrorCode::InvalidRequest,
+                    "the native tree source differs from the sealed input",
+                );
+            }
+            InputOrigin::NativeTree(source)
+        } else {
+            InputOrigin::Direct
+        };
+        self.grant_input_data(owner, id, &data, origin)
     }
 
     fn grant_tool_input(&mut self, owner: libc::uid_t, id: GoalId, request: &str) -> Reply {
@@ -753,7 +774,7 @@ impl Goals {
         }
         if let Some(previous) = goal.input_receipt()
             && previous.state == InputState::Discarded
-            && previous.publication.is_some()
+            && (previous.publication.is_some() || previous.native_tree.is_some())
             && !previous.matches_payload(data, &origin, true)
         {
             return Reply::error(

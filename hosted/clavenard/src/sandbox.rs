@@ -90,12 +90,51 @@ pub struct InputReceipt {
     pub tool: Option<ToolEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<PublicationSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_tree: Option<NativeTreeSource>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NativeTreeSource {
+    pub source_machine_id: String,
+    pub approved_machine_id: String,
+    pub tree_sha256: String,
+    pub guest_path: String,
+    pub file_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sha256: Option<String>,
+}
+
+impl NativeTreeSource {
+    fn valid_for(&self, sha256: &str) -> bool {
+        crate::ledger::valid_id(&self.source_machine_id)
+            && crate::ledger::valid_id(&self.approved_machine_id)
+            && crate::protocol::valid_sha256(&self.tree_sha256)
+            && self.file_sha256 == sha256
+            && self
+                .backup_sha256
+                .as_deref()
+                .is_none_or(crate::protocol::valid_sha256)
+            && self.guest_path.strip_prefix("/work/").is_some_and(|name| {
+                (1..=32).contains(&name.len())
+                    && name.as_bytes()[0].is_ascii_alphanumeric()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+            })
+    }
+
+    pub fn matches_bytes(&self, data: &[u8]) -> bool {
+        self.valid_for(&format!("{:x}", Sha256::digest(data)))
+    }
 }
 
 pub enum InputOrigin {
     Direct,
     Tool(ToolEvidence),
     Publication(PublicationSource),
+    NativeTree(NativeTreeSource),
 }
 
 impl InputReceipt {
@@ -117,12 +156,16 @@ impl InputReceipt {
                 .publication
                 .as_ref()
                 .is_none_or(|source| self.tool.is_none() && source.valid_for(goal))
+            && self.native_tree.as_ref().is_none_or(|source| {
+                self.tool.is_none() && self.publication.is_none() && source.valid_for(&self.sha256)
+            })
     }
 
     pub fn permits_reissued_snapshot(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.bytes == other.bytes
             && self.tool == other.tool
+            && self.native_tree == other.native_tree
             && match (&self.publication, &other.publication) {
                 (Some(expected), Some(current)) => expected.permits_reissue_from(current),
                 (None, None) => true,
@@ -132,16 +175,26 @@ impl InputReceipt {
 
     pub fn matches_payload(&self, bytes: &[u8], origin: &InputOrigin, reissue: bool) -> bool {
         let same_origin = match origin {
-            InputOrigin::Direct => self.tool.is_none() && self.publication.is_none(),
+            InputOrigin::Direct => {
+                self.tool.is_none() && self.publication.is_none() && self.native_tree.is_none()
+            }
             InputOrigin::Tool(tool) => {
-                self.tool.as_ref() == Some(tool) && self.publication.is_none()
+                self.tool.as_ref() == Some(tool)
+                    && self.publication.is_none()
+                    && self.native_tree.is_none()
             }
             InputOrigin::Publication(publication) => {
                 self.tool.is_none()
+                    && self.native_tree.is_none()
                     && self.publication.as_ref().is_some_and(|expected| {
                         expected == publication
                             || reissue && expected.permits_reissue_from(publication)
                     })
+            }
+            InputOrigin::NativeTree(source) => {
+                self.tool.is_none()
+                    && self.publication.is_none()
+                    && self.native_tree.as_ref() == Some(source)
             }
         };
         same_origin
@@ -179,10 +232,11 @@ impl InputGrant {
                 "goal input is too large",
             ));
         }
-        let (tool, publication) = match origin {
-            InputOrigin::Direct => (None, None),
-            InputOrigin::Tool(tool) => (Some(tool), None),
-            InputOrigin::Publication(publication) => (None, Some(publication)),
+        let (tool, publication, native_tree) = match origin {
+            InputOrigin::Direct => (None, None, None),
+            InputOrigin::Tool(tool) => (Some(tool), None, None),
+            InputOrigin::Publication(publication) => (None, Some(publication), None),
+            InputOrigin::NativeTree(source) => (None, None, Some(source)),
         };
         Ok(Self {
             sealed: Some(seal_bytes(c"clavenar-input", bytes)?),
@@ -193,6 +247,7 @@ impl InputGrant {
                 grant_id: Some(crate::protocol::random_id()?),
                 publication,
                 tool,
+                native_tree,
             },
         })
     }

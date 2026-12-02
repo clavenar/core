@@ -179,7 +179,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 14)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
