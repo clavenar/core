@@ -721,6 +721,10 @@ requires the entire payload to fit inside one enabled RAM bank, above
 the kernel and below the device tree.
 [Devicetree memory description](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#memory-node) · [Reservation map](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html#memory-reservation-block)
 
+The boot hart also checks the supervisor frame pool against those ranges.
+It prints `Boot frame pool is outside usable firmware RAM` and stops
+before it initializes devices or the allocator if the check fails.
+
 For an unoptimized build with debug symbols, replace `--release` in
 the Cargo command with `--profile dev`. Pass
 `target/riscv64gc-unknown-none-elf/debug/clavenar-kernel` to QEMU's

@@ -61,6 +61,24 @@ LOCAL_CHECKPOINT_LEGACY_BYTES = 93
 LOCAL_CHECKPOINT_CPU_BYTES = 32
 
 
+def dump_virt_dtb(path):
+    run([
+        "qemu-system-riscv64", "-machine", f"virt,dumpdtb={path}", "-smp", "1",
+        "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
+    ], check=True, capture_output=True, timeout=5)
+    return path.read_bytes()
+
+
+def with_firmware_reservation(blob, start, size):
+    total, structure, strings, reservations = unpack_from(">IIII", blob, 4)
+    result = bytearray(blob)
+    entry = pack(">QQ", start, size)
+    result[reservations:reservations] = entry
+    for position, offset in ((4, total), (8, structure), (12, strings)):
+        pack_into(">I", result, position, offset + len(entry))
+    return result
+
+
 def build_cargo_example(target_dir, example):
     return compile_example(target_dir, example, target=TARGET)
 
@@ -1174,11 +1192,7 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_timer_uses_firmware_timebase(self):
         with TemporaryDirectory(prefix="clavenar-timebase-") as directory:
             dtb = Path(directory) / "virt.dtb"
-            run([
-                "qemu-system-riscv64", "-machine", f"virt,dumpdtb={dtb}", "-smp", "1",
-                "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
-            ], check=True, capture_output=True, timeout=5)
-            blob = bytearray(dtb.read_bytes())
+            blob = bytearray(dump_virt_dtb(dtb))
             total, structure, strings = unpack_from(">III", blob, 4)
             structure_size, = unpack_from(">I", blob, 36)
             name = blob.index(b"timebase-frequency\0", strings) - strings
@@ -1208,12 +1222,8 @@ class GuestOnlyShellTest(unittest.TestCase):
     def test_initramfs_stays_within_reported_unreserved_ram(self):
         with TemporaryDirectory(prefix="clavenar-initrd-memory-") as directory:
             dtb = Path(directory) / "virt.dtb"
-            run([
-                "qemu-system-riscv64", "-machine", f"virt,dumpdtb={dtb}", "-smp", "1",
-                "-m", "128M", "-display", "none", "-serial", "none", "-nic", "none",
-            ], check=True, capture_output=True, timeout=5)
-            original = dtb.read_bytes()
-            total, structure, strings, reservations = unpack_from(">IIII", original, 4)
+            original = dump_virt_dtb(dtb)
+            total, structure, strings = unpack_from(">III", original, 4)
             archive = Path(directory) / "input.cpio"
             archive.write_bytes(newc_archive(((b"wasm/input.bin", b"firmware input"),)))
             args = ("-dtb", str(dtb), "-initrd", str(archive))
@@ -1228,12 +1238,8 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /initrd/input.bin", b"cannot open path")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
-            reserved = bytearray(original)
+            dtb.write_bytes(with_firmware_reservation(original, 0x82000000, 80 << 20))
             entry = pack(">QQ", 0x82000000, 80 << 20)
-            reserved[reservations:reservations] = entry
-            for position, offset in ((4, total), (8, structure), (12, strings)):
-                pack_into(">I", reserved, position, offset + len(entry))
-            dtb.write_bytes(reserved)
             with self.boot_shell(qemu_args=args):
                 self.expect_line("cat /initrd/input.bin", b"cannot open path")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
@@ -1263,6 +1269,16 @@ class GuestOnlyShellTest(unittest.TestCase):
             with self.boot_shell(qemu_args=args):
                 self.expect_line("cat /initrd/input.bin", b"cannot open path")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
+    def test_boot_stops_when_firmware_reserves_the_frame_pool(self):
+        with TemporaryDirectory(prefix="clavenar-frame-pool-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            dtb.write_bytes(with_firmware_reservation(dump_virt_dtb(dtb), 0x80200000, 16 << 20))
+            with closing(QemuShell(qemu_args=("-dtb", str(dtb)))) as shell:
+                output = shell.read_until(b"Boot frame pool is outside usable firmware RAM\r\n",
+                                          "reserved frame pool rejection")
+                self.assertNotIn(b"Sv39 paging enabled", output)
 
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"

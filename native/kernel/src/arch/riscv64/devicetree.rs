@@ -1,5 +1,6 @@
 use clavenar_kernel_portable::fdt::{DeviceTree, HEADER_BYTES, declared_size};
 use core::num::NonZeroU32;
+use core::ops::Range;
 use core::{ptr, slice};
 
 /// # Safety
@@ -10,6 +11,14 @@ pub(super) unsafe fn timebase_hz(blob: *const u8) -> Option<NonZeroU32> {
     let tree = unsafe { firmware_tree(blob) }?;
     let value = tree.property(b"cpus", b"timebase-frequency")?;
     NonZeroU32::new(u32::from_be_bytes(value.try_into().ok()?))
+}
+
+/// # Safety
+/// The pointer must be null or refer to the firmware's complete readable DTB.
+pub(crate) unsafe fn contains_ram(blob: *const u8, range: Range<usize>) -> bool {
+    // SAFETY: The caller supplies the complete firmware DTB.
+    unsafe { firmware_tree(blob) }
+        .is_some_and(|tree| tree.contains_ram(range.start as u64, range.end as u64))
 }
 
 /// # Safety

@@ -1,11 +1,11 @@
-use crate::arch::riscv64::{boot_payload, idle, initialize_timer, trap};
+use crate::arch::riscv64::{boot_payload, contains_ram, idle, initialize_timer, trap};
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::write_hex;
 use crate::drivers::virtio::console::{Console, probe_bridge};
 use crate::drivers::virtio::{net, rng};
 use crate::drivers::{plic, rtc, uart};
 use crate::fs::ramfs::RamFs;
-use crate::memory::frame::{FrameAllocator, boot_pool};
+use crate::memory::frame::{FrameAllocator, boot_pool, boot_pool_range};
 use crate::memory::sv39;
 use crate::memory::user_image;
 use crate::programs::{self, EXTERNAL_IMAGE_COUNT, EXTERNAL_IMAGE_INDEX};
@@ -26,6 +26,12 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     uart::write(b"timer timebase=");
     write_hex(hz as usize);
     uart::write(b" Hz\r\n");
+
+    // SAFETY: OpenSBI passes a readable DTB on the boot hart.
+    if !unsafe { contains_ram(dtb, boot_pool_range()) } {
+        uart::write(b"Boot frame pool is outside usable firmware RAM\r\n");
+        idle();
+    }
 
     // SAFETY: The boot hart probes the block transports before paging.
     let journals = unsafe { crate::boot_storage::Storage::discover() };
