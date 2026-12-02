@@ -417,7 +417,14 @@ impl Goals {
                 id,
                 source_goal,
                 review_sha256,
-            } => self.grant_publication_input(owner, id, &source_goal, &review_sha256),
+                archive_manifest_sha256,
+            } => self.grant_publication_input(
+                owner,
+                id,
+                &source_goal,
+                &review_sha256,
+                archive_manifest_sha256.as_deref(),
+            ),
             Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::Definitions {} => Reply::Definitions {

@@ -15,6 +15,7 @@ impl Goals {
         target: GoalId,
         source: &GoalId,
         review: &str,
+        archive: Option<&str>,
     ) -> Reply {
         let Some(goal) = self.goals.get(&target).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
@@ -47,16 +48,34 @@ impl Goals {
                 "the publication exceeds the goal input limit",
             );
         }
-        let root = match self.reviewed_root(&receipt) {
-            Ok(root) => root,
-            Err(error) => return error,
+        let contents = match archive {
+            Some(expected) => {
+                let store = self.store.as_ref().expect("loaded review has a store");
+                match store.recovered_publication(expected, &receipt) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        eprintln!("clavenard recovered publication: {error}");
+                        return Reply::error(
+                            ErrorCode::Conflict,
+                            "the archived publication differs or is unavailable",
+                        );
+                    }
+                }
+            }
+            None => {
+                let root = match self.reviewed_root(&receipt) {
+                    Ok(root) => root,
+                    Err(error) => return error,
+                };
+                match root.snapshot(&receipt) {
+                    Ok(bytes) => bytes,
+                    Err(error) => return publication_error(error),
+                }
+            }
         };
-        let contents = match root.snapshot(&receipt) {
-            Ok(contents) => contents,
-            Err(error) => return publication_error(error),
-        };
-        let origin = InputOrigin::Publication(PublicationSource::from_receipt(&receipt));
-        self.grant_input_data(owner, target, &contents, origin)
+        let mut origin = PublicationSource::from_receipt(&receipt);
+        origin.archive_manifest_sha256 = archive.map(str::to_owned);
+        self.grant_input_data(owner, target, &contents, InputOrigin::Publication(origin))
     }
 
     pub(super) fn stage_publication(

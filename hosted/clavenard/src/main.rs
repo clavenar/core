@@ -89,6 +89,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             let invalid = |detail| io::Error::new(io::ErrorKind::InvalidInput, detail);
             Ok(Operation::GoalGrantPublicationInput {
                 id: GoalId::try_from(target.clone()).map_err(invalid)?,
+                archive_manifest_sha256: None,
                 source_goal: GoalId::try_from(source.clone()).map_err(invalid)?,
                 review_sha256: digest.clone(),
             })

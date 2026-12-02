@@ -14,8 +14,9 @@ use crate::reflex::{self, ActionState, GrantObservation, Metrics, Rule, Watch, W
 use crate::sandbox::{InputReceipt, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -31,6 +32,7 @@ pub struct StoredGoal {
 
 pub struct Store {
     connection: Connection,
+    directory: File,
     _lock: File,
 }
 
@@ -38,6 +40,10 @@ impl Store {
     pub fn open(directory: &Path) -> io::Result<Self> {
         ensure_private_directory(directory)?;
         let lock = lock_directory(directory, "state.lock")?;
+        let directory_fd = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(directory)?;
         let path = directory.join("goals.sqlite3");
         open_private_file(&path)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -57,8 +63,17 @@ impl Store {
         tx.commit().map_err(io::Error::other)?;
         Ok(Self {
             connection,
+            directory: directory_fd,
             _lock: lock,
         })
+    }
+
+    pub fn recovered_publication(
+        &self,
+        expected: &str,
+        receipt: &Publication,
+    ) -> io::Result<Vec<u8>> {
+        crate::backup::recovered_publication(&self.directory, expected, receipt)
     }
 
     pub fn load(&self, owner: libc::uid_t) -> io::Result<Vec<StoredGoal>> {

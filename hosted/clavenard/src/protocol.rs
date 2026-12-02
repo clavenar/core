@@ -124,6 +124,7 @@ pub enum Operation {
         id: GoalId,
         source_goal: GoalId,
         review_sha256: String,
+        archive_manifest_sha256: Option<String>,
     },
     GoalGrantInput {
         id: GoalId,

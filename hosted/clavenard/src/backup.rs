@@ -2,6 +2,7 @@
 
 use crate::goals::{GoalId, MAX_GOALS};
 use crate::local::{lock_directory, verify_runtime};
+use crate::protocol::valid_sha256;
 use crate::publication::{self, FileIdentity, Publication, PublicationRoot, PublicationState};
 use crate::sandbox::read_regular;
 use crate::store::{APPLICATION_ID, SCHEMA_VERSION};
@@ -10,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 const DATABASE: &str = "goals.sqlite3";
@@ -190,6 +191,77 @@ pub fn restore(source: &Path, destination: &Path, expected: &str) -> io::Result<
     );
     write_directory(destination, &files)?;
     Ok(checked.receipt)
+}
+
+pub fn recovered_publication(
+    directory: &File,
+    expected: &str,
+    record: &Publication,
+) -> io::Result<Vec<u8>> {
+    if !valid_sha256(expected) || record.state != PublicationState::Published {
+        return Err(invalid(
+            "expected a published receipt and archive manifest SHA-256",
+        ));
+    }
+    let bytes = read_private_at(directory, RECOVERY_MANIFEST, MAX_MANIFEST_BYTES)?;
+    if digest(&bytes) != expected {
+        return Err(invalid(
+            "restored publication manifest differs from the requested backup",
+        ));
+    }
+    let backup: Backup = serde_json::from_slice(&bytes)?;
+    let wanted = ArchivedPublication::from_record(record);
+    if backup.version != 2
+        || backup.publication_directory.as_ref() != Some(&record.scope.directory)
+        || !backup.publications.contains(&wanted)
+    {
+        return Err(invalid(
+            "restored publication differs from its original approval",
+        ));
+    }
+    let bytes = read_private_at(directory, &wanted.filename(), u64::from(wanted.bytes))?;
+    if !record.scope.matches_output(&bytes) {
+        return Err(invalid(
+            "restored bytes differ from the approved publication",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn read_private_at(directory: &File, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+    let name = CString::new(name).map_err(io::Error::other)?;
+    // SAFETY: name is a terminated basename, and the directory remains open.
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: The successful open returned an owned descriptor.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let info = file.metadata()?;
+    if !info.is_file()
+        || info.uid() != directory.metadata()?.uid()
+        || info.mode() & 0o077 != 0
+        || info.nlink() != 1
+        || info.len() > limit
+    {
+        return Err(invalid(
+            "expected a private regular recovered publication file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(invalid(
+            "the recovered publication file grew beyond its limit",
+        ));
+    }
+    Ok(bytes)
 }
 
 pub fn extract(

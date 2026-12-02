@@ -54,12 +54,18 @@ pub struct PublicationSource {
     pub goal_id: GoalId,
     pub target: String,
     pub review_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_manifest_sha256: Option<String>,
 }
 
 impl PublicationSource {
     pub fn valid_for(&self, destination: &GoalId) -> bool {
         &self.goal_id != destination
             && valid_target(&self.target)
+            && self
+                .archive_manifest_sha256
+                .as_deref()
+                .is_none_or(crate::protocol::valid_sha256)
             && crate::protocol::valid_sha256(&self.review_sha256)
     }
 
@@ -73,6 +79,7 @@ impl PublicationSource {
         Self {
             goal_id: receipt.scope.id.clone(),
             target: receipt.scope.target.clone(),
+            archive_manifest_sha256: None,
             review_sha256: receipt.review_sha256.clone(),
         }
     }
