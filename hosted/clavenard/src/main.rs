@@ -438,6 +438,14 @@ fn verify_audit(
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--version".as_ref()) && args.next().is_none() {
+        println!(
+            "clavenard {} (protocol {})",
+            env!("CARGO_PKG_VERSION"),
+            protocol::VERSION
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     if command.as_deref() == Some("--help".as_ref()) && args.next().is_none() {
         println!("{USAGE}");
         return Ok(ExitCode::SUCCESS);
