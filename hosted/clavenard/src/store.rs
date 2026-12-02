@@ -2,7 +2,7 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
-use crate::ledger::{self, Reservation, ReserveError};
+use crate::ledger::{self, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use rusqlite::{Connection, OpenFlags, params};
@@ -185,6 +185,10 @@ impl Store {
         limit: u32,
     ) -> Result<Reservation, ReserveError> {
         ledger::reserve(&mut self.connection, goal, request_id, pin, tokens, limit)
+    }
+
+    pub fn model_budget(&self, goal: &GoalId, limit: Option<u32>) -> io::Result<ModelBudget> {
+        ledger::budget(&self.connection, goal, limit)
     }
 
     pub fn model_operation(&self, goal: &GoalId, request: &str) -> io::Result<Option<Reservation>> {

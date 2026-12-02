@@ -245,6 +245,7 @@ impl Goals {
                 tokens,
             } => self.reserve_model(owner, id, request_id, tokens),
             Operation::ModelCancel { id, request_id } => self.cancel_model(owner, id, &request_id),
+            Operation::ModelBudget { id } => self.model_budget(owner, id),
             Operation::ModelStatus { id, request_id } => self.model_status(owner, id, &request_id),
             Operation::GoalCreate {
                 name,
@@ -334,6 +335,29 @@ impl Goals {
         match store.cancel_model(&id, request_id) {
             Ok(Some(operation)) => Reply::ModelOperation { id, operation },
             Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
+            Err(error) => persistence_error(error),
+        }
+    }
+
+    fn model_budget(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        let Some(pin) = goal.summary.definition.as_ref() else {
+            return Reply::error(ErrorCode::InvalidState, "the goal has no model definition");
+        };
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "model reservations need durable state",
+            );
+        };
+        let limit = self
+            .definitions
+            .lookup(pin)
+            .map(|definition| definition.model_tokens);
+        match store.model_budget(&id, limit) {
+            Ok(budget) => Reply::ModelBudget { id, budget },
             Err(error) => persistence_error(error),
         }
     }

@@ -3,7 +3,7 @@
 use crate::cgroup::ResourceUsage;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::goals::{GoalId, GoalSummary};
-use crate::ledger::Reservation;
+use crate::ledger::{ModelBudget, Reservation};
 use crate::sandbox::{InputReceipt, SandboxInfo};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -33,6 +33,9 @@ pub enum Operation {
     ModelCancel {
         id: GoalId,
         request_id: String,
+    },
+    ModelBudget {
+        id: GoalId,
     },
     ModelStatus {
         id: GoalId,
@@ -97,6 +100,10 @@ pub enum Reply {
     },
     Definitions {
         agents: Vec<DefinitionInfo>,
+    },
+    ModelBudget {
+        id: GoalId,
+        budget: ModelBudget,
     },
     ModelOperation {
         id: GoalId,

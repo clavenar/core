@@ -26,6 +26,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
+       clavenard model ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard model ABSOLUTE_RUNTIME_DIR <status|cancel> GOAL REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
@@ -114,6 +115,9 @@ fn model_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation
             id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
             request_id: request_id.clone(),
             tokens: tokens.parse().map_err(|_| invalid())?,
+        }),
+        [verb, goal] if verb == "budget" => Ok(Operation::ModelBudget {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
         }),
         [verb, goal, request_id] if matches!(verb.as_str(), "status" | "cancel") => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;

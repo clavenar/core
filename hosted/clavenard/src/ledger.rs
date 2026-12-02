@@ -52,6 +52,38 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == 32 && crate::protocol::decode_hex(id, 16).is_some()
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelBudget {
+    pub charged_tokens: u32,
+    pub held_tokens: u32,
+    pub operations: u32,
+    pub maximum_operations: u32,
+    pub limit_tokens: Option<u32>,
+    pub available_tokens: Option<u32>,
+}
+
+pub fn budget(database: &Connection, goal: &GoalId, limit: Option<u32>) -> io::Result<ModelBudget> {
+    let (operations, charged_tokens, held_tokens): (u32, u32, u32) = database
+        .query_row(
+            "SELECT count(*), coalesce(sum(coalesce(charged_tokens,0)),0),
+                coalesce(sum(CASE WHEN charged_tokens IS NULL THEN reserved_tokens ELSE 0 END),0)
+         FROM model_operations WHERE goal_id=?1",
+            [goal.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(io::Error::other)?;
+    Ok(ModelBudget {
+        charged_tokens,
+        held_tokens,
+        operations,
+        maximum_operations: MAX_OPERATIONS,
+        limit_tokens: limit,
+        available_tokens: limit
+            .map(|limit| limit.saturating_sub(charged_tokens.saturating_add(held_tokens))),
+    })
+}
+
 pub fn reserve(
     database: &mut Connection,
     goal: &GoalId,
@@ -69,13 +101,12 @@ pub fn reserve(
         };
     }
 
-    let (count, spent): (u32, u32) = tx.query_row(
-        "SELECT count(*), coalesce(sum(coalesce(charged_tokens,reserved_tokens)),0)
-         FROM model_operations WHERE goal_id=?1",
-        [goal.as_str()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if count >= MAX_OPERATIONS || tokens > limit.saturating_sub(spent) {
+    let budget = budget(&tx, goal, Some(limit)).map_err(ReserveError::Storage)?;
+    if budget.operations >= budget.maximum_operations
+        || budget
+            .available_tokens
+            .is_none_or(|available| tokens > available)
+    {
         return Err(ReserveError::Limit);
     }
 

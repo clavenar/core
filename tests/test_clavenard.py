@@ -231,9 +231,14 @@ class ControlPlaneTest(unittest.TestCase):
             requests = "1" * 32, "2" * 32
             require(self.runtime, "model-reserve", "model-operation", id=goal,
                     request_id=requests[0], tokens=64)
+            before = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
+            self.assertEqual((before["limit_tokens"], before["charged_tokens"], before["held_tokens"],
+                              before["available_tokens"]), (64, 0, 64, 0))
             released = require(self.runtime, "model-cancel", "model-operation", id=goal,
                                request_id=requests[0])["operation"]
             self.assertEqual((released["state"], released["charged_tokens"]), ("cancelled", 0))
+            after = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
+            self.assertEqual((after["charged_tokens"], after["held_tokens"], after["available_tokens"]), (0, 0, 64))
             require(self.runtime, "model-reserve", "model-operation", id=goal,
                     request_id=requests[1], tokens=64)
             require(self.runtime, "goal-close", "goal", id=goal)
