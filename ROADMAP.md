@@ -222,6 +222,34 @@ covers QEMU and Linux on one host. Physical boards, new accelerators
 and multi-host operations require separate evidence.
 [Deployment verifier](README.md#verify-one-deployment-revision) · [Measured file plans](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines)
 
+## Core 0.9.399 qualification
+
+The release builds the RV64, AMD64 and Hosted packages independently and
+compares their Core revision, shared ABI and policy measurements. The
+QEMU evidence covers 153 native policy cases and 222 network cases
+across RV64 TCG, AMD64 TCG and AMD64 KVM. The native ABI check pins all
+78 syscall numbers and exercises the eleven released goal creation layouts.
+
+The rollout verifier checks upgrades from paired archives in four
+directions. It measures the original and updated compact journal,
+the retained extended tree, offline checkpoint inspection and resumed or
+cancelled checkpoints. It also checks the correct release selection
+and retained input receipts through Hosted install, migration and rollback.
+Archived releases cover both a schema migration and a same-schema switch.
+
+QEMU samples compare the write and flush counts for reviewed publication
+and checkpoint pause, resume and cancellation. The report also includes
+read-only inspection and the host elapsed time for each operation. The
+package gate covers the standalone organizer over Linux TAP, managed
+AMD64 optical and USB UEFI boot, Hosted Wasm and Hosted KVM, and the
+two-shard experiment using the approved firmware archive.
+[Deployment qualification](README.md#verify-one-deployment-revision) ·
+[QEMU journal measurements](docs/qemu-walkthroughs.md#measure-native-journal-device-work)
+
+This checkpoint covers the supported QEMU and Linux profiles on one
+host. Physical hardware qualification, accelerator and multi-host
+deployment, and the production release review remain open.
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64
