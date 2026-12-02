@@ -165,6 +165,13 @@ original guest, measured release, search helper, reviewer, monitor and
 native MCP result fingerprint. The offline consumer retains that
 provenance when it verifies the restored tree.
 
+The paired deployment check measures approved organizer bytes with the
+same Wasm module on RV64, AMD64 and Hosted. Hosted can preserve the
+native journal, archive and approval identities in a sealed input
+receipt. The same saved input can be reissued after an offline Hosted
+ledger backup and restore, using a fresh approval of the pinned native
+archive. [Transfer an approved organizer file](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

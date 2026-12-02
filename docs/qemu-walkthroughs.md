@@ -2093,6 +2093,28 @@ With a matching Hosted package, the paired verifier also accepts
 `--hosted-bundle`, `--hosted-sha256`, and `--bubblewrap`. Add
 `--json` to record the matched measurements.
 
+To use the approved bytes as Hosted stdin, set `restored_machine` to
+the directory of the restored and re-approved organizer tree.
+Use its tree digest for `tree_pin`. Set `guest_path` and `file_pin`
+from the tree inventory. Set `hosted_daemon` to the installed
+`clavenard` executable, `hosted_runtime` to the active runtime
+directory and `goal_id` to an existing ready Hosted goal.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
+  --export-tree "$restored_machine" --tree-sha256 "$tree_pin" \
+  --tree-file "$guest_path" --artifact-sha256 "$file_pin" \
+  --output "$out/approved.txt" > "$out/approved.json"
+"$hosted_daemon" goal "$hosted_runtime" grant-input "$goal_id" \
+  "$out/approved.txt" --native-tree-receipt "$out/approved.json"
+```
+
+The ledger records the selected path, file and journal digests,
+the original publisher, the approving machine and the backup digest.
+The operator checks the archive and approves the restored tree.
+Hosted checks the receipt and sealed stdin bytes. After a checkpoint
+claim, a new approval of the same archive can reissue the exact input.
+
 ### Call MCP across a Linux route
 
 Run the host commands from `core` in one Linux Bash session. This walkthrough
