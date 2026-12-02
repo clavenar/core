@@ -10,6 +10,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 
 from test_amd64 import boot_until, pci_disk
+from boot_bundle import boot_bundle, verify_release_files
 
 ISO_NAME = "clavenar-amd64-uefi.iso"
 
@@ -67,15 +68,16 @@ def verify_journal(image, code, initial_variables, directory, banner, template):
     assert journal.read_bytes() == frozen, "read-only recovery changed the journal"
 
 
-def verify_media(directory, code, initial_variables, revision=None, *, require_reproducible=False, usb=False):
-    run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=directory, check=True)
+def verify_media(directory, code, initial_variables, revision=None, *,
+                 require_reproducible=False, usb=False, manifest_sha256=None):
+    manifest, sums = verify_release_files(directory, manifest_sha256)
+    target, _, _, _, _, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
-    if metadata.get("target") != "x86_64-unknown-none" or (revision and metadata.get("git_revision") != revision):
+    if target != "amd64" or (revision and identity["revision"] != revision):
         raise ValueError("the UEFI bundle differs from its expected target or revision")
     image = directory / ISO_NAME
-    with image.open("rb") as source:
-        digest = file_digest(source, "sha256").hexdigest()
-    if metadata.get("boot_media") != {"file": ISO_NAME, "firmware": "uefi", "sha256": digest}:
+    digest = sums.get(ISO_NAME)
+    if digest is None or metadata.get("boot_media") != {"file": ISO_NAME, "firmware": "uefi", "sha256": digest}:
         raise ValueError("the UEFI image differs from its measured release metadata")
     if require_reproducible and metadata.get("boot_media_rebuild_verified") is not True:
         raise ValueError("the UEFI image requires a verified independent media build")
@@ -110,9 +112,10 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--firmware-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--firmware-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
+    parser.add_argument("--manifest-sha256", help="pin the exact AMD64 checksum manifest")
     parser.add_argument("--revision", help="expected full Git revision of the release")
     parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
     parser.add_argument("--usb", action="store_true", help="also boot the same image as USB mass storage")
     args = parser.parse_args()
     verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
-                 require_reproducible=args.require_reproducible, usb=args.usb)
+                 require_reproducible=args.require_reproducible, usb=args.usb, manifest_sha256=args.manifest_sha256)
