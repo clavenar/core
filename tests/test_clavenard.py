@@ -1705,16 +1705,16 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(authority.stat().st_mode), 0o600)
         self.assertEqual((restored / name).read_bytes(), (exports / "note.bin").read_bytes())
         carried = self.runtime / "carried"
-        carried.mkdir(mode=0o700)
-        for file in ("goals.sqlite3", "publication-recovery.json", name):
-            (carried / file).write_bytes((restored / file).read_bytes())
-            (carried / file).chmod(0o600)
-        inherited = {key: value for key, value in measured["backup"].items()
-                     if key not in ("publications", "publication_directory")}
-        inherited.update(version=3, inherited_manifest_sha256=pin)
-        encoded = json.dumps(inherited).encode()
-        (carried / "backup.json").write_bytes(encoded)
-        carried_pin = sha256(encoded).hexdigest()
+        rejected = run([DAEMON, "backup", restored, carried, "--preserve-archive", "0" * 64],
+                       capture_output=True, timeout=4)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(carried.exists())
+        captured_again = run([DAEMON, "backup", restored, carried, "--preserve-archive", pin],
+                             capture_output=True, timeout=4, check=True)
+        inherited = json.loads(captured_again.stdout)["backup"]
+        carried_pin = json.loads(captured_again.stdout)["manifest_sha256"]
+        self.assertEqual(inherited["version"], 3)
+        self.assertEqual(inherited["inherited_manifest_sha256"], pin)
         repeated = run([DAEMON, "verify-backup", carried, "--sha256", carried_pin],
                        capture_output=True, timeout=4, check=True)
         self.assertEqual(json.loads(repeated.stdout)["backup"], inherited)

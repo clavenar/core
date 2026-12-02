@@ -93,53 +93,53 @@ pub struct Receipt {
     backup: Backup,
 }
 
+pub enum PublicationSelection<'a> {
+    Ledger,
+    Live(&'a Path),
+    Recovered(&'a str),
+}
+
 pub fn capture(
     state: &Path,
     destination: &Path,
-    published_root: Option<&Path>,
+    selection: PublicationSelection<'_>,
 ) -> io::Result<Receipt> {
     verify_runtime(state)?;
     let _lock = lock_directory(state, "state.lock")?;
     let path = state.join(DATABASE);
     let bytes = read_regular(&path, MAX_DATABASE_BYTES)?;
     let (mut backup, database) = describe(&path, &bytes)?;
-    let mut payloads = Vec::new();
-    if let Some(directory) = published_root {
-        verify_runtime(directory)?;
-        let root = PublicationRoot::open(directory)?;
-        let ids = published_ids(&database)?;
-        for id in ids {
-            let Some(receipt) = publication::get(&database, &id)? else {
-                continue;
-            };
-            if !root.matches(&receipt.scope) {
-                continue;
+    let mut recovered_manifest = None;
+    let payloads = match selection {
+        PublicationSelection::Ledger => Vec::new(),
+        PublicationSelection::Recovered(expected) => {
+            if !valid_sha256(expected) {
+                return Err(invalid("expected a lowercase publication archive SHA-256"));
             }
-            if receipt.state == PublicationState::Publishing {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "recover the Hosted publication before archiving its directory",
-                ));
-            }
-            if receipt.state == PublicationState::Published {
-                let metadata = ArchivedPublication::from_record(&receipt);
-                payloads.push(Payload {
-                    filename: metadata.filename(),
-                    contents: root.snapshot(&receipt)?,
-                });
-                backup.publication_directory = Some(receipt.scope.directory);
-                backup.publications.push(metadata);
-            }
+            let directory = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(state)?;
+            let recovered = read_recovery(&database, expected, |name, limit| {
+                read_private_at(&directory, name, limit)
+            })?;
+            backup.version = 3;
+            backup.inherited_manifest_sha256 = Some(expected.to_owned());
+            recovered_manifest = Some(recovered.manifest);
+            recovered.payloads
         }
-        if !backup.publications.is_empty() {
-            backup.version = 2;
+        PublicationSelection::Live(directory) => {
+            capture_publications(&database, &mut backup, directory)?
         }
-    }
+    };
     let manifest = serde_json::to_vec(&backup)?;
     let mut files = vec![
         (DATABASE, bytes.as_slice()),
         (MANIFEST, manifest.as_slice()),
     ];
+    if let Some(recovered) = &recovered_manifest {
+        files.push((RECOVERY_MANIFEST, recovered.as_slice()));
+    }
     files.extend(
         payloads
             .iter()
@@ -150,6 +150,44 @@ pub fn capture(
         manifest_sha256: digest(&manifest),
         backup,
     })
+}
+
+fn capture_publications(
+    database: &Connection,
+    backup: &mut Backup,
+    directory: &Path,
+) -> io::Result<Vec<Payload>> {
+    let mut payloads = Vec::new();
+    verify_runtime(directory)?;
+    let root = PublicationRoot::open(directory)?;
+    let ids = published_ids(database)?;
+    for id in ids {
+        let Some(receipt) = publication::get(database, &id)? else {
+            continue;
+        };
+        if !root.matches(&receipt.scope) {
+            continue;
+        }
+        if receipt.state == PublicationState::Publishing {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "recover the Hosted publication before archiving its directory",
+            ));
+        }
+        if receipt.state == PublicationState::Published {
+            let metadata = ArchivedPublication::from_record(&receipt);
+            payloads.push(Payload {
+                filename: metadata.filename(),
+                contents: root.snapshot(&receipt)?,
+            });
+            backup.publication_directory = Some(receipt.scope.directory);
+            backup.publications.push(metadata);
+        }
+    }
+    if !backup.publications.is_empty() {
+        backup.version = 2;
+    }
+    Ok(payloads)
 }
 
 fn published_ids(database: &Connection) -> io::Result<Vec<GoalId>> {

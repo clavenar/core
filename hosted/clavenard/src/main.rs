@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE | --sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
-       clavenard backup STATE_DIRECTORY NEW_BACKUP_DIRECTORY [--publish-dir DIRECTORY]
+       clavenard backup STATE_DIRECTORY NEW_BACKUP_DIRECTORY [--publish-dir DIRECTORY | --preserve-archive HASH]
        clavenard extract-publication BACKUP GOAL_ID NEW_FILE --sha256 HASH --review-sha256 HASH
        clavenard verify-backup DIRECTORY --sha256 HASH
        clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
@@ -530,18 +530,32 @@ fn run() -> io::Result<ExitCode> {
                 .next()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?;
             let current = std::env::current_dir()?;
-            let published_root = match (args.next(), args.next(), args.next()) {
-                (None, None, None) => None,
+            use backup::PublicationSelection;
+            let source = args.next();
+            let value = args.next();
+            let published_root;
+            let selection = match (source.as_deref(), value.as_deref(), args.next()) {
+                (None, None, None) => PublicationSelection::Ledger,
                 (Some(flag), Some(path), None) if flag == "--publish-dir" => {
-                    Some(current.join(path))
+                    published_root = current.join(path);
+                    PublicationSelection::Live(&published_root)
+                }
+                (Some(flag), Some(pin), None) if flag == "--preserve-archive" => {
+                    PublicationSelection::Recovered(
+                        pin.to_str()
+                            .filter(|pin| protocol::valid_sha256(pin))
+                            .ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "expected the original backup SHA-256",
+                                )
+                            })?,
+                    )
                 }
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
             };
-            let receipt = backup::capture(
-                &current.join(runtime),
-                &current.join(output),
-                published_root.as_deref(),
-            )?;
+            let receipt =
+                backup::capture(&current.join(runtime), &current.join(output), selection)?;
             println!("{}", serde_json::to_string(&receipt)?);
             return Ok(ExitCode::SUCCESS);
         }
