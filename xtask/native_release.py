@@ -159,13 +159,20 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         metadata["portable_worker_sha256"] = worker_pin
         if rebuild_verified:
             with TemporaryDirectory(prefix="clavenar-wasm-rebuild-") as rebuild_dir:
+                rebuilt_assets = []
                 for fixture, module in modules.items():
                     second = portable_module(Path(rebuild_dir), fixture)
-                    if module.read_bytes() != second.read_bytes():
+                    rebuilt = second.read_bytes()
+                    if module.read_bytes() != rebuilt:
                         raise SystemExit(f"{module.name} differs from an independent release build.")
+                    rebuilt_assets.append((f"wasm/{module.name}".encode("ascii"), rebuilt))
                 second_worker = build_cargo_example(Path(rebuild_dir) / "cargo", "wasm_const", target=TARGETS[arch]).read_bytes()
                 if worker != second_worker:
                     raise SystemExit("The portable worker differs from an independent release build.")
+                rebuilt_assets.append((f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input))
+                if archive != newc_archive(((b"external.elf", second_worker), *rebuilt_assets)):
+                    raise SystemExit("The portable initrd differs from an independent release build.")
+            metadata["portable_initrd_rebuild_verified"] = True
         if uefi_media:
             source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
             media_options = {"source_date": source_date, "revision": revision}
