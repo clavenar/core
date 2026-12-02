@@ -8,13 +8,14 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARGUMENTS: usize = 16;
 const MAX_ARG_BYTES: usize = 256;
+const OUTPUT_LIMIT: usize = 4096;
 const WALL_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
@@ -104,7 +105,7 @@ impl Sandbox {
         command
             .env_clear()
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .args([
                 "--unshare-user",
@@ -140,10 +141,21 @@ impl Sandbox {
             });
         }
         let child = command.spawn()?;
-        Ok(Run {
+        let mut run = Run {
             child,
             deadline: Instant::now() + WALL_LIMIT,
-        })
+            stdout: None,
+            output: Vec::new(),
+        };
+        let stdout = run.child.stdout.take().expect("piped stdout");
+        let fd = stdout.as_raw_fd();
+        // SAFETY: fd is the live reader end of the pipe.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        run.stdout = Some(stdout);
+        Ok(run)
     }
 }
 
@@ -199,13 +211,16 @@ fn seal_image(bytes: &[u8]) -> io::Result<File> {
 }
 
 pub enum Completion {
-    Exit(Option<i32>),
+    Exit { code: Option<i32>, stdout: Vec<u8> },
     Deadline,
+    OutputLimit,
 }
 
 pub struct Run {
     child: Child,
     deadline: Instant,
+    stdout: Option<ChildStdout>,
+    output: Vec<u8>,
 }
 
 impl Run {
@@ -222,14 +237,45 @@ impl Run {
     }
 
     pub fn poll(&mut self) -> io::Result<Option<Completion>> {
+        if self.read_output()? {
+            self.terminate()?;
+            return Ok(Some(Completion::OutputLimit));
+        }
         if let Some(status) = self.child.try_wait()? {
-            return Ok(Some(Completion::Exit(status.code())));
+            if self.read_output()? {
+                return Ok(Some(Completion::OutputLimit));
+            }
+            return Ok(Some(Completion::Exit {
+                code: status.code(),
+                stdout: std::mem::take(&mut self.output),
+            }));
         }
         if Instant::now() >= self.deadline {
             self.terminate()?;
             return Ok(Some(Completion::Deadline));
         }
         Ok(None)
+    }
+
+    fn read_output(&mut self) -> io::Result<bool> {
+        let Some(stdout) = self.stdout.as_mut() else {
+            return Ok(false);
+        };
+        let mut buffer = [0; 1024];
+        loop {
+            let count = buffer.len().min(OUTPUT_LIMIT + 1 - self.output.len());
+            match stdout.read(&mut buffer[..count]) {
+                Ok(0) => {
+                    self.stdout = None;
+                    return Ok(false);
+                }
+                Ok(read) if self.output.len() + read > OUTPUT_LIMIT => return Ok(true),
+                Ok(read) => self.output.extend_from_slice(&buffer[..read]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 

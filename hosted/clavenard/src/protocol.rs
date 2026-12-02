@@ -25,6 +25,7 @@ pub enum Operation {
     GoalList {},
     GoalStatus { id: GoalId },
     GoalStart { id: GoalId },
+    GoalResult { id: GoalId },
     GoalCancel { id: GoalId },
     GoalClose { id: GoalId },
 }
@@ -46,6 +47,10 @@ pub enum Reply {
     },
     Goal {
         goal: GoalSummary,
+    },
+    GoalResult {
+        id: GoalId,
+        stdout_hex: String,
     },
     GoalForgotten {
         id: GoalId,

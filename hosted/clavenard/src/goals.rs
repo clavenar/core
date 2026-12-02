@@ -19,12 +19,16 @@ impl GoalId {
     fn random() -> io::Result<Self> {
         let mut bytes = [0u8; 16];
         File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        let mut id = String::with_capacity(32);
-        for byte in bytes {
-            write!(id, "{byte:02x}").expect("writing to a String");
-        }
-        Ok(Self(id))
+        Ok(Self(hex(&bytes)))
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(encoded, "{byte:02x}").expect("writing to a String");
+    }
+    encoded
 }
 
 impl TryFrom<String> for GoalId {
@@ -60,6 +64,7 @@ pub enum GoalState {
     Succeeded,
     Failed,
     TimedOut,
+    OutputLimit,
     Cancelled,
     Closed,
 }
@@ -68,6 +73,7 @@ struct Goal {
     owner: libc::uid_t,
     summary: GoalSummary,
     run: Option<Run>,
+    output: Option<Vec<u8>>,
 }
 
 pub struct Goals {
@@ -94,9 +100,19 @@ impl Goals {
             };
             let (state, exit_code) = match run.poll() {
                 Ok(None) => continue,
-                Ok(Some(Completion::Exit(Some(0)))) => (GoalState::Succeeded, Some(0)),
-                Ok(Some(Completion::Exit(code))) => (GoalState::Failed, code),
+                Ok(Some(Completion::Exit { code, stdout })) => {
+                    goal.output = Some(stdout);
+                    (
+                        if code == Some(0) {
+                            GoalState::Succeeded
+                        } else {
+                            GoalState::Failed
+                        },
+                        code,
+                    )
+                }
                 Ok(Some(Completion::Deadline)) => (GoalState::TimedOut, None),
+                Ok(Some(Completion::OutputLimit)) => (GoalState::OutputLimit, None),
                 Err(error) => {
                     eprintln!("clavenard worker supervision: {error}");
                     (GoalState::Failed, None)
@@ -115,6 +131,7 @@ impl Goals {
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
+            Operation::GoalResult { id } => self.result(owner, id),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::GoalCreate { name } => self.create(owner, name),
             Operation::GoalClose { id } => self.close(owner, &id),
@@ -157,6 +174,7 @@ impl Goals {
             owner,
             summary: summary.clone(),
             run: None,
+            output: None,
         });
         Reply::Goal { goal: summary }
     }
@@ -259,6 +277,19 @@ impl Goals {
             .map(|goal| goal.summary.clone())
             .collect();
         Reply::GoalList { goals }
+    }
+
+    fn result(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        match &goal.output {
+            Some(stdout) => Reply::GoalResult {
+                id,
+                stdout_hex: hex(stdout),
+            },
+            None => Reply::error(ErrorCode::InvalidState, "the goal has no captured result"),
+        }
     }
 
     fn status(&self, owner: libc::uid_t, id: &GoalId) -> Reply {
