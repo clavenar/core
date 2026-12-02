@@ -703,9 +703,7 @@ impl RamFs {
         }
         let parent = policy.directory;
         let index = self
-            .writable
-            .iter()
-            .position(Option::is_none)
+            .vacant_writable_file()
             .ok_or(RenameDenial::NoFileSlots)?;
         if self.destination_taken(parent, basename, index, policy) {
             return Err(RenameDenial::DestinationExists);

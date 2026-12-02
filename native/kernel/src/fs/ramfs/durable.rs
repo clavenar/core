@@ -3,8 +3,9 @@ pub(crate) use clv_abi::goal::RenameJournalFormat;
 use core::num::NonZeroU64;
 
 use super::{
-    BOOT_FILES, DIRECTORY_COUNT, Directory, DirectoryId, GUEST_ONLY_FILE_NAME, NAME_LIMIT, Name,
-    Node, RamFs, Revision, WRITABLE_FILE_CAPACITY, WRITABLE_FILE_COUNT, WritableFile,
+    BOOT_FILES, DIRECTORY_COUNT, Directory, DirectoryId, GUEST_ONLY_FILE_NAME, LEGACY_FILE_COUNT,
+    NAME_LIMIT, Name, Node, RamFs, Revision, WRITABLE_FILE_CAPACITY, WRITABLE_FILE_COUNT,
+    WritableFile,
 };
 
 const LENGTH_BYTES: usize = size_of::<u16>();
@@ -137,7 +138,7 @@ impl SavedFiles {
             | RenameJournalFormat::TreeWithRevision
             | RenameJournalFormat::FullTree => decode_length(payload)?,
         };
-        if count > files.len() || (count == 0 && !format.records_batch_digest()) {
+        if count > LEGACY_FILE_COUNT || (count == 0 && !format.records_batch_digest()) {
             return None;
         }
         if format.supports_directories() {

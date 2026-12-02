@@ -9,7 +9,8 @@ pub(crate) use rename::{
     StagedFileChanges,
 };
 
-const WRITABLE_FILE_COUNT: usize = 4;
+const LEGACY_FILE_COUNT: usize = 4;
+const WRITABLE_FILE_COUNT: usize = 8;
 const DIRECTORY_COUNT: usize = 4;
 const NAME_LIMIT: usize = 64;
 const CWD_PATH_CAPACITY: usize = DIRECTORY_COUNT * (NAME_LIMIT + 1);
@@ -230,6 +231,7 @@ impl Revision {
 pub(crate) struct RamFs {
     initrd: InitrdAssets,
     directories: [Option<Directory>; DIRECTORY_COUNT],
+    writable_file_limit: usize,
     writable: [Option<WritableFile>; WRITABLE_FILE_COUNT],
     durable_files: [Option<durable::SavedFile>; WRITABLE_FILE_COUNT],
     durable_directories: [bool; DIRECTORY_COUNT],
@@ -243,6 +245,7 @@ impl RamFs {
         Self {
             initrd: InitrdAssets::empty(),
             directories: [const { None }; DIRECTORY_COUNT],
+            writable_file_limit: LEGACY_FILE_COUNT,
             writable: [const { None }; WRITABLE_FILE_COUNT],
             durable_files: [const { None }; WRITABLE_FILE_COUNT],
             durable_directories: [false; DIRECTORY_COUNT],
@@ -342,12 +345,18 @@ impl RamFs {
         }
 
         let guest_only = write_policy?;
-        let index = self.writable.iter().position(Option::is_none)?;
+        let index = self.vacant_writable_file()?;
         let mut file = WritableFile::new(parent, name, guest_only)?;
         self.revision.advance()?;
         file.last_modified = self.revision;
         self.writable[index] = Some(file);
         Some(Node::WritableFile(index))
+    }
+
+    fn vacant_writable_file(&self) -> Option<usize> {
+        self.writable[..self.writable_file_limit]
+            .iter()
+            .position(Option::is_none)
     }
 
     fn mkdir(&mut self, cwd: DirectoryId, path: &[u8]) -> Option<usize> {
@@ -617,14 +626,16 @@ impl RamFs {
                 && self.boot_file_visible(file))
             .then_some(file.name)
         });
-        let file_names = self.writable.iter().map(|slot| {
-            let file = slot.as_ref().filter(|file| {
-                file.linked
-                    && file.parent == parent
-                    && (show_protected || !file.requires_guest_only)
-            })?;
-            Some(file.name.as_bytes())
-        });
+        let file_names = self.writable[..self.writable_file_limit]
+            .iter()
+            .map(|slot| {
+                let file = slot.as_ref().filter(|file| {
+                    file.linked
+                        && file.parent == parent
+                        && (show_protected || !file.requires_guest_only)
+                })?;
+                Some(file.name.as_bytes())
+            });
         let directory_names = self.directories.iter().map(|slot| {
             let dir = slot.as_ref().filter(|dir| dir.parent == parent)?;
             Some(dir.name.as_bytes())
