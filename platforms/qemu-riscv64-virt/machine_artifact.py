@@ -738,6 +738,10 @@ def select_tree_file(base, path, tree):
 def export_tree(directory, digest, destination):
     image, machine = approved_tree(directory, digest)
     tree = machine["tree"]
+    publication = organizer_publication(image, machine)
     install_verified(destination, image, lambda path: verified_tree(path, tree, machine["storage"]), 0o600)
-    return {"machine_id": machine["machine_id"], "sha256": digest, "bytes": len(image),
-            "generation": tree["generation"], "batch_sha256": tree["batch_sha256"]}
+    exported = {"machine_id": machine["machine_id"], "sha256": digest, "bytes": len(image),
+                "generation": tree["generation"], "batch_sha256": tree["batch_sha256"]}
+    if publication is not None:
+        exported["publication"] = publication
+    return exported
