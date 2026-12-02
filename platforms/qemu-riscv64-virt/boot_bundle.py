@@ -195,6 +195,11 @@ def boot_bundle(directory, expected=None, *, verify_files=False):
         if type(support) is not int or support != 1:
             raise ValueError("unrecognized protected Wasm audit representation")
         release["protected_wasm_reply"] = support
+    if "offline_goal_policy" in metadata:
+        policy = metadata["offline_goal_policy"]
+        if type(policy) is not int or policy != 1:
+            raise ValueError("unrecognized native offline goal policy version")
+        release["offline_goal_policy"] = policy
     if "reflex_recipe" in metadata:
         if type(metadata["reflex_recipe"]) is not int or metadata["reflex_recipe"] != 1:
             raise ValueError("unrecognized native reflex recipe version")
