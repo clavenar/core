@@ -1066,7 +1066,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             files = (
                 (b"wasm/const-v2.wasm", module), (b"wasm/stdin.bin", b"boot input\r\n"),
                 (b"wasm/input_2.bin", b""), (b"wasm/data.dat", b"constant"), (b"wasm/status.wasm", module),
-                (b"wasm/rank.wasm", module),
+                (b"wasm/rank.wasm", module), (b"wasm/words.wasm", module),
             )
             tree = bytearray(newc_archive(((b"wasm/", b""), *files)))
             tree[14:22] = b"000041ed"  # Directory with mode 0755.
@@ -1078,6 +1078,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("ls /initrd", b"data.dat")
                 self.expect_line("ls /initrd", b"status.wasm")
                 self.expect_line("ls /initrd", b"rank.wasm")
+                self.expect_line("ls /initrd", b"words.wasm")
                 self.expect_line("cat /initrd/stdin.bin", b"boot input")
                 self.expect_line("write --hex /initrd/const-v2.wasm 41", b"cannot open path")
                 self.expect_line("write --hex /initrd/new.bin 41", b"cannot open path")
