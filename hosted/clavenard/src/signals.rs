@@ -5,6 +5,12 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 
+pub enum Wake {
+    Connection,
+    WorkerTick,
+    Shutdown,
+}
+
 pub struct Shutdown(OwnedFd);
 
 impl Shutdown {
@@ -31,7 +37,8 @@ impl Shutdown {
         }
     }
 
-    pub fn wait_for_connection(&self, listener: &UnixListener) -> io::Result<bool> {
+    pub fn wait(&self, listener: &UnixListener, workers_running: bool) -> io::Result<Wake> {
+        let timeout = if workers_running { 20 } else { -1 };
         let mut descriptors = [
             libc::pollfd {
                 fd: self.0.as_raw_fd(),
@@ -46,14 +53,17 @@ impl Shutdown {
         ];
         loop {
             // SAFETY: descriptors contains both readable and writable pollfd entries.
-            if unsafe {
+            let ready = unsafe {
                 libc::poll(
                     descriptors.as_mut_ptr(),
                     descriptors.len() as libc::nfds_t,
-                    -1,
+                    timeout,
                 )
-            } < 0
-            {
+            };
+            if ready == 0 {
+                return Ok(Wake::WorkerTick);
+            }
+            if ready < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
                     continue;
@@ -61,10 +71,10 @@ impl Shutdown {
                 return Err(error);
             }
             if descriptors[0].revents & libc::POLLIN != 0 {
-                return Ok(false);
+                return Ok(Wake::Shutdown);
             }
             if descriptors[1].revents & libc::POLLIN != 0 {
-                return Ok(true);
+                return Ok(Wake::Connection);
             }
             return Err(io::Error::other(
                 "control listener or shutdown descriptor became unavailable",

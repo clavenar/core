@@ -2,6 +2,7 @@ mod goals;
 mod local;
 mod protocol;
 
+mod sandbox;
 mod signals;
 
 use goals::GoalId;
@@ -11,9 +12,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: clavenard <serve|features> ABSOLUTE_RUNTIME_DIR
+const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE]
+       clavenard features ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME
-       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -28,6 +30,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
             match action.as_str() {
+                "start" => Ok(Operation::GoalStart { id }),
                 "status" => Ok(Operation::GoalStatus { id }),
                 "close" => Ok(Operation::GoalClose { id }),
                 "forget" => Ok(Operation::GoalForget { id }),
@@ -61,8 +64,13 @@ fn run() -> io::Result<ExitCode> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     };
     let operation = match command.as_deref().and_then(|value| value.to_str()) {
-        Some("serve") if args.next().is_none() => {
-            local::serve(&runtime)?;
+        Some("serve") => {
+            let profile = match (args.next(), args.next(), args.next()) {
+                (None, None, None) => None,
+                (Some(flag), Some(path), None) if flag == "--sandbox" => Some(PathBuf::from(path)),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+            };
+            local::serve(&runtime, profile.as_deref())?;
             return Ok(ExitCode::SUCCESS);
         }
         Some("features") if args.next().is_none() => Operation::Features {},

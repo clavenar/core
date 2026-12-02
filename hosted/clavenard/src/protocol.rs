@@ -1,6 +1,7 @@
 //! Versioned requests and replies on the local control socket.
 
 use crate::goals::{GoalId, GoalSummary};
+use crate::sandbox::SandboxInfo;
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read, Write};
 
@@ -23,6 +24,7 @@ pub enum Operation {
     GoalForget { id: GoalId },
     GoalList {},
     GoalStatus { id: GoalId },
+    GoalStart { id: GoalId },
     GoalClose { id: GoalId },
 }
 
@@ -36,11 +38,24 @@ pub struct Response {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Reply {
-    Features { backend: String },
-    Goal { goal: GoalSummary },
-    GoalForgotten { id: GoalId },
-    GoalList { goals: Vec<GoalSummary> },
-    Error { code: ErrorCode, message: String },
+    Features {
+        backend: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sandbox: Option<SandboxInfo>,
+    },
+    Goal {
+        goal: GoalSummary,
+    },
+    GoalForgotten {
+        id: GoalId,
+    },
+    GoalList {
+        goals: Vec<GoalSummary>,
+    },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

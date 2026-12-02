@@ -1,0 +1,232 @@
+//! Launch the operator-pinned Linux worker in a private namespace.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const MAX_PROFILE_BYTES: u64 = 4096;
+const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ARGUMENTS: usize = 16;
+const MAX_ARG_BYTES: usize = 256;
+const WALL_LIMIT: Duration = Duration::from_secs(3);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    version: u16,
+    launcher: PathBuf,
+    worker: Worker,
+    #[serde(default)]
+    arguments: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Worker {
+    file: PathBuf,
+    sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxInfo {
+    profile: String,
+    worker_sha256: String,
+}
+
+pub struct Sandbox {
+    launcher: PathBuf,
+    image: File,
+    arguments: Vec<String>,
+    info: SandboxInfo,
+}
+
+impl Sandbox {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        // SAFETY: geteuid has no arguments.
+        if unsafe { libc::geteuid() } == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "run the Hosted sandbox as a non-root user",
+            ));
+        }
+        let profile: Profile = serde_json::from_slice(&read_regular(path, MAX_PROFILE_BYTES)?)?;
+        if profile.version != 1
+            || !profile.launcher.is_absolute()
+            || !profile.launcher.metadata()?.is_file()
+            || profile.arguments.len() > MAX_ARGUMENTS
+            || profile
+                .arguments
+                .iter()
+                .any(|arg| arg.len() > MAX_ARG_BYTES || arg.contains('\0'))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid static worker profile",
+            ));
+        }
+
+        let bytes = read_regular(&profile.worker.file, MAX_IMAGE_BYTES)?;
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        if digest != profile.worker.sha256 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "worker SHA-256 differs from the profile",
+            ));
+        }
+        Ok(Self {
+            launcher: profile.launcher,
+            image: seal_image(&bytes)?,
+            arguments: profile.arguments,
+            info: SandboxInfo {
+                profile: "linux-static-v1".into(),
+                worker_sha256: digest,
+            },
+        })
+    }
+
+    pub fn info(&self) -> SandboxInfo {
+        self.info.clone()
+    }
+
+    pub fn spawn(&self) -> io::Result<Run> {
+        // Opening the sealed inode again gives each launch its own cursor.
+        let image = File::open(format!("/proc/self/fd/{}", self.image.as_raw_fd()))?;
+        let image_fd = image.as_raw_fd();
+        let mut command = Command::new(&self.launcher);
+        command
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .args([
+                "--unshare-user",
+                "--disable-userns",
+                "--assert-userns-disabled",
+                "--unshare-pid",
+                "--unshare-net",
+                "--unshare-uts",
+                "--unshare-ipc",
+                "--unshare-cgroup",
+                "--cap-drop",
+                "ALL",
+                "--die-with-parent",
+                "--new-session",
+                "--clearenv",
+                "--perms",
+                "0555",
+                "--ro-bind-data",
+            ])
+            .arg(image_fd.to_string())
+            .args([
+                "/worker", "--dir", "/work", "--chdir", "/work", "--", "/worker",
+            ])
+            .args(&self.arguments);
+
+        // SAFETY: The child applies only fcntl to the still-open image descriptor.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(image_fd, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn()?;
+        Ok(Run {
+            child,
+            deadline: Instant::now() + WALL_LIMIT,
+        })
+    }
+}
+
+fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    if !path.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "profile paths must be absolute",
+        ));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file() || info.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file within the profile limit",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.is_empty() || bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "profile input has an invalid length",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn seal_image(bytes: &[u8]) -> io::Result<File> {
+    // SAFETY: The name is terminated and the new descriptor has a single owner.
+    let fd = unsafe {
+        libc::memfd_create(
+            c"clavenar-worker".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: memfd_create returned a new descriptor.
+    let mut image = unsafe { File::from_raw_fd(fd) };
+    image.write_all(bytes)?;
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    // SAFETY: The descriptor refers to the memfd created above.
+    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(image)
+}
+
+pub enum Completion {
+    Exit(Option<i32>),
+    Deadline,
+}
+
+pub struct Run {
+    child: Child,
+    deadline: Instant,
+}
+
+impl Run {
+    pub fn poll(&mut self) -> io::Result<Option<Completion>> {
+        if let Some(status) = self.child.try_wait()? {
+            return Ok(Some(Completion::Exit(status.code())));
+        }
+        if Instant::now() >= self.deadline {
+            self.child.kill()?;
+            self.child.wait()?;
+            return Ok(Some(Completion::Deadline));
+        }
+        Ok(None)
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}

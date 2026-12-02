@@ -2,7 +2,8 @@
 
 use crate::goals::Goals;
 use crate::protocol::{self, Operation, Reply, Request, Response, VERSION};
-use crate::signals::Shutdown;
+use crate::sandbox::Sandbox;
+use crate::signals::{Shutdown, Wake};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, BufReader, Read};
 use std::os::fd::AsRawFd;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 const SOCKET_NAME: &str = "clavenard.sock";
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn serve(runtime: &Path) -> io::Result<()> {
+pub fn serve(runtime: &Path, profile: Option<&Path>) -> io::Result<()> {
     if !runtime.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -28,13 +29,21 @@ pub fn serve(runtime: &Path) -> io::Result<()> {
     }
     verify_runtime(runtime)?;
     let shutdown = Shutdown::register()?;
+    let sandbox = profile.map(Sandbox::load).transpose()?;
     let endpoint = Endpoint::bind(runtime)?;
+    let mut goals = Goals::new(sandbox);
 
-    let mut goals = Goals::default();
-    while shutdown.wait_for_connection(&endpoint.listener)? {
-        let (connection, _) = endpoint.listener.accept()?;
-        if let Err(error) = serve_connection(connection, &mut goals) {
-            eprintln!("clavenard control connection: {error}");
+    loop {
+        goals.reap();
+        match shutdown.wait(&endpoint.listener, goals.has_running())? {
+            Wake::Shutdown => break,
+            Wake::WorkerTick => {}
+            Wake::Connection => {
+                let (connection, _) = endpoint.listener.accept()?;
+                if let Err(error) = serve_connection(connection, &mut goals) {
+                    eprintln!("clavenard control connection: {error}");
+                }
+            }
         }
     }
     Ok(())

@@ -1,6 +1,7 @@
 //! Owned goal records for the Linux control plane.
 
 use crate::protocol::{ErrorCode, Operation, Reply};
+use crate::sandbox::{Completion, Run, Sandbox};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -47,31 +48,72 @@ pub struct GoalSummary {
     pub id: GoalId,
     pub name: String,
     pub state: GoalState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GoalState {
     Ready,
+    Running,
+    Succeeded,
+    Failed,
+    TimedOut,
     Closed,
 }
 
 struct Goal {
     owner: libc::uid_t,
     summary: GoalSummary,
+    run: Option<Run>,
 }
 
-#[derive(Default)]
 pub struct Goals {
     goals: BTreeMap<GoalId, Goal>,
+    sandbox: Option<Sandbox>,
 }
 
 impl Goals {
+    pub fn new(sandbox: Option<Sandbox>) -> Self {
+        Self {
+            goals: BTreeMap::new(),
+            sandbox,
+        }
+    }
+
+    pub fn has_running(&self) -> bool {
+        self.goals.values().any(|goal| goal.run.is_some())
+    }
+
+    pub fn reap(&mut self) {
+        for goal in self.goals.values_mut() {
+            let Some(run) = goal.run.as_mut() else {
+                continue;
+            };
+            let (state, exit_code) = match run.poll() {
+                Ok(None) => continue,
+                Ok(Some(Completion::Exit(Some(0)))) => (GoalState::Succeeded, Some(0)),
+                Ok(Some(Completion::Exit(code))) => (GoalState::Failed, code),
+                Ok(Some(Completion::Deadline)) => (GoalState::TimedOut, None),
+                Err(error) => {
+                    eprintln!("clavenard worker supervision: {error}");
+                    (GoalState::Failed, None)
+                }
+            };
+            goal.run = None;
+            goal.summary.state = state;
+            goal.summary.exit_code = exit_code;
+        }
+    }
+
     pub fn handle(&mut self, owner: libc::uid_t, operation: Operation) -> Reply {
         match operation {
             Operation::Features {} => Reply::Features {
                 backend: "linux".into(),
+                sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
+            Operation::GoalStart { id } => self.start(owner, &id),
             Operation::GoalCreate { name } => self.create(owner, name),
             Operation::GoalClose { id } => self.close(owner, &id),
             Operation::GoalForget { id } => self.forget(owner, id),
@@ -107,17 +149,57 @@ impl Goals {
             id,
             name,
             state: GoalState::Ready,
+            exit_code: None,
         };
         slot.insert(Goal {
             owner,
             summary: summary.clone(),
+            run: None,
         });
         Reply::Goal { goal: summary }
+    }
+
+    fn start(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
+        let already_running = self.has_running();
+        let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if goal.summary.state != GoalState::Ready {
+            return Reply::error(ErrorCode::InvalidState, "only a ready goal can start");
+        }
+        if already_running {
+            return Reply::error(
+                ErrorCode::Limit,
+                "the current sandbox supports one active worker",
+            );
+        }
+        let Some(sandbox) = &self.sandbox else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "this daemon has no configured sandbox",
+            );
+        };
+        match sandbox.spawn() {
+            Ok(run) => {
+                goal.run = Some(run);
+                goal.summary.state = GoalState::Running;
+                Reply::Goal {
+                    goal: goal.summary.clone(),
+                }
+            }
+            Err(error) => {
+                eprintln!("clavenard worker launch: {error}");
+                Reply::error(ErrorCode::Unavailable, "the sandbox could not start")
+            }
+        }
     }
 
     fn close(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
         match self.goals.get_mut(id).filter(|goal| goal.owner == owner) {
             Some(goal) => {
+                if goal.run.is_some() {
+                    return Reply::error(ErrorCode::InvalidState, "the worker is still running");
+                }
                 goal.summary.state = GoalState::Closed;
                 Reply::Goal {
                     goal: goal.summary.clone(),
