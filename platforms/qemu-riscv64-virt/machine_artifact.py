@@ -49,8 +49,10 @@ def latest_tree(image):
             raise ValueError("unconfirmed full-tree journal slot")
         slots.append(Record(generation, checksum, published_tree(slot[16:end])))
     slots.sort(key=lambda slot: slot.generation)
-    if len(slots) == 2 and slots[0].generation + 1 != slots[1].generation:
-        raise ValueError("inconsistent full-tree journal history")
+    if len(slots) == 2:
+        older, newer = slots
+        if older.generation + 1 != newer.generation or older.contents.revision >= newer.contents.revision:
+            raise ValueError("inconsistent full-tree journal history")
     return slots[-1] if slots else None
 
 
