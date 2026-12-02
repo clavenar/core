@@ -155,3 +155,4 @@ mcp-call mcp_invocation_call_wrong_id
 mcp-call mcp_invocation_cancelled
 mcp-call mcp_invocation_chunked
 mcp-call mcp_invocation_complete
+mcp-call mcp_invocation_control_text
