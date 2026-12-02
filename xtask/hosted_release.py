@@ -299,6 +299,26 @@ def write_selection(prefix, chosen, previous):
         sync_directory(prefix)
 
 
+def installed_release(releases, pin):
+    if not isinstance(pin, str) or not re.fullmatch(r"[a-f0-9]{64}", pin):
+        raise ValueError("expected an installed Hosted release manifest SHA-256")
+    directory = releases / pin
+    owner_directory(directory)
+    return verify_bundle(directory, pin) | {"installed": str(directory)}
+
+
+def selection_report(release, previous):
+    return {"current": release, "previous_manifest_sha256": previous}
+
+
+def installation_status(prefix, expected=None):
+    with installation(prefix) as (prefix, releases):
+        current, previous = read_selection(prefix)
+        if expected is not None and current != expected:
+            raise ValueError("the current Hosted release differs from the expected manifest")
+        return selection_report(installed_release(releases, current) if current else None, previous)
+
+
 def durable_release(directory):
     # The prefix controls access. Normalize writable modes before exposing any code.
     folders = [directory]
@@ -369,6 +389,7 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--bundle-dir", type=Path)
     action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
+    action.add_argument("--status", action="store_true", help="verify the selected Hosted release")
     action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
     action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
     parser.add_argument("--launcher", type=Path)
@@ -388,6 +409,14 @@ def main():
         return
     if args.launcher is not None:
         parser.error("--launcher requires --wasm-profile")
+    if args.status:
+        if args.prefix is None or args.activate:
+            parser.error("--status requires --prefix")
+        try:
+            print(json.dumps(installation_status(args.prefix, args.manifest_sha256), sort_keys=True))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
     if args.install is not None:
         if args.prefix is None or args.manifest_sha256 is None:
             parser.error("--install requires --prefix and --manifest-sha256")
