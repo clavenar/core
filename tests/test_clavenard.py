@@ -1260,13 +1260,14 @@ class SandboxTest(unittest.TestCase):
         directory = self.enterContext(TemporaryDirectory(prefix="clv-worker-"))
         self.runtime = Path(directory)
 
-    def start_profile(self, argument, *options):
+    def start_profile(self, argument, *options, input_max_bytes=None):
         profile = self.runtime / "profile.json"
         profile.write_text(json.dumps({
             "version": 1,
             "launcher": LAUNCHER,
             "worker": {"file": str(self.worker), "sha256": self.worker_pin},
             "arguments": [argument],
+            **({"input_max_bytes": input_max_bytes} if input_max_bytes is not None else {}),
         }))
         self.enterContext(serve(self.runtime, "--sandbox", profile, *options))
 
@@ -2203,6 +2204,21 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(bytes.fromhex(result["stdout_hex"]), original)
         received = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)
         self.assertEqual(received["input"]["state"], "dispatched")
+
+    def test_profile_bounds_sealed_input_before_issuing_a_grant(self):
+        self.start_profile("input", input_max_bytes=4)
+        goal_id = create(self.runtime)
+        sandbox = require(self.runtime, "features", "features")["sandbox"]
+        self.assertEqual(sandbox["input_max_bytes"], 4)
+        denied = require(self.runtime, "goal-grant-input", "error", id=goal_id, data_hex=b"fives".hex())
+        self.assertEqual(denied["code"], "forbidden")
+        missing = require(self.runtime, "goal-input-status", "error", id=goal_id)
+        self.assertEqual(missing["code"], "not-found")
+        require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=b"four".hex())
+        require(self.runtime, "goal-start", "goal", id=goal_id)
+        self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+        result = require(self.runtime, "goal-result", "goal-result", id=goal_id)
+        self.assertEqual(bytes.fromhex(result["stdout_hex"]), b"four")
 
     def test_worker_result_survives_restart(self):
         state = self.runtime / "state"

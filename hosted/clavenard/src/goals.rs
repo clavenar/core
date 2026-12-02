@@ -753,6 +753,14 @@ impl Goals {
                 "the goal cannot accept a new input grant",
             );
         }
+        if let Some(maximum) = self.sandbox.as_ref().and_then(Backend::input_max_bytes)
+            && data.len() > maximum
+        {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                format!("the input exceeds the execution profile limit of {maximum} bytes"),
+            );
+        }
         if let (Some(store), Some(generation)) = (&self.store, goal.summary.checkpoint_generation) {
             let checkpoint = match store.checkpoint(&id) {
                 Ok(checkpoint) => checkpoint,

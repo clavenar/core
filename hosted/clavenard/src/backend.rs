@@ -37,6 +37,13 @@ impl Backend {
         matches!(self, Self::Linux(_))
     }
 
+    pub fn input_max_bytes(&self) -> Option<usize> {
+        match self {
+            Self::Linux(sandbox) => sandbox.input_max_bytes(),
+            Self::Kvm(_) => None,
+        }
+    }
+
     pub fn limits(&self) -> Option<ResourceLimits> {
         match self {
             Self::Linux(sandbox) => sandbox.limits(),
