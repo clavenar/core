@@ -163,6 +163,9 @@ def verify_switch(bundle, pin, previous, previous_pin):
         try:
             upgraded = measured_service(unit, prefix, pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+            later = create(runtime, "Commit a goal after the release upgrade")
+            require(runtime, "goal-close", "goal", id=later)
+            later_audit = require(runtime, "goal-audit", "goal-audit", id=later)["packet"]
         finally:
             stop_service(unit)
         rollback = ("--rollback", "--prefix", prefix,
@@ -186,6 +189,11 @@ def verify_switch(bundle, pin, previous, previous_pin):
         try:
             restored = measured_service(unit, prefix, previous_pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+            if migration:
+                missing = require(runtime, "goal-status", "error", id=later)
+                assert missing["code"] == "not-found"
+            else:
+                assert require(runtime, "goal-audit", "goal-audit", id=later)["packet"] == later_audit
         finally:
             stop_service(unit)
         result = {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
