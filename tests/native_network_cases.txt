@@ -9,3 +9,4 @@ tls guest_only_mcp_init_zero_frames
 tls guest_only_mcp_list_zero_frames
 tls https_cancellation_rejects_stale_reply
 tls https_closed_goal_link_accounting
+tls https_connects_to_approved_dns_answer
