@@ -34,9 +34,10 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
                 or release["local_rank"]["sha256"] != module):
             raise ValueError(f"{expected} bundle source, version or portable module differs")
         identities[architecture] = {"manifest_sha256": pin, "kernel_sha256": kernel}
+    publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
-            "native": identities}
+            "publication_backup": publication_backup, "native": identities}
 
 
 def run_acceptance(report, options):
@@ -47,6 +48,11 @@ def run_acceptance(report, options):
                            rv64=options.rv64_bundle, kvm=options.kvm, hosted_bundle=hosted)
     if portable["module_sha256"] != report["module_sha256"] or len(portable["native"]) != 2:
         raise ValueError("portable result does not cover the approved deployment")
+    if report["publication_backup"] == 2:
+        archived = portable.get("publication_archive", {})
+        result_sha256 = portable["native"][0]["result_sha256"]
+        if archived.get("output_sha256") != result_sha256:
+            raise ValueError("the restored Hosted publication differs from the native portable result")
     installed = verify_direct(hosted, options.manifest_sha256)
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")
