@@ -2,7 +2,9 @@
 
 from argparse import ArgumentTypeError
 from hashlib import sha256
+import os
 from pathlib import Path
+import stat
 from typing import NamedTuple
 
 
@@ -17,12 +19,22 @@ def digest_argument(value):
     return value.lower()
 
 
-def snapshot(source, destination, expected):
+def snapshot(source, destination, expected, *, maximum=None):
     digest = sha256()
-    with source.open("rb") as original, destination.open("xb") as image:
-        while chunk := original.read(1024 * 1024):
-            image.write(chunk)
-            digest.update(chunk)
+    size = 0
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NONBLOCK), "rb") as original:
+        info = os.fstat(original.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{source.name} must be a regular boot file")
+        if maximum is not None and info.st_size > maximum:
+            raise ValueError(f"{source.name} exceeds its boot file size limit")
+        with destination.open("xb") as image:
+            while chunk := original.read(1024 * 1024):
+                size += len(chunk)
+                if maximum is not None and size > maximum:
+                    raise ValueError(f"{source.name} exceeds its boot file size limit")
+                image.write(chunk)
+                digest.update(chunk)
     destination.chmod(0o400)
     measured = digest.hexdigest()
     if expected is not None and measured != expected:
