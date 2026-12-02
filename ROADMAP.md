@@ -115,6 +115,13 @@ can carry the original archive alongside the updated ledger. Two closed
 goal audits and the measured backup verify the transferred bytes.
 [Hosted publication handoff](README.md#feed-a-reviewed-publication-to-another-hosted-goal)
 
+The Hosted installer can stage and activate a pinned release, inspect
+the current and previous selections, and roll back using both manifest
+digests. The optional state check holds the offline ledger lock during
+the change. The service verifier checks the actual running executable
+and the same retained audit through upgrade and rollback.
+[Hosted release selection](README.md#switch-or-roll-back-an-installed-hosted-release)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

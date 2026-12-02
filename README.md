@@ -187,6 +187,39 @@ service after updating its configuration or selecting a release with
 python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest_digest"
 ```
 
+#### Switch or roll back an installed Hosted release
+
+Set `next_bundle` and `next_pin` to the verified replacement package
+and its manifest SHA-256. Set `current_pin` to the active manifest from
+`--status`. You can stage the new release while the service runs.
+
+```sh
+python3 -B xtask/hosted_release.py --status --prefix "$prefix"
+python3 -B xtask/hosted_release.py --install "$next_bundle" --prefix "$prefix" \
+  --manifest-sha256 "$next_pin"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted"
+systemctl --user stop clavenard.service
+python3 -B xtask/hosted_release.py --select-installed --prefix "$prefix" \
+  --manifest-sha256 "$next_pin" --current-sha256 "$current_pin" --state "$state_dir"
+systemctl --user start clavenard.service
+```
+
+The selection records the current and previous manifest digests in one
+atomic update. To roll back, stop the service and select the previous
+package by its exact digest. `--state` holds the offline state lock
+and checks that the package supports the ledger's schema.
+
+```sh
+systemctl --user stop clavenard.service
+python3 -B xtask/hosted_release.py --rollback --prefix "$prefix" \
+  --manifest-sha256 "$current_pin" --current-sha256 "$next_pin" --state "$state_dir"
+systemctl --user start clavenard.service
+```
+
+Builds that predate the ledger-schema field can still be selected after
+you verify their compatibility with the preserved state. The service
+configuration and state stay outside the release directories.
+
 #### Run the packaged Wasm classifier
 
 Generate a measured worker profile from the active installation and
