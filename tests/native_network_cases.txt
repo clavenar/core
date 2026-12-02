@@ -11,3 +11,4 @@ tls https_cancellation_rejects_stale_reply
 tls https_closed_goal_link_accounting
 tls https_connects_to_approved_dns_answer
 tls https_grant_and_goal_deadline
+tls https_parent_event_wakeup
