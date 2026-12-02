@@ -61,7 +61,7 @@ def verify_journal(image, code, initial_variables, directory, banner, template):
     assert journal.read_bytes() == frozen, "read-only recovery changed the journal"
 
 
-def verify_media(directory, code, initial_variables, revision=None):
+def verify_media(directory, code, initial_variables, revision=None, require_reproducible=False):
     run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=directory, check=True)
     metadata = json.loads((directory / "build.json").read_bytes())
     if metadata.get("target") != "x86_64-unknown-none" or (revision and metadata.get("git_revision") != revision):
@@ -71,6 +71,8 @@ def verify_media(directory, code, initial_variables, revision=None):
         digest = file_digest(source, "sha256").hexdigest()
     if metadata.get("boot_media") != {"file": ISO_NAME, "firmware": "uefi", "sha256": digest}:
         raise ValueError("the UEFI image differs from its measured release metadata")
+    if require_reproducible and metadata.get("boot_media_rebuild_verified") is not True:
+        raise ValueError("the UEFI image requires a verified independent media build")
     banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
     with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
         scratch = Path(scratch)
@@ -101,5 +103,7 @@ if __name__ == "__main__":
     parser.add_argument("--firmware-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--firmware-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--revision", help="expected full Git revision of the release")
+    parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
     args = parser.parse_args()
-    verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision)
+    verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
+                 args.require_reproducible)

@@ -46,7 +46,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bundle=$(python3 -B xtask/native_release.py --arch amd64 --uefi-media --verify-reproducible --bundle-dir target/release-bundles)
           python3 -B tests/verify_native_bundle.py "$bundle" --revision "$GITHUB_SHA"
-          python3 -B tests/verify_amd64_media.py "$bundle" --revision "$GITHUB_SHA"
+          python3 -B tests/verify_amd64_media.py "$bundle" --revision "$GITHUB_SHA" --require-reproducible
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
       - name: Upload the tested AMD64 boot bundle

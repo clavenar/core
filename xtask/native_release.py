@@ -165,10 +165,18 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                     raise SystemExit("The portable worker differs from an independent release build.")
         if uefi_media:
             source_date = int(check_output(["git", "show", "-s", "--format=%ct", revision], cwd=ROOT))
-            media = build_uefi_media(output, elf, initrd, source_date=source_date, revision=revision)
+            media_options = {"source_date": source_date, "revision": revision}
+            media = build_uefi_media(output, elf, initrd, **media_options)
             with media.open("rb") as source:
-                metadata["boot_media"] = {"file": media.name, "firmware": "uefi",
-                                          "sha256": file_digest(source, "sha256").hexdigest()}
+                digest = file_digest(source, "sha256").hexdigest()
+            metadata["boot_media"] = {"file": media.name, "firmware": "uefi", "sha256": digest}
+            if rebuild_verified:
+                with TemporaryDirectory(prefix="clavenar-media-rebuild-", dir=staging) as rebuild:
+                    second = build_uefi_media(Path(rebuild), elf, initrd, **media_options)
+                    with second.open("rb") as source:
+                        if file_digest(source, "sha256").hexdigest() != digest:
+                            raise SystemExit("The AMD64 ISO differs from an independent media build.")
+                metadata["boot_media_rebuild_verified"] = True
         (output / "build.json").write_text(json.dumps(metadata, indent=2) + "\n")
         launch = join([*machine(arch), "-smp", "1", "-m", "128M", "-nographic", "-nic", "none",
                        "-kernel", elf.name, "-initrd", initrd.name])
@@ -252,7 +260,7 @@ def main():
     parser.add_argument("--network-profile", type=Path, help="TOML profile for a native TLS build")
     parser.add_argument("--uefi-media", action="store_true", help="include an AMD64 UEFI boot ISO in the bundle")
     parser.add_argument("--verify-reproducible", action="store_true",
-                        help="independently rebuild the kernel ELF and any bundled worker and Wasm modules")
+                        help="independently rebuild the ELF and any bundled worker, Wasm modules or UEFI image")
     args = parser.parse_args()
     if args.uefi_media and (args.arch != "amd64" or args.bundle_dir is None):
         parser.error("--uefi-media requires --arch amd64 and --bundle-dir")
