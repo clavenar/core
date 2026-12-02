@@ -91,6 +91,10 @@ checkpoint offline with the same measured peer policy. [Native MCP with offline 
 - The same classifier runs as a Hosted Wasm worker or inside an offline AMD64 KVM Goal Machine. The Wasm approval binds the module and output. The audit records KVM guest CPU time separately from host cgroup usage. [Hosted Wasm](README.md#verify-the-hosted-wasm-worker) · [Hosted Goal Machine](README.md#verify-the-hosted-kvm-goal-machine)
 - The AMD64 Linux bundle supports a manifest-pinned install and systemd user service. Acceptance verifies readiness, restart, backup and restore, and a shared source revision and portable result across RV64, AMD64 and Hosted. [Hosted installation](README.md#install-the-hosted-linux-bundle) · [Deployment acceptance](README.md#verify-one-deployment-revision)
 
+Hosted offline backups can include verified published files alongside
+the ledger. The owner can recover a selected file by its archived review
+digest into a fresh private destination. [Hosted state and publication recovery](README.md#back-up-hosted-state)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

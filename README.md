@@ -236,9 +236,29 @@ systemctl --user start clavenard.service
 The backup contains goal records, checkpoints, reviewed publication
 metadata and provider accounting. Keep the approved manifest digest
 with the backup. The restore creates a new state directory. Start a
-separate test instance with `--state` to inspect it. Publication
-approvals keep their original directory identity. The exported files
-and native machine directories have separate storage.
+separate instance with `--state` to inspect it. Publication approvals
+keep their original directory identity.
+
+To also preserve the actual published bytes, add `--publish-dir "$exports"`
+to the backup command while the service is stopped. Set `exports` to the
+service's private publication directory. The backup verifies the original
+directory, destination inode, length and reviewed output digest before
+copying each published file. Its manifest records every archived goal and
+review digest. Restoring it keeps a private copy named
+`publication-GOAL_ID.bin` for each entry.
+
+To recover one file at a new path, supply its goal and original review
+digest. Set `goal_id` and `review_digest` from the archived entry.
+
+```sh
+"$prefix/current/bin/clavenard" extract-publication "$snapshot_root/backup" \
+  "$goal_id" "$snapshot_root/recovered.bin" \
+  --sha256 "$snapshot_digest" --review-sha256 "$review_digest"
+```
+
+Reissuing the same extraction confirms the existing bytes. An occupied
+path with a different file causes an error. Hosted native machine
+directories are retained through their own lifecycle.
 
 ### Verify one deployment revision
 
