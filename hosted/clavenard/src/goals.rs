@@ -1,6 +1,7 @@
 //! Owned goal records for the Linux control plane.
 
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
+use crate::definitions::{DefinitionPin, Definitions};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
@@ -53,6 +54,8 @@ pub struct GoalSummary {
     pub name: String,
     pub state: GoalState,
     pub timeout_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<DefinitionPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,12 +132,14 @@ pub struct Goals {
     goals: BTreeMap<GoalId, Goal>,
     sandbox: Option<Sandbox>,
     store: Option<Store>,
+    definitions: Definitions,
 }
 
 impl Goals {
     pub fn new(
         sandbox: Option<Sandbox>,
         store: Option<Store>,
+        definitions: Definitions,
         owner: libc::uid_t,
     ) -> io::Result<Self> {
         let mut goals = BTreeMap::new();
@@ -175,6 +180,7 @@ impl Goals {
             goals,
             sandbox,
             store,
+            definitions,
         })
     }
 
@@ -229,11 +235,15 @@ impl Goals {
             Operation::GoalInputStatus { id } => self.input_status(owner, id),
             Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
             Operation::GoalStart { id } => self.start(owner, &id),
+            Operation::Definitions {} => Reply::Definitions {
+                agents: self.definitions.list(),
+            },
             Operation::GoalCreate {
                 name,
                 timeout_ms,
                 cpu_ms,
-            } => self.create(owner, name, timeout_ms, cpu_ms),
+                definition,
+            } => self.create(owner, name, timeout_ms, cpu_ms, definition),
             Operation::GoalClose { id } => self.close(owner, &id),
             Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
@@ -247,7 +257,17 @@ impl Goals {
         name: String,
         timeout_ms: Option<u32>,
         cpu_ms: Option<u32>,
+        definition: Option<DefinitionPin>,
     ) -> Reply {
+        if definition
+            .as_ref()
+            .is_some_and(|pin| self.definitions.lookup(pin).is_none())
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the requested definition digest is unavailable",
+            );
+        }
         let timeout_ms = timeout_ms.unwrap_or(MAX_WALL_MS);
         if !(1..=MAX_WALL_MS).contains(&timeout_ms) {
             return Reply::error(
@@ -303,6 +323,7 @@ impl Goals {
             name,
             state: GoalState::Ready,
             timeout_ms,
+            definition,
             cpu_ms,
             outcome: None,
             exit_code: None,
@@ -447,6 +468,17 @@ impl Goals {
             return Reply::error(
                 ErrorCode::Limit,
                 "the current sandbox supports one active worker",
+            );
+        }
+        if goal
+            .summary
+            .definition
+            .as_ref()
+            .is_some_and(|pin| self.definitions.lookup(pin).is_none())
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the goal definition digest is unavailable",
             );
         }
         let Some(sandbox) = &self.sandbox else {

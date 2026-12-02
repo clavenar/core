@@ -1,5 +1,6 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
+use crate::definitions::Definitions;
 use crate::goals::Goals;
 use crate::protocol::{self, ErrorCode, Operation, Reply, Request, Response, VERSION};
 use crate::sandbox::Sandbox;
@@ -17,12 +18,21 @@ const SOCKET_NAME: &str = "clavenard.sock";
 const MAX_CONNECTIONS: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn serve(runtime: &Path, profile: Option<&Path>, state: Option<&Path>) -> io::Result<()> {
+pub fn serve(
+    runtime: &Path,
+    profile: Option<&Path>,
+    state: Option<&Path>,
+    agents: Option<&Path>,
+) -> io::Result<()> {
     ensure_private_directory(runtime)?;
     let shutdown = Shutdown::register()?;
     let sandbox = profile.map(Sandbox::load).transpose()?;
     let store = state.map(Store::open).transpose()?;
-    let mut goals = Goals::new(sandbox, store, effective_uid())?;
+    let definitions = agents
+        .map(Definitions::load)
+        .transpose()?
+        .unwrap_or_default();
+    let mut goals = Goals::new(sandbox, store, definitions, effective_uid())?;
     let endpoint = Endpoint::bind(runtime)?;
     let mut clients: Vec<Client> = Vec::new();
 

@@ -167,6 +167,29 @@ class ControlPlaneTest(unittest.TestCase):
             receipt = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)["input"]
             self.assertEqual(receipt, issued["input"] | {"state": "revoked"})
 
+    def test_goal_requires_the_exact_versioned_definition(self):
+        agents = self.runtime / "agents.json"
+        state = self.runtime / "state"
+        definition = {"name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64}
+        agents.write_text(json.dumps({"version": 1, "agents": [definition]}))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            available, = require(self.runtime, "definitions", "definitions")["agents"]
+            pin = available["pin"]
+            self.assertEqual(len(pin["sha256"]), 64)
+            self.assertEqual(available["model_tokens"], 64)
+            denied = require(self.runtime, "goal-create", "error", name="Wrong digest",
+                             definition=pin | {"sha256": "0"*64})
+            self.assertEqual(denied["code"], "unavailable")
+            goal_id = create(self.runtime, definition=pin)
+            status = require(self.runtime, "goal-status", "goal", id=goal_id)
+            self.assertEqual(status["goal"]["definition"], pin)
+        agents.write_text(json.dumps({"version": 1, "agents": [definition | {"model_tokens": 65}]}))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            changed, = require(self.runtime, "definitions", "definitions")["agents"]
+            self.assertNotEqual(changed["pin"], pin)
+            refused = require(self.runtime, "goal-start", "error", id=goal_id)
+            self.assertIn("definition digest", refused["message"])
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

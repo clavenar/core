@@ -1,4 +1,5 @@
 mod cgroup;
+mod definitions;
 mod goals;
 mod linux_elf;
 mod local;
@@ -10,6 +11,7 @@ mod signals;
 
 mod store;
 
+use definitions::DefinitionPin;
 use goals::GoalId;
 use protocol::{Operation, Reply};
 use std::ffi::OsString;
@@ -17,9 +19,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY]
-       clavenard features ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N]
+const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE]
+       clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
@@ -66,22 +68,35 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     let bad_options = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     let mut timeout_ms = None;
     let mut cpu_ms = None;
+    let mut def_name = None;
+    let mut def_pin = None;
     let pairs = options.chunks_exact(2);
     if !pairs.remainder().is_empty() {
         return Err(bad_options());
     }
-    for pair in pairs {
-        let value = pair[1].parse().map_err(|_| bad_options())?;
-        match pair[0].as_str() {
-            "--timeout-ms" if timeout_ms.is_none() => timeout_ms = Some(value),
-            "--cpu-ms" if cpu_ms.is_none() => cpu_ms = Some(value),
+    for [flag, value] in pairs.map(|pair| [&pair[0], &pair[1]]) {
+        match flag.as_str() {
+            "--timeout-ms" if timeout_ms.is_none() => {
+                timeout_ms = Some(value.parse().map_err(|_| bad_options())?)
+            }
+            "--cpu-ms" if cpu_ms.is_none() => {
+                cpu_ms = Some(value.parse().map_err(|_| bad_options())?)
+            }
+            "--definition" if def_name.is_none() => def_name = Some(value.clone()),
+            "--definition-sha256" if def_pin.is_none() => def_pin = Some(value.clone()),
             _ => return Err(bad_options()),
         }
     }
+    let definition = match (def_name, def_pin) {
+        (None, None) => None,
+        (Some(name), Some(sha256)) => Some(DefinitionPin { name, sha256 }),
+        _ => return Err(bad_options()),
+    };
     Ok(Operation::GoalCreate {
         name: name.into(),
         timeout_ms,
         cpu_ms,
+        definition,
     })
 }
 
@@ -111,6 +126,7 @@ fn run() -> io::Result<ExitCode> {
         Some("serve") => {
             let mut profile = None;
             let mut state = None;
+            let mut agents = None;
             while let Some(flag) = args.next() {
                 let Some(path) = args.next().map(PathBuf::from) else {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
@@ -118,12 +134,19 @@ fn run() -> io::Result<ExitCode> {
                 match flag.to_str() {
                     Some("--sandbox") if profile.is_none() => profile = Some(path),
                     Some("--state") if state.is_none() => state = Some(path),
+                    Some("--agents") if agents.is_none() => agents = Some(path),
                     _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
                 }
             }
-            local::serve(&runtime, profile.as_deref(), state.as_deref())?;
+            local::serve(
+                &runtime,
+                profile.as_deref(),
+                state.as_deref(),
+                agents.as_deref(),
+            )?;
             return Ok(ExitCode::SUCCESS);
         }
+        Some("definitions") if args.next().is_none() => Operation::Definitions {},
         Some("features") if args.next().is_none() => Operation::Features {},
         Some("goal") => goal_operation(args)?,
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),

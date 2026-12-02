@@ -1,6 +1,7 @@
 //! Versioned requests and replies on the local control socket.
 
 use crate::cgroup::ResourceUsage;
+use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::goals::{GoalId, GoalSummary};
 use crate::sandbox::{InputReceipt, SandboxInfo};
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use std::io::{self, BufRead, Read, Write};
 
 pub const VERSION: u16 = 1;
 pub const MAX_REQUEST: usize = 8 * 1024;
-const MAX_RESPONSE: usize = 16 * 1024;
+const MAX_RESPONSE: usize = 32 * 1024;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -22,10 +23,12 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Operation {
     Features {},
+    Definitions {},
     GoalCreate {
         name: String,
         timeout_ms: Option<u32>,
         cpu_ms: Option<u32>,
+        definition: Option<DefinitionPin>,
     },
     GoalForget {
         id: GoalId,
@@ -77,6 +80,9 @@ pub enum Reply {
         persistent_goals: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sandbox: Option<SandboxInfo>,
+    },
+    Definitions {
+        agents: Vec<DefinitionInfo>,
     },
     Goal {
         goal: GoalSummary,
