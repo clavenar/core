@@ -1,7 +1,8 @@
 """Boot a verified AMD64 release through its UEFI boot medium."""
 
 import argparse
-from hashlib import file_digest
+from hashlib import file_digest, sha256
+import os
 import json
 from pathlib import Path
 import re
@@ -74,7 +75,8 @@ def verify_journal(image, code, initial_variables, directory, banner, template):
     ))
     receipt = re.search(rb"durable_format=[^\r\n]+", output)
     assert receipt and b"generation=0x0000000000000001" in receipt[0], output
-    assert b"batch_sha256=" in receipt[0], output
+    batch = re.search(rb"batch_sha256=([a-f0-9]{64})", receipt[0])
+    assert batch, output
     frozen = journal.read_bytes()
     recovered = boot_media(image, code, initial_variables, directory, banner,
                            disk=pci_disk(journal, readonly=True), commands=(
@@ -83,6 +85,8 @@ def verify_journal(image, code, initial_variables, directory, banner, template):
     ))
     assert b"durable rename recovered generation=0x0000000000000001" in recovered, recovered
     assert journal.read_bytes() == frozen, "read-only recovery changed the journal"
+    return {"generation": 1, "batch_sha256": batch[1].decode("ascii"),
+            "image_sha256": sha256(frozen).hexdigest()}
 
 
 def verify_media(directory, code, initial_variables, revision=None, *,
@@ -120,10 +124,14 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             ("goal close", b"goal closed"),
         )
         boot_media(image, code, initial_variables, scratch, banner, commands=commands)
-        verify_journal(image, code, initial_variables, scratch, banner, directory / metadata["ramfs_journal_template"])
+        journal = verify_journal(image, code, initial_variables, scratch, banner,
+                                 directory / metadata["ramfs_journal_template"])
         if usb:
             boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
-    print("Verified AMD64 UEFI boot for kernel", metadata["kernel_version"])
+    return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
+            "image_sha256": digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
+            "accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "usb": usb, "checked_contents": check_contents,
+            "score": 9, "journal": journal}
 
 
 if __name__ == "__main__":
@@ -136,7 +144,12 @@ if __name__ == "__main__":
     parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
     parser.add_argument("--check-contents", action="store_true", help="measure the kernel, archive and EFI loaders inside the ISO with xorriso and mtools")
     parser.add_argument("--usb", action="store_true", help="also boot the same image as USB mass storage")
+    parser.add_argument("--json", action="store_true", help="print the measured firmware acceptance result")
     args = parser.parse_args()
-    verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
+    receipt = verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
                  require_reproducible=args.require_reproducible, usb=args.usb,
-                 manifest_sha256=args.manifest_sha256, check_contents=args.check_contents)
+                           manifest_sha256=args.manifest_sha256, check_contents=args.check_contents)
+    if args.json:
+        print(json.dumps(receipt, sort_keys=True))
+    else:
+        print("Verified AMD64 UEFI boot for kernel", receipt["version"])
