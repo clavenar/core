@@ -1863,6 +1863,16 @@ class SandboxTest(unittest.TestCase):
             require(self.runtime, "publication-approve", "publication", id=producer, review_sha256=digest)
             require(self.runtime, "publication-commit", "publication", id=producer, review_sha256=digest)
             require(self.runtime, "goal-close", "goal", id=producer)
+        profile.write_text(json.dumps(settings | {"arguments": ["input"]}))
+        with serve(self.runtime, "--state", state, "--publish-dir", exports, "--sandbox", profile):
+            pending = create(self.runtime, "Pause on an approved live source")
+            require(self.runtime, "goal-grant-publication-input", "goal-input", id=pending,
+                    source_goal=producer, review_sha256=digest)
+            require(self.runtime, "goal-pause", "goal", id=pending)
+            paused = require(self.runtime, "checkpoint-inspect", "checkpoint", id=pending)["checkpoint"]
+            live_pin = paused["sha256"]
+            live_claim = require(self.runtime, "checkpoint-claim", "checkpoint", id=pending, generation=1,
+                                 checkpoint_sha256=live_pin)["checkpoint"]["claim"]["id"]
 
         captured = run([DAEMON, "backup", state, backup, "--publish-dir", exports],
                        capture_output=True, timeout=4, check=True)
@@ -1925,6 +1935,15 @@ class SandboxTest(unittest.TestCase):
             self.assertEqual(await_outcome(self.runtime, target)["state"], "succeeded")
             output = require(self.runtime, "goal-result", "goal-result", id=target)
             self.assertEqual(bytes.fromhex(output["stdout_hex"]), b"\0\xff\n")
+            require(self.runtime, "goal-resume", "goal", id=pending, generation=1,
+                    checkpoint_sha256=live_pin, claim_id=live_claim)
+            switched = require(self.runtime, "goal-grant-publication-input", "goal-input", id=pending,
+                               source_goal=producer, review_sha256=digest, archive_manifest_sha256=pin)
+            self.assertEqual(switched["input"]["publication"], evidence)
+            require(self.runtime, "goal-start", "goal", id=pending)
+            self.assertEqual(await_outcome(self.runtime, pending)["state"], "succeeded")
+            counterpart = require(self.runtime, "goal-result", "goal-result", id=pending)
+            self.assertEqual(counterpart["stdout_hex"], output["stdout_hex"])
             stage = require(self.runtime, "publication-stage", "publication", id=target, target="successor.bin")["receipt"]
             self.assertEqual(stage["scope"]["input_publication"], evidence)
 

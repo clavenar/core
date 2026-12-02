@@ -69,6 +69,16 @@ impl PublicationSource {
             && crate::protocol::valid_sha256(&self.review_sha256)
     }
 
+    pub fn permits_reissue_from(&self, other: &Self) -> bool {
+        self.goal_id == other.goal_id
+            && self.target == other.target
+            && self.review_sha256 == other.review_sha256
+            && self
+                .archive_manifest_sha256
+                .as_ref()
+                .is_none_or(|pin| other.archive_manifest_sha256.as_ref() == Some(pin))
+    }
+
     pub fn matches_receipt(&self, receipt: &Publication) -> bool {
         self.goal_id == receipt.scope.id
             && self.target == receipt.scope.target

@@ -109,21 +109,29 @@ impl InputReceipt {
                 .is_none_or(|source| self.tool.is_none() && source.valid_for(goal))
     }
 
-    pub fn same_snapshot(&self, other: &Self) -> bool {
+    pub fn permits_reissued_snapshot(&self, other: &Self) -> bool {
         self.sha256 == other.sha256
             && self.bytes == other.bytes
             && self.tool == other.tool
-            && self.publication == other.publication
+            && match (&self.publication, &other.publication) {
+                (Some(expected), Some(current)) => expected.permits_reissue_from(current),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
-    pub fn matches_payload(&self, bytes: &[u8], origin: &InputOrigin) -> bool {
+    pub fn matches_payload(&self, bytes: &[u8], origin: &InputOrigin, reissue: bool) -> bool {
         let same_origin = match origin {
             InputOrigin::Direct => self.tool.is_none() && self.publication.is_none(),
             InputOrigin::Tool(tool) => {
                 self.tool.as_ref() == Some(tool) && self.publication.is_none()
             }
             InputOrigin::Publication(publication) => {
-                self.publication.as_ref() == Some(publication) && self.tool.is_none()
+                self.tool.is_none()
+                    && self.publication.as_ref().is_some_and(|expected| {
+                        expected == publication
+                            || reissue && expected.permits_reissue_from(publication)
+                    })
             }
         };
         same_origin

@@ -743,7 +743,7 @@ impl Goals {
                     checkpoint.manifest.goal.checkpoint_generation == Some(generation)
                 })
                 .and_then(|checkpoint| checkpoint.manifest.required_input())
-                .is_some_and(|expected| !expected.matches_payload(data, &origin))
+                .is_some_and(|expected| !expected.matches_payload(data, &origin, true))
             {
                 return Reply::error(
                     ErrorCode::Forbidden,
@@ -754,7 +754,7 @@ impl Goals {
         if let Some(previous) = goal.input_receipt()
             && previous.state == InputState::Discarded
             && previous.publication.is_some()
-            && !previous.matches_payload(data, &origin)
+            && !previous.matches_payload(data, &origin, true)
         {
             return Reply::error(
                 ErrorCode::Forbidden,
@@ -764,7 +764,7 @@ impl Goals {
         if let Some(grant) = &goal.input
             && grant.receipt.state == InputState::Issued
         {
-            return if grant.receipt.matches_payload(data, &origin) {
+            return if grant.receipt.matches_payload(data, &origin, false) {
                 Reply::GoalInput {
                     id,
                     input: grant.receipt.clone(),
@@ -879,7 +879,8 @@ impl Goals {
                 }
                 if let Some(input) = current.manifest.required_input()
                     && goal.input_receipt().is_none_or(|current| {
-                        current.state != InputState::Issued || !current.same_snapshot(input)
+                        current.state != InputState::Issued
+                            || !input.permits_reissued_snapshot(current)
                     })
                 {
                     return Reply::error(
