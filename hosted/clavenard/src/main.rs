@@ -26,7 +26,7 @@ mod tool_ledger;
 
 use definitions::DefinitionPin;
 use events::EventQuery;
-use goals::GoalId;
+use goals::{EgressPolicy, GoalId};
 use protocol::{Operation, Reply};
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -43,7 +43,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE 
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard verify-audit FILE --sha256 HASH --source-audit FILE --source-sha256 HASH [--backup DIRECTORY [--backup-sha256 HASH]]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--egress offline] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|start|pause|cancel|result|usage|input-status|audit> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
@@ -261,6 +261,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
     let mut cpu_ms = None;
     let mut def_name = None;
     let mut def_pin = None;
+    let mut egress = None;
     let pairs = options.chunks_exact(2);
     if !pairs.remainder().is_empty() {
         return Err(bad_options());
@@ -272,6 +273,9 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
             }
             "--cpu-ms" if cpu_ms.is_none() => {
                 cpu_ms = Some(value.parse().map_err(|_| bad_options())?)
+            }
+            "--egress" if egress.is_none() && value == "offline" => {
+                egress = Some(EgressPolicy::Offline)
             }
             "--definition" if def_name.is_none() => def_name = Some(value.clone()),
             "--definition-sha256" if def_pin.is_none() => def_pin = Some(value.clone()),
@@ -288,7 +292,7 @@ fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
         timeout_ms,
         cpu_ms,
         definition,
-        egress: Default::default(),
+        egress: egress.unwrap_or_default(),
     })
 }
 

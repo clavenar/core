@@ -133,6 +133,16 @@ class ControlPlaneTest(unittest.TestCase):
             require(self.runtime, "goal-forget", "goal-forgotten", id=goal_id)
             self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [])
 
+    def test_cli_creates_offline_goal(self):
+        with serve(self.runtime):
+            create_args = [DAEMON, "goal", self.runtime, "create", "Local analysis"]
+            made = run([*create_args, "--egress", "offline"], capture_output=True, check=True, timeout=3)
+            goal = json.loads(made.stdout)["result"]["goal"]
+            self.assertEqual(goal["egress"], "offline")
+            for options in (("--egress", "invalid"), ("--egress", "offline", "--egress", "offline")):
+                self.assertNotEqual(run([*create_args, *options], capture_output=True, timeout=3).returncode, 0)
+            self.assertEqual(require(self.runtime, "goal-list", "goal-list")["goals"], [goal])
+
     def test_goal_records_survive_a_daemon_restart(self):
         state = self.runtime / "state"
         with serve(self.runtime, "--state", state) as process:
