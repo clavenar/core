@@ -220,6 +220,35 @@ def run_experiment(options, report, trials, bundles, module):
         report["report_sha256"] = sha256(encoded).hexdigest()
 
 
+def verify_report(path, expected, report, trials):
+    data = read_regular(path, 16384)
+    if sha256(data).hexdigest() != expected:
+        raise ValueError("rank report SHA-256 differs")
+    confirmed = decode_json(data)
+    if any(confirmed.get(field) != value for field, value in report.items()):
+        raise ValueError("rank report differs from the approved experiment")
+    entries = confirmed["trials"]
+    if not isinstance(entries, list) or len(entries) != len(trials):
+        raise ValueError("rank report has missing or extra trials")
+    machines = set()
+    for trial, receipt in zip(trials, entries, strict=True):
+        score = receipt["score"]
+        machine = receipt["machine_id"]
+        if (type(score) is not int or not -(2**31) <= score < 2**31
+                or not isinstance(machine, str) or not re.fullmatch(r"[a-f0-9]{32}", machine) or machine in machines
+                or receipt["name"] != trial.name or receipt["bundle_sha256"] != trial.bundle_sha256
+                or receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
+                or receipt["counts"] != list(trial.counts)
+                or type(receipt["guest_cpu_ns"]) is not int or receipt["guest_cpu_ns"] <= 0
+                or not DIGEST.fullmatch(receipt["kernel_sha256"])
+                or receipt["result_sha256"] != sha256(score.to_bytes(4, "little", signed=True)).hexdigest()):
+            raise ValueError("rank report trial attribution differs")
+        machines.add(machine)
+    if confirmed["comparisons"] != compare(entries):
+        raise ValueError("rank report comparisons differ")
+    return confirmed | {"report_sha256": expected}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
@@ -229,9 +258,13 @@ def main():
     parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
     parser.add_argument("--resources", action="store_true", help="measure each delegated machine cgroup")
     parser.add_argument("--resume", action="store_true", help="reuse confirmed runs in the exact incomplete experiment")
+    parser.add_argument("--verify-report", type=Path, help="verify a saved result against the approved plan")
+    parser.add_argument("--report-sha256")
     options = parser.parse_args()
     if options.resume and options.output is None:
         parser.error("--resume requires the existing --output directory")
+    if bool(options.verify_report) != bool(options.report_sha256) or options.verify_report and options.output:
+        parser.error("verify a saved report with its SHA-256 and without --output")
     bundles = {name: path.resolve() for name, path in (
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
@@ -239,7 +272,9 @@ def main():
         plan_sha256, trials = read_plan(options.plan)
         module = approve(trials, bundles)
         report = {"plan_sha256": plan_sha256, "module_sha256": module}
-        if options.output is None:
+        if options.verify_report is not None:
+            report = verify_report(options.verify_report, options.report_sha256, report, trials)
+        elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
             run_experiment(options, report, trials, bundles, module)
