@@ -60,6 +60,8 @@ def run_acceptance(report, options):
                     or handoff.get("source_review_sha256") != archived["review_sha256"]
                     or handoff.get("archive_manifest_sha256") != archived["manifest_sha256"]):
                 raise ValueError("the Hosted Wasm handoff differs from the approved recovered result")
+            if report["publication_backup"] == 3 and not handoff.get("inherited_backup_sha256"):
+                raise ValueError("the updated Hosted ledger did not preserve the original publication archive")
     installed = verify_direct(hosted, options.manifest_sha256)
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")

@@ -99,7 +99,8 @@ def confirm_portable_archive(runtime, daemon, goal, review, output, *, handoff=N
     return proof
 
 
-def confirm_wasm_handoff(runtime, launcher, worker, daemon, restored, producer, review, pin, output, backup):
+def confirm_wasm_handoff(runtime, launcher, worker, daemon, restored, producer, review, pin, output, backup, *,
+                         preserve_archive=False):
     reader = build_wasm_fixture(runtime, "stdin")
     profile = runtime / "archive-reader.json"
     profile.write_text(json.dumps({
@@ -120,6 +121,17 @@ def confirm_wasm_handoff(runtime, launcher, worker, daemon, restored, producer, 
         checkpoint_pin = checkpoint["sha256"]
         claim = require(runtime, "checkpoint-claim", "checkpoint", id=goal, generation=1,
                         checkpoint_sha256=checkpoint_pin)["checkpoint"]["claim"]["id"]
+    repacked_pin = None
+    if preserve_archive:
+        backup, next_state = runtime / "inherited", runtime / "second-restore"
+        capture = run([daemon, "backup", restored, backup, "--preserve-archive", pin],
+                      capture_output=True, check=True, timeout=8)
+        measured = json.loads(capture.stdout)
+        assert measured["backup"]["inherited_manifest_sha256"] == pin, measured
+        repacked_pin = measured["manifest_sha256"]
+        run([daemon, "restore", backup, next_state, "--sha256", repacked_pin],
+            capture_output=True, check=True, timeout=8)
+        restored = next_state
     with serve(runtime, "--state", restored, "--publish-dir", exports, "--sandbox", profile, daemon=daemon):
         require(runtime, "goal-resume", "goal", id=goal, generation=1, checkpoint_sha256=checkpoint_pin,
                 claim_id=claim)
@@ -146,15 +158,20 @@ def confirm_wasm_handoff(runtime, launcher, worker, daemon, restored, producer, 
             pins[role] = audit_path, json.loads(packet)["result"]["packet"]["sha256"]
     source_path, source_sha = pins["source"]
     result_path, result_sha = pins["result"]
-    checked = run([daemon, "verify-audit", result_path, "--sha256", result_sha,
-                   "--source-audit", source_path, "--source-sha256", source_sha, "--backup", backup],
-                  capture_output=True, check=True, timeout=8)
+    command = [daemon, "verify-audit", result_path, "--sha256", result_sha,
+               "--source-audit", source_path, "--source-sha256", source_sha, "--backup", backup]
+    if repacked_pin:
+        command.extend(["--backup-sha256", repacked_pin])
+    checked = run(command, capture_output=True, check=True, timeout=8)
     proof = json.loads(checked.stdout)
     assert proof["source_review_sha256"] == review and proof["archive_manifest_sha256"] == pin, proof
-    return {"input_sha256": issued["sha256"], "output_sha256": sha256(expected).hexdigest(),
+    receipt = {"input_sha256": issued["sha256"], "output_sha256": sha256(expected).hexdigest(),
             "checkpoint_sha256": checkpoint_pin, "source_review_sha256": review,
             "archive_manifest_sha256": pin, "source_audit_sha256": source_sha, "audit_sha256": result_sha,
             "review_sha256": next_review}
+    if repacked_pin:
+        receipt["inherited_backup_sha256"] = repacked_pin
+    return receipt
 
 
 def confirm_portable_audit(runtime, goal, summary):
@@ -190,10 +207,11 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score):
 
 
 def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
-    archive = handoff_supported = hosted_bundle is None
+    archive = handoff_supported = preserve_archive = hosted_bundle is None
     if hosted_bundle:
         metadata = json.loads((hosted_bundle / "build.json").read_bytes())
         archive = metadata.get("publication_backup") in (2, 3)
+        preserve_archive = metadata.get("publication_backup") == 3
         handoff_supported = metadata.get("publication_input") == 1
         daemon = hosted_bundle / "bin/clavenard"
         worker = hosted_bundle / "bin/clavenar-wasm-worker"
@@ -216,7 +234,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
         launch(command, ["command", "hey"], "failed", b"exit!\n", 116)
         launch(command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
         launch(command, ["command", "a" * 64], "failed", b"", 1)
-        handoff = partial(confirm_wasm_handoff, runtime, launcher, worker, daemon) if handoff_supported else None
+        handoff = partial(confirm_wasm_handoff, runtime, launcher, worker, daemon,
+                          preserve_archive=preserve_archive) if handoff_supported else None
         archived = launch(module, ["--module", "run", "4", "1"],
                           "succeeded", b"\x09\x00\x00\x00", 0, pinned=True, archive=archive, handoff=handoff)
         stdin = build_wasm_fixture(runtime, "stdin").read_bytes()
