@@ -209,7 +209,8 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 elif result == "finished" and goal and goal.receipt["definition"] in ("resume-search", "cancel-search"):
                     phase = "completed" if goal.receipt["definition"] == "resume-search" else "cancelled"
                     try:
-                        disposition = confirm_terminal(checkpoint_image(checkpoint_disk), checkpoint, phase)
+                        disposition, completion = confirm_terminal(checkpoint_image(checkpoint_disk), checkpoint, phase)
+                        record.data["checkpoint_completion"] = completion
                     except (OSError, ValueError):
                         code, result = 1, "failed"
                 record.data["checkpoint"] = disposition

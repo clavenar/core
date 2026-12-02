@@ -113,7 +113,11 @@ def confirm_terminal(image, original, phase):
         pack_into("<QQ", expected, REPLY_BALANCE_OFFSET, 36, 0)
     if _slot_payload(image[2 * SECTOR:], 2) != expected:
         raise ValueError("unconfirmed local checkpoint transition")
-    return {"state": "discarded", "phase": phase, "generation": 2}
+    disposition = {"state": "discarded", "phase": phase, "generation": 2}
+    checksum = unpack_from("<I", image, len(image) - 4)[0]
+    receipt = {"state": "confirmed", "phase": phase, "generation": 2,
+               "source_sha256": sha256(original).hexdigest(), "checksum": f"{checksum:08x}"}
+    return disposition, receipt
 
 
 def revoke_checkpoint(directory, machine):
