@@ -419,6 +419,10 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
         host_usage = receipt.get("host_usage")
         elapsed = receipt.get("elapsed_ns")
         lease = receipt.get("lease_elapsed_ns")
+        if trial.boot is not None and (
+                receipt.get("egress") != "offline" or lease is None or host_usage is None
+                or receipt.get("host_limits") != HOST_LIMITS or receipt.get("machine_record_sha256") is None):
+            raise ValueError("the pinned trial is missing measured lease, resource or policy evidence")
         if "host_limits" in receipt and (receipt["host_limits"] != HOST_LIMITS or host_usage is None):
             raise ValueError("the rank report does not match the delegated resource limits")
         if ((host_usage is not None and not valid_host_usage(host_usage))
