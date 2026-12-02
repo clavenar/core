@@ -102,6 +102,9 @@ def verify_bundle(directory, expected=None):
     module = metadata.get("portable_classifier_sha256")
     if module is not None and (not isinstance(module, str) or admitted.get("assets/text_rank.wasm") != module):
         raise ValueError("the packaged classifier differs from the release metadata")
+    if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
+                                               or metadata["publication_backup"] != 2):
+        raise ValueError("unrecognized Hosted publication backup format")
     return {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
 
 
@@ -175,7 +178,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         raise ValueError("the Hosted binary version differs from its manifest")
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_kernel_version": kernel_version, "git_revision": revision,
-                "rust_toolchain": toolchain, "daemon_version": version}
+                "rust_toolchain": toolchain, "daemon_version": version,
+                "publication_backup": 2}
     if rebuild_verified:
         metadata["rebuild_verified"] = True
     parent.mkdir(parents=True, exist_ok=True)

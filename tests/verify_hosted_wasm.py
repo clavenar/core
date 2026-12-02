@@ -129,7 +129,10 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score):
 
 
 def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
+    archive = hosted_bundle is None
     if hosted_bundle:
+        metadata = json.loads((hosted_bundle / "build.json").read_bytes())
+        archive = metadata.get("publication_backup") == 2
         daemon = hosted_bundle / "bin/clavenard"
         worker = hosted_bundle / "bin/clavenar-wasm-worker"
     else:
@@ -152,7 +155,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
         launch(command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
         launch(command, ["command", "a" * 64], "failed", b"", 1)
         archived = launch(module, ["--module", "run", "4", "1"],
-                          "succeeded", b"\x09\x00\x00\x00", 0, pinned=True, archive=hosted_bundle is None)
+                          "succeeded", b"\x09\x00\x00\x00", 0, pinned=True, archive=archive)
         stdin = build_wasm_fixture(runtime, "stdin").read_bytes()
         launch(stdin, ["--module", "run-stdin", "0"],
                 "succeeded", (69).to_bytes(4, "little"), 0, pinned=True, stdin=b"ABCD")
