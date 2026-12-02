@@ -85,6 +85,10 @@ def verify_bundle(directory, expected=None):
     if ("build.json" not in files or files["build.json"].stat().st_size > 4096
             or any(f"bin/{name}" not in admitted for name in BINARIES)):
         raise ValueError("Hosted package lacks release metadata or a required binary")
+    for binary in BINARIES:
+        mode = files[f"bin/{binary}"].stat().st_mode
+        if mode & 0o7000 or not mode & stat.S_IXUSR:
+            raise ValueError(f"invalid execution mode for {binary}")
     metadata = json.loads(files["build.json"].read_bytes())
     if (not isinstance(metadata, dict) or type(metadata.get("schema")) is not int
             or metadata["schema"] != 1 or metadata.get("target") != TARGET
@@ -92,6 +96,9 @@ def verify_bundle(directory, expected=None):
             or any(not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", metadata.get(key, ""))
                    for key in ("hosted_version", "core_kernel_version", "rust_toolchain"))):
         raise ValueError("invalid Hosted release metadata")
+    module = metadata.get("portable_classifier_sha256")
+    if module is not None and (not isinstance(module, str) or admitted.get("assets/text_rank.wasm") != module):
+        raise ValueError("the packaged classifier differs from the release metadata")
     return {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
 
 
@@ -179,6 +186,11 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         assets.mkdir()
         module = portable_module(assets, "text_rank")
         module.chmod(0o644)
+        if rebuild_verified:
+            with TemporaryDirectory(prefix="clavenar-hosted-module-") as directory_name:
+                repeated = portable_module(Path(directory_name), "text_rank")
+                if digest(repeated) != digest(module):
+                    raise ValueError("independent build differs for the portable classifier")
         metadata["portable_classifier_sha256"] = digest(module)
         (directory / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         write_manifest(directory)
