@@ -494,17 +494,21 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
     return release | {"installed": str(destination), "activated": activate}
 
 
-def wasm_profile(bundle, expected, launcher, *, file_counter=False):
+def wasm_profile(bundle, expected, launcher, *, file_counter=False, file_words=False):
     bundle = bundle.resolve()
     receipt = verify_bundle(bundle, expected)
-    if file_counter:
-        module = bundle / "assets/text_bytes.wasm"
-        checksum = receipt["build"].get("portable_file_counter_sha256")
-        arguments = ["--module", "run-stdin"]
+    if file_counter and file_words:
+        raise ValueError("select a single stdin measurement")
+    if file_words:
+        asset = "text_words"
+    elif file_counter:
+        asset = "text_bytes"
     else:
-        module = bundle / "assets/text_rank.wasm"
-        checksum = receipt["build"].get("portable_classifier_sha256")
-        arguments = ["--fuel", "32", "--module", "run", "4", "1"]
+        asset = "text_rank"
+    module = bundle / "assets" / f"{asset}.wasm"
+    checksum = receipt["build"].get(PORTABLE_ASSETS[asset])
+    arguments = (["--module", "run-stdin"] if file_counter or file_words else
+                 ["--fuel", "32", "--module", "run", "4", "1"])
     worker = bundle / "bin/clavenar-wasm-worker"
     if checksum is None or digest(module) != checksum:
         raise ValueError("the bundle lacks the selected measured portable module")
@@ -513,7 +517,7 @@ def wasm_profile(bundle, expected, launcher, *, file_counter=False):
     return {"version": 1, "launcher": str(launcher),
             "worker": {"file": str(worker), "sha256": digest(worker)},
             "module": {"file": str(module), "sha256": checksum},
-            "arguments": arguments}
+            "arguments": arguments, **({"input_max_bytes": 40} if file_words else {})}
 
 
 def machine_profile(bundle, expected, native, native_pin):
@@ -543,8 +547,8 @@ def run_release_command(args):
         raise ValueError("--archive and --verify-reproducible require --bundle-dir")
     if args.machine_profile is None and (args.native_bundle is not None or args.native_sha256 is not None):
         raise ValueError("--native-bundle and --native-sha256 require --machine-profile")
-    if args.wasm_profile is None and (args.launcher is not None or args.file_counter):
-        raise ValueError("--launcher and --file-counter require --wasm-profile")
+    if args.wasm_profile is None and (args.launcher is not None or args.file_counter or args.file_words):
+        raise ValueError("launcher and stdin measurement options require --wasm-profile")
     installation_action = selecting or args.status or args.install is not None
     if installation_action and args.prefix is None:
         raise ValueError("--prefix is required for installation, status and release selection")
@@ -559,7 +563,8 @@ def run_release_command(args):
     if args.wasm_profile is not None:
         if args.launcher is None or pin is None:
             raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")
-        return wasm_profile(args.wasm_profile, pin, args.launcher, file_counter=args.file_counter)
+        return wasm_profile(args.wasm_profile, pin, args.launcher,
+                            file_counter=args.file_counter, file_words=args.file_words)
     if args.rollback:
         if pin is None or args.current_sha256 is None:
             raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
@@ -606,7 +611,9 @@ def main():
     parser.add_argument("--native-bundle", type=Path)
     parser.add_argument("--native-sha256")
     parser.add_argument("--launcher", type=Path)
-    parser.add_argument("--file-counter", action="store_true", help="generate a Wasm profile for measuring pinned stdin")
+    stdin_profiles = parser.add_mutually_exclusive_group()
+    stdin_profiles.add_argument("--file-counter", action="store_true", help="count bytes from pinned stdin")
+    stdin_profiles.add_argument("--file-words", action="store_true", help="count words in at most 40 approved stdin bytes")
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--state", type=Path, help="verify the stopped goal ledger before selecting a package")
     parser.add_argument("--current-sha256", help="pin the installed release being replaced")
