@@ -319,6 +319,16 @@ def installation_status(prefix, expected=None):
         return selection_report(installed_release(releases, current) if current else None, previous)
 
 
+def select_installed(prefix, expected):
+    with installation(prefix) as (prefix, releases):
+        release = installed_release(releases, expected)
+        current, previous = read_selection(prefix)
+        if current == expected:
+            return selection_report(release, previous)
+        write_selection(prefix, expected, current)
+        return selection_report(release, current)
+
+
 def durable_release(directory):
     # The prefix controls access. Normalize writable modes before exposing any code.
     folders = [directory]
@@ -389,6 +399,7 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--bundle-dir", type=Path)
     action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
+    action.add_argument("--select-installed", action="store_true", help="activate a previously installed measured release")
     action.add_argument("--status", action="store_true", help="verify the selected Hosted release")
     action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
     action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
@@ -409,6 +420,14 @@ def main():
         return
     if args.launcher is not None:
         parser.error("--launcher requires --wasm-profile")
+    if args.select_installed:
+        if args.prefix is None or args.manifest_sha256 is None or args.activate:
+            parser.error("--select-installed requires --prefix and --manifest-sha256")
+        try:
+            print(json.dumps(select_installed(args.prefix, args.manifest_sha256), sort_keys=True))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
     if args.status:
         if args.prefix is None or args.activate:
             parser.error("--status requires --prefix")
