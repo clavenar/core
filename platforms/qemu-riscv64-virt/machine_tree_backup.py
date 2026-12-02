@@ -88,8 +88,13 @@ def upgrade_tree(directory, digest, target, review_ms=None):
     image = upgraded_tree_image(original)
     latest = latest_tree(image)
     storage = {**machine["storage"], "checksum": f"{latest.checksum:08x}"}
+    publication = organizer_publication(original, machine)
+    provenance = {}
+    if publication is not None:
+        provenance["publication"] = verified_organizer_publication(image, publication)
     return retain_offline_tree(target, image, storage, "offline-format-upgrade", review_ms,
-                               upgraded_from={"source_machine_id": machine["machine_id"], "tree_sha256": digest})
+                               upgraded_from={"source_machine_id": machine["machine_id"], "tree_sha256": digest},
+                               **provenance)
 
 
 def prune_tree_history(directory, digest, target, review_ms=None):
