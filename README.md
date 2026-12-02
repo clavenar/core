@@ -291,6 +291,28 @@ archive-based handoff against the original backup directory.
   --source-sha256 "$source_audit_sha256" --backup "$snapshot_root/backup"
 ```
 
+### Back up a restored Hosted ledger again
+
+Stop the daemon before copying its state. To carry the recovered files and
+their original approval manifest into a backup of the updated ledger,
+supply the SHA-256 from the first backup.
+
+```sh
+"$prefix/current/bin/clavenard" backup "$restored_state" "$next_backup" \
+  --preserve-archive "$snapshot_digest"
+next_backup_digest=$(sha256sum "$next_backup/backup.json" | cut -d ' ' -f 1)
+"$prefix/current/bin/clavenard" verify-backup "$next_backup" --sha256 "$next_backup_digest"
+"$prefix/current/bin/clavenard" restore "$next_backup" "$next_state" \
+  --sha256 "$next_backup_digest"
+```
+
+Continue to use `"$snapshot_digest"` for the recovered input grant. When
+checking the two goal audits against `"$next_backup"`, supply both
+`--backup "$next_backup"` and `--backup-sha256 "$next_backup_digest"`.
+The verifier also checks the inherited manifest against the pin in the
+input receipt. To capture new files from a live publication directory,
+make a separate backup with `--publish-dir`.
+
 ### Verify one deployment revision
 
 Build the RV64 and AMD64 native bundles and the Hosted bundle from the

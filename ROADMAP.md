@@ -108,6 +108,13 @@ and AMD64 KVM. The installed Hosted service and the live Ollama and
 MCP organizer also pass restart, restored checkpoint and audit
 checks. [Paired deployment acceptance](tests/verify_deployment_release.py)
 
+Hosted can grant published bytes as sealed input to another goal. A
+checkpoint preserves the source approval, and reissuing the grant can
+use a pinned archive after the original file is removed. A second backup
+can carry the original archive alongside the updated ledger. Two closed
+goal audits and the measured backup verify the transferred bytes.
+[Hosted publication handoff](README.md#feed-a-reviewed-publication-to-another-hosted-goal)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
