@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -182,10 +183,13 @@ def verify_switch(bundle, pin, previous, previous_pin):
             assert stale.returncode != 0 and b"current Hosted release differs" in stale.stderr
             current = installation_command("--status", "--prefix", prefix, "--manifest-sha256", previous_pin)
             current.check_returncode()
+            ledger = state / "goals.sqlite3"
+            frozen = sha256(ledger.read_bytes()).digest()
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
                                             "--state", state)
             selected.check_returncode()
+            assert sha256(ledger.read_bytes()).digest() == frozen
         unit = start_service(prefix, runtime, state)
         try:
             upgraded = measured_service(unit, prefix, pin)
