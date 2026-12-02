@@ -398,3 +398,27 @@ fn inactive_frame_allowances_must_be_zero() {
     assert!(decode_goal_fields(7, 17, &[(13, 4096)]).is_none());
     assert!(decode_goal_fields(7, 17, &[(16, 4096)]).is_none());
 }
+
+#[test]
+fn goal_cpu_milliseconds_are_bounded() {
+    let max = u64::MAX / 1_000_000;
+    let request = decode_goal_fields(5, 15, &[(14, max)]).unwrap();
+    assert_eq!(request.policy.cpu_limit_ms, Some(max as usize));
+    assert!(decode_goal_fields(5, 15, &[(14, max + 1)]).is_none());
+}
+
+#[test]
+fn helper_cpu_milliseconds_are_bounded() {
+    let max = u64::MAX / 1_000_000;
+    let request = decode_goal_fields(6, 16, &[(15, max)]).unwrap();
+    assert_eq!(request.policy.helper_cpu_limit_ms, Some(max as usize));
+    assert!(decode_goal_fields(6, 16, &[(15, max + 1)]).is_none());
+}
+
+#[test]
+fn goal_deadlines_check_conversion_and_addition() {
+    use clv_abi::goal::GoalDeadline;
+    assert!(GoalDeadline::after_millis(u64::MAX, 1).is_none());
+    assert!(GoalDeadline::after_millis(0, usize::MAX).is_none());
+    assert!(GoalDeadline::after_millis(0, (u64::MAX / 1_000_000) as usize).is_some());
+}
