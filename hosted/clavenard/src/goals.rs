@@ -1,5 +1,6 @@
 //! Owned goal records for the Linux control plane.
 
+use crate::cgroup::ResourceUsage;
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::{Completion, Run, Sandbox, WorkerWait};
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,24 @@ struct Goal {
     summary: GoalSummary,
     run: Option<Run>,
     output: Option<Vec<u8>>,
+    usage: Option<ResourceUsage>,
+}
+
+impl Goal {
+    fn finish(&mut self, state: GoalState, exit_code: Option<i32>, output: Option<Vec<u8>>) {
+        if let Some(run) = self.run.take() {
+            self.usage = match run.usage() {
+                Ok(usage) => usage,
+                Err(error) => {
+                    eprintln!("clavenard worker resource accounting: {error}");
+                    None
+                }
+            };
+        }
+        self.summary.state = state;
+        self.summary.exit_code = exit_code;
+        self.output = output;
+    }
 }
 
 pub struct Goals {
@@ -100,29 +119,25 @@ impl Goals {
             let Some(run) = goal.run.as_mut() else {
                 continue;
             };
-            let (state, exit_code) = match run.poll() {
+            let (state, exit_code, output) = match run.poll() {
                 Ok(None) => continue,
-                Ok(Some(Completion::Exit { code, stdout })) => {
-                    goal.output = Some(stdout);
-                    (
-                        if code == Some(0) {
-                            GoalState::Succeeded
-                        } else {
-                            GoalState::Failed
-                        },
-                        code,
-                    )
-                }
-                Ok(Some(Completion::Deadline)) => (GoalState::TimedOut, None),
-                Ok(Some(Completion::OutputLimit)) => (GoalState::OutputLimit, None),
+                Ok(Some(Completion::Exit { code, stdout })) => (
+                    if code == Some(0) {
+                        GoalState::Succeeded
+                    } else {
+                        GoalState::Failed
+                    },
+                    code,
+                    Some(stdout),
+                ),
+                Ok(Some(Completion::Deadline)) => (GoalState::TimedOut, None, None),
+                Ok(Some(Completion::OutputLimit)) => (GoalState::OutputLimit, None, None),
                 Err(error) => {
                     eprintln!("clavenard worker supervision: {error}");
-                    (GoalState::Failed, None)
+                    (GoalState::Failed, None, None)
                 }
             };
-            goal.run = None;
-            goal.summary.state = state;
-            goal.summary.exit_code = exit_code;
+            goal.finish(state, exit_code, output);
         }
     }
 
@@ -133,6 +148,7 @@ impl Goals {
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
+            Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::GoalCreate { name } => self.create(owner, name),
@@ -177,6 +193,7 @@ impl Goals {
             summary: summary.clone(),
             run: None,
             output: None,
+            usage: None,
         });
         Reply::Goal { goal: summary }
     }
@@ -227,12 +244,11 @@ impl Goals {
                     eprintln!("clavenard worker cancellation: {error}");
                     return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
                 }
-                goal.run = None;
             }
             GoalState::Ready | GoalState::Cancelled => {}
             _ => return Reply::error(ErrorCode::InvalidState, "the goal already has an outcome"),
         }
-        goal.summary.state = GoalState::Cancelled;
+        goal.finish(GoalState::Cancelled, None, None);
         Reply::Goal {
             goal: goal.summary.clone(),
         }
@@ -279,6 +295,28 @@ impl Goals {
             .map(|goal| goal.summary.clone())
             .collect();
         Reply::GoalList { goals }
+    }
+
+    fn usage(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        let (usage, complete) = match &goal.run {
+            Some(run) => (run.usage(), false),
+            None => (Ok(goal.usage), true),
+        };
+        match usage {
+            Ok(Some(usage)) => Reply::GoalUsage {
+                id,
+                complete,
+                usage,
+            },
+            Ok(None) => Reply::error(ErrorCode::Unavailable, "this goal has no cgroup usage"),
+            Err(error) => {
+                eprintln!("clavenard worker resource accounting: {error}");
+                Reply::error(ErrorCode::Unavailable, "could not read cgroup usage")
+            }
+        }
     }
 
     fn result(&self, owner: libc::uid_t, id: GoalId) -> Reply {

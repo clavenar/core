@@ -1,6 +1,6 @@
 //! Launch the operator-pinned Linux worker in a private namespace.
 
-use crate::cgroup::{Delegation, Domain, ResourceLimits};
+use crate::cgroup::{Delegation, Domain, ResourceLimits, ResourceUsage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -271,6 +271,10 @@ pub struct Run {
 }
 
 impl Run {
+    pub fn usage(&self) -> io::Result<Option<ResourceUsage>> {
+        self.domain.as_ref().map(Domain::usage).transpose()
+    }
+
     pub fn wait_targets(&self) -> WorkerWait<'_> {
         WorkerWait {
             process: self.pidfd.as_fd(),
@@ -300,6 +304,7 @@ impl Run {
             return Ok(Some(Completion::OutputLimit));
         }
         if let Some(status) = self.child.try_wait()? {
+            self.terminate()?;
             if self.read_output()? {
                 return Ok(Some(Completion::OutputLimit));
             }

@@ -1,5 +1,6 @@
 //! Versioned requests and replies on the local control socket.
 
+use crate::cgroup::ResourceUsage;
 use crate::goals::{GoalId, GoalSummary};
 use crate::sandbox::SandboxInfo;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,7 @@ pub enum Operation {
     GoalStatus { id: GoalId },
     GoalStart { id: GoalId },
     GoalResult { id: GoalId },
+    GoalUsage { id: GoalId },
     GoalCancel { id: GoalId },
     GoalClose { id: GoalId },
 }
@@ -51,6 +53,11 @@ pub enum Reply {
     GoalResult {
         id: GoalId,
         stdout_hex: String,
+    },
+    GoalUsage {
+        id: GoalId,
+        complete: bool,
+        usage: ResourceUsage,
     },
     GoalForgotten {
         id: GoalId,

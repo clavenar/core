@@ -21,6 +21,20 @@ pub struct ResourceLimits {
     pub cpu_percent: u16,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceUsage {
+    pub cpu_usec: u64,
+    pub throttled_usec: u64,
+    pub memory_limit_events: u64,
+    pub oom_kills: u64,
+    pub task_limit_events: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_tasks: Option<u64>,
+}
+
 pub struct Delegation {
     parent: PathBuf,
     limits: ResourceLimits,
@@ -120,6 +134,29 @@ impl Domain {
             .open(self.path.join("cgroup.procs"))
     }
 
+    pub fn usage(&self) -> io::Result<ResourceUsage> {
+        let cpu = fs::read_to_string(self.path.join("cpu.stat"))?;
+        let memory = fs::read_to_string(self.path.join("memory.events"))?;
+        let tasks = fs::read_to_string(self.path.join("pids.events"))?;
+        Ok(ResourceUsage {
+            cpu_usec: counter(&cpu, "usage_usec")?,
+            throttled_usec: counter(&cpu, "throttled_usec")?,
+            memory_limit_events: counter(&memory, "max")?,
+            oom_kills: counter(&memory, "oom_kill")?,
+            task_limit_events: counter(&tasks, "max")?,
+            peak_memory_bytes: self.peak("memory.peak")?,
+            peak_tasks: self.peak("pids.peak")?,
+        })
+    }
+
+    fn peak(&self, name: &str) -> io::Result<Option<u64>> {
+        match fs::read_to_string(self.path.join(name)) {
+            Ok(raw) => raw.trim().parse().map(Some).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn drain(&self) -> io::Result<()> {
         if !self.populated()? {
             return Ok(());
@@ -152,6 +189,21 @@ impl Domain {
             )),
         }
     }
+}
+
+fn counter(counters: &str, name: &str) -> io::Result<u64> {
+    counters
+        .lines()
+        .filter_map(|row| row.split_once(' '))
+        .find_map(|(key, value)| (key == name).then_some(value))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("missing cgroup counter {name}"),
+            )
+        })?
+        .parse()
+        .map_err(io::Error::other)
 }
 
 impl Drop for Domain {
