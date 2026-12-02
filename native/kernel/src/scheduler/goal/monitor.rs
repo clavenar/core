@@ -2,8 +2,9 @@ use clv_abi::audit::{
     DenialAlert, DenialEvent, DenialSnapshot, PublicationObservation, ReflexRecord,
 };
 use clv_abi::goal::{
-    DenialAction, DenialOutcome, DenialWatchPhase, DenialWatchRequest, DenialWatchStatus,
-    GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
+    DenialAction, DenialOutcome, DenialWatchMetrics, DenialWatchPhase, DenialWatchRequest,
+    DenialWatchStatus, GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation,
+    GoalStatus,
 };
 use clv_abi::{LaunchParent, Program, ReplyKind, RequestKind, TaskCompletion};
 
@@ -37,11 +38,19 @@ pub(in crate::scheduler) struct DenialWatch {
     first: Option<DenialEvent>,
     denials: u32,
     last_sample: u32,
+    metrics: DenialWatchMetrics,
 }
 
 impl DenialWatch {
     fn threshold_met(&self) -> bool {
         self.denials >= u32::from(self.rule.threshold)
+    }
+
+    fn wake_monitor(&mut self, state: &mut TaskState) {
+        if *state == TaskState::WaitingForGoal(self.goal) {
+            *state = TaskState::Runnable;
+            self.metrics.wakeups += 1;
+        }
     }
 
     fn pending_deadline(&self) -> Option<u64> {
@@ -98,6 +107,7 @@ impl Scheduler {
             first: None,
             denials: 0,
             last_sample: 0,
+            metrics: DenialWatchMetrics::default(),
         });
         Some(handle)
     }
@@ -204,9 +214,7 @@ impl Scheduler {
         // The replacement must receive its own authenticated sample.
         watch.last_sample = 0;
         if watch.threshold_met() {
-            self.tasks[GOAL_MONITOR_TASK_INDEX]
-                .state
-                .wake_from(TaskState::WaitingForGoal(watch.goal));
+            watch.wake_monitor(&mut self.tasks[GOAL_MONITOR_TASK_INDEX].state);
         }
         Some(replacement)
     }
@@ -303,9 +311,7 @@ impl Scheduler {
         if matches!(watch.state, DenialWatchState::Armed { .. })
             && watch.denials == u32::from(watch.rule.threshold)
         {
-            self.tasks[GOAL_MONITOR_TASK_INDEX]
-                .state
-                .wake_from(TaskState::WaitingForGoal(event.goal));
+            watch.wake_monitor(&mut self.tasks[GOAL_MONITOR_TASK_INDEX].state);
         }
     }
 
@@ -341,6 +347,7 @@ impl Scheduler {
             let bytes = snapshot.as_flattened();
             return if deliver(bytes) {
                 watch.last_sample = watch.denials;
+                watch.metrics.samples += 1;
                 WaitResult::Ready(bytes.len())
             } else {
                 WaitResult::Unavailable
@@ -479,11 +486,19 @@ impl Scheduler {
         .then_some(0)
     }
 
-    pub(crate) fn denial_watch_status(&self, handle: usize) -> Option<DenialWatchStatus> {
+    fn shell_denial_watch(&self, handle: usize) -> Option<&DenialWatch> {
         if !self.is_shell() || !self.tasks[GOAL_MONITOR_TASK_INDEX].has_launch(handle) {
             return None;
         }
-        let watch = self.denial_watch.as_ref()?;
+        self.denial_watch.as_ref()
+    }
+
+    pub(crate) fn denial_watch_metrics(&self, handle: usize) -> Option<DenialWatchMetrics> {
+        Some(self.shell_denial_watch(handle)?.metrics)
+    }
+
+    pub(crate) fn denial_watch_status(&self, handle: usize) -> Option<DenialWatchStatus> {
+        let watch = self.shell_denial_watch(handle)?;
         let phase = match watch.state {
             DenialWatchState::Armed { .. } => DenialWatchPhase::Armed,
             DenialWatchState::RetryPending { .. } => DenialWatchPhase::RetryPending,

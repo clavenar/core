@@ -24,10 +24,10 @@ use clv_abi::budget::{
     READ_BYTES_BUDGET, REPLACEMENT_BYTES_BUDGET,
 };
 use clv_abi::goal::{
-    APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_STATUS,
-    DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT,
-    DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange, FileRecipient,
-    GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
+    APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, CancelResult, DENIAL_WATCH_METRICS,
+    DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_DELETION,
+    DISCARDED_REPLACEMENT, DenialAction, EncodedGoalCreate, FILE_BATCH_DIGEST, FileChange,
+    FileRecipient, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
     GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GOAL_STATUS_HTTPS_FINGERPRINT, GRANT_FILE_CREATION,
     GRANT_FILE_DELETION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
     GoalMonitorKind, GoalMonitorOptions, PREVIEW_GRANTED_BATCH, PREVIEW_GRANTED_DELETION,
@@ -290,6 +290,12 @@ pub(crate) fn dispatch(
                     WaitResult::Ready(length) => Some(length),
                     WaitResult::Unavailable => None,
                 }
+            }
+            DENIAL_WATCH_METRICS if a1 == 0 && a3 == 0 => {
+                scheduler.denial_watch_metrics(a0).map(|metrics| {
+                    frame.results()[1] = usize::from(metrics.samples);
+                    usize::from(metrics.wakeups)
+                })
             }
             DENIAL_WATCH_STATUS if a1 == 0 && a3 == 0 => {
                 scheduler.denial_watch_status(a0).map(|status| {

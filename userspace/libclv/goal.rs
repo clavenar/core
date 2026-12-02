@@ -23,21 +23,22 @@ pub use clv_abi::budget::{
     ReplacementBudget, ReplyBudget,
 };
 use clv_abi::goal::{
-    APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_STATUS, DISARM_DENIAL_WATCH,
-    DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT, EncodedGoalCreate,
-    FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE, GOAL_STATUS_DURABLE_DIGEST,
-    GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS, GOAL_STATUS_HTTPS_FINGERPRINT, GRANT_FILE_CREATION,
-    GRANT_FILE_DELETION, GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest,
-    PREVIEW_GRANTED_BATCH, READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH,
-    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_CREATION,
-    STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
-    WAIT_DENIAL_WATCH_UPDATE, decode_file_changes, decode_rename_batch,
+    APPROVE_GRANTED_BATCH, COMMIT_EXPECTED_DIGEST, DENIAL_WATCH_METRICS, DENIAL_WATCH_STATUS,
+    DISARM_DENIAL_WATCH, DISCARDED_CREATION, DISCARDED_DELETION, DISCARDED_REPLACEMENT,
+    EncodedGoalCreate, FILE_BATCH_DIGEST, GOAL_CANCEL_CHECKPOINT, GOAL_STATUS_DURABLE,
+    GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
+    GOAL_STATUS_HTTPS_FINGERPRINT, GRANT_FILE_CREATION, GRANT_FILE_DELETION,
+    GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, PREVIEW_GRANTED_BATCH,
+    READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH,
+    RESTART_FINISH_MONITOR, STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT,
+    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
+    decode_rename_batch,
 };
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitReceipt,
-    CommitResult, CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchPhase,
-    DenialWatchStatus, DiscardResult, EncodedGoalObservation, FileChange, FileChangeBatch,
-    FileOptions, FileRecipient, GoalCancelReason, GoalDeadline, GoalMonitorKind,
+    CommitResult, CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchMetrics,
+    DenialWatchPhase, DenialWatchStatus, DiscardResult, EncodedGoalObservation, FileChange,
+    FileChangeBatch, FileOptions, FileRecipient, GoalCancelReason, GoalDeadline, GoalMonitorKind,
     GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits, RenameBatchDiff,
     RenameDelegation, RenameJournalFormat, RenameJournalStatus, RenameOptions, RenameReviewReceipt,
     RenameText, ReviewToken, TimedRenameReview, TimedReviewToken,
@@ -1353,6 +1354,12 @@ pub fn restart_denial_watch(handle: usize) -> Option<usize> {
 
 pub fn disarm_denial_watch(handle: usize) -> bool {
     syscall(SYS_GOAL_MONITOR, handle, 0, DISARM_DENIAL_WATCH) == 0
+}
+
+/// Counts actual monitor wakeups and delivered snapshots for this owner's watch.
+pub fn denial_watch_metrics(handle: usize) -> Option<DenialWatchMetrics> {
+    let (wakeups, samples, _, _) = ecall(SYS_GOAL_MONITOR, handle, 0, DENIAL_WATCH_METRICS, 0, 0);
+    DenialWatchMetrics::from_registers(wakeups, samples)
 }
 
 /// Inspects the owner's denial watch by its monitor launch handle.

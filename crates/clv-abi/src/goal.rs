@@ -1628,6 +1628,24 @@ pub const RESTART_DENIAL_WATCH: usize = 5;
 /// Call 71 operation for the owner's read-only watch status.
 pub const DENIAL_WATCH_STATUS: usize = 6;
 
+/// Call 71 operation for the owner's monitor wake and delivery counters.
+pub const DENIAL_WATCH_METRICS: usize = 7;
+
+#[derive(Clone, Copy, Default)]
+pub struct DenialWatchMetrics {
+    pub wakeups: u8,
+    pub samples: u8,
+}
+
+impl DenialWatchMetrics {
+    pub fn from_registers(wakeups: usize, samples: usize) -> Option<Self> {
+        (samples <= wakeups && wakeups <= 2).then_some(Self {
+            wakeups: wakeups as u8,
+            samples: samples as u8,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 #[repr(usize)]
 pub enum DenialWatchPhase {
