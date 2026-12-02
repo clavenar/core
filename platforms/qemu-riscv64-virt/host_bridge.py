@@ -28,7 +28,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_se
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
-from machine_checkpoint_backup import backup_native_checkpoint, verify_native_backup
+from machine_checkpoint_backup import backup_native_checkpoint, restore_native_backup, verify_native_backup
 from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_backup, upgrade_tree, verify_tree_backup
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
@@ -632,6 +632,7 @@ def main() -> int:
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
     actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
+    actions.add_argument("--restore-native-checkpoint-backup", type=Path, help="restore a pinned MCP result for offline inspection")
     actions.add_argument("--verify-native-checkpoint-backup", type=Path, help="verify a pinned native MCP backup offline")
     actions.add_argument("--backup-native-checkpoint", type=Path, help="archive a settled native MCP checkpoint")
     actions.add_argument("--reconcile-checkpoint", type=Path, help="record the outcome of an existing checkpoint claim")
@@ -707,6 +708,15 @@ def main() -> int:
         try:
             print(json.dumps(restore_tree_backup(args.restore_tree_backup, args.backup_sha256,
                                                  args.machine_dir, args.tree_review_ms), sort_keys=True))
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(str(error))
+        return 0
+    if args.restore_native_checkpoint_backup is not None:
+        if args.backup_sha256 is None or args.machine_dir is None or args.lease_ms is not None:
+            parser.error("native checkpoint restore requires --backup-sha256 and a new --machine-dir")
+        try:
+            print(json.dumps(restore_native_backup(args.restore_native_checkpoint_backup, args.backup_sha256,
+                                                   args.machine_dir), sort_keys=True))
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         return 0

@@ -12,6 +12,9 @@ from machine_artifact import install_verified
 from machine_checkpoint import MIN_BYTES, native_checkpoint_receipt, native_checkpoint_seed
 
 
+from machine_record import MachineRecord, retain_read_only, runtime_directory
+
+
 MAX_BACKUP_BYTES = 8192
 SOURCE_FIELDS = ("machine_id", "architecture", "trust_anchor_sha256")
 
@@ -70,3 +73,22 @@ def backup_native_checkpoint(directory, digest, output):
     install_verified(output, encoded, confirm, 0o600)
     return {"source_machine_id": source["machine_id"], "checkpoint_sha256": digest,
             "backup_sha256": sha256(encoded).hexdigest()}
+
+
+def restore_native_backup(path, pin, directory):
+    image, source, checkpoint = load_native_backup(path, pin)
+    record = MachineRecord(directory, source["architecture"], None, None)
+    section = "https" if checkpoint["peer"] == "primary" else "https_" + checkpoint["peer"]
+    try:
+        record.update("starting", transport="offline-native-checkpoint-restore",
+                      network={"trust_anchor_sha256": {section: source["trust_anchor_sha256"]}},
+                      restored_from={**source, "backup_sha256": pin})
+        with runtime_directory(record):
+            scratch = record.directory / "runtime" / "checkpoint.img"
+            scratch.write_bytes(image)
+            retain_read_only(scratch, record.directory / "checkpoint.img")
+            record.update("starting", checkpoint={"state": "retained-native", **checkpoint})
+            record.finish("finished", 0)
+        return record.data
+    finally:
+        record.close()
