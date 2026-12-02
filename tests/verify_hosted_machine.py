@@ -91,6 +91,7 @@ def verify(bundle):
             assert limited_usage["complete"] and limited_usage["usage"]["cpu_usec"] >= 1000, limited_usage
             absent = require(runtime, "goal-result", "error", id=limited)
             assert absent["code"] == "invalid-state", absent
+            pending = create(runtime, "Keep the original execution profile")
             require(runtime, "goal-close", "goal", id=goal)
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
         with serve(runtime, "--state", state):
@@ -110,6 +111,16 @@ def verify(bundle):
         exported.write_text(json.dumps(tampered))
         refused = run([DAEMON, "verify-audit", exported], capture_output=True, timeout=3)
         assert refused.returncode != 0 and b"failed verification" in refused.stderr
+        changed = config | {"limits": config["limits"] | {"cpu_percent": 76}}
+        profile.write_text(json.dumps(changed))
+        with serve(runtime, "--state", state, "--machine", profile):
+            denied = require(runtime, "goal-start", "error", id=pending)
+            assert denied["code"] == "conflict", denied
+            assert not (state / "machines" / pending).exists()
+        profile.write_text(json.dumps(config))
+        with serve(runtime, "--state", state, "--machine", profile):
+            require(runtime, "goal-start", "goal", id=pending)
+            assert await_outcome(runtime, pending)["state"] == "succeeded"
         cancel_running_machine(runtime, state, profile, config)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],

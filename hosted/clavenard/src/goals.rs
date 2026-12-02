@@ -1400,7 +1400,10 @@ impl Goals {
             timeout_ms,
             definition,
             worker_sha256: None,
-            sandbox_sha256: None,
+            sandbox_sha256: match &self.sandbox {
+                Some(Backend::Kvm(machine)) => Some(machine.info.policy_sha256.clone()),
+                _ => None,
+            },
             module_sha256: None,
             machine: None,
             cpu_ms,
@@ -1635,6 +1638,17 @@ impl Goals {
                 "this daemon has no configured sandbox",
             );
         };
+        if goal
+            .summary
+            .sandbox_sha256
+            .as_deref()
+            .is_some_and(|requested| requested != sandbox.policy_sha256())
+        {
+            return Reply::error(
+                ErrorCode::Conflict,
+                "the admitted execution profile differs",
+            );
+        }
         if !sandbox.accepts_input() && goal.input.is_some() {
             return Reply::error(
                 ErrorCode::Forbidden,
