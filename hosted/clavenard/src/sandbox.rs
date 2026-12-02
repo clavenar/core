@@ -142,13 +142,31 @@ impl NativeTreeSource {
                 && self.file_sha256 == current.file_sha256)
     }
 
-    pub fn from_export(path: &Path) -> io::Result<Self> {
+    pub fn from_export(path: &Path, data: &[u8]) -> io::Result<Self> {
         #[derive(Deserialize)]
         struct Export {
+            machine_id: String,
+            guest_path: String,
+            tree_sha256: String,
+            sha256: String,
+            bytes: usize,
             native_tree: NativeTreeSource,
         }
         let export: Export = serde_json::from_slice(&read_regular(path, 4096)?)?;
-        Ok(export.native_tree)
+        let source = export.native_tree;
+        if export.machine_id != source.approved_machine_id
+            || export.guest_path != source.guest_path
+            || export.tree_sha256 != source.tree_sha256
+            || export.sha256 != source.file_sha256
+            || export.bytes != data.len()
+            || !source.matches_bytes(data)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the native file export receipt differs from the selected input",
+            ));
+        }
+        Ok(source)
     }
 }
 

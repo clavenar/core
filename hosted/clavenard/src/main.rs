@@ -117,9 +117,12 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
             let bytes = sandbox::InputGrant::read_file(&path)?;
             let native_tree = match receipt {
                 [] => None,
-                [flag, file] if flag == "--native-tree-receipt" => Some(
-                    sandbox::NativeTreeSource::from_export(&std::env::current_dir()?.join(file))?,
-                ),
+                [flag, file] if flag == "--native-tree-receipt" => {
+                    Some(sandbox::NativeTreeSource::from_export(
+                        &std::env::current_dir()?.join(file),
+                        &bytes,
+                    )?)
+                }
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
