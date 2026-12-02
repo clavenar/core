@@ -134,6 +134,7 @@ def verify_switch(bundle, pin, previous, previous_pin):
     with TemporaryDirectory(prefix="clv-hosted-switch-") as directory:
         root = Path(directory)
         prefix, runtime, state = root / "prefix", root / "run", root / "state"
+        upgraded_state = state
         previous_daemon = install(previous, prefix, previous_pin).resolve() / "bin/clavenard"
         unit = start_service(prefix, runtime, state)
         try:
@@ -199,7 +200,19 @@ def verify_switch(bundle, pin, previous, previous_pin):
         result = {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
                   "audit_sha256": audit["sha256"], "rollback_state": "in-place"}
         if migration:
-            result.update(rollback_state="pre-upgrade-backup", pre_upgrade_backup_sha256=snapshot_pin)
+            selected = installation_command("--select-installed", "--prefix", prefix,
+                                            "--manifest-sha256", pin, "--current-sha256", previous_pin,
+                                            "--state", upgraded_state)
+            selected.check_returncode()
+            unit = start_service(prefix, runtime, upgraded_state)
+            try:
+                reactivated = measured_service(unit, prefix, pin)
+                assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+                assert require(runtime, "goal-audit", "goal-audit", id=later)["packet"] == later_audit
+            finally:
+                stop_service(unit)
+            result.update(rollback_state="pre-upgrade-backup", pre_upgrade_backup_sha256=snapshot_pin,
+                          preserved_upgrade_manifest_sha256=reactivated, post_upgrade_audit_sha256=later_audit["sha256"])
         return result
 
 
