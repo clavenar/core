@@ -244,6 +244,7 @@ impl Goals {
                 request_id,
                 tokens,
             } => self.reserve_model(owner, id, request_id, tokens),
+            Operation::ModelCancel { id, request_id } => self.cancel_model(owner, id, &request_id),
             Operation::ModelStatus { id, request_id } => self.model_status(owner, id, &request_id),
             Operation::GoalCreate {
                 name,
@@ -314,6 +315,26 @@ impl Goals {
                 "model reservation exceeds the remaining budget",
             ),
             Err(ReserveError::Storage(error)) => persistence_error(error),
+        }
+    }
+
+    fn cancel_model(&mut self, owner: libc::uid_t, id: GoalId, request_id: &str) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        if !ledger::valid_id(request_id) {
+            return Reply::error(ErrorCode::InvalidRequest, "invalid model request ID");
+        }
+        let Some(store) = self.store.as_mut() else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "model reservations need durable state",
+            );
+        };
+        match store.cancel_model(&id, request_id) {
+            Ok(Some(operation)) => Reply::ModelOperation { id, operation },
+            Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
+            Err(error) => persistence_error(error),
         }
     }
 

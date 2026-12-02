@@ -21,6 +21,7 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE model_operations (
 #[serde(rename_all = "kebab-case")]
 pub enum ModelState {
     Reserved,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -108,6 +109,31 @@ pub fn get(
         .optional()
 }
 
+pub fn cancel(
+    database: &mut Connection,
+    goal: &GoalId,
+    request: &str,
+) -> rusqlite::Result<Option<Reservation>> {
+    let tx = database.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut operation) = get(&tx, goal, request)? else {
+        return Ok(None);
+    };
+    if operation.state == ModelState::Reserved {
+        tx.execute("UPDATE model_operations SET state='cancelled',charged_tokens=0 WHERE goal_id=?1 AND request_id=?2",
+            params![goal.as_str(), request])?;
+        operation.state = ModelState::Cancelled;
+        operation.charged_tokens = Some(0);
+    }
+    tx.commit()?;
+    Ok(Some(operation))
+}
+
+pub fn release_pending(database: &Connection, goal: &GoalId) -> rusqlite::Result<()> {
+    database.execute("UPDATE model_operations SET state='cancelled',charged_tokens=0 WHERE goal_id=?1 AND state='reserved'",
+        [goal.as_str()])?;
+    Ok(())
+}
+
 pub fn has_operations(database: &Connection, goal: &GoalId) -> io::Result<bool> {
     database
         .query_row(
@@ -119,15 +145,17 @@ pub fn has_operations(database: &Connection, goal: &GoalId) -> io::Result<bool> 
 }
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<Reservation> {
-    let state: String = row.get(4)?;
-    if state != "reserved" {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
+    let raw: String = row.get(4)?;
+    let state = match raw.as_str() {
+        "reserved" => ModelState::Reserved,
+        "cancelled" => ModelState::Cancelled,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
     Ok(Reservation {
         request_id: row.get(0)?,
         definition_sha256: row.get(1)?,
         reserved_tokens: row.get(2)?,
         charged_tokens: row.get(3)?,
-        state: ModelState::Reserved,
+        state,
     })
 }

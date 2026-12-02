@@ -129,14 +129,21 @@ impl Store {
     ) -> io::Result<()> {
         let text = serde_json::to_string(summary)?;
         let input = input.map(serde_json::to_string).transpose()?;
-        let changed = self
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let changed = tx
             .execute(
                 "UPDATE goals SET summary=?3, input=?4 WHERE id=?1 AND owner=?2",
                 params![summary.id.as_str(), owner, text, input],
             )
             .map_err(io::Error::other)?;
-        verify_change(changed)
+        verify_change(changed)?;
+        if !matches!(summary.state, GoalState::Ready | GoalState::Running) {
+            ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
+        }
+        tx.commit().map_err(io::Error::other)
     }
 
     pub fn finish(
@@ -150,14 +157,23 @@ impl Store {
         let text = serde_json::to_string(summary)?;
         let input = input.map(serde_json::to_string).transpose()?;
         let usage = usage.as_ref().map(serde_json::to_string).transpose()?;
-        let changed = self
+        let tx = self
             .connection
-            .execute(
-                "UPDATE goals SET summary=?3, output=?4, usage=?5, input=?6 WHERE id=?1 AND owner=?2",
-                params![summary.id.as_str(), owner, text, stdout, usage, input],
-            )
+            .unchecked_transaction()
             .map_err(io::Error::other)?;
-        verify_change(changed)
+        let changed = tx.execute("UPDATE goals SET summary=?3, output=?4, usage=?5, input=?6 WHERE id=?1 AND owner=?2",
+            params![summary.id.as_str(), owner, text, stdout, usage, input]).map_err(io::Error::other)?;
+        verify_change(changed)?;
+        ledger::release_pending(&tx, &summary.id).map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
+    pub fn cancel_model(
+        &mut self,
+        goal: &GoalId,
+        request: &str,
+    ) -> io::Result<Option<Reservation>> {
+        ledger::cancel(&mut self.connection, goal, request).map_err(io::Error::other)
     }
 
     pub fn reserve_model(

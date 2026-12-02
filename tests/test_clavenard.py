@@ -219,6 +219,30 @@ class ControlPlaneTest(unittest.TestCase):
             require(self.runtime, "goal-close", "goal", id=goal)
             self.assertEqual(require(self.runtime, "goal-forget", "error", id=goal)["code"], "conflict")
 
+    def test_cancellation_releases_only_reserved_tokens(self):
+        agents = self.runtime / "agents.json"
+        state = self.runtime / "state"
+        agents.write_text(json.dumps({"version": 1, "agents": [{
+            "name": "greeting", "workflow": "find-greeting@2", "model_tokens": 64,
+        }]}))
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            definition, = require(self.runtime, "definitions", "definitions")["agents"]
+            goal = create(self.runtime, definition=definition["pin"])
+            requests = "1" * 32, "2" * 32
+            require(self.runtime, "model-reserve", "model-operation", id=goal,
+                    request_id=requests[0], tokens=64)
+            released = require(self.runtime, "model-cancel", "model-operation", id=goal,
+                               request_id=requests[0])["operation"]
+            self.assertEqual((released["state"], released["charged_tokens"]), ("cancelled", 0))
+            require(self.runtime, "model-reserve", "model-operation", id=goal,
+                    request_id=requests[1], tokens=64)
+            require(self.runtime, "goal-close", "goal", id=goal)
+        with serve(self.runtime, "--state", state, "--agents", agents):
+            for request_id in requests:
+                record = require(self.runtime, "model-status", "model-operation", id=goal,
+                                 request_id=request_id)["operation"]
+                self.assertEqual((record["state"], record["charged_tokens"]), ("cancelled", 0))
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

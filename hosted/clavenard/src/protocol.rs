@@ -30,6 +30,10 @@ pub enum Operation {
         request_id: String,
         tokens: u32,
     },
+    ModelCancel {
+        id: GoalId,
+        request_id: String,
+    },
     ModelStatus {
         id: GoalId,
         request_id: String,

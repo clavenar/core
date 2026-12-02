@@ -26,7 +26,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
-       clavenard model ABSOLUTE_RUNTIME_DIR status GOAL REQUEST
+       clavenard model ABSOLUTE_RUNTIME_DIR <status|cancel> GOAL REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -115,10 +115,15 @@ fn model_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation
             request_id: request_id.clone(),
             tokens: tokens.parse().map_err(|_| invalid())?,
         }),
-        [verb, goal, request_id] if verb == "status" => Ok(Operation::ModelStatus {
-            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
-            request_id: request_id.clone(),
-        }),
+        [verb, goal, request_id] if matches!(verb.as_str(), "status" | "cancel") => {
+            let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
+            let request_id = request_id.clone();
+            Ok(if verb == "status" {
+                Operation::ModelStatus { id, request_id }
+            } else {
+                Operation::ModelCancel { id, request_id }
+            })
+        }
         _ => Err(invalid()),
     }
 }
