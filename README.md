@@ -146,10 +146,10 @@ The response contains protocol version 1 and backend `linux`.
 
 ### Run a supervised Hosted goal
 
-On Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.
+On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.
 Use an ordinary Linux user with a running systemd user manager. The example
-uses an operator-approved, statically linked worker and a delegated cgroup v2
-service. Run the block from the Core root.
+uses an operator-approved static worker, syscall filtering and a delegated
+cgroup v2 service. Run the block from the Core root.
 
 ```sh
 cargo build --locked -p clavenard

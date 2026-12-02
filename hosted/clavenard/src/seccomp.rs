@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::io;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SyscallProfile {
+    #[default]
     StaticV1,
 }
 

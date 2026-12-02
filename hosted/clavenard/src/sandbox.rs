@@ -31,7 +31,8 @@ struct Profile {
     launcher: PathBuf,
     worker: Worker,
     limits: Option<ResourceLimits>,
-    syscalls: Option<SyscallProfile>,
+    #[serde(default)]
+    syscalls: SyscallProfile,
     #[serde(default)]
     arguments: Vec<String>,
 }
@@ -50,8 +51,7 @@ pub struct SandboxInfo {
     worker_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limits: Option<ResourceLimits>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    syscalls: Option<SyscallProfile>,
+    syscalls: SyscallProfile,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -124,7 +124,7 @@ impl InputGrant {
 pub struct Sandbox {
     launcher: PathBuf,
     image: File,
-    filter: Option<File>,
+    filter: File,
     arguments: Vec<String>,
     delegation: Option<Delegation>,
     info: SandboxInfo,
@@ -169,10 +169,7 @@ impl Sandbox {
                 "the profile requires a native static ELF64 worker",
             ));
         }
-        let filter = profile
-            .syscalls
-            .map(|profile| seal_bytes(c"clavenar-syscalls", &profile.filter()?))
-            .transpose()?;
+        let filter = seal_bytes(c"clavenar-syscalls", &profile.syscalls.filter()?)?;
         Ok(Self {
             launcher: profile.launcher,
             image: seal_bytes(c"clavenar-worker", &bytes)?,
@@ -212,8 +209,8 @@ impl Sandbox {
         let procs_fd = procs.as_ref().map(AsRawFd::as_raw_fd);
         // Opening the sealed inode again gives each launch its own cursor.
         let image = reopen(&self.image)?;
-        let filter = self.filter.as_ref().map(reopen).transpose()?;
-        let filter_fd = filter.as_ref().map(AsRawFd::as_raw_fd);
+        let filter = reopen(&self.filter)?;
+        let filter_fd = filter.as_raw_fd();
         let input = input
             .and_then(|grant| grant.sealed.as_ref())
             .map(reopen)
@@ -246,9 +243,7 @@ impl Sandbox {
             ])
             .arg(image_fd.to_string())
             .args(["/worker", "--dir", "/work", "--chdir", "/work"]);
-        if let Some(fd) = filter_fd {
-            command.arg("--seccomp").arg(fd.to_string());
-        }
+        command.arg("--seccomp").arg(filter_fd.to_string());
         if let Some(fd) = input_fd {
             command
                 .args(["--perms", "0444", "--ro-bind-data"])
@@ -265,7 +260,10 @@ impl Sandbox {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                for fd in [Some(image_fd), filter_fd, input_fd].into_iter().flatten() {
+                for fd in [Some(image_fd), Some(filter_fd), input_fd]
+                    .into_iter()
+                    .flatten()
+                {
                     if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                         return Err(io::Error::last_os_error());
                     }
