@@ -460,6 +460,20 @@ two refused publications on each producer. Populate Cargo's dependency
 cache before running the gate. Its native recovery fixtures build offline.
 [Standalone organizer walkthrough](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
+### Keep a Hosted goal offline
+
+Run this from a shell that can access the running daemon's control socket.
+
+```sh
+clavenard goal "$runtime" create "Local analysis" --egress offline
+```
+
+The daemon returns `egress` as `offline` in the goal record. The policy
+rejects model and tool reservations and dispatch before a provider runs.
+An admitted sandbox can still process sealed input. The ledger, logical
+checkpoint and closed audit preserve the policy. Ledger schema 15
+records offline goals and supports a pinned upgrade from schema 14.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

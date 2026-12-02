@@ -224,6 +224,11 @@ Paired publication checks, UEFI boots and protected checkpoint resume
 exercise the same policy admission on both native architectures.
 [Deployment verification](README.md#verify-one-deployment-revision)
 
+Hosted applies the offline policy to model and tool reservation and
+dispatch. The packaged service verifies worker execution with sealed input,
+checkpoint claims, empty provider ledgers and an audit retained through the
+schema 14 to 15 upgrade. [Hosted offline goal](README.md#keep-a-hosted-goal-offline)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
