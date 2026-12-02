@@ -101,7 +101,17 @@ def measure_checkpoint(package, disk, accelerator):
     with measured_boot(package, disk, accelerator) as (guest, qmp, _):
         _, paused = measure(qmp, lambda: pause_search(guest))
         require_persisted(paused, "paused checkpoint")
-    return {"pause": paused, "journal_sha256": sha256(disk.read_bytes()).hexdigest()}
+    with measured_boot(package, disk, accelerator) as (guest, qmp, _):
+        def resume():
+            require(guest, "agent resume", b"agent checkpoint resumed")
+            require(guest, "wait hello", b"detail protected")
+            require(guest, "recv --show-protected hello", b"Hello from RamFS")
+            require(guest, "goal budget", b"available=0 reserved=0 spent=36")
+            require(guest, "goal close", b"goal closed")
+
+        _, resumed = measure(qmp, resume)
+        require_persisted(resumed, "checkpoint resume")
+    return {"pause": paused, "resume": resumed, "journal_sha256": sha256(disk.read_bytes()).hexdigest()}
 
 
 def verify(directory, approved, accelerator):
