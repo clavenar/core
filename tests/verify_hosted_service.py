@@ -157,6 +157,9 @@ def verify_switch(bundle, pin, previous, previous_pin):
                 receipt = json.loads(staged.stdout)
                 assert receipt["manifest_sha256"] == pin and receipt["activated"] is False
                 measured_service(unit, prefix, previous_pin)
+            sealed = create(runtime, "Sealed input before release switch")
+            data = b"sealed before upgrade"
+            approval = require(runtime, "goal-grant-input", "goal-input", id=sealed, data_hex=data.hex())["input"]
             goal = create(runtime, "Preserve state across a release switch")
             require(runtime, "goal-close", "goal", id=goal)
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
@@ -192,6 +195,8 @@ def verify_switch(bundle, pin, previous, previous_pin):
                 assert refused.returncode != 0 and b"Hosted goal ledger is locked" in refused.stderr
                 measured_service(unit, prefix, pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+            retained = require(runtime, "goal-input-status", "goal-input", id=sealed)["input"]
+            assert retained == approval | {"state": "discarded"}
             options = {"egress": "offline"} if offline_goal else {}
             later = create(runtime, "Commit a goal after the release upgrade", **options)
             if offline_goal:
