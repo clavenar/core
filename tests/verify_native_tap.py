@@ -180,7 +180,7 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
 
 
 def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None,
-                recover_backup=False, organizer=False, hosted=None):
+                recover_backup=False, organizer=False, hosted=None, progress=True):
     if organizer and failure:
         raise ValueError("the organizer check expects a successful publication")
     if hosted is not None:
@@ -244,7 +244,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                       tap, peer, reply, definition, persistence)
                 verify_local_miss(source_args, root / f"local-miss-{index}", tap, workload)
-                print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)
+                if progress:
+                    print(f"Verified the native organizer on {arch} and offline tree recovery on {target_arch}", flush=True)
                 continue
             checkpoint = machine["checkpoint"]
             assert checkpoint["state"] == "retained-native" and checkpoint["generation"] == 2
@@ -279,7 +280,8 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert not (source_directory / "checkpoint.img").exists()
             verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                   tap, peer, reply, definition, persistence)
-            print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
+            if progress:
+                print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
     return reports
 
 
@@ -298,6 +300,7 @@ if __name__ == "__main__":
     parser.add_argument("--organizer", action="store_true", help="recover a reviewed native organizer tree")
     parser.add_argument("--recover-backup", action="store_true", help="restore and inspect an exact backup after revoking its producer")
     parser.add_argument("--revision")
+    parser.add_argument("--json", action="store_true", help="print the organizer deployment receipts as JSON")
     parser.add_argument("--hosted-bundle", type=Path, help="also measure the approved file in Hosted")
     parser.add_argument("--hosted-sha256", help="pin the Hosted checksum manifest")
     parser.add_argument("--bubblewrap", type=Path, help="absolute executable path for the Hosted sandbox")
@@ -305,7 +308,11 @@ if __name__ == "__main__":
     hosted = args.hosted_bundle, args.hosted_sha256, args.bubblewrap
     if any(value is not None for value in hosted) and (None in hosted or not args.organizer):
         parser.error("Hosted verification needs --organizer, --hosted-bundle, --hosted-sha256 and --bubblewrap")
-    verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
+    if args.json and not args.organizer:
+        parser.error("--json requires --organizer")
+    report = verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
                 tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision,
                 failure=args.expected_failure, recover_backup=args.recover_backup, organizer=args.organizer,
-                hosted=hosted if args.hosted_bundle is not None else None)
+                hosted=hosted if args.hosted_bundle is not None else None, progress=not args.json)
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
