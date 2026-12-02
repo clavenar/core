@@ -21,10 +21,16 @@ def firmware_args(code, variables):
             "-drive", f"if=pflash,unit=1,format=raw,file={variables}")
 
 
-def boot_media(image, code, initial_variables, directory, banner, *, commands, disk=()):
+def boot_media(image, code, initial_variables, directory, banner, *, commands, disk=(), usb=False):
     variables = directory / "vars.fd"
     copyfile(initial_variables, variables)
-    args = (*firmware_args(code, variables), "-boot", "order=d", "-cdrom", image, *disk)
+    if usb:
+        path = str(image).replace(",", ",,")
+        media = ("-drive", f"if=none,id=uefiusb,file={path},format=raw,readonly=on",
+                 "-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=uefiusb,bootindex=1")
+    else:
+        media = ("-boot", "order=d", "-cdrom", image)
+    args = (*firmware_args(code, variables), *media, *disk)
     interactions = []
     for command, marker in commands:
         interactions.append((b"clsh> ", command.encode("ascii") + b"\n"))
@@ -61,7 +67,7 @@ def verify_journal(image, code, initial_variables, directory, banner, template):
     assert journal.read_bytes() == frozen, "read-only recovery changed the journal"
 
 
-def verify_media(directory, code, initial_variables, revision=None, require_reproducible=False):
+def verify_media(directory, code, initial_variables, revision=None, *, require_reproducible=False, usb=False):
     run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=directory, check=True)
     metadata = json.loads((directory / "build.json").read_bytes())
     if metadata.get("target") != "x86_64-unknown-none" or (revision and metadata.get("git_revision") != revision):
@@ -94,6 +100,8 @@ def verify_media(directory, code, initial_variables, revision=None, require_repr
         )
         boot_media(image, code, initial_variables, scratch, banner, commands=commands)
         verify_journal(image, code, initial_variables, scratch, banner, directory / metadata["ramfs_journal_template"])
+        if usb:
+            boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
     print("Verified AMD64 UEFI boot for kernel", metadata["kernel_version"])
 
 
@@ -104,6 +112,7 @@ if __name__ == "__main__":
     parser.add_argument("--firmware-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--revision", help="expected full Git revision of the release")
     parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
+    parser.add_argument("--usb", action="store_true", help="also boot the same image as USB mass storage")
     args = parser.parse_args()
     verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
-                 args.require_reproducible)
+                 require_reproducible=args.require_reproducible, usb=args.usb)

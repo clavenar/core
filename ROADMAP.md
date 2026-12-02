@@ -50,8 +50,9 @@ one monitor wakeup, one delivered snapshot and 15 coalesced denials.
 [Verify the bounded userspace reflex](docs/qemu-walkthroughs.md#verify-a-bounded-userspace-reflex)
 
 AMD64 UEFI media boots the native kernel with the packaged archive through
-GRUB Multiboot2. The release verifier checks the image digest, firmware
-handoff and the measured classifier under QEMU. [AMD64 UEFI quickstart](README.md#boot-the-amd64-uefi-image)
+GRUB Multiboot2. The release verifier checks reproducibility, runs the
+measured classifier from optical and USB media, and recovers a reviewed
+file tree from a read-only VirtIO disk. [AMD64 UEFI quickstart](README.md#boot-the-amd64-uefi-image)
 
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
