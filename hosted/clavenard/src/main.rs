@@ -19,6 +19,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard features ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage> ID
+       clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -29,6 +30,16 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
     match arguments.as_slice() {
         [action] if action == "list" => Ok(Operation::GoalList {}),
         [action, name, options @ ..] if action == "create" => goal_create(name, options),
+        [action, raw_id, path] if action == "grant-input" => {
+            let id = GoalId::try_from(raw_id.clone())
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            let path = std::env::current_dir()?.join(path);
+            let bytes = sandbox::InputGrant::read_file(&path)?;
+            Ok(Operation::GoalGrantInput {
+                id,
+                data_hex: protocol::encode_hex(&bytes),
+            })
+        }
         [action, value] => {
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

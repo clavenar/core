@@ -42,6 +42,11 @@ fn main() -> ExitCode {
             assert!(std::fs::read("/worker").unwrap().starts_with(b"\x7fELF"));
             println!("Socket creation refused");
         }
+        Some("input") => {
+            let input = std::fs::read("/input").unwrap();
+            assert!(std::fs::OpenOptions::new().write(true).open("/input").is_err());
+            io::stdout().write_all(&input).unwrap();
+        }
         Some("binary") => io::stdout().write_all(b"\0\xff\n").unwrap(),
         Some("limit") => io::stdout().write_all(&[b'x'; 4096]).unwrap(),
         Some("flood") => io::stdout().write_all(&[b'x'; 4097]).unwrap(),

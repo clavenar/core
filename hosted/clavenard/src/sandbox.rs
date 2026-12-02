@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
+pub const MAX_INPUT_BYTES: usize = 2048;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARGUMENTS: usize = 16;
@@ -51,6 +52,40 @@ pub struct SandboxInfo {
     limits: Option<ResourceLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     syscalls: Option<SyscallProfile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputReceipt {
+    pub sha256: String,
+    pub bytes: usize,
+}
+
+pub struct InputGrant {
+    sealed: File,
+    pub receipt: InputReceipt,
+}
+
+impl InputGrant {
+    pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "goal input is too large",
+            ));
+        }
+        Ok(Self {
+            sealed: seal_bytes(c"clavenar-input", bytes)?,
+            receipt: InputReceipt {
+                sha256: format!("{:x}", Sha256::digest(bytes)),
+                bytes: bytes.len(),
+            },
+        })
+    }
+
+    pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+        read_regular(path, MAX_INPUT_BYTES as u64)
+    }
 }
 
 pub struct Sandbox {
@@ -128,7 +163,13 @@ impl Sandbox {
         self.info.limits
     }
 
-    pub fn spawn(&self, id: &str, timeout_ms: u32, cpu_ms: Option<u32>) -> io::Result<Run> {
+    pub fn spawn(
+        &self,
+        id: &str,
+        timeout_ms: u32,
+        cpu_ms: Option<u32>,
+        input: Option<&InputGrant>,
+    ) -> io::Result<Run> {
         let domain = self
             .delegation
             .as_ref()
@@ -140,6 +181,8 @@ impl Sandbox {
         let image = reopen(&self.image)?;
         let filter = self.filter.as_ref().map(reopen).transpose()?;
         let filter_fd = filter.as_ref().map(AsRawFd::as_raw_fd);
+        let input = input.map(|grant| reopen(&grant.sealed)).transpose()?;
+        let input_fd = input.as_ref().map(AsRawFd::as_raw_fd);
         let image_fd = image.as_raw_fd();
         let mut command = Command::new(&self.launcher);
         command
@@ -170,6 +213,12 @@ impl Sandbox {
         if let Some(fd) = filter_fd {
             command.arg("--seccomp").arg(fd.to_string());
         }
+        if let Some(fd) = input_fd {
+            command
+                .args(["--perms", "0444", "--ro-bind-data"])
+                .arg(fd.to_string())
+                .arg("/input");
+        }
         command.args(["--", "/worker"]).args(&self.arguments);
 
         // SAFETY: The child uses only fcntl and write on descriptors held until spawn returns.
@@ -180,13 +229,10 @@ impl Sandbox {
                 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::fcntl(image_fd, libc::F_SETFD, 0) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                if let Some(fd) = filter_fd
-                    && libc::fcntl(fd, libc::F_SETFD, 0) < 0
-                {
-                    return Err(io::Error::last_os_error());
+                for fd in [Some(image_fd), filter_fd, input_fd].into_iter().flatten() {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
@@ -246,7 +292,7 @@ fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.is_empty() || bytes.len() as u64 > limit {
+    if bytes.len() as u64 > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "profile input has an invalid length",

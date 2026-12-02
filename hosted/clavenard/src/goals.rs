@@ -3,9 +3,9 @@
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
+use crate::sandbox::{InputGrant, MAX_INPUT_BYTES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read};
 
@@ -20,16 +20,8 @@ impl GoalId {
     fn random() -> io::Result<Self> {
         let mut bytes = [0u8; 16];
         File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        Ok(Self(hex(&bytes)))
+        Ok(Self(crate::protocol::encode_hex(&bytes)))
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(encoded, "{byte:02x}").expect("writing to a String");
-    }
-    encoded
 }
 
 impl TryFrom<String> for GoalId {
@@ -82,6 +74,7 @@ struct Goal {
     summary: GoalSummary,
     run: Option<Run>,
     output: Option<Vec<u8>>,
+    input: Option<InputGrant>,
     usage: Option<ResourceUsage>,
 }
 
@@ -168,6 +161,7 @@ impl Goals {
             Operation::GoalCancel { id } => self.cancel(owner, &id),
             Operation::GoalUsage { id } => self.usage(owner, id),
             Operation::GoalResult { id } => self.result(owner, id),
+            Operation::GoalGrantInput { id, data_hex } => self.grant_input(owner, id, &data_hex),
             Operation::GoalStart { id } => self.start(owner, &id),
             Operation::GoalCreate {
                 name,
@@ -252,9 +246,39 @@ impl Goals {
             summary: summary.clone(),
             run: None,
             output: None,
+            input: None,
             usage: None,
         });
         Reply::Goal { goal: summary }
+    }
+
+    fn grant_input(&mut self, owner: libc::uid_t, id: GoalId, encoded: &str) -> Reply {
+        let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if goal.summary.state != GoalState::Ready || goal.input.is_some() {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal cannot accept a new input grant",
+            );
+        }
+        let Some(data) = crate::protocol::decode_hex(encoded, MAX_INPUT_BYTES) else {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "expected up to 2048 input bytes as lowercase hexadecimal",
+            );
+        };
+        match InputGrant::from_bytes(&data) {
+            Ok(grant) => {
+                let input = grant.receipt.clone();
+                goal.input = Some(grant);
+                Reply::GoalInput { id, input }
+            }
+            Err(error) => {
+                eprintln!("clavenard input grant: {error}");
+                Reply::error(ErrorCode::Unavailable, "could not seal the input grant")
+            }
+        }
     }
 
     fn start(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
@@ -277,7 +301,12 @@ impl Goals {
                 "this daemon has no configured sandbox",
             );
         };
-        match sandbox.spawn(&id.0, goal.summary.timeout_ms, goal.summary.cpu_ms) {
+        match sandbox.spawn(
+            &id.0,
+            goal.summary.timeout_ms,
+            goal.summary.cpu_ms,
+            goal.input.as_ref(),
+        ) {
             Ok(run) => {
                 goal.run = Some(run);
                 goal.summary.state = GoalState::Running;
@@ -385,7 +414,7 @@ impl Goals {
         match &goal.output {
             Some(stdout) => Reply::GoalResult {
                 id,
-                stdout_hex: hex(stdout),
+                stdout_hex: crate::protocol::encode_hex(stdout),
             },
             None => Reply::error(ErrorCode::InvalidState, "the goal has no captured result"),
         }

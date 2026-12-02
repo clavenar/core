@@ -2,8 +2,9 @@
 
 use crate::cgroup::ResourceUsage;
 use crate::goals::{GoalId, GoalSummary};
-use crate::sandbox::SandboxInfo;
+use crate::sandbox::{InputReceipt, SandboxInfo};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 use std::io::{self, BufRead, Read, Write};
 
 pub const VERSION: u16 = 1;
@@ -32,6 +33,10 @@ pub enum Operation {
     GoalList {},
     GoalStatus {
         id: GoalId,
+    },
+    GoalGrantInput {
+        id: GoalId,
+        data_hex: String,
     },
     GoalStart {
         id: GoalId,
@@ -77,6 +82,10 @@ pub enum Reply {
         complete: bool,
         usage: ResourceUsage,
     },
+    GoalInput {
+        id: GoalId,
+        input: InputReceipt,
+    },
     GoalForgotten {
         id: GoalId,
     },
@@ -116,6 +125,32 @@ impl From<Reply> for Response {
             result,
         }
     }
+}
+
+pub fn encode_hex(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(encoded, "{byte:02x}").expect("writing to a String");
+    }
+    encoded
+}
+
+pub fn decode_hex(encoded: &str, limit: usize) -> Option<Vec<u8>> {
+    fn digit(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        }
+    }
+    if encoded.len() > limit * 2 || !encoded.len().is_multiple_of(2) {
+        return None;
+    }
+    let (pairs, _) = encoded.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|[a, b]| Some((digit(*a)? << 4) | digit(*b)?))
+        .collect()
 }
 
 pub fn decode_request(frame: &[u8]) -> serde_json::Result<Request> {
