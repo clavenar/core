@@ -1238,6 +1238,32 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /initrd/input.bin", b"cannot open path")
                 self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+            def begin(name):
+                encoded = name + b"\0"
+                return pack(">I", 1) + encoded.ljust((len(encoded) + 3) & ~3, b"\0")
+
+            def property_bytes(name, value):
+                offset = original.index(name + b"\0", strings) - strings
+                return pack(">III", 3, len(value), offset) + value
+
+            subtree = (begin(b"reserved-memory")
+                       + property_bytes(b"#address-cells", pack(">I", 2))
+                       + property_bytes(b"#size-cells", pack(">I", 2))
+                       + property_bytes(b"ranges", b"")
+                       + begin(b"firmware@82000000") + property_bytes(b"reg", entry)
+                       + pack(">II", 2, 2))
+            length, = unpack_from(">I", original, 36)
+            root_end = structure + length - 8
+            self.assertEqual(unpack_from(">II", original, root_end), (2, 9))
+            static = bytearray(original)
+            static[root_end:root_end] = subtree
+            for position, offset in ((4, total), (12, strings), (36, length)):
+                pack_into(">I", static, position, offset + len(subtree))
+            dtb.write_bytes(static)
+            with self.boot_shell(qemu_args=args):
+                self.expect_line("cat /initrd/input.bin", b"cannot open path")
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"
         output = self.shell.command(command)

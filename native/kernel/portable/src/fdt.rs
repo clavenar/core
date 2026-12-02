@@ -131,22 +131,31 @@ impl<'a> DeviceTree<'a> {
 
     /// Check that one advertised memory bank contains the entire requested range.
     pub fn contains_ram(&self, start: u64, end: u64) -> bool {
+        let Some(cells) = self.root_reg_cells() else {
+            return false;
+        };
         start < end
-            && self.memory_contains(start, end) == Some(true)
+            && self.memory_contains(start, end, cells) == Some(true)
             && self.reservation_overlaps(start, end) == Some(false)
+            && self.reserved_memory_overlaps(start, end, cells) == Some(false)
     }
 
-    fn root_cells(&self, property: &[u8], default: u32) -> Option<u32> {
-        let cells = match self.find_property(b"", property)? {
+    fn cells(&self, node: &[u8], property: &[u8], default: Option<u32>) -> Option<u32> {
+        let cells = match self.find_property(node, property)? {
             Some(value) => u32::from_be_bytes(value.try_into().ok()?),
-            None => default,
+            None => default?,
         };
         matches!(cells, 1 | 2).then_some(cells)
     }
 
-    fn memory_contains(&self, start: u64, end: u64) -> Option<bool> {
-        let address_cells = self.root_cells(b"#address-cells", 2)?;
-        let size_cells = self.root_cells(b"#size-cells", 1)?;
+    fn root_reg_cells(&self) -> Option<[u32; 2]> {
+        Some([
+            self.cells(b"", b"#address-cells", Some(2))?,
+            self.cells(b"", b"#size-cells", Some(1))?,
+        ])
+    }
+
+    fn memory_contains(&self, start: u64, end: u64, cells: [u32; 2]) -> Option<bool> {
         let mut node = None::<MemoryNode<'a>>;
         let mut covered = false;
         self.walk(|depth, event| {
@@ -175,21 +184,69 @@ impl<'a> DeviceTree<'a> {
                 Event::End => {
                     if let Some(memory) = node.take()
                         && memory.device_type == Some(b"memory\0")
-                        && memory.status.is_none_or(|status| status == b"okay\0")
+                        && enabled(memory.status)
                     {
-                        let mut reg = memory.reg?;
-                        while !reg.is_empty() {
-                            let base = take_cells(&mut reg, address_cells)?;
-                            let size = take_cells(&mut reg, size_cells)?;
-                            let limit = base.checked_add(size)?;
-                            covered |= base <= start && end <= limit;
-                        }
+                        covered |= any_reg_range(memory.reg?, cells, |base, limit| {
+                            base <= start && end <= limit
+                        })?;
                     }
                 }
             }
             Some(())
         })?;
         Some(covered)
+    }
+
+    fn reserved_memory_overlaps(&self, start: u64, end: u64, cells: [u32; 2]) -> Option<bool> {
+        let parent = b"reserved-memory";
+        if !enabled(self.find_property(parent, b"status")?) {
+            return Some(false);
+        }
+        let mut in_reserved = false;
+        let mut saw_reserved = false;
+        let mut reg = None;
+        let mut status = None;
+        let mut overlaps = false;
+        self.walk(|depth, event| {
+            match (depth, event) {
+                (2, Event::Begin(name)) => {
+                    in_reserved = name == parent;
+                    saw_reserved |= in_reserved;
+                }
+                (3, Event::Property(b"reg", value)) if in_reserved => {
+                    if reg.replace(value).is_some() {
+                        return None;
+                    }
+                }
+                (3, Event::Property(b"status", value)) if in_reserved => {
+                    if status.replace(value).is_some() {
+                        return None;
+                    }
+                }
+                (3, Event::End) if in_reserved => {
+                    if let Some(reg) = reg.take()
+                        && enabled(status)
+                    {
+                        overlaps |=
+                            any_reg_range(reg, cells, |base, limit| base < end && start < limit)?;
+                    }
+                    status = None;
+                }
+                _ => {}
+            }
+            Some(())
+        })?;
+        // The reserved-memory bus uses the root cell layout and no address translation.
+        if saw_reserved
+            && (self.property(parent, b"ranges")? != b""
+                || [
+                    self.cells(parent, b"#address-cells", None)?,
+                    self.cells(parent, b"#size-cells", None)?,
+                ] != cells)
+        {
+            return None;
+        }
+        Some(overlaps)
     }
 
     fn reservation_overlaps(&self, start: u64, end: u64) -> Option<bool> {
@@ -205,6 +262,28 @@ impl<'a> DeviceTree<'a> {
             overlaps |= size != 0 && base < end && start < limit;
         }
     }
+}
+
+fn enabled(status: Option<&[u8]>) -> bool {
+    status.is_none_or(|status| status == b"okay\0")
+}
+
+fn any_reg_range(
+    mut reg: &[u8],
+    [address_cells, size_cells]: [u32; 2],
+    mut matches: impl FnMut(u64, u64) -> bool,
+) -> Option<bool> {
+    if reg.is_empty() {
+        return None;
+    }
+    let mut matched = false;
+    while !reg.is_empty() {
+        let base = take_cells(&mut reg, address_cells)?;
+        let size = take_cells(&mut reg, size_cells)?;
+        let limit = base.checked_add(size)?;
+        matched |= size != 0 && matches(base, limit);
+    }
+    Some(matched)
 }
 
 fn string_at(bytes: &[u8], offset: usize) -> Option<&[u8]> {

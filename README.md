@@ -716,8 +716,9 @@ invalid or ambiguous value.
 [RISC-V CPU binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/riscv/cpus.yaml)
 
 The kernel also checks the chosen initramfs against the device tree's
-RAM banks and reservation map. It requires the entire payload to fit
-inside one enabled RAM bank, above the kernel and below the device tree.
+RAM banks, reservation map and static `/reserved-memory` regions. It
+requires the entire payload to fit inside one enabled RAM bank, above
+the kernel and below the device tree.
 [Devicetree memory description](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#memory-node) · [Reservation map](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html#memory-reservation-block)
 
 For an unoptimized build with debug symbols, replace `--release` in
