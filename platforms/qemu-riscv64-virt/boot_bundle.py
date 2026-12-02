@@ -86,6 +86,19 @@ def boot_media_metadata(arch, metadata, sums):
     return media | {"rebuild_verified": rebuilt}
 
 
+def portable_stdin_module(directory, metadata, sums, identifier):
+    field = f"{identifier}_module"
+    if field not in metadata:
+        return None
+    name = f"{identifier}.wasm"
+    module = read_limited(directory / name, 512)
+    digest = sha256(module).hexdigest()
+    if (metadata[field] != name or not module
+            or digest != sums.get(name) or digest != metadata.get(f"{field}_sha256")):
+        raise ValueError(f"{name} differs from its portable release measurement")
+    return {"name": name, "sha256": digest, "bytes": len(module)}
+
+
 def boot_bundle(directory, expected=None):
     manifest, sums = release_measurements(directory, expected)
     raw = read_limited(directory / "build.json", 65536)
@@ -168,13 +181,8 @@ def boot_bundle(directory, expected=None):
         if not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{64}", worker):
             raise ValueError("release is missing a measured portable worker")
         release["local_rank"] = {"name": name, "sha256": pin, "bytes": len(model), "worker_sha256": worker}
-    if "text_bytes_module" in metadata:
-        name = "text_bytes.wasm"
-        module = read_limited(directory / name, 512)
-        digest = sha256(module).hexdigest()
-        if (metadata["text_bytes_module"] != name or not module
-                or digest != sums.get(name) or digest != metadata.get("text_bytes_module_sha256")):
-            raise ValueError("the portable file counter differs from its release measurement")
-        release["text_bytes"] = {"name": name, "sha256": digest, "bytes": len(module)}
+    counter = portable_stdin_module(directory, metadata, sums, "text_bytes")
+    if counter is not None:
+        release["text_bytes"] = counter
     return (arch, directory / images[0], sums[images[0]], directory / "portable.cpio", sums["portable.cpio"],
             release)
