@@ -78,3 +78,4 @@ mcp-list mcp_discovery_oversized_cursor
 mcp-list mcp_discovery_page_limit
 mcp-list mcp_discovery_rpc_error_list
 mcp-list mcp_discovery_wrong_schema
+mcp-list mcp_discovery_wrong_version
