@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import sys
 import re
-from shutil import copyfile
+from shutil import copyfile, copytree
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
@@ -283,6 +283,17 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
         report = json.loads(check_output(merge, timeout=10))
         if report["signed_shards"] is not True or report["source_shards"] != [pin for _, pin in packages]:
             raise ValueError("the coordinator report differs from the transferred shard packages")
+        reviewer = scratch / "file-experiment-review"
+        copytree(output, reviewer)
+        recheck = [*command, "--verify-report", reviewer / "report.json", "--report-sha256", report["report_sha256"],
+                   "--verify-packages", "--tree-from-machine", source]
+        if json.loads(check_output(recheck, timeout=10)) != report:
+            raise ValueError("the copied experiment evidence differs from the coordinator report")
+        retained = reviewer / "shard-0.json"
+        retained.write_bytes(retained.read_bytes() + b"\n")
+        denied = run(recheck, capture_output=True, timeout=10)
+        if denied.returncode == 0 or b"rank shard SHA-256 differs" not in denied.stderr:
+            raise ValueError("the reviewer admitted a changed retained shard")
         other_shards = []
         for package, pin in packages[1:]:
             other_shards.extend(("--merge-shard", package, pin))

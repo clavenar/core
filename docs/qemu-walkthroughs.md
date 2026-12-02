@@ -337,6 +337,21 @@ the first two fields of its OpenSSH public key as the value. With
 same `--merge-shard` command verifies each signature against the key
 approved in the plan. [OpenSSH signing and verification](https://man.openbsd.org/ssh-keygen.1#ALLOWED_SIGNERS)
 
+`--merge-output` retains the exact packages alongside `report.json`.
+Transfer the directory and the printed `report_sha256` to the reviewer.
+On the review host, approve a restore of the pinned input archive and
+set `merged_pin` to the approved digest of the merged report.
+
+```sh
+python3 -B xtask/rank_experiment.py "$plan" \
+  --verify-report "$merged/report.json" --report-sha256 "$merged_pin" \
+  --tree-from-machine "$coordinator_tree" --verify-packages
+```
+
+The reviewer checks the package pins and signatures, reconstructs the
+report from the machine records, and checks its exact bytes against the
+approved report.
+
 ## Inspect a native checkpoint without a broker
 
 From the Core root, set `bundle` to an extracted native release bundle.

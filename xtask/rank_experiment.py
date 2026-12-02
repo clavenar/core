@@ -512,7 +512,7 @@ def load_shard(path, expected, executor_keys):
         signature = decode_shard_bytes(document.pop("signature"), MAX_SIGNATURE_BYTES)
         verify_shard_signature(document, signature, executor, executor_keys[executor])
     records = {name: decode_shard_bytes(data, MAX_MACHINE_RECORD_BYTES) for name, data in encoded.items()}
-    return report, sha256(encoded_report).hexdigest(), records
+    return report, sha256(encoded_report).hexdigest(), records, data
 
 
 def export_shard(path, report, records, *, signer=None):
@@ -709,7 +709,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     merged = {}
     for path, pin in inputs:
         if packaged:
-            record, digest, records = load_shard(Path(path), pin, executor_keys)
+            record, digest, records, encoded = load_shard(Path(path), pin, executor_keys)
         else:
             record, digest = load_report(Path(path), pin), pin
         shard = record.get("shard")
@@ -723,7 +723,7 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
         verify_report(record, report | {"shard": expected_shard}, subset, source=source)
         if packaged:
             verify_machine_records(records, subset, record, source)
-            packages[index] = pin
+            packages[index] = (pin, encoded)
         pinned[index] = digest
         for result in record["trials"]:
             machine = result["machine_id"]
@@ -734,12 +734,13 @@ def merge_reports(inputs, report, trials, *, packaged=False, source=None, execut
     entries = [merged[trial.name] for trial in trials]
     result = report | {"source_reports": [pinned[i] for i in range(total)],
                        "trials": entries, "comparisons": compare(entries)}
-    if packaged:
-        result["source_shards"] = [packages[i] for i in range(total)]
+    retained = [packages[i] for i in range(total)] if packaged else []
+    if retained:
+        result["source_shards"] = [pin for pin, _ in retained]
     if report.get("measured_resources") is True:
         result["repeated_measurements"] = repeated_measurements(entries)
     verify_report(result, report, trials, source=source)
-    return result
+    return result, [data for _, data in retained]
 
 
 def main():
@@ -756,6 +757,8 @@ def main():
     parser.add_argument("--report-sha256")
     parser.add_argument("--verify-records", type=Path, action="append",
                         help="verify the measured machine receipts from this local run directory")
+    parser.add_argument("--verify-packages", action="store_true",
+                        help="recheck the shard packages retained beside the merged report")
     partition = parser.add_mutually_exclusive_group()
     partition.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "TOTAL"),
                            help="run one deterministic zero-based partition of the plan")
@@ -775,6 +778,8 @@ def main():
         parser.error("verify a saved report with its SHA-256 and without --output")
     if options.verify_records and (options.verify_report is None or options.tree_from_machine is None):
         parser.error("--verify-records requires a pinned report and approved file input")
+    if options.verify_packages and (options.verify_report is None or options.tree_from_machine is None):
+        parser.error("--verify-packages requires a pinned merged report and approved file input")
     if options.export_shard and (not options.verify_records or (options.shard is None and not options.executor)):
         parser.error("--export-shard requires a verified partition of a multi-shard plan")
     if options.signing_key and not options.export_shard:
@@ -797,7 +802,7 @@ def main():
             raise ValueError("use --signing-key for shard exports from a version 5 plan")
         if measured:
             options.resources = True
-        elif options.verify_records or options.merge_shard:
+        elif options.verify_records or options.verify_packages or options.merge_shard:
             raise ValueError("verifying machine receipts requires a measured file plan")
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a file experiment plan")
@@ -818,12 +823,14 @@ def main():
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
             report["module_sha256"] = declared
-            merged = merge_reports(merge_inputs, report, trials, packaged=bool(options.merge_shard), source=source,
-                                   executor_keys=executor_keys)
+            merged, retained = merge_reports(merge_inputs, report, trials, packaged=bool(options.merge_shard),
+                                              source=source, executor_keys=executor_keys)
             if options.merge_output:
                 directory = options.merge_output.absolute()
                 directory.mkdir(mode=0o700)
                 sync_directory(directory.parent)
+                for index, package in enumerate(retained):
+                    write_record(directory, f"shard-{index}.json", package)
                 encoded = report_bytes(merged)
                 write_record(directory, "report.json", encoded)
                 merged["report_sha256"] = sha256(encoded).hexdigest()
@@ -854,6 +861,16 @@ def main():
             encoded = read_pinned_report(options.verify_report, options.report_sha256)
             confirmed = parse_report(encoded)
             verify_report(confirmed, report, trials, boots, source)
+            if options.verify_packages:
+                pins = confirmed.get("source_shards")
+                if pins is None:
+                    raise ValueError("the rank report lacks retained shard package pins")
+                inputs = [(options.verify_report.parent / f"shard-{index}.json", pin)
+                          for index, pin in enumerate(pins)]
+                rebuilt, _ = merge_reports(inputs, report, trials, packaged=True, source=source,
+                                           executor_keys=executor_keys)
+                if report_bytes(rebuilt) != encoded:
+                    raise ValueError("the retained shard packages do not reconstruct the merged report")
             report = confirmed | {"report_sha256": options.report_sha256}
             if options.verify_records:
                 records = read_machine_records(options.verify_records, trials)
