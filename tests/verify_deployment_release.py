@@ -127,7 +127,21 @@ def verify_firmware(report, result_sha256, options):
         if options.kvm:
             required.add(("amd64", "kvm"))
         platforms = {(trial["architecture"], trial["accelerator"]) for trial in experiment["trials"]}
-        if platforms != required or experiment["module_sha256"] != report["word_counter_sha256"]:
+        tree = observed["managed_tree"]
+        measured = tree["file_measurements"]["words"]
+        for trial in experiment["trials"]:
+            native = report["native"][trial["architecture"]]
+            if (trial["bundle_sha256"] != native["manifest_sha256"]
+                    or trial["kernel_sha256"] != native["kernel_sha256"]
+                    or trial["initrd_sha256"] != native["initrd_sha256"]
+                    or trial["approved_machine_id"] != tree["approved_source"]
+                    or trial["source_machine_id"] != tree["producer"]
+                    or trial["backup_sha256"] != tree["backup_sha256"]
+                    or trial["result_sha256"] != measured["result_sha256"]
+                    or options.experiment_resources and trial["host_usage"] is None):
+                raise ValueError("the file experiment trial differs from its measured release or input")
+        if (platforms != required or len(experiment["trials"]) != len(required)
+                or experiment["module_sha256"] != report["word_counter_sha256"]):
             raise ValueError("the file experiment differs from the paired native release matrix")
     return observed
 
