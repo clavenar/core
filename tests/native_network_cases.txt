@@ -166,3 +166,4 @@ mcp-call mcp_invocation_max_result
 mcp-call mcp_invocation_missing_grant
 mcp-call mcp_invocation_oversized
 mcp-call mcp_invocation_paginated
+mcp-call mcp_invocation_rate_limited_call
