@@ -129,6 +129,16 @@ impl NativeTreeSource {
         self.valid_for(&format!("{:x}", Sha256::digest(data)))
     }
 
+    fn permits_reissue_from(&self, current: &Self) -> bool {
+        self == current
+            || (self.backup_sha256.is_some()
+                && self.backup_sha256 == current.backup_sha256
+                && self.source_machine_id == current.source_machine_id
+                && self.tree_sha256 == current.tree_sha256
+                && self.guest_path == current.guest_path
+                && self.file_sha256 == current.file_sha256)
+    }
+
     pub fn from_export(path: &Path) -> io::Result<Self> {
         #[derive(Deserialize)]
         struct Export {
@@ -174,7 +184,11 @@ impl InputReceipt {
         self.sha256 == other.sha256
             && self.bytes == other.bytes
             && self.tool == other.tool
-            && self.native_tree == other.native_tree
+            && match (&self.native_tree, &other.native_tree) {
+                (Some(expected), Some(current)) => expected.permits_reissue_from(current),
+                (None, None) => true,
+                _ => false,
+            }
             && match (&self.publication, &other.publication) {
                 (Some(expected), Some(current)) => expected.permits_reissue_from(current),
                 (None, None) => true,
@@ -203,7 +217,9 @@ impl InputReceipt {
             InputOrigin::NativeTree(source) => {
                 self.tool.is_none()
                     && self.publication.is_none()
-                    && self.native_tree.as_ref() == Some(source)
+                    && self.native_tree.as_ref().is_some_and(|expected| {
+                        expected == source || reissue && expected.permits_reissue_from(source)
+                    })
             }
         };
         same_origin
