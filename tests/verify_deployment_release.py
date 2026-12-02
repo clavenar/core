@@ -177,6 +177,13 @@ def verify_firmware(report, result_sha256, options):
                 raise ValueError("the file experiment trial differs from its measured release or input")
         measured_mode = experiment.get("measured_resources") is True
         samples = 2 if measured_mode else 1
+        if measured_mode:
+            repeats = experiment["repeated_measurements"]
+            covered = {(sample["architecture"], sample["accelerator"]) for sample in repeats}
+            if (not options.experiment_resources or len(experiment["source_reports"]) != 2
+                    or covered != required or len(repeats) != len(required)
+                    or any(len(sample["trials"]) != samples for sample in repeats)):
+                raise ValueError("measured firmware acceptance requires repeated trials from both shards")
         if (platforms != required or len(experiment["trials"]) != samples * len(required)
                 or experiment["module_sha256"] != report["word_counter_sha256"]):
             raise ValueError("the file experiment differs from the paired native release matrix")
