@@ -27,6 +27,7 @@ from machine_record import read_status, sync_directory
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
+HOST_LIMITS = {"pids_max": 32, "memory_bytes": 384 * 1024**2, "swap_bytes": 0, "cpu_percent": 100}
 DIGEST = re.compile(r"[0-9a-f]{64}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 
@@ -154,7 +155,9 @@ def measure(trial, bundle, module, directory, resources, boot, source):
                         "--tree-from-machine", source["directory"], "--tree-sha256", selected["tree_sha256"],
                         "--tree-file", selected["guest_path"]])
     if resources:
-        command.extend(["--systemd-resources", "--max-tasks", "32", "--memory-mib", "384", "--cpu-percent", "100"])
+        command.extend(["--systemd-resources", "--max-tasks", str(HOST_LIMITS["pids_max"]),
+                        "--memory-mib", str(HOST_LIMITS["memory_bytes"] // 1024**2),
+                        "--cpu-percent", str(HOST_LIMITS["cpu_percent"])])
     started = monotonic_ns()
     result = run(command, capture_output=True, timeout=16, check=False)
     elapsed = monotonic_ns() - started
@@ -230,12 +233,15 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     host_usage = receipt.get("resource_usage") if resources else None
     if resources and (not valid_host_usage(host_usage) or receipt["cgroup"]["state"] != "released"):
         raise ValueError(f"rank trial {trial.name} did not finish its delegated accounting")
+    if resources and receipt.get("resources") != HOST_LIMITS:
+        raise ValueError(f"rank trial {trial.name} used different cgroup limits")
     lease_elapsed = receipt.get("lease_elapsed_ns")
     if lease_elapsed is not None and (type(lease_elapsed) is not int or lease_elapsed <= 0):
         raise ValueError("invalid measured machine lease duration")
     duration = {} if lease_elapsed is None else {"lease_elapsed_ns": lease_elapsed}
     policy = {"egress": "offline"} if boot.get("offline_goal_policy") == 1 else {}
-    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **duration, **policy,
+    limits = {"host_limits": HOST_LIMITS} if resources else {}
+    return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel, **duration, **policy, **limits,
             **workload, "machine_id": receipt["machine_id"],
             "bundle_sha256": trial.bundle_sha256, "kernel_sha256": receipt["kernel_sha256"],
             "initrd_sha256": receipt["initrd_sha256"],
@@ -394,6 +400,8 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
         host_usage = receipt.get("host_usage")
         elapsed = receipt.get("elapsed_ns")
         lease = receipt.get("lease_elapsed_ns")
+        if "host_limits" in receipt and (receipt["host_limits"] != HOST_LIMITS or host_usage is None):
+            raise ValueError("the rank report does not match the delegated resource limits")
         if ((host_usage is not None and not valid_host_usage(host_usage))
                 or (elapsed is not None and (type(elapsed) is not int or elapsed <= 0))
                 or (lease is not None and (type(lease) is not int or lease <= 0))):
