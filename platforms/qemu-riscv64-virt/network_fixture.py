@@ -32,6 +32,16 @@ core_root = Path(__file__).resolve().parents[2]
 arch = os.getenv("CLV_TEST_ARCH", "rv64")
 accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
 target_triple = TARGETS[arch]
+MODES = (
+    "ethernet", "http", "rng", "rtc", "tls", "tls-smoke", "mcp", "mcp-list", "mcp-call",
+    "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart", "netd-restart-smoke",
+    "netd-restart-budget",
+)
+
+
+def verified(case, message):
+    """Emit the stable case name only after the host fixture has checked it."""
+    print(f"{message} [{case.replace('-', '_')}]", flush=True)
 
 guest_mac = bytes.fromhex("52 54 00 12 34 56")
 host_mac = bytes.fromhex("02 00 00 00 00 01")
@@ -639,8 +649,11 @@ def check_rng(image):
     if (b"virtio rng ready" not in log or unavailable not in log or
             partial != (full[0], fallback_probe_port)):
         raise RuntimeError("An incomplete cryptographic seed affected the connection fallback")
-    print("Host verified TCP seeding and fallback with VirtIO RNG", flush=True)
-    print("Host verified complete, split and incomplete cryptographic seed reads", flush=True)
+    verified("tcp_entropy_fallback", "Host verified TCP seeding and fallback with VirtIO RNG")
+    verified(
+        "crypto_entropy_split_reads",
+        "Host verified complete, split and incomplete cryptographic seed reads",
+    )
 
 
 def check_rtc(image):
@@ -657,7 +670,10 @@ def check_rtc(image):
             raise RuntimeError(f"Guest Unix time {start} did not match RTC base {base}")
         if not 450_000_000 <= done - start < 5 * nanos_per_second:
             raise RuntimeError(f"Unexpected guest elapsed time {done - start} ns")
-        print(f"Host verified RTC base {base} UTC and clock progression", flush=True)
+        verified(
+            f"rtc_{base[:4]}_progression",
+            f"Host verified RTC base {base} UTC and clock progression",
+        )
 
 
 def read_dns_query(host, profile=default_https):
@@ -931,7 +947,10 @@ def check_https_result_idle(guest, trace):
             raise RuntimeError("QEMU did not trace the shell's goal budget syscall")
     if calls or before != after:
         raise RuntimeError(f"Held DNS answer: {calls} user syscalls, goal CPU {before} -> {after} ms")
-    print(f"Host verified 0 user syscalls and goal CPU steady at {after} ms over 100 ms", flush=True)
+    verified(
+        "idle_https_cpu_accounting",
+        f"Host verified 0 user syscalls and goal CPU steady at {after} ms over 100 ms",
+    )
 
 
 def check_https_parent_wait(host, guest, log, *, command, expected):
@@ -2429,8 +2448,10 @@ def check_idle_netd_restart(host, guest, boot_log, *, trace, requested, release)
             raise RuntimeError("The timer woke the idle hart while restart entropy was pending")
         if (b"S" if arch == "amd64" else b"desc=user_ecall") in sample:
             raise RuntimeError("A task ran before the entropy device completed")
-        print("Host verified zero timer interrupts and user-mode syscalls over 100 ms of entropy wait",
-              flush=True)
+        verified(
+            "idle_entropy_no_syscalls_or_timer",
+            "Host verified zero timer interrupts and user-mode syscalls over 100 ms of entropy wait",
+        )
     finally:
         if release is not None:
             release.set()
@@ -2640,8 +2661,10 @@ def check_https_with_journals(image, directory, args, *, credentials, profile):
 
     boot(image, extra_args=args, verify=save)
     boot(image, extra_args=args, verify=recover)
-    print("Host verified native HTTPS, durable rename and local checkpoint recovery in the same image",
-          flush=True)
+    verified(
+        "https_with_both_journals",
+        "Host verified native HTTPS, durable rename and local checkpoint recovery in the same image",
+    )
 
 
 def checkpoint_journal_args(journal, *, read_only=False):
@@ -2785,10 +2808,16 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         boot(image, extra_args=journal_args(True, include_worker=False), verify=missing_worker)
     if different_peer_image is not None:
         boot(different_peer_image, extra_args=journal_args(True), verify=different_peer)
-        print("Host verified native checkpoint recovery requires the original peer trust anchor", flush=True)
+        verified(
+            "checkpoint_requires_original_trust_anchor",
+            "Host verified native checkpoint recovery requires the original peer trust anchor",
+        )
     if journal.read_bytes() != completed:
         raise RuntimeError("Read-only recovery changed the native checkpoint")
-    print(f"Host verified {program} native MCP {case} recovery without a peer request", flush=True)
+    verified(
+        f"checkpoint_{program}_{case}",
+        f"Host verified {program} native MCP {case} recovery without a peer request",
+    )
     if worker is None and case == "complete":
         check_native_checkpoint_replacement(image, journal, args, credentials=credentials, profile=profile)
 
@@ -2821,7 +2850,10 @@ def check_native_checkpoint_replacement(image, journal, args, *, credentials, pr
 
     boot(image, extra_args=args + checkpoint_journal_args(journal), verify=replace)
     boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover)
-    print("Host verified generation-checked native checkpoint replacement", flush=True)
+    verified(
+        "checkpoint_generation_replacement",
+        "Host verified generation-checked native checkpoint replacement",
+    )
 
 
 def check_native_checkpoint_interruption(image, directory, args, *, credentials, profile):
@@ -2878,7 +2910,10 @@ def check_native_checkpoint_interruption(image, directory, args, *, credentials,
     boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover_cancelled)
     if journal.read_bytes() != cancelled:
         raise RuntimeError("Read-only recovery changed the cancelled native checkpoint")
-    print("Host verified interrupted native MCP recovery and cancellation without replay", flush=True)
+    verified(
+        "checkpoint_interrupted_recovery_and_cancel",
+        "Host verified interrupted native MCP recovery and cancellation without replay",
+    )
 
 
 def check_native_checkpoint_deadline(image, directory, args, *, profile):
@@ -2904,7 +2939,10 @@ def check_native_checkpoint_deadline(image, directory, args, *, profile):
             raise RuntimeError("A timed-out exchange created a completed native checkpoint")
 
     boot(image, extra_args=args + checkpoint_journal_args(journal), verify=expire)
-    print("Host verified checkpointed MCP stops at the goal deadline", flush=True)
+    verified(
+        "checkpoint_mcp_goal_deadline",
+        "Host verified checkpointed MCP stops at the goal deadline",
+    )
 
 
 def check_native_checkpoint_write_failure(image, directory, args, *, credentials, profile):
@@ -2945,8 +2983,10 @@ def check_native_checkpoint_write_failure(image, directory, args, *, credentials
     boot(image, extra_args=args + checkpoint_journal_args(journal, read_only=True), verify=recover)
     if journal.read_bytes() != pending:
         raise RuntimeError("Recovery rewrote the journal after the failed result write")
-    print("Host verified an unconfirmed native checkpoint write withholds the reply and preserves pending recovery",
-          flush=True)
+    verified(
+        "checkpoint_write_failure_withholds_reply",
+        "Host verified an unconfirmed native checkpoint write withholds the reply and preserves pending recovery",
+    )
 
 
 def check_native_checkpoints(image, directory, args, *, credentials, profile, different_peer_image=None):
@@ -3072,7 +3112,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                                                 profile=alternate_profile)
             check_native_checkpoints(image, files, args, credentials=valid, profile=profile,
                                      different_peer_image=different_peer_image)
-            print("Host verified reviewed publication and native MCP recovery from the packaged TLS ELF", flush=True)
+            verified(
+                "packaged_review_and_checkpoint",
+                "Host verified reviewed publication and native MCP recovery from the packaged TLS ELF",
+            )
             return
         # Each run must keep the image that trusts its own temporary CA.
         target.mkdir(parents=True, exist_ok=True)
@@ -3131,13 +3174,18 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             boot(image, extra_args=system_rng + rtc(now) + disk, verify=verify_policy_and_peer)
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=wrong_name, case="rejected"))
-            print("Host verified native DNS, an authenticated HTTPS response and a rejected peer name",
-                  flush=True)
+            verified(
+                "tls_authenticated_get_and_wrong_name",
+                "Host verified native DNS, an authenticated HTTPS response and a rejected peer name",
+            )
             return
 
         if restart == "budget":
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_restart_budget, credentials=valid))
-            print("Verified three spaced native network restarts and a terminal fourth failure", flush=True)
+            verified(
+                "restart_budget_terminal_fourth_failure",
+                "Verified three spaced native network restarts and a terminal fourth failure",
+            )
             return
 
         if restart:
@@ -3149,8 +3197,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
                 boot(netd_test_images["claim-timeout"], extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_claim_timeout, credentials=valid))
-                print("Verified supervised restart, goal expiry before claim, and service timeout recovery",
-                      flush=True)
+                verified(
+                    "restart_smoke_fault_expiry_and_timeout",
+                    "Verified supervised restart, goal expiry before claim, and service timeout recovery",
+                )
                 return
             first_stops = (("netd-restarted", "a fault"), ("netd-failed-exit", "exit status 1"),
                            ("transmit-timeout", "a transmit timeout"),
@@ -3159,38 +3209,57 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 test_image = netd_test_images.get(first_stop, image)
                 boot(test_image, extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_restart, credentials=valid, first_stop=first_stop))
-                print(f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
-                      flush=True)
+                verified(
+                    f"restart_after_{first_stop}",
+                    f"Host verified netd recovery after {reason}, HTTPS accounting and the shared restart limit",
+                )
             for case in ("startup-delay", "startup-timeout"):
                 release = case == "startup-delay"
                 boot(netd_test_images[case], extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_startup, credentials=valid, release=release))
                 outcome = "served HTTPS after acknowledgement" if release else "went offline after two deadlines"
-                print(f"Host verified clsh responds while netd starts and networking {outcome}", flush=True)
+                verified(
+                    f"restart_{case}",
+                    f"Host verified clsh responds while netd starts and networking {outcome}",
+                )
             boot(netd_test_images["claim-timeout"], extra_args=system_rng + rtc(now),
                  verify=partial(check_netd_claim_timeout, credentials=valid))
-            print("Host verified queued HTTPS cancellation and recovery after an unclaimed request", flush=True)
+            verified(
+                "restart_unclaimed_request_cancellation",
+                "Host verified queued HTTPS cancellation and recovery after an unclaimed request",
+            )
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_https_hang, credentials=valid))
-            print("Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
-                  flush=True)
+            verified(
+                "restart_hung_https_cleanup",
+                "Host verified the HTTPS deadline, cleanup after goal close and expiry, and bounded netd recovery",
+            )
             for case, observer in (("device-reset", "the timer"), ("device-reset-syscall", "the frame call")):
                 boot(netd_test_images[case], extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_device_reset, credentials=valid))
-                print(f"Host verified device-requested recovery from {observer}, HTTPS accounting and the "
-                      "offline state after a second reset request", flush=True)
+                verified(
+                    f"restart_{case}",
+                    f"Host verified device-requested recovery from {observer}, HTTPS accounting and the "
+                    "offline state after a second reset request",
+                )
             for case in ("reset-delay", "reset-timeout"):
                 times_out = case == "reset-timeout"
                 boot(netd_test_images[case], extra_args=system_rng + rtc(now),
                      verify=partial(check_netd_reset_wait, credentials=valid, times_out=times_out))
                 outcome = "went offline at the deadline" if times_out else "restarted after acknowledgement"
-                print(f"Host verified clsh responds during NIC reset and netd {outcome}", flush=True)
+                verified(
+                    f"restart_{case}",
+                    f"Host verified clsh responds during NIC reset and netd {outcome}",
+                )
             for completes in (True, False):
                 boot_with_held_restart_seed(
                     image, chunks, completes=completes, extra_args=rtc(now),
                     verify=partial(check_netd_entropy_wait, credentials=valid),
                 )
                 outcome = "resumed after release" if completes else "went offline at the deadline"
-                print(f"Host verified clsh responds during entropy wait and netd {outcome}", flush=True)
+                verified(
+                    f"restart_entropy_wait_{completes:d}",
+                    f"Host verified clsh responds during entropy wait and netd {outcome}",
+                )
             trace = files / "idle-restart.log"
             for completes in (True, False):
                 boot_with_held_restart_seed(
@@ -3200,9 +3269,12 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 )
                 outcome = ("the entropy interrupt restarted netd and an Ethernet echo succeeded"
                            if completes else "the seed deadline left networking offline and the hart idle")
-                print(f"Host verified {outcome}", flush=True)
+                verified(f"restart_idle_entropy_{completes:d}", f"Host verified {outcome}")
             boot(image, extra_args=system_rng + rtc(now), verify=partial(check_netd_clean_exit, credentials=valid))
-            print("Host verified networking stays offline after a clean netd exit", flush=True)
+            verified(
+                "restart_clean_exit_stays_offline",
+                "Host verified networking stays offline after a clean netd exit",
+            )
             return
 
         if secondary is not None:
@@ -3211,26 +3283,38 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             if secondary.mcp_bearer_required:
                 boot(image, extra_args=args,
                      verify=partial(check_required_mcp_token, credentials=secondary_leaf, profile=secondary))
-                print("Host verified required MCP tokens, zero-frame denials and a regular HTTPS GET", flush=True)
+                verified(
+                    "mcp_credentials_required_before_frames",
+                    "Host verified required MCP tokens, zero-frame denials and a regular HTTPS GET",
+                )
                 check_native_checkpoint(image, files, args, credentials=secondary_leaf,
                                         profile=secondary, case="bearer")
                 boot(image, extra_args=args,
                      verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary,
                                     bearer=MCP_FIXTURE_BEARERS["bearer"]))
-                print("Host verified the credentialed MCP exchange stops at certificate rejection", flush=True)
+                verified(
+                    "mcp_credentials_stop_at_tls_rejection",
+                    "Host verified the credentialed MCP exchange stops at certificate rejection",
+                )
                 if pin_secondary:
                     boot(image, extra_args=args,
                          verify=partial(check_tls_peer, credentials=valid, profile=profile, case="complete"))
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=rotated_leaf, profile=secondary,
                                         operation="mcp-call", case="bearer"))
-                    print("Host verified a single pin and both certificates in a rotation pair", flush=True)
+                    verified(
+                        "tls_leaf_rotation_both_certificates",
+                        "Host verified a single pin and both certificates in a rotation pair",
+                    )
                     openssl("verify", "-CAfile", files / "other.pem", "-purpose", "sslserver",
                             "-verify_hostname", secondary.hostname, unpinned_leaf[0])
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_certificate_denial, credentials=unpinned_leaf,
                                         profile=secondary, bearer=MCP_FIXTURE_BEARERS["bearer"]))
-                    print("Host verified the leaf pin rejects a trusted same-name certificate", flush=True)
+                    verified(
+                        "tls_leaf_pin_rejects_same_name",
+                        "Host verified the leaf pin rejects a trusted same-name certificate",
+                    )
                 return
 
             def check_peers(host, guest, log):
@@ -3239,10 +3323,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 budget = check_mcp_peer(link, guest, log, credentials=valid, profile=profile,
                                         operation="mcp-call", case="complete", tx_limit=tx_limit)
                 require_transmit_balance(budget, link.guest_bytes, tx_limit)
-                print("Host verified the HTTPS transmit charge matches the link bytes", flush=True)
+                verified(
+                    "https_tx_charge_matches_link",
+                    "Host verified the HTTPS transmit charge matches the link bytes",
+                )
                 check_https_transmit_limit(host, guest, bytearray(), credentials=secondary_leaf,
                                            profile=secondary)
-                print("Host verified the first over-budget frame stayed off the link", flush=True)
+                verified(
+                    "https_tx_limit_blocks_frame",
+                    "Host verified the first over-budget frame stayed off the link",
+                )
 
                 link = CountingLink(host)
                 budget = check_mcp_peer(link, guest, bytearray(), credentials=valid,
@@ -3256,10 +3346,16 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                                profile=secondary, case="complete", cached=True)
                 check_tls_peer(host, guest, bytearray(), credentials=valid,
                                profile=profile, case="complete", cached=True)
-                print("Host verified the primary and secondary GETs use their own HTTPS paths", flush=True)
+                verified(
+                    "https_primary_and_secondary_paths",
+                    "Host verified the primary and secondary GETs use their own HTTPS paths",
+                )
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="wrong-body", cached=True)
-                print("Host verified the secondary rejects a body other than its configured text", flush=True)
+                verified(
+                    "https_secondary_body_mismatch",
+                    "Host verified the secondary rejects a body other than its configured text",
+                )
                 started = monotonic()
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="stalled", cached=True)
@@ -3269,43 +3365,64 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 check_tls_peer(host, guest, bytearray(), credentials=secondary_leaf,
                                profile=secondary, case="complete", cached=True)
                 check_https_authority(host, guest, bytearray(), grant=True, profile=secondary, cached=True)
-                print("Host verified the secondary HTTPS deadline and recovery on the same link", flush=True)
+                verified(
+                    "https_secondary_deadline_cleanup",
+                    "Host verified the secondary HTTPS deadline and recovery on the same link",
+                )
                 for peer, credentials, _ in additional:
                     if peer.https_body != DEFAULT_HTTPS_BODY:
                         check_tls_peer(host, guest, bytearray(), credentials=credentials,
                                        profile=peer, case="complete", cached=True)
-                        print(f"Host verified the {peer.selection} HTTPS body at {len(peer.https_body.encode())} bytes",
-                              flush=True)
+                        verified(
+                            f"https_{peer.selection}_configured_body",
+                            f"Host verified the {peer.selection} HTTPS body at {len(peer.https_body.encode())} bytes",
+                        )
                     if peer.mcp_catalog_pages == 1:
                         check_mcp_peer(host, guest, bytearray(), credentials=credentials, profile=peer,
                                        operation="mcp-call", case="catalog-budget", cached=True)
-                        print("Host verified the peer's catalog page limit stopped discovery before invocation",
-                              flush=True)
+                        verified(
+                            "mcp_catalog_page_limit_blocks_invocation",
+                            "Host verified the peer's catalog page limit stopped discovery before invocation",
+                        )
                     case = "complete" if peer.mcp_pattern == "Hello" else "configured-pattern"
                     check_mcp_peer(host, guest, bytearray(), credentials=credentials,
                                    profile=peer, operation="mcp-call", case=case, cached=True)
 
             boot(image, extra_args=args, verify=check_peers)
-            print(f"Host verified {2 + len(additional)} peers and a fresh goal after exhaustion in one QEMU boot",
-                  flush=True)
+            verified(
+                f"https_{2 + len(additional)}_peers_after_exhaustion",
+                f"Host verified {2 + len(additional)} peers and a fresh goal after exhaustion in one QEMU boot",
+            )
             boot(image, extra_args=args,
                  verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
                                 operation="mcp-call", case="missing-grant"))
-            print("Host verified a secondary selection still requires the call grant", flush=True)
+            verified(
+                "mcp_secondary_requires_grant",
+                "Host verified a secondary selection still requires the call grant",
+            )
             boot(image, extra_args=args,
                  verify=partial(check_dns_failure, profile=secondary, operation="mcp-call",
                                 case="outside-grant", outside_address=profile.peer_ip))
-            print("Host verified the secondary rejects the primary's DNS address", flush=True)
+            verified(
+                "mcp_secondary_rejects_primary_address",
+                "Host verified the secondary rejects the primary's DNS address",
+            )
             boot(image, extra_args=args,
                  verify=partial(check_mcp_certificate_denial, credentials=wrong_ca, profile=secondary))
-            print("Host verified the secondary rejects the primary's CA", flush=True)
+            verified(
+                "mcp_secondary_rejects_primary_ca",
+                "Host verified the secondary rejects the primary's CA",
+            )
             if additional:
                 boot(image, extra_args=args,
                      verify=partial(check_dns_failure, profile=last_peer, operation="mcp-call",
                                     case="outside-grant", outside_address=profile.peer_ip))
                 boot(image, extra_args=args,
                      verify=partial(check_mcp_certificate_denial, credentials=wrong_peer_ca, profile=last_peer))
-                print("Host verified the fourth peer rejects the primary address and CA", flush=True)
+                verified(
+                    "mcp_fourth_peer_rejects_primary_address_and_ca",
+                    "Host verified the fourth peer rejects the primary address and CA",
+                )
                 check_https_with_journals(image, files, args, credentials=secondary_leaf, profile=secondary)
             if secondary.mcp_version == "2026-07-28":
                 for operation, case in (
@@ -3323,37 +3440,52 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     boot(image, extra_args=args,
                          verify=partial(check_mcp_peer, credentials=secondary_leaf, profile=secondary,
                                         operation=operation, case=case))
-                    print(f"Host verified MCP 2026-07-28 {operation} case {case}", flush=True)
+                    verified(
+                        f"mcp_modern_{operation}_{case}",
+                        f"Host verified MCP 2026-07-28 {operation} case {case}",
+                    )
             return
 
         if routed:
             args = system_rng + rtc(now)
             boot(image, extra_args=args,
                  verify=partial(check_tls_peer, credentials=valid, profile=profile, case="complete"))
-            print("Host verified routed HTTPS GET", flush=True)
+            verified("https_routed_get", "Host verified routed HTTPS GET")
             for case in ("complete", "missing-grant"):
                 boot(image, extra_args=args,
                      verify=partial(check_mcp_peer, credentials=valid, profile=profile,
                                     operation="mcp-call", case=case))
-                print(f"Host verified routed MCP {case}", flush=True)
+                verified(f"mcp_routed_{case}", f"Host verified routed MCP {case}")
             boot(image, extra_args=args,
                  verify=partial(check_dns_failure, profile=profile, operation="mcp-call",
                                 case="outside-grant"))
-            print("Host verified routed MCP stops at DNS for an unapproved address", flush=True)
+            verified(
+                "mcp_routed_rejects_dns_address",
+                "Host verified routed MCP stops at DNS for an unapproved address",
+            )
             untrusted = leaf("untrusted", profile.hostname, "other", 1)
             boot(image, extra_args=args,
                  verify=partial(check_mcp_certificate_denial, credentials=untrusted, profile=profile))
-            print("Host verified routed MCP rejects the untrusted CA before any POST", flush=True)
+            verified(
+                "mcp_routed_rejects_untrusted_ca",
+                "Host verified routed MCP rejects the untrusted CA before any POST",
+            )
             check_native_checkpoints(image, files, args, credentials=valid, profile=profile)
             return
 
         if mcp_operation:
             if mcp_operation == "mcp-call":
                 boot(image, extra_args=system_rng + rtc(now), verify=check_unconfigured_peer)
-                print("Host verified goal creation rejects unconfigured peer slots", flush=True)
+                verified(
+                    "mcp_rejects_unconfigured_peer",
+                    "Host verified goal creation rejects unconfigured peer slots",
+                )
                 boot(image, extra_args=system_rng + rtc(now),
                      verify=partial(check_native_organizer, credentials=valid, profile=profile))
-                print("Host verified the native organizer requires both searches before review", flush=True)
+                verified(
+                    "mcp_organizer_requires_both_searches",
+                    "Host verified the native organizer requires both searches before review",
+                )
                 cargo_target = files / "external"
                 worker = build_cargo_example(cargo_target, "read_grant", target=target_triple)
                 digest = sha256(worker.read_bytes()).hexdigest()
@@ -3365,17 +3497,29 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
 
                 boot(image, extra_args=system_rng + rtc(now) + ("-initrd", worker_archive(files, worker)),
                      verify=verify_external)
-                print("Host verified native MCP authorization and result for a pinned independent ELF", flush=True)
+                verified(
+                    "mcp_independent_agent_digest",
+                    "Host verified native MCP authorization and result for a pinned independent ELF",
+                )
                 boot(organizer_policy_image, extra_args=system_rng + rtc(now),
                      verify=partial(check_native_organizer, credentials=valid, profile=profile,
                                     early_attempts=True, reflex_revocation=True))
-                print("Host verified the native denial reflex revokes an in-flight organizer's grant", flush=True)
+                verified(
+                    "mcp_organizer_denial_reflex_revokes_grant",
+                    "Host verified the native denial reflex revokes an in-flight organizer's grant",
+                )
                 check_independent_organizer(image, files, system_rng + rtc(now),
                                             credentials=valid, profile=profile)
-                print("Host verified independent native organizer and reviewer ELF programs", flush=True)
+                verified(
+                    "mcp_independent_organizer_and_reviewer",
+                    "Host verified independent native organizer and reviewer ELF programs",
+                )
                 boot(organizer_policy_image, extra_args=system_rng + rtc(now),
                      verify=partial(check_native_organizer, credentials=valid, profile=profile, early_attempts=True))
-                print("Host verified early native tool and staging requests are denied", flush=True)
+                verified(
+                    "mcp_organizer_rejects_early_tool_and_stage",
+                    "Host verified early native tool and staging requests are denied",
+                )
             cases = {
                 "mcp-init": ("complete", "session-restored-notification", "missing-grant", "wrong-id", "wrong-version",
                              "cancelled", "nonempty-accepted", "duplicate-session", "session-changed",
@@ -3405,7 +3549,7 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 else:
                     verify = partial(check_mcp_peer, credentials=valid, case=case, operation=mcp_operation)
                 boot(image, extra_args=system_rng + rtc(now), verify=verify)
-                print(f"Host verified MCP {label} case {case}", flush=True)
+                verified(f"mcp_{label}_{case}", f"Host verified MCP {label} case {case}")
             return
 
         wrong_name = leaf("wrong-name", "other.clavenar.test", "fixture", 2)
@@ -3417,7 +3561,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
         ):
             boot(image, extra_args=system_rng + rtc(time),
                  verify=partial(check_tls_peer, credentials=credentials, case="rejected"))
-            print(f"Host verified TLS rejected the {label} before HTTP", flush=True)
+            verified(
+                f"tls_rejects_{label.lower().replace(' ', '_')}",
+                f"Host verified TLS rejected the {label} before HTTP",
+            )
 
         def chained_leaf(authority, depth):
             issuer = authority
@@ -3446,7 +3593,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             credentials = chained_leaf(authority, depth)
             boot(image, extra_args=system_rng + rtc(datetime.now(timezone.utc)),
                  verify=partial(check_tls_peer, credentials=credentials, case=case))
-            print(f"Host verified {depth}-intermediate chain with {authority} CA is {case}", flush=True)
+            verified(
+                f"tls_chain_{depth}_{authority}_{case}",
+                f"Host verified {depth}-intermediate chain with {authority} CA is {case}",
+            )
             if authority == "fixture" and depth == 2:
                 chain, key = credentials
                 for appended, expected in (("fixture", "complete"), ("other", "rejected")):
@@ -3454,8 +3604,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                     combined.write_bytes(chain.read_bytes() + (files / f"{appended}.pem").read_bytes())
                     boot(image, extra_args=system_rng + rtc(datetime.now(timezone.utc)),
                          verify=partial(check_tls_peer, credentials=(combined, key), case=expected))
-                    print(f"Host verified the two-intermediate chain with appended {appended} CA is {expected}",
-                          flush=True)
+                    verified(
+                        f"tls_chain_appended_{appended}_{expected}",
+                        f"Host verified the two-intermediate chain with appended {appended} CA is {expected}",
+                    )
 
         trace = files / "https-wait-interrupts.log"
 
@@ -3463,7 +3615,10 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
             tx_limit = 32768
             for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
                 check_egress_denial(host, guest, log, operation=operation, tx_limit=tx_limit)
-                print(f"Host verified guest-only {operation} sent zero frames", flush=True)
+                verified(
+                    f"guest_only_{operation}_zero_frames",
+                    f"Host verified guest-only {operation} sent zero frames",
+                )
             link = CountingLink(host)
             budget = check_tls_peer(link, guest, log, credentials=valid, case="complete", tx_limit=tx_limit,
                                     before_dns_answer=partial(check_https_result_idle, guest, trace))
@@ -3476,21 +3631,30 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
 
         interrupt_trace = scheduler_trace(trace, legacy_timer=True)
         boot(image, extra_args=system_rng + rtc(now) + interrupt_trace, verify=check_guest_only_then_get)
-        print("Host verified both HTTPS byte counts against link traffic after goal close", flush=True)
+        verified(
+            "https_closed_goal_link_accounting",
+            "Host verified both HTTPS byte counts against link traffic after goal close",
+        )
 
         def check_receive_limit(host, guest, log):
             check_tls_peer(host, guest, log, credentials=valid, case="complete")
             check_https_receive_limit(host, guest, log, credentials=valid, profile=profile)
 
         boot(image, extra_args=system_rng + rtc(now), verify=check_receive_limit)
-        print("Host verified the receive budget dropped the next frame and a fresh goal could connect", flush=True)
+        verified(
+            "https_rx_drops_frame_and_recovers",
+            "Host verified the receive budget dropped the next frame and a fresh goal could connect",
+        )
 
         for command, expected in (("wait hello", b"hello exited 0x0000000000000001"),
                                   ("recv hello", b"HTTPS probe DNS lookup failed"),
                                   ("event", b"hello exited")):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_https_parent_wait, command=command, expected=expected))
-            print(f"Host verified {command!r} wakes when the HTTPS child finishes DNS", flush=True)
+            verified(
+                f"https_parent_{command.split()[0]}_wakeup",
+                f"Host verified {command!r} wakes when the HTTPS child finishes DNS",
+            )
 
         for case in ("malformed", "truncated", "wrong-body", "conflicting-framing",
                      "chunked-too-large", "chunked-bad-delimiter", "informational-framing",
@@ -3499,14 +3663,17 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                      "forbidden", "unsupported-encoding"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=valid, case=case))
-            print(f"Host verified HTTPS response case {case}", flush=True)
+            verified(f"https_response_{case}", f"Host verified HTTPS response case {case}")
 
         boot(image, extra_args=system_rng + rtc(now),
              verify=partial(check_tls_peer, credentials=valid, case="complete", alpn=True))
-        print("Host verified HTTP/1.1 application protocol negotiation", flush=True)
+        verified("tls_alpn_http1", "Host verified HTTP/1.1 application protocol negotiation")
         boot(image, extra_args=system_rng + rtc(now),
              verify=partial(check_tls_peer, credentials=valid, case="complete", reply_limit=23))
-        print("Host verified the authenticated GET body respects the agent reply budget", flush=True)
+        verified(
+            "https_response_reply_budget",
+            "Host verified the authenticated GET body respects the agent reply budget",
+        )
 
         def check_stalled_then_get(host, guest, log):
             check_tls_peer(host, guest, log, credentials=valid, case="stalled")
@@ -3515,47 +3682,56 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
                 raise RuntimeError("Expected netd to clean up after the peer stalled")
 
         boot(image, extra_args=system_rng + rtc(now), verify=check_stalled_then_get)
-        print("Host verified HTTPS timeout cleanup and a fresh GET on the same service", flush=True)
-        print("Host verified HTTPS connects to the DNS answer at 192.0.2.3", flush=True)
+        verified(
+            "https_service_timeout_cleanup",
+            "Host verified HTTPS timeout cleanup and a fresh GET on the same service",
+        )
+        verified(
+            "https_connects_to_approved_dns_answer",
+            "Host verified HTTPS connects to the DNS answer at 192.0.2.3",
+        )
 
         for case in ("nxdomain", "unusable", "outside-grant", "silent"):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_dns_failure, case=case))
-            print(f"Host verified DNS failure case {case}", flush=True)
+            verified(f"dns_failure_{case}", f"Host verified DNS failure case {case}")
 
         for grant in (False, True):
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_https_authority, grant=grant))
-        print("Host verified HTTPS grant denial and the earlier goal deadline", flush=True)
+        verified(
+            "https_grant_and_goal_deadline",
+            "Host verified HTTPS grant denial and the earlier goal deadline",
+        )
 
         boot(image, extra_args=system_rng + rtc(now),
              verify=partial(check_tls_peer, credentials=valid, case="cancelled"))
-        print("Host verified cancellation, stale reply rejection and a fresh HTTPS goal", flush=True)
+        verified(
+            "https_cancellation_rejects_stale_reply",
+            "Host verified cancellation, stale reply rejection and a fresh HTTPS goal",
+        )
 
         for reason, args in (
             ("entropy", rtc(now)),
             ("clock", system_rng + ("-rtc", "base=1969-12-31T23:59:30,clock=vm")),
         ):
             boot(image, extra_args=args, verify=partial(check_tls_prerequisite, reason=reason))
-            print(f"Host verified TLS refuses to connect without {reason}", flush=True)
+            verified(
+                f"tls_requires_{reason}",
+                f"Host verified TLS refuses to connect without {reason}",
+            )
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        epilog="For the MCP modes, start mcp_fixture.py on 127.0.0.1:8765 first.",
-    )
-    parser.add_argument("mode", nargs="?", default="ethernet",
-                        choices=("ethernet", "http", "rng", "rtc", "tls", "tls-smoke", "mcp", "mcp-list", "mcp-call",
-                                 "mcp-routed", "mcp-packaged", "mcp-peers", "mcp-modern", "netd-restart", "netd-restart-smoke", "netd-restart-budget"),
-                        help="walkthrough to run (default: ethernet)")
-    mode = parser.parse_args().mode
+def run_mode(mode):
     if mode == "ethernet":
         image = build_kernel("target")
         boot(image, exercise_network=True)
-        print("Host verified Ethernet probes, ARP, ICMP, UDP and TCP echo after clsh>", flush=True)
+        verified(
+            "ethernet_arp_icmp_udp_tcp",
+            "Host verified Ethernet probes, ARP, ICMP, UDP and TCP echo after clsh>",
+        )
         boot(image)
-        print("Silent peer reached clsh>", flush=True)
+        verified("silent_ethernet_peer_boot", "Silent peer reached clsh>")
         with TemporaryDirectory(prefix="clavenar-netd-idle-") as directory:
             trace = Path(directory) / "interrupts.log"
             if arch == "amd64":
@@ -3563,7 +3739,10 @@ def main():
                 # A fixture-only debug port observes the same events under both accelerators.
                 image = build_kernel("target/pc-scheduler-trace", feature="qemu-scheduler-trace")
             boot(image, extra_args=scheduler_trace(trace), verify=partial(check_parked_netd, trace=trace))
-        print("Host verified netd echoes and parks while the shell waits for deadline cancellation", flush=True)
+        verified(
+            "ethernet_idle_netd_and_shell_deadline",
+            "Host verified netd echoes and parks while the shell waits for deadline cancellation",
+        )
     elif mode == "tls-smoke":
         check_tls(smoke=True)
     elif mode == "netd-restart-smoke":
@@ -3596,8 +3775,20 @@ def main():
             for case in ("complete", "truncated", "chunked", "chunked-truncated", "informational",
                          "identity", "unsupported-encoding", "silent"):
                 boot(image, http_case=case)
-            print("Host verified HTTP requests, response framing, content encoding, truncation and timeout",
-                  flush=True)
+            verified(
+                "http_framing_body_and_timeout",
+                "Host verified HTTP requests, response framing, content encoding, truncation and timeout",
+            )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="For the MCP modes, start mcp_fixture.py on 127.0.0.1:8765 first.",
+    )
+    parser.add_argument("mode", nargs="?", default="ethernet", choices=MODES,
+                        help="walkthrough to run (default: ethernet)")
+    run_mode(parser.parse_args().mode)
 
 
 if __name__ == "__main__":
