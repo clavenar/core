@@ -5,10 +5,11 @@ from contextlib import ExitStack
 from hashlib import sha256
 import json
 from pathlib import Path
+from subprocess import run
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
-from test_clavenard import ROOT, await_outcome, build_daemon, build_worker, create, require, serve
+from test_clavenard import DAEMON, ROOT, await_outcome, build_daemon, build_worker, create, require, serve
 
 
 def settled(runtime, kind, goal, request):
@@ -22,7 +23,7 @@ def settled(runtime, kind, goal, request):
         sleep(0.05)
 
 
-def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, checkpoint=False):
+def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, checkpoint=False, audit=False):
     build_daemon()
     with TemporaryDirectory(prefix="clv-hosted-organizer-") as directory:
         runtime = Path(directory)
@@ -115,6 +116,8 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, check
             assert published["receipt"]["state"] == "published" and path.read_bytes() == expected.encode()
             final = require(runtime, "goal-close", "goal", id=goal)
 
+        audit_digest = None
+        audit_path = runtime / "audit.json"
         with serve(runtime, "--state", state, "--publish-dir", exports):
             assert require(runtime, "goal-status", "goal", id=goal) == final
             assert require(runtime, "model-status", "model-operation", id=goal, request_id=plan) == model_receipt
@@ -122,10 +125,30 @@ def verify(launcher, model, ollama_port, mcp_port, expected, *, resources, check
             assert require(runtime, "publication-status", "publication", id=goal) == published
             assert path.read_bytes() == expected.encode()
 
+            if audit:
+                packet = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+                audit_digest = packet["sha256"]
+                receipt = packet["record"]
+                assert receipt["goal"] == final["goal"]
+                assert receipt["output"]["sha256"] == digest
+                assert receipt["publication"] == published["receipt"]
+                if checkpoint:
+                    assert receipt["checkpoint"] == {
+                        "sha256": checkpoint_digest, "generation": generation, "claim": "consumed",
+                    }
+                export = run([DAEMON, "goal", runtime, "audit", goal], capture_output=True,
+                             check=True, timeout=3)
+                audit_path.write_bytes(export.stdout)
+
+        if audit:
+            verification = run([DAEMON, "verify-audit", audit_path, "--sha256", audit_digest],
+                               capture_output=True, check=True, timeout=3)
+            assert json.loads(verification.stdout)["goal"] == goal
+
         return {"goal": goal, "measured_tokens": measured, "confirmed_tool_calls": 1,
                 "worker_sha256": sandbox["worker"]["sha256"], "output_sha256": digest,
                 "review_sha256": approval, "resource_accounting": resources,
-                "checkpoint_sha256": checkpoint_digest}
+                "checkpoint_sha256": checkpoint_digest, "audit_sha256": audit_digest}
 
 
 if __name__ == "__main__":
@@ -137,6 +160,7 @@ if __name__ == "__main__":
     arguments.add_argument("--expected-text", default="Hello from MCP")
     arguments.add_argument("--resources", action="store_true", help="use a delegated cgroup v2 service")
     arguments.add_argument("--checkpoint", action="store_true", help="resume after a daemon restart")
+    arguments.add_argument("--audit", action="store_true", help="verify the closed audit offline")
     args = arguments.parse_args()
     print(json.dumps(verify(args.bubblewrap, args.ollama_model, args.ollama_port, args.mcp_port,
-                            args.expected_text, resources=args.resources, checkpoint=args.checkpoint)))
+                            args.expected_text, resources=args.resources, checkpoint=args.checkpoint, audit=args.audit)))
