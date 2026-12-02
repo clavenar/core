@@ -1686,6 +1686,7 @@ class SandboxTest(unittest.TestCase):
                        capture_output=True, timeout=4, check=True)
         measured = json.loads(captured.stdout)
         self.assertEqual(measured["backup"]["version"], 2)
+        self.assertEqual(measured["backup"]["publication_directory"], receipt["scope"]["directory"])
         self.assertEqual(measured["backup"]["publications"], [{
             "goal_id": goal, "target": "note.bin", "review_sha256": digest,
             "output_sha256": receipt["scope"]["output_sha256"], "bytes": 3,

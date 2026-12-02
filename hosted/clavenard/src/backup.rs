@@ -2,7 +2,7 @@
 
 use crate::goals::{GoalId, MAX_GOALS};
 use crate::local::{lock_directory, verify_runtime};
-use crate::publication::{self, Publication, PublicationRoot, PublicationState};
+use crate::publication::{self, FileIdentity, Publication, PublicationRoot, PublicationState};
 use crate::sandbox::read_regular;
 use crate::store::{APPLICATION_ID, SCHEMA_VERSION};
 use rusqlite::{Connection, OpenFlags};
@@ -28,6 +28,8 @@ pub struct Backup {
     pub schema: u32,
     pub bytes: usize,
     pub database_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication_directory: Option<FileIdentity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     publications: Vec<ArchivedPublication>,
 }
@@ -115,6 +117,7 @@ pub fn capture(
                     filename: metadata.filename(),
                     contents: root.snapshot(&receipt)?,
                 });
+                backup.publication_directory = Some(receipt.scope.directory);
                 backup.publications.push(metadata);
             }
         }
@@ -246,6 +249,12 @@ fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {
             "Hosted publication manifest has inconsistent goal IDs",
         ));
     }
+    let mut publication_directory = backup.publication_directory.clone();
+    if version == 1 && publication_directory.is_some() {
+        return Err(invalid(
+            "ledger-only snapshot unexpectedly names a publication directory",
+        ));
+    }
     let mut publications = Vec::new();
     for archived in &backup.publications {
         let record = publication::get(&database, &archived.goal_id)?
@@ -254,6 +263,12 @@ fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {
                     && ArchivedPublication::from_record(receipt) == *archived
             })
             .ok_or_else(|| invalid("archived publication differs from its recorded approval"))?;
+        let directory = &record.scope.directory;
+        if publication_directory.get_or_insert_with(|| directory.clone()) != directory {
+            return Err(invalid(
+                "archived publication comes from a different reviewed directory",
+            ));
+        }
         let filename = archived.filename();
         let contents = read_regular(&source.join(&filename), u64::from(archived.bytes))?;
         if !record.scope.matches_output(&contents) {
@@ -312,6 +327,7 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<(Backup, Connection)> {
         schema,
         bytes: bytes.len(),
         database_sha256: digest(bytes),
+        publication_directory: None,
         publications: Vec::new(),
     };
     Ok((measurement, database))
