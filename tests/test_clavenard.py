@@ -768,6 +768,37 @@ class SandboxTest(unittest.TestCase):
                                      review_sha256=digest)["code"], "invalid-state")
             self.assertFalse((exports / name).exists())
 
+    def test_publication_creates_only_the_reviewed_file(self):
+        exports = self.runtime / "exports"
+        self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
+        for collision in (False, True):
+            goal_id = create(self.runtime)
+            target = "collision.bin" if collision else "approved.bin"
+            path = exports / target
+            require(self.runtime, "goal-start", "goal", id=goal_id)
+            self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+            staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target=target)
+            digest = staged["receipt"]["review_sha256"]
+            self.assertEqual(require(self.runtime, "publication-commit", "error", id=goal_id,
+                                     review_sha256=digest)["code"], "invalid-state")
+            require(self.runtime, "publication-approve", "publication", id=goal_id, review_sha256=digest)
+            self.assertFalse(path.exists())
+            if collision:
+                path.write_bytes(b"existing file")
+                result = require(self.runtime, "publication-commit", "error", id=goal_id, review_sha256=digest)
+                self.assertEqual(result["code"], "conflict")
+                self.assertEqual(path.read_bytes(), b"existing file")
+            else:
+                result = require(self.runtime, "publication-commit", "publication", id=goal_id, review_sha256=digest)
+                self.assertEqual(result["receipt"]["state"], "published")
+                self.assertEqual(path.read_bytes(), b"\0\xff\n")
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                self.assertEqual(require(self.runtime, "publication-commit", "publication", id=goal_id,
+                                         review_sha256=digest), result)
+            require(self.runtime, "goal-close", "goal", id=goal_id)
+            status = require(self.runtime, "publication-status", "publication", id=goal_id)
+            self.assertEqual(status["receipt"]["state"], "conflict" if collision else "published")
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

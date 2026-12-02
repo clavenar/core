@@ -314,6 +314,9 @@ impl Goals {
                 self.approve_publication(owner, id, &review_sha256)
             }
             Operation::PublicationDiscard { id } => self.discard_publication(owner, id),
+            Operation::PublicationCommit { id, review_sha256 } => {
+                self.commit_publication(owner, id, &review_sha256)
+            }
             Operation::PublicationStatus { id } => self.publication_status(owner, id),
             Operation::ToolReserve {
                 id,
@@ -462,14 +465,17 @@ impl Goals {
                 "the goal no longer accepts new publication approvals",
             );
         }
-        if prior.state == PublicationState::Discarded {
+        if matches!(
+            prior.state,
+            PublicationState::Approved | PublicationState::Published
+        ) {
+            return Reply::Publication { receipt: prior };
+        }
+        if prior.state != PublicationState::Staged {
             return Reply::error(
                 ErrorCode::InvalidState,
-                "the staged publication has been discarded",
+                "the publication is no longer staged",
             );
-        }
-        if prior.state == PublicationState::Approved {
-            return Reply::Publication { receipt: prior };
         }
         if !goal
             .output
@@ -497,6 +503,84 @@ impl Goals {
         }
     }
 
+    fn commit_publication(&self, owner: libc::uid_t, id: GoalId, digest: &str) -> Reply {
+        let (goal, prior) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
+        };
+        if prior.review_sha256 != digest {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "publication requires the approved review digest",
+            );
+        }
+        if prior.state == PublicationState::Published {
+            return Reply::Publication { receipt: prior };
+        }
+        if prior.state != PublicationState::Approved || goal.summary.state != GoalState::Succeeded {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the current review has no usable publication approval",
+            );
+        }
+        let Some(root) = self
+            .publication
+            .as_ref()
+            .filter(|root| root.matches(&prior.scope))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the reviewed publication directory is unavailable",
+            );
+        };
+        let Some(output) = goal
+            .output
+            .as_deref()
+            .filter(|output| prior.scope.matches_output(output))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the captured output differs from the review",
+            );
+        };
+        let (file, identity) = match root.prepare(output) {
+            Ok(prepared) => prepared,
+            Err(error) => return publication_error(error),
+        };
+        let mut pending = prior.clone();
+        pending.state = PublicationState::Publishing;
+        pending.file = Some(identity);
+        let store = self.store.as_ref().expect("loaded review has a store");
+        if let Err(error) = store.update_publication(&prior, &pending) {
+            return publication_error(error);
+        }
+
+        if let Err(error) = root.install(&file, &prior.scope.target) {
+            let conflict = error.kind() == io::ErrorKind::AlreadyExists;
+            let mut receipt = prior;
+            if conflict {
+                receipt.state = PublicationState::Conflict;
+            }
+            if let Err(update_error) = store.update_publication(&pending, &receipt) {
+                return publication_error(update_error);
+            }
+            return if conflict {
+                Reply::error(ErrorCode::Conflict, "the publication filename exists")
+            } else {
+                publication_error(error)
+            };
+        }
+        if let Err(error) = root.sync() {
+            return publication_error(error);
+        }
+        let mut receipt = pending.clone();
+        receipt.state = PublicationState::Published;
+        match store.update_publication(&pending, &receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
+        }
+    }
+
     fn discard_publication(&self, owner: libc::uid_t, id: GoalId) -> Reply {
         let (_, prior) = match self.owned_publication(owner, &id) {
             Ok(entry) => entry,
@@ -504,6 +588,15 @@ impl Goals {
         };
         if prior.state == PublicationState::Discarded {
             return Reply::Publication { receipt: prior };
+        }
+        if !matches!(
+            prior.state,
+            PublicationState::Staged | PublicationState::Approved
+        ) {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the publication cannot be discarded",
+            );
         }
         let mut receipt = prior.clone();
         receipt.state = PublicationState::Discarded;

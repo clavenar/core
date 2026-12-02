@@ -36,7 +36,7 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard tool ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
        clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET
-       clavenard publication ABSOLUTE_RUNTIME_DIR approve GOAL REVIEW_SHA256
+       clavenard publication ABSOLUTE_RUNTIME_DIR <approve|commit> GOAL REVIEW_SHA256
        clavenard publication ABSOLUTE_RUNTIME_DIR <diff|status|discard> GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
@@ -183,10 +183,15 @@ fn publication_operation(args: impl Iterator<Item = OsString>) -> io::Result<Ope
             id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
             target: target.clone(),
         }),
-        [verb, goal, review] if verb == "approve" => Ok(Operation::PublicationApprove {
-            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
-            review_sha256: review.clone(),
-        }),
+        [verb, goal, review] if matches!(verb.as_str(), "approve" | "commit") => {
+            let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
+            let review_sha256 = review.clone();
+            Ok(if verb == "approve" {
+                Operation::PublicationApprove { id, review_sha256 }
+            } else {
+                Operation::PublicationCommit { id, review_sha256 }
+            })
+        }
         [verb, goal] => {
             let id = GoalId::try_from(goal.clone()).map_err(|_| invalid())?;
             match verb.as_str() {

@@ -38,6 +38,10 @@ pub enum Operation {
     PublicationDiff {
         id: GoalId,
     },
+    PublicationCommit {
+        id: GoalId,
+        review_sha256: String,
+    },
     PublicationDiscard {
         id: GoalId,
     },

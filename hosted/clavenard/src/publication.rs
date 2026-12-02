@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -20,7 +20,7 @@ pub const CREATE_LEDGER: &str = "CREATE TABLE publications (
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct DirectoryIdentity {
+pub struct FileIdentity {
     device: u64,
     inode: u64,
 }
@@ -30,7 +30,7 @@ pub struct DirectoryIdentity {
 pub struct ReviewScope {
     pub id: GoalId,
     pub target: String,
-    pub directory: DirectoryIdentity,
+    pub directory: FileIdentity,
     pub output_sha256: String,
     pub bytes: u16,
 }
@@ -47,6 +47,9 @@ impl ReviewScope {
 pub enum PublicationState {
     Staged,
     Approved,
+    Publishing,
+    Published,
+    Conflict,
     Discarded,
 }
 
@@ -56,19 +59,26 @@ pub struct Publication {
     pub scope: ReviewScope,
     pub review_sha256: String,
     pub state: PublicationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileIdentity>,
 }
 
 impl Publication {
     pub fn validates(&self, id: &GoalId) -> io::Result<bool> {
+        let linked = matches!(
+            self.state,
+            PublicationState::Publishing | PublicationState::Published
+        );
         Ok(&self.scope.id == id
             && valid_target(&self.scope.target)
+            && linked == self.file.is_some()
             && self.review_sha256 == review_sha256(&self.scope)?)
     }
 }
 
 pub struct PublicationRoot {
     directory: File,
-    identity: DirectoryIdentity,
+    identity: FileIdentity,
     _lock: File,
 }
 
@@ -81,7 +91,7 @@ impl PublicationRoot {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)?;
         let info = directory.metadata()?;
-        let identity = DirectoryIdentity {
+        let identity = FileIdentity {
             device: info.dev(),
             inode: info.ino(),
         };
@@ -104,11 +114,63 @@ impl PublicationRoot {
             review_sha256: review_sha256(&scope)?,
             scope,
             state: PublicationState::Staged,
+            file: None,
         })
     }
 
     pub fn matches(&self, scope: &ReviewScope) -> bool {
         self.identity == scope.directory
+    }
+
+    pub fn prepare(&self, output: &[u8]) -> io::Result<(File, FileIdentity)> {
+        // SAFETY: dot names the already-open directory, and the mode matches O_TMPFILE.
+        let fd = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                c".".as_ptr(),
+                libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+                0o600 as libc::mode_t,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new descriptor owned by the daemon.
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        file.write_all(output)?;
+        file.sync_all()?;
+        let info = file.metadata()?;
+        Ok((
+            file,
+            FileIdentity {
+                device: info.dev(),
+                inode: info.ino(),
+            },
+        ))
+    }
+
+    pub fn install(&self, file: &File, target: &str) -> io::Result<()> {
+        let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            .map_err(io::Error::other)?;
+        let target = CString::new(target).map_err(io::Error::other)?;
+        // SAFETY: Both path arguments are terminated. file pins the source inode until linkat returns.
+        let result = unsafe {
+            libc::linkat(
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                self.directory.as_raw_fd(),
+                target.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        self.directory.sync_all()
     }
 
     pub fn exists(&self, target: &str) -> io::Result<bool> {
@@ -160,6 +222,12 @@ pub fn discard_pending(database: &Connection, id: &GoalId) -> io::Result<()> {
     let Some(prior) = get(database, id)? else {
         return Ok(());
     };
+    if prior.state == PublicationState::Publishing {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "publication needs recovery before goal close",
+        ));
+    }
     if matches!(
         prior.state,
         PublicationState::Staged | PublicationState::Approved
