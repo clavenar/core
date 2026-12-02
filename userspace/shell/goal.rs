@@ -707,7 +707,7 @@ fn create_goal(options: &GoalOptions<'_>) -> Option<(usize, Option<Program>)> {
         https_rx_limit: options.https_rx_bytes,
         cpu_limit_ms: options.cpu_limit_ms,
         helper_cpu_limit_ms: options.helper_cpu_limit_ms,
-        egress: goal::EgressPolicy::from_guest_only(options.guest_only),
+        egress: options.egress,
     };
     // Keep the policy descriptors open through goal creation.
     let read_directory = open_policy_handle(options.read_under)?;
@@ -915,8 +915,13 @@ fn show_status(handle: usize) {
     if deadline != GoalDeadline::Unlimited {
         print_deadline(deadline);
     }
-    if goal::guest_only(handle) == Some(true) {
-        print(b"egress=guest-only\r\n");
+    if let Some(policy) = goal::egress_policy(handle)
+        && policy != goal::EgressPolicy::Scoped
+    {
+        let mut line = ConsoleLine::new();
+        line.write(b"egress=");
+        line.write(policy.name());
+        line.finish(&[]);
     }
 }
 

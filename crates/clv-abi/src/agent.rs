@@ -386,6 +386,8 @@ pub enum AgentLaunchError {
     NativeEgressDenied = 3,
     CheckpointGenerationMismatch = 4,
     CheckpointAuthenticationRequired = 5,
+    OfflineHostCheckpoint = 6,
+    OfflineNativeCheckpoint = 7,
 }
 
 impl AgentLaunchError {
@@ -396,6 +398,8 @@ impl AgentLaunchError {
             3 => Self::NativeEgressDenied,
             4 => Self::CheckpointGenerationMismatch,
             5 => Self::CheckpointAuthenticationRequired,
+            6 => Self::OfflineHostCheckpoint,
+            7 => Self::OfflineNativeCheckpoint,
             _ => Self::Unavailable,
         }
     }

@@ -198,6 +198,7 @@ impl Goal {
         match self.egress {
             EgressPolicy::Scoped => None,
             EgressPolicy::GuestOnly => Some(EgressDenial::GuestOnly),
+            EgressPolicy::Offline => Some(EgressDenial::Offline),
         }
     }
 
@@ -658,8 +659,8 @@ impl Scheduler {
         Some((goal.status(), goal.deadline))
     }
 
-    pub(crate) fn goal_guest_only(&self, handle: usize) -> Option<bool> {
-        Some(self.shell_goal(handle)?.guest_only())
+    pub(crate) fn goal_egress(&self, handle: usize) -> Option<EgressPolicy> {
+        Some(self.shell_goal(handle)?.egress)
     }
 
     pub(crate) fn goal_https_status(&self, handle: usize) -> Option<(HttpsPeer, u8, usize)> {
@@ -847,7 +848,10 @@ impl Scheduler {
                 EgressOperation::HostPlan
             };
             self.record_egress_denial(Some(launch), operation, denial);
-            return Err(BridgeFailure::EgressDenied);
+            return Err(match denial {
+                EgressDenial::GuestOnly => BridgeFailure::EgressDenied,
+                EgressDenial::Offline => BridgeFailure::Offline,
+            });
         }
         let pin = binding
             .definition

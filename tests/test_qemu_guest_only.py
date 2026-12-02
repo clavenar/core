@@ -6951,6 +6951,21 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.expect_line("goal close", b"goal closed")
                     self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [("settled", 2, 1)])
 
+    def test_offline_host_plan_denial(self):
+        with TemporaryDirectory(prefix="clavenar-offline-plan-") as directory:
+            journal = Path(directory) / "bridge.sqlite3"
+            broker_args = ("--mode", "search", "--budget-units", "2", "--journal", journal)
+            with self.boot_shell(broker_args=broker_args):
+                child = self.launch_host_plan("--egress offline")
+                self.expect_line("goal status", b"egress=offline")
+                self.expect_line("wait hello", b"hello exited 0x0000000000000002")
+                self.expect_line("recv hello", b"host plan denied by offline egress policy")
+                self.expect_line("goal close", b"goal closed")
+                self.expect_line("goal audit --last-closed --egress",
+                                 b"operation=host-plan denied=offline caller=agent caller_child=" + child)
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute(BROKER_REQUESTS_SQL).fetchall(), [])
+
     def create_host_search_goal(self, *, guest_only=False):
         policy = " --egress guest-only" if guest_only else ""
         return self.create_goal(

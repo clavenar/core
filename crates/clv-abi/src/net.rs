@@ -190,6 +190,7 @@ pub enum HttpsStatus {
     FileGrantRevoked = 22,
     CheckpointUnconfirmed = 23,
     CheckpointReplyLimit = 24,
+    Offline = 25,
 }
 
 impl HttpsStatus {
@@ -219,6 +220,7 @@ impl HttpsStatus {
             22 => Some(Self::FileGrantRevoked),
             23 => Some(Self::CheckpointUnconfirmed),
             24 => Some(Self::CheckpointReplyLimit),
+            25 => Some(Self::Offline),
             _ => None,
         }
     }

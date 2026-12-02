@@ -3,7 +3,7 @@ use crate::command::GoalFlag;
 use crate::{number, split_literal, split_word};
 use clv_abi::Program;
 use clv_abi::agent::SHA256_BYTES;
-use clv_abi::goal::{MAX_CHILDREN, MAX_GOAL_RENAMES, ReadLimits, RenameText};
+use clv_abi::goal::{EgressPolicy, MAX_CHILDREN, MAX_GOAL_RENAMES, ReadLimits, RenameText};
 use clv_abi::net::HttpsPeer;
 use clv_abi::tool::ToolId;
 
@@ -28,7 +28,7 @@ pub(crate) struct GoalOptions<'a> {
     pub https_peer: Option<HttpsPeer>,
     pub https_tx_bytes: Option<usize>,
     pub https_rx_bytes: Option<usize>,
-    pub guest_only: bool,
+    pub egress: EgressPolicy,
     pub allow_https_probe: bool,
     pub allow_mcp_init: bool,
     pub allow_mcp_list: bool,
@@ -66,12 +66,14 @@ impl<'a> GoalOptions<'a> {
                     parse_count(rest, &mut options.https_rx_bytes)?
                 }
                 GoalFlag::Egress
-                    if matches!(command, GoalCommand::Create) && !options.guest_only =>
+                    if matches!(command, GoalCommand::Create) && options.egress == EgressPolicy::Scoped =>
                 {
-                    let (b"guest-only", rest) = split_word(rest) else {
-                        return None;
+                    let (mode, rest) = split_word(rest);
+                    options.egress = match mode {
+                        b"guest-only" => EgressPolicy::GuestOnly,
+                        b"offline" => EgressPolicy::Offline,
+                        _ => return None,
                     };
-                    options.guest_only = true;
                     rest
                 }
                 GoalFlag::Children if matches!(command, GoalCommand::Create) => {

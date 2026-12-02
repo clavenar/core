@@ -31,6 +31,9 @@ pub const GOAL_STATUS_HTTPS_FINGERPRINT: usize = 5;
 /// Read the rename journal's storage condition and recovery warning.
 pub const GOAL_STATUS_DURABLE_HEALTH: usize = 6;
 
+/// Selects the goal egress policy in `goal_status`.
+pub const GOAL_STATUS_EGRESS: usize = 7;
+
 /// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
 pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
 
@@ -901,10 +904,12 @@ impl CreateOptions {
 
 /// Controls which outputs and service requests a goal may use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(usize)]
 pub enum EgressPolicy {
     #[default]
-    Scoped,
-    GuestOnly,
+    Scoped = 0,
+    GuestOnly = 1,
+    Offline = 2,
 }
 
 impl EgressPolicy {
@@ -918,6 +923,23 @@ impl EgressPolicy {
 
     pub const fn is_guest_only(self) -> bool {
         matches!(self, Self::GuestOnly)
+    }
+
+    pub const fn from_raw(value: usize) -> Option<Self> {
+        match value {
+            0 => Some(Self::Scoped),
+            1 => Some(Self::GuestOnly),
+            2 => Some(Self::Offline),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static [u8] {
+        match self {
+            Self::Scoped => b"scoped",
+            Self::GuestOnly => b"guest-only",
+            Self::Offline => b"offline",
+        }
     }
 }
 
@@ -968,6 +990,7 @@ impl CreatePolicy {
     const LIMIT_HTTPS_RX: usize = 1 << 15;
     const HTTPS_PEER_HIGH: usize = 1 << 16;
     const EXTERNAL_REVIEWER: usize = 1 << 17;
+    const OFFLINE: usize = 1 << 20;
 
     pub fn publication_reviewer(&self) -> Option<Program> {
         self.required_reviewer
@@ -1021,9 +1044,11 @@ impl CreatePolicy {
         if self.https_rx_limit.is_some() {
             words[1] |= Self::LIMIT_HTTPS_RX;
         }
-        if self.egress.is_guest_only() {
-            words[1] |= Self::GUEST_ONLY;
-        }
+        words[1] |= match self.egress {
+            EgressPolicy::Scoped => 0,
+            EgressPolicy::GuestOnly => Self::GUEST_ONLY,
+            EgressPolicy::Offline => Self::OFFLINE,
+        };
         Some(words)
     }
 
@@ -1049,7 +1074,12 @@ impl CreatePolicy {
         let allow_mcp_init = words[1] & Self::ALLOW_MCP_INIT != 0;
         let allow_mcp_list = words[1] & Self::ALLOW_MCP_LIST != 0;
         let allow_mcp_call = words[1] & Self::ALLOW_MCP_CALL != 0;
-        let egress = EgressPolicy::from_guest_only(words[1] & Self::GUEST_ONLY != 0);
+        let egress = match words[1] & (Self::GUEST_ONLY | Self::OFFLINE) {
+            0 => EgressPolicy::Scoped,
+            Self::GUEST_ONLY => EgressPolicy::GuestOnly,
+            Self::OFFLINE => EgressPolicy::Offline,
+            _ => return None,
+        };
         let peer_low = u64::from(words[1] & Self::HTTPS_PEER_LOW != 0);
         let peer_high = u64::from(words[1] & Self::HTTPS_PEER_HIGH != 0);
         let https_peer = HttpsPeer::from_selector(peer_low | (peer_high << 1))?;
@@ -1077,6 +1107,7 @@ impl CreatePolicy {
             | Self::HTTPS_PEER_HIGH
             | Self::LIMIT_HTTPS_TX
             | Self::GUEST_ONLY
+            | Self::OFFLINE
             | Self::LIMIT_HTTPS_RX);
         let (options, read_limits, allowed_tool) =
             CreateOptions::from_registers_with_allowed_tool(words)?;

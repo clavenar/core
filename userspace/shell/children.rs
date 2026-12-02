@@ -600,6 +600,12 @@ impl Children {
                     agent::AgentLaunchError::NativeEgressDenied => {
                         b"native MCP checkpoint denied by guest-only egress policy\r\n"
                     }
+                    agent::AgentLaunchError::OfflineHostCheckpoint => {
+                        b"host checkpoint denied by offline egress policy\r\n"
+                    }
+                    agent::AgentLaunchError::OfflineNativeCheckpoint => {
+                        b"native MCP checkpoint denied by offline egress policy\r\n"
+                    }
                     agent::AgentLaunchError::Unavailable => b"cannot start agent\r\n",
                     agent::AgentLaunchError::ProgramDigestMismatch => {
                         b"agent program digest mismatch\r\n"
@@ -1197,6 +1203,7 @@ pub(super) fn https_status_label(status: clv_abi::net::HttpsStatus) -> &'static 
         TransmitBudgetExhausted => b"transmit budget exhausted",
         ReceiveBudgetExhausted => b"receive budget exhausted",
         EgressDenied => b"denied by guest-only egress policy",
+        Offline => b"denied by offline egress policy",
         McpSessionExpired => b"session expired",
         AuthenticationRequired => b"authentication required",
         RateLimited => b"rate limited",
@@ -1288,6 +1295,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 (HostToolFailed, Some(EgressDenied)) => {
                     b"host tool denied by guest-only egress policy\r\n"
                 }
+                (HostToolFailed, Some(Offline)) => b"host tool denied by offline egress policy\r\n",
                 (HostToolFailed, _) => b"invalid host tool reply\r\n",
                 (_, Some(Unavailable)) => b"host bridge unavailable\r\n",
                 (_, Some(TimedOut)) => b"host plan timed out\r\n",
@@ -1296,6 +1304,7 @@ pub(super) fn display_reply(handle: usize, kind: ReplyKind, bytes: &[u8]) {
                 (_, Some(ModelUnavailable)) => b"host model unavailable\r\n",
                 (_, Some(ToolNotAllowed)) => b"plan tool grants required\r\n",
                 (_, Some(EgressDenied)) => b"host plan denied by guest-only egress policy\r\n",
+                (_, Some(Offline)) => b"host plan denied by offline egress policy\r\n",
                 _ => b"invalid host plan reply\r\n",
             });
         }

@@ -199,7 +199,10 @@ impl Scheduler {
         let goal = self.goal.as_mut().ok_or(HttpsStatus::Denied)?;
         if let Some(denial) = goal.external_egress_denial() {
             self.record_egress_denial(Some(launch), kind.into(), denial);
-            return Err(HttpsStatus::EgressDenied);
+            return Err(match denial {
+                clv_abi::audit::EgressDenial::GuestOnly => HttpsStatus::EgressDenied,
+                clv_abi::audit::EgressDenial::Offline => HttpsStatus::Offline,
+            });
         }
         let (ipv4, bearer_required, timeout_ns) =
             peer_settings(goal.https_peer).ok_or(HttpsStatus::Denied)?;

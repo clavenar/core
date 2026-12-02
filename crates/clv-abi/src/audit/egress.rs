@@ -72,6 +72,7 @@ impl From<HttpsRequest> for EgressOperation {
 #[repr(u64)]
 pub enum EgressDenial {
     GuestOnly = 1,
+    Offline = 2,
 }
 
 #[derive(Clone, Copy)]
@@ -99,6 +100,7 @@ impl EgressRecord {
             operation: EgressOperation::from_code(u64::from_le_bytes(operation))?,
             denial: match u64::from_le_bytes(denial) {
                 1 => EgressDenial::GuestOnly,
+                2 => EgressDenial::Offline,
                 _ => return None,
             },
         })

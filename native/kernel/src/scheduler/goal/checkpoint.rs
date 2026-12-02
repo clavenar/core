@@ -752,7 +752,12 @@ impl Scheduler {
             }
             if let Some(denial) = goal.external_egress_denial() {
                 self.record_egress_denial(None, HttpsRequest::McpCall.into(), denial);
-                return Err(AgentLaunchError::NativeEgressDenied);
+                return Err(match denial {
+                    clv_abi::audit::EgressDenial::GuestOnly => AgentLaunchError::NativeEgressDenied,
+                    clv_abi::audit::EgressDenial::Offline => {
+                        AgentLaunchError::OfflineNativeCheckpoint
+                    }
+                });
             }
             if journal.operation.is_some()
                 || options.suspended
@@ -779,7 +784,12 @@ impl Scheduler {
             }
             if let Some(denial) = goal.external_egress_denial() {
                 self.record_egress_denial(None, EgressOperation::HostCheckpoint, denial);
-                return Err(EgressDenied);
+                return Err(match denial {
+                    clv_abi::audit::EgressDenial::GuestOnly => EgressDenied,
+                    clv_abi::audit::EgressDenial::Offline => {
+                        AgentLaunchError::OfflineHostCheckpoint
+                    }
+                });
             }
             if options.suspended || self.host_bridge.is_none() {
                 return Err(Unavailable);
@@ -793,6 +803,10 @@ impl Scheduler {
             )
             .map(CheckpointLaunch::Host)
             .ok_or(Unavailable);
+        }
+        // Local checkpoints must retain the egress policy across a reboot.
+        if goal.egress == clv_abi::goal::EgressPolicy::Offline {
+            return Err(Unavailable);
         }
         let (read, helper_read) = goal.reads.balances();
         let read_remaining = read.remaining().ok_or(Unavailable)?;
