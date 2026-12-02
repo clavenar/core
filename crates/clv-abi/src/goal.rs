@@ -1199,7 +1199,7 @@ pub struct GoalCreateRequest {
 
 impl GoalCreateRequest {
     const LATEST_VERSION: u64 = 11;
-    const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
+    const MAX_DURATION_MS: u64 = u64::MAX / 1_000_000;
     const REPLACEMENT_LIMIT: u64 = 1 << 18;
     const V11_REVIEWER_DIGEST: u64 = 1 << 19;
 
@@ -1224,11 +1224,13 @@ impl GoalCreateRequest {
         ];
         if !(1..=MAX_CHILDREN).contains(&self.policy.options.child_limit)
             || handles.contains(&Some(NO_RAMFS_HANDLE))
-            || self.timeout_ms == Some(0)
+            || self
+                .timeout_ms
+                .is_some_and(|ms| ms == 0 || ms as u64 > Self::MAX_DURATION_MS)
             || [self.policy.cpu_limit_ms, self.policy.helper_cpu_limit_ms]
                 .into_iter()
                 .flatten()
-                .any(|ms| ms == 0 || ms as u64 > Self::MAX_CPU_MS)
+                .any(|ms| ms == 0 || ms as u64 > Self::MAX_DURATION_MS)
         {
             return None;
         }
@@ -1367,7 +1369,7 @@ impl GoalCreateRequest {
         ] = core::array::from_fn(|index| extra.get(index).copied().map(u64::from_le_bytes));
         let cpu_limit_ms = cpu_limit.unwrap_or(0);
         let helper_cpu_limit_ms = helper_cpu_limit.unwrap_or(0);
-        if cpu_limit_ms.max(helper_cpu_limit_ms) > Self::MAX_CPU_MS {
+        if timeout_ms.max(cpu_limit_ms).max(helper_cpu_limit_ms) > Self::MAX_DURATION_MS {
             return None;
         }
         let handle = |word: u64| (word != NO_RAMFS_HANDLE as u64).then_some(word as usize);

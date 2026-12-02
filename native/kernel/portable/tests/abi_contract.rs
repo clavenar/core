@@ -473,3 +473,14 @@ fn goal_child_limit_is_checked_before_encoding_and_after_copy() {
         assert!(request.encode(&mut output).is_some());
     }
 }
+
+#[test]
+fn goal_timeout_encoding_rejects_duration_overflow() {
+    let mut output = [[0; 8]; 35];
+    let largest = u64::MAX / 1_000_000;
+    let mut allowed = decode_goal_fields(7, 17, &[(10, largest)]).unwrap();
+    assert!(allowed.encode(&mut output).is_some());
+    allowed.timeout_ms = Some(largest as usize + 1);
+    assert!(allowed.encode(&mut output).is_none());
+    assert!(decode_goal_fields(7, 17, &[(10, largest + 1)]).is_none());
+}
