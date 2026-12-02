@@ -304,6 +304,17 @@ def discard_review(directory, machine, *, revoke=False):
         write_state(directory, machine)
 
 
+def revoke_tree(directory, machine):
+    tree = machine.get("tree", {})
+    if tree.get("state") not in ("pending", "approved", "revoked"):
+        return
+    if tree["state"] != "revoked":
+        tree.update(state="revoked", revoked_unix_ns=time_ns())
+        write_state(directory, machine)
+    (directory / "tree.img").unlink(missing_ok=True)
+    sync_directory(directory)
+
+
 def cancel_and_revoke(directory):
     machine = cancel_machine(directory)
     if machine["state"] == "finished":
@@ -312,6 +323,7 @@ def cancel_and_revoke(directory):
             machine = load_state(directory)
             discard_review(directory, machine, revoke=True)
             revoke_checkpoint(directory, machine)
+            revoke_tree(directory, machine)
     return machine
 
 
@@ -352,6 +364,14 @@ def owner_status(directory):
             flock(lock, LOCK_EX)
             machine = load_state(directory)
             revoke_checkpoint(directory, machine)
+    tree_state = machine.get("tree", {}).get("state")
+    if tree_state in ("rejected", "revoked") and (directory / "tree.img").exists():
+        with (directory / "lease.lock").open("rb") as lock:
+            flock(lock, LOCK_EX)
+            machine = load_state(directory)
+            if machine.get("tree", {}).get("state") in ("rejected", "revoked"):
+                (directory / "tree.img").unlink(missing_ok=True)
+                sync_directory(directory)
     artifact = machine.get("artifact", {})
     state = artifact.get("state")
     if machine["state"] == "finished" and (state in ("expiring", "revoking") or state == "pending" and "expires_unix_ns" in artifact):
