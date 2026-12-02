@@ -26,6 +26,18 @@ def configuration(bundle, bridge):
     }
 
 
+def packaged_configuration(bundle, hosted_bundle, bridge):
+    metadata = json.loads((hosted_bundle / "build.json").read_bytes())
+    if "launcher_manifest_sha256" not in metadata:
+        return configuration(bundle, bridge)
+    pin = sha256((hosted_bundle / "SHA256SUMS").read_bytes()).hexdigest()
+    native_pin = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
+    generated = run(["python3", "-B", ROOT / "xtask/hosted_release.py", "--machine-profile", hosted_bundle,
+                     "--native-bundle", bundle, "--native-sha256", native_pin, "--manifest-sha256", pin],
+                    capture_output=True, check=True, timeout=10)
+    return json.loads(generated.stdout)
+
+
 def cancel_running_machine(runtime, state, profile, config, daemon):
     profile.write_text(json.dumps(config | {"limits": config["limits"] | {"cpu_percent": 20}}))
     with serve(runtime, "--state", state, "--machine", profile, daemon=daemon):
@@ -71,7 +83,7 @@ def verify(bundle, hosted_bundle=None):
     else:
         build_daemon()
         daemon, bridge = DAEMON, BRIDGE
-    config = configuration(bundle, bridge)
+    config = packaged_configuration(bundle, hosted_bundle, bridge) if hosted_bundle else configuration(bundle, bridge)
     with TemporaryDirectory(prefix="clv-hosted-machine-") as directory:
         runtime = Path(directory)
         state, profile = runtime / "state", runtime / "machine.json"
@@ -81,6 +93,8 @@ def verify(bundle, hosted_bundle=None):
             backend = features["sandbox"]
             assert features["backend"] == "kvm" and backend["accelerator"] == "kvm", features
             assert backend["bundle_sha256"] == config["bundle_sha256"], backend
+            assert backend["profile"] == f"amd64-kvm-rank-v{config['version']}", backend
+            assert backend.get("launcher_manifest_sha256") == config.get("launcher_manifest_sha256"), backend
             goal = create(runtime, "Rank inside an AMD64 Goal Machine", timeout_ms=3000)
             refused = require(runtime, "goal-grant-input", "error", id=goal, data_hex="4142")
             assert refused["code"] == "forbidden", refused
@@ -157,7 +171,7 @@ def verify(bundle, hosted_bundle=None):
         cancel_running_machine(runtime, state, profile, config, daemon)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
-                "audit_sha256": audit["sha256"]}
+                "audit_sha256": audit["sha256"], "launcher_manifest_sha256": backend.get("launcher_manifest_sha256")}
 
 
 if __name__ == "__main__":
