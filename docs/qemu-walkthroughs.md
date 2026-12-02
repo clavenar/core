@@ -946,10 +946,14 @@ after a successful evaluation.
 The `fd_close` import closes descriptor 0 or 1 for the current evaluation
 when the caller bound that descriptor. A closed descriptor returns
 `BADF` on later use. Captured bytes remain available after closing stdout.
-`fd_fdstat_get` reports a bound stream's read or write right in the
-Preview 1 layout. A successful call charges 24 fuel units for the record.
-[WASI descriptor layouts](https://raw.githubusercontent.com/WebAssembly/WASI/snapshot-01/phases/snapshot/witx/typenames.witx)
-[WASI Preview 1 interface](https://raw.githubusercontent.com/WebAssembly/WASI/snapshot-01/phases/snapshot/witx/wasi_snapshot_preview1.witx)
+`fd_fdstat_get` describes the rights of each bound stream in a 24-byte
+Preview 1 record and charges 24 fuel units. The sealed stdin supports
+read and tell. Captured stdout supports write, sync and datasync.
+`fd_sync` and `fd_datasync` return success on open, bound stdout because
+writes reach the capture buffer synchronously. An unbound, closed or
+other descriptor returns `BADF`. The capture stays inside the evaluation
+until the caller accepts the result.
+[WASI Preview 1 interface](https://github.com/WebAssembly/WASI/tree/wasi-0.1/preview1)
 
 For a command module, use `parse_wasi_command` and `run_wasi_command`.
 The command entry is an exported `_start` with no parameters or results.
@@ -965,7 +969,9 @@ units. Copying arguments charges four units per pointer and one per string
 byte, including each NUL terminator.
 `environ_sizes_get` and `environ_get` expose an empty environment in
 command mode. Shell and host environment variables remain outside the
-WASI process.
+WASI process. Commands receive an empty preopened directory table.
+`fd_prestat_get` and `fd_prestat_dir_name` return `BADF` without copying
+anything into linear memory.
 Pass `--wasi-command` after the module or path in `agent run`. This mode
 uses repeatable `--wasi-arg <literal>` options for its argument vector.
 For example, append `--wasi-command --wasi-arg 'demo tool' --wasi-arg ''`
@@ -979,6 +985,9 @@ SDK callers can also bind descriptor 0 through `parse_with_wasi` and
 `run_i32_with_wasi`. An explicit input slice supplies up to 64 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
 charges fuel for each byte delivered, and returns zero bytes at EOF.
+`fd_tell` reports the number of bytes consumed from that sealed input in
+an eight-byte little-endian word. It validates the full result range and
+charges eight fuel units before writing the offset.
 
 Use `--wasi-stdin <relative-path>` after `--wasm-file <module>` to bind
 stdin to a file under the same directory grant. The module and stdin
