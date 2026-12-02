@@ -1,0 +1,55 @@
+"""Regression checks for the native network receipt gate."""
+
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import verify_native_network as network
+
+
+class ReceiptTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(TemporaryDirectory(prefix="clv-net-evidence-")))
+        self.identity = {"revision": "a" * 40, "core_version": "0.9.0",
+                         "abi_version": "0.0.200", "abi_source_sha256": "b" * 64}
+        self.roster = network.required_cases()
+
+    def observation(self, mode="tls-smoke", arch="rv64", accel="tcg", **fields):
+        record = {"schema": 1, **self.identity, "architecture": arch, "accelerator": accel,
+                  "mode": mode, "cases": sorted(self.roster[mode]), "booted_kernel_sha256": ["c" * 64],
+                  "roster_sha256": network.native_network_cases_sha256(network.ROOT)}
+        data = (json.dumps(record | fields) + "\n").encode()
+        digest = sha256(data).hexdigest()
+        path = self.directory / f"{digest}.json"
+        path.write_bytes(data)
+        return path, digest
+
+    def test_release_and_roster_measurements_are_checked(self):
+        path, digest = self.observation()
+        key, record = network.pinned_observation(path, digest, self.identity, self.roster)
+        self.assertEqual(key, ("tls-smoke", "rv64", "tcg"))
+        self.assertEqual(record["receipt_sha256"], digest)
+        with self.assertRaisesRegex(ValueError, "manifest pin"):
+            network.pinned_observation(path, "0" * 64, self.identity, self.roster)
+        for override, failure in (({"revision": "d" * 40}, "different release or ABI"),
+                                  ({"abi_source_sha256": "0" * 64}, "different release or ABI"),
+                                  ({"roster_sha256": "0" * 64}, "different case roster")):
+            path, digest = self.observation(**override)
+            with self.assertRaisesRegex(ValueError, failure):
+                network.pinned_observation(path, digest, self.identity, self.roster)
+
+    def test_a_pinned_receipt_still_needs_host_cases_and_boot_measurements(self):
+        case, = self.roster["tls-smoke"]
+        for override, failure in (({"cases": []}, "missing or invalid"),
+                                  ({"cases": [case, case]}, "missing or invalid"),
+                                  ({"booted_kernel_sha256": []}, "boot image inventory"),
+                                  ({"schema": True}, "unexpected schema")):
+            path, digest = self.observation(**override)
+            with self.assertRaisesRegex(ValueError, failure):
+                network.pinned_observation(path, digest, self.identity, self.roster)
+
+
+if __name__ == "__main__":
+    unittest.main()
