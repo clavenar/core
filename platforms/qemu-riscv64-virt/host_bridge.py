@@ -29,6 +29,7 @@ from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
 from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_backup, upgrade_tree, verify_tree_backup
+from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
 from machine_resources import Limits, systemd_parent
 from machine_goal import DEFINITIONS, RECOVERY_GOALS, SERVICE_MODES, default_goal, public_rank_result, read_goal
@@ -462,6 +463,7 @@ def run_qemu(
     standalone: bool = False,
     checkpoint_read_only: bool = False,
     durable_read_only: bool = False,
+    native_tap: str | None = None,
     on_ready=None,
     session=None,
     initrd: Path | None = None,
@@ -485,14 +487,24 @@ def run_qemu(
     # The VMM needs only its private temporary root.
     env = {"PATH": os.defpath, "LC_ALL": "C", "TMPDIR": os.environ["TMPDIR"]} if restricted else None
     if standalone:
-        with subprocess.Popen(owned_command(command), env=env) as guest:
-            try:
-                if on_ready is not None:
-                    on_ready(None, readiness="vmm-started")
-                return guest.wait()
-            finally:
-                if guest.poll() is None:
-                    guest.terminate()
+        with tap_descriptor(native_tap) as descriptor:
+            fds = ()
+            if descriptor is not None:
+                command.extend([
+                    "-netdev", f"tap,id=native,fd={descriptor}",
+                    "-device", virtio(arch, "net", "netdev=native"),
+                    "-object", "rng-random,id=entropy,filename=/dev/urandom",
+                    "-device", virtio(arch, "rng", "rng=entropy"),
+                ])
+                fds = (descriptor,)
+            with subprocess.Popen(owned_command(command), env=env, pass_fds=fds) as guest:
+                try:
+                    if on_ready is not None:
+                        on_ready(None, readiness="vmm-started")
+                    return guest.wait()
+                finally:
+                    if guest.poll() is None:
+                        guest.terminate()
     # Only the mediated machine receives a connected host-service descriptor.
     peer, link = socket.socketpair()
     with peer, link:
@@ -623,7 +635,8 @@ def main() -> int:
     parser.add_argument("--consumer-machine", type=Path, help="machine that owns the checkpoint claim")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
     actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
-    parser.add_argument("--standalone", action="store_true", help="omit both the host service device and the NIC")
+    parser.add_argument("--standalone", action="store_true", help="omit the host service device and boot without a NIC by default")
+    parser.add_argument("--native-tap", type=tap_name, help="attach an existing TAP to a pinned standalone TLS bundle")
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
@@ -778,6 +791,13 @@ def main() -> int:
         if args.arch is not None and args.arch != arch:
             parser.error("release target differs from the requested architecture")
         args.arch = arch
+    if args.native_tap is not None:
+        if not (args.standalone and args.bundle_sha256 and release and release.get("native_network")):
+            parser.error("--native-tap requires --standalone and a pinned native TLS bundle")
+        try:
+            validate_tap(args.native_tap)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     args.arch = args.arch or "rv64"
     args.kernel = args.kernel or kernel_path(args.arch)
     base = provenance = None
@@ -938,7 +958,9 @@ def main() -> int:
             except (OSError, ValueError) as error:
                 parser.error(str(error))
         _, worker_args = lease_options.parse_known_args()
-        if release:
+        if args.native_tap is not None:
+            worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
+        elif release:
             worker_args.extend(["--arch", args.arch, "--kernel", str(args.kernel), "--kernel-sha256", args.kernel_sha256,
                                 "--initrd", str(args.initrd), "--initrd-sha256", args.initrd_sha256])
         if goal and explicit_mode is None:
@@ -1028,6 +1050,7 @@ def main() -> int:
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
                        restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
                        checkpoint_read_only=args.checkpoint_read_only, durable_read_only=args.durable_read_only,
+                       native_tap=args.native_tap,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)
