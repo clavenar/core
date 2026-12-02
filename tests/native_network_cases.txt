@@ -111,3 +111,4 @@ mcp-peers https_tx_charge_matches_link
 mcp-peers https_tx_limit_blocks_frame
 mcp-peers https_with_both_journals
 mcp-peers mcp_catalog_page_limit_blocks_invocation
+mcp-peers mcp_fourth_peer_rejects_primary_address_and_ca
