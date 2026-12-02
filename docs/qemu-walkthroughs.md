@@ -422,6 +422,27 @@ generation-three candidate retains the `/work` directory. Its
 inventory shows zero files. Give it a new owner approval before
 handing it to a guest.
 
+## Transfer only the latest committed tree
+
+A full-tree image can retain old file versions in its previous slot.
+Inspect the `previous` field before handing off or backing up a snapshot.
+To transfer a copy of the deletion from the previous walkthrough, approve
+that exact snapshot and prune its previous slot.
+
+```sh
+python3 -B "$host" --approve-tree "$out/deletion" --tree-sha256 "$deletion_pin"
+pruned=$(python3 -B "$host" --prune-tree-history "$out/deletion" \
+  --tree-sha256 "$deletion_pin" --machine-dir "$out/pruned")
+pruned_pin=$(printf '%s' "$pruned" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tree"]["sha256"])')
+python3 -B "$host" --tree-inventory "$out/pruned" --tree-sha256 "$pruned_pin"
+python3 -B "$host" --approve-tree "$out/pruned" --tree-sha256 "$pruned_pin"
+```
+
+The inventory reports `previous: null`. The current generation, file
+contents and commit receipt carry over. The pruned copy has its own image
+digest and owner approval. For later transfers or backups, use that
+digest with the `pruned` machine directory.
+
 ## Exchange journals between native releases
 
 From a clean Core checkout with both QEMU system emulators installed, build

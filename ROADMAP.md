@@ -73,6 +73,11 @@ The opt-in extended journal supports eight reviewed files on both native
 targets. Existing four-file snapshots can be upgraded with their history
 intact and reapproved for recovery. [Extended native journal](docs/qemu-walkthroughs.md#use-the-eight-file-native-journal)
 
+A managed successor can replace or remove one selected file under
+independent guest review. The inventory includes both retained
+generations. To transfer or back up only the newest generation, create
+and approve a pruned copy. [Transfer a tree without its previous slot](docs/qemu-walkthroughs.md#transfer-only-the-latest-committed-tree)
+
 ## Hosted
 
 - An approved static AMD64 worker runs in Bubblewrap with syscall filtering. A delegated profile gives each active goal its own CPU, memory and task limits. The daemon supports up to four configured worker slots and can recover interrupted usage when the original cgroup is available. [Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)
