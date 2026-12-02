@@ -170,6 +170,11 @@ def verify_switch(bundle, pin, previous, previous_pin):
         if migration:
             refused = installation_command(*rollback, "--state", state)
             assert refused.returncode != 0 and b"cannot open ledger schema" in refused.stderr, refused.stderr
+            status = installation_command("--status", "--prefix", prefix)
+            status.check_returncode()
+            selection = json.loads(status.stdout)
+            assert selection["current"]["manifest_sha256"] == pin
+            assert selection["previous_manifest_sha256"] == previous_pin
             state = root / "restored-state"
             run([previous_daemon, "restore", snapshot, state, "--sha256", snapshot_pin],
                 check=True, capture_output=True, timeout=5)
