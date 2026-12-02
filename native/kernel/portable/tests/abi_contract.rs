@@ -379,3 +379,22 @@ fn v11_keeps_agent_and_reviewer_digests_distinct() {
     assert_eq!(request.files.rename.reviewer_digest, Some(reviewer));
     assert_eq!(request.policy.agent_digest, Some([0x92; 32]));
 }
+
+#[test]
+fn legacy_layout_rejects_missing_frame_allowances() {
+    assert!(decode_goal_fields(3, 13, &[(2, 1 << 13)]).is_none());
+    assert!(decode_goal_fields(6, 16, &[(2, 1 << 15)]).is_none());
+}
+
+#[test]
+fn v7_zero_frame_allowances_are_enforced() {
+    let request = decode_goal_fields(7, 17, &[(2, (1 << 13) | (1 << 15))]).unwrap();
+    assert_eq!(request.policy.https_tx_limit, Some(0));
+    assert_eq!(request.policy.https_rx_limit, Some(0));
+}
+
+#[test]
+fn inactive_frame_allowances_must_be_zero() {
+    assert!(decode_goal_fields(7, 17, &[(13, 4096)]).is_none());
+    assert!(decode_goal_fields(7, 17, &[(16, 4096)]).is_none());
+}
