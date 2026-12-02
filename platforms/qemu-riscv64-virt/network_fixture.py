@@ -959,6 +959,7 @@ class TlsPeer:
         if self.port < 57344 or flags != tcp_syn or data:
             raise RuntimeError("Expected a TLS SYN from a seeded source port")
         self.guest_next = (sequence + 1) & 0xffffffff
+        self.guest_received = 0
         self.server_next = 0x23456789
         self.send = partial(send_tcp, host, profile.port, guest_port=self.port,
                             peer_ip=profile.peer_ip, client_ip=profile.client_ip)
@@ -985,8 +986,17 @@ class TlsPeer:
                 finished = bool(flags & tcp_fin)
                 if data or finished:
                     if sequence != self.guest_next:
-                        raise RuntimeError("Unexpected TCP stream sequence during TLS")
-                    self.guest_next = (self.guest_next + len(data) + finished) & 0xffffffff
+                        # The guest can retransmit bytes while the fixture drives the shell.
+                        overlap = (self.guest_next - sequence) & 0xffffffff
+                        if overlap > self.guest_received:
+                            raise RuntimeError("Unexpected TCP stream sequence during TLS")
+                        if overlap >= len(data) + finished:
+                            self.send(self.server_next, self.guest_next, tcp_ack)
+                            continue
+                        data = data[overlap:]
+                    received = len(data) + finished
+                    self.guest_next = (self.guest_next + received) & 0xffffffff
+                    self.guest_received += received
                     if not (finished and cancel_on_fin):
                         self.send(self.server_next, self.guest_next, tcp_ack | (flags & tcp_fin))
                         self.server_next += int(finished)
@@ -2669,8 +2679,13 @@ def check_native_checkpoint(image, directory, args, *, credentials, profile, wor
         if b"agent native MCP checkpoint completed" not in log.splitlines():
             raise RuntimeError("QEMU did not recover the completed native record")
         status = guest_command(guest, "agent status").splitlines()
-        if (b"checkpoint=native-completed journal_writes=unavailable" not in status or
-                b"checkpoint_generation=0x0000000000000002" not in status):
+        terminal = {"tool-error": b"mcp-tool-failed", "short-budget": b"checkpoint-reply-limit"}.get(case)
+        state = b"failed" if terminal else b"completed"
+        terminal_rows = [line for line in status if line.startswith(b"checkpoint_https_terminal=")]
+        expected_terminal = [b"checkpoint_https_terminal=" + terminal] if terminal else []
+        if (b"checkpoint=native-" + state + b" journal_writes=unavailable" not in status or
+                b"checkpoint_generation=0x0000000000000002" not in status or
+                terminal_rows != expected_terminal):
             raise RuntimeError(f"Unexpected native checkpoint state {status!r}")
         if not all(line in status for line in expected_metadata):
             raise RuntimeError(f"Recovered native checkpoint metadata differs from the live exchange: {status!r}")
@@ -2757,7 +2772,8 @@ def check_native_checkpoint_replacement(image, journal, args, *, credentials, pr
     def recover(host, guest, log):
         status = guest_command(guest, "agent status").splitlines()
         reply = guest_command(guest, "recv --checkpoint hello").splitlines()
-        if (b"checkpoint=native-completed journal_writes=unavailable" not in status or
+        if (b"checkpoint=native-failed journal_writes=unavailable" not in status or
+                b"checkpoint_https_terminal=mcp-tool-failed" not in status or
                 b"checkpoint_generation=0x0000000000000004" not in status or
                 b"MCP call tool failed" not in reply or select([host], [], [], 0.1)[0]):
             raise RuntimeError("The replacement result did not recover as generation four")

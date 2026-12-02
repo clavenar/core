@@ -113,12 +113,17 @@ Look for `Multiboot2 usable RAM=` before the `clsh>` prompt. Run
 ELF bundle. Press Ctrl+a, then x, to exit QEMU.
 
 The build checks reproducibility of the ISO, kernel and portable assets.
-From the Core root, the verifier checks the release digests, recovers a
-reviewed file after reboot, and boots the same ISO through QEMU's USB
-mass-storage device.
+The verifier measures the kernel, initrd and EFI loaders inside the media.
+It boots both optical and USB paths and recovers a reviewed file with
+the journal attached read-only. For the bundle you just built, derive
+its manifest pin locally. For a downloaded bundle, use the expected pin
+from the release.
 
 ```sh
-python3 -B tests/verify_amd64_media.py "$bundle" --require-reproducible --usb
+amd64_pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f1)
+python3 -B tests/verify_amd64_media.py "$bundle" --manifest-sha256 "$amd64_pin" \
+  --firmware-code "$ovmf/OVMF_CODE_4M.fd" --firmware-vars "$ovmf/OVMF_VARS_4M.fd" \
+  --require-reproducible --check-contents --usb
 ```
 
 ## Run the Hosted control daemon
@@ -190,11 +195,12 @@ python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest
 #### Switch or roll back an installed Hosted release
 
 Set `next_bundle` and `next_pin` to the verified replacement package
-and its manifest SHA-256. Set `current_pin` to the active manifest from
-`--status`. You can stage the new release while the service runs.
+and its manifest SHA-256. You can stage the package while the service
+runs. Record the active manifest pin before switching.
 
 ```sh
-python3 -B xtask/hosted_release.py --status --prefix "$prefix"
+current_pin=$(python3 -B xtask/hosted_release.py --status --prefix "$prefix" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["current"]["manifest_sha256"])')
 python3 -B xtask/hosted_release.py --install "$next_bundle" --prefix "$prefix" \
   --manifest-sha256 "$next_pin"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted"
@@ -207,7 +213,8 @@ systemctl --user start clavenard.service
 The selection records the current and previous manifest digests in one
 atomic update. To roll back, stop the service and select the previous
 package by its exact digest. `--state` holds the offline state lock
-and checks that the package supports the ledger's schema.
+and checks the ledger schema against the selected package's
+`build.ledger_schema` declaration.
 
 ```sh
 systemctl --user stop clavenard.service
@@ -216,9 +223,10 @@ python3 -B xtask/hosted_release.py --rollback --prefix "$prefix" \
 systemctl --user start clavenard.service
 ```
 
-Builds that predate the ledger-schema field can still be selected after
-you verify their compatibility with the preserved state. The service
-configuration and state stay outside the release directories.
+For builds that predate the ledger-schema field, verify compatibility
+with the preserved state before selecting the package without
+`--state`. The service configuration and state stay outside the
+release directories.
 
 #### Run the packaged Wasm classifier
 
@@ -394,14 +402,14 @@ images, and the portable result from all three packages. It also checks
 the recovered Hosted Wasm input and the original publication approval.
 
 For a host with AMD64 KVM, add `--kvm` for direct native execution.
-Run the verifier in a delegated systemd service and add `--hosted-kvm`
-to qualify the packaged Hosted KVM path and its restored output.
+To qualify the packaged Hosted KVM path and its restored output, add
+`--hosted-kvm` and prefix the verifier command with
+`systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
 For an AMD64 bundle built with `--uefi-media`, add `--uefi-code FILE`
 and `--uefi-vars FILE` with the OVMF firmware files. This adds the ISO's
 embedded measurements and read-only recovery from USB. Supply the
 previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
-
 
 ### Run a supervised Hosted goal
 

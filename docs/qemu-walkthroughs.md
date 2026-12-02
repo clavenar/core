@@ -662,10 +662,11 @@ The standard build reserves 183 frames of 4 KiB each, `http-probe` alone
 reserves 185, and any build with `tls-probe` reserves 239.
 [Frame pool sizing](../native/kernel/src/memory/frame.rs)
 
-The pool, kernel, 160 KiB supervisor stack and its 4 KiB guard
-fit within one aligned 2 MiB physical region. Boot initializes the task table
-in place in supervisor memory. Once Sv39 is active, the shared supervisor
-page table leaves the page below the stack unmapped.
+The pool, kernel, RV64 supervisor stack and its 4 KiB guard fit within one
+aligned 2 MiB physical region. The release build reserves a 160 KiB stack.
+The unoptimized build reserves 192 KiB for scheduler initialization.
+Once Sv39 is active, the shared supervisor page table leaves the page
+below the stack unmapped.
 
 OpenSBI timer interrupts drive round-robin scheduling. A `timer switch` line
 shows which task was interrupted and which task will run next. The kernel
@@ -1683,14 +1684,16 @@ Read-only recovery finds the original pending generation and makes no
 second request.
 
 When the authenticated MCP peer returns a tool failure, the fixture
-reboots and verifies that `recv --checkpoint hello` prints
-`MCP call tool failed` with a one-byte reply count. It also checks the
-journal for the absence of the tool's error text.
+reboots and verifies `checkpoint=native-failed` and
+`checkpoint_https_terminal=mcp-tool-failed` in `agent status`.
+`recv --checkpoint hello` prints `MCP call tool failed` with a one-byte
+reply count. The journal stores the status and traffic metadata.
 
 The successful run reserves exactly 14 reply bytes. A separate run
 reserves 13 and verifies `MCP call checkpoint reply allowance exceeded`
-in both the live reply and the journal read after reboot. The journal
-contains the receipt metadata without the over-budget result text.
+in both the live reply and the journal read after reboot. The recovered
+status reports `checkpoint=native-failed` with
+`checkpoint_https_terminal=checkpoint-reply-limit`.
 
 Read `checkpoint_generation` with `agent status` after closing the goal.
 To authorize a fresh call on the same disk, create a new goal and use

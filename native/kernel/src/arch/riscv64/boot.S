@@ -11,3 +11,6 @@ _start:
     csrw stvec, t0
     tail kernel_main
     .size _start, . - _start
+
+    .section .stack, "aw", @nobits
+    .space {supervisor_stack_bytes}

@@ -127,6 +127,9 @@ and the same retained audit through upgrade and rollback.
 Core 0.6.199 uses the following acceptance checks for the native and
 Hosted persistence paths. The deployment report compares exact release
 manifests, the source revision, the shared ABI and the portable result.
+The paired release job passed at this revision. The published RV64
+workflow recorded failures in the unoptimized boot and both native MCP
+fixture jobs. [Published RV64 workflow](https://github.com/clavenar/core/actions/runs/46908107276)
 
 | Deployment | Qualification |
 | --- | --- |
@@ -142,7 +145,7 @@ manifests, the source revision, the shared ABI and the portable result.
 
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
-| 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
+| 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the RV64 supervisor stack, which is 160 KiB in release builds and 192 KiB in unoptimized builds. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
 | 2 · User isolation | Each task has a private stack and guard page. User loads and stores to supervisor memory fault, and the shell can collect the child after either fault. | [User stack guard](docs/qemu-walkthroughs.md#verify-a-user-stack-guard) · [Supervisor memory isolation](docs/qemu-walkthroughs.md#verify-supervisor-memory-isolation) |
 | 3 · Scheduling | The shell can launch two independently built ELF programs supplied in one boot archive. Each has a separate Sv39 task and a measured ELF digest. Timer interrupts preempt running tasks. A parked hart wakes for UART input, VirtIO-net, host-bridge replies or its earliest deadline. | [Independent ELFs](docs/qemu-walkthroughs.md#launch-an-independently-compiled-elf) · [UART wakeup](docs/qemu-walkthroughs.md#wait-for-uart-input-at-the-shell) · [Host-bridge wait](docs/qemu-walkthroughs.md#verify-a-blocking-host-bridge-wait) · [Deadline ordering](docs/qemu-walkthroughs.md#wake-at-the-earliest-idle-deadline) |
 | 4–5 · File grants and IPC | A child reads through a granted file or directory handle. A parent can use bounded pipes for stdin and stdout and collect a reply, completion event and wait result separately. | [Directory confinement](docs/qemu-walkthroughs.md#limit-file-reads-to-a-directory) · [Pipes and completion events](docs/native-syscall-abi.md#pipes-and-completion-events) |

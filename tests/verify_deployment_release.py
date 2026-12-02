@@ -40,7 +40,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
         if architecture != expected:
             raise ValueError(f"{expected} bundle target differs")
         if (release["revision"] != revision or release["version"] != version
-                or release["local_rank"]["sha256"] != module):
+                or release.get("local_rank", {}).get("sha256") != module):
             raise ValueError(f"{expected} bundle source, version or portable module differs")
         if abi is not None and release.get("abi_version") != abi:
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
@@ -82,12 +82,18 @@ def run_acceptance(report, options):
     hosted = options.hosted_bundle.resolve()
     portable = verify_wasm(options.bubblewrap.resolve(), amd64=options.amd64_bundle,
                            rv64=options.rv64_bundle, kvm=options.kvm, hosted_bundle=hosted)
-    if portable["module_sha256"] != report["module_sha256"] or len(portable["native"]) != 2:
+    native = {result["architecture"]: result for result in portable["native"]}
+    if (portable["module_sha256"] != report["module_sha256"]
+            or len(native) != len(portable["native"]) or native.keys() != report["native"].keys()):
         raise ValueError("portable result does not cover the approved deployment")
+    result_sha256 = sha256(portable["result"].to_bytes(4, "little", signed=True)).hexdigest()
+    for architecture, result in native.items():
+        if (result["kernel_sha256"] != report["native"][architecture]["kernel_sha256"]
+                or result["result_sha256"] != result_sha256):
+            raise ValueError(f"{architecture} execution differs from the approved kernel or portable result")
     if report["publication_backup"] in (2, 3):
         archived = portable.get("publication_archive", {})
-        result_sha256 = archived.get("output_sha256")
-        if any(result["result_sha256"] != result_sha256 for result in portable["native"]):
+        if archived.get("output_sha256") != result_sha256:
             raise ValueError("the restored Hosted publication differs from the native portable results")
         if report["publication_input"] == 1:
             handoff = archived.get("handoff", {})
@@ -105,7 +111,7 @@ def run_acceptance(report, options):
         from verify_hosted_machine import verify as verify_machine
         machine = verify_machine(options.amd64_bundle.resolve(), hosted)
         if (machine["bundle_sha256"] != report["native"]["amd64"]["manifest_sha256"]
-                or machine["result_sha256"] != portable["native"][1]["result_sha256"]
+                or machine["result_sha256"] != result_sha256
                 or machine["launcher_manifest_sha256"] != report["launcher_manifest_sha256"]):
             raise ValueError("the Hosted Goal Machine differs from the measured paired deployment")
         if report["publication_backup"] in (2, 3):
@@ -121,7 +127,7 @@ def run_acceptance(report, options):
             raise ValueError("the Hosted service upgrade or rollback selected a different package")
         acceptance["hosted_upgrade"] = transition
     if options.uefi_code is not None:
-        acceptance["amd64_uefi"] = verify_firmware(report, portable["native"][1]["result_sha256"], options)
+        acceptance["amd64_uefi"] = verify_firmware(report, result_sha256, options)
     return acceptance
 
 

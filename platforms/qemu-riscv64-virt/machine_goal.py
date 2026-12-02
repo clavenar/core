@@ -201,19 +201,41 @@ CANCEL_SEARCH = (
 
 NATIVE_INSPECT_GOAL = "inspect-native-search"
 READ_ONLY_RECOVERY_GOALS = ("inspect-search", NATIVE_INSPECT_GOAL)
-INSPECT_NATIVE_SEARCH = (
-    (None, b"agent native MCP checkpoint completed"),
-    ("agent status",
-     rb"(?ms)^checkpoint=native-completed journal_writes=unavailable\r?$"
-     rb".*^checkpoint_generation=(?P<checkpoint_generation>" + HANDLE + rb")\r?$"
-     rb".*^checkpoint_https_peer=(?P<checkpoint_peer>[a-z]+) "
-     rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
-     rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$"),
-    ("recv --checkpoint hello",
-     rb"(?m)^(?P<checkpoint_reply>[ -~]{1,63})\r?\nread_bytes=0 reply_bytes=(?P<checkpoint_reply_bytes>[0-9]+)\r?$"),
-)
+NATIVE_FAILURE_REPLIES = {
+    "mcp-tool-failed": b"MCP call tool failed",
+    "checkpoint-reply-limit": b"MCP call checkpoint reply allowance exceeded",
+}
 
-RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, NATIVE_INSPECT_GOAL: INSPECT_NATIVE_SEARCH,
+
+def native_inspection_steps(failure=None, *, require_failure_status=False):
+    state = b"native-completed"
+    terminal = b""
+    reply = rb"(?P<checkpoint_reply>[ -~]{1,63})"
+    reply_bytes = rb"(?P<checkpoint_reply_bytes>[0-9]+)"
+    if failure is not None:
+        state = b"native-failed"
+        terminal = rb".*^checkpoint_https_terminal=(?P<checkpoint_failure>[a-z-]+)\r?$"
+        # Older bundles report some failures as completed and may omit the terminal reason.
+        if not require_failure_status:
+            state = rb"native-(?:failed|completed)"
+            terminal = b"(?:" + terminal + b")?"
+        reply = re.escape(NATIVE_FAILURE_REPLIES[failure])
+        reply_bytes = b"1"
+    return (
+        (None, b"agent native MCP checkpoint completed"),
+        ("agent status",
+         rb"(?ms)^checkpoint=" + state + rb" journal_writes=unavailable\r?$"
+         rb".*^checkpoint_generation=(?P<checkpoint_generation>" + HANDLE + rb")\r?$"
+         rb".*^checkpoint_https_peer=(?P<checkpoint_peer>[a-z]+) "
+         rb"policy_sha256=(?P<checkpoint_policy>[0-9a-f]{64}) peer_policy_matches=yes\r?$"
+         + terminal
+         + rb".*^checkpoint_https_tx_bytes=(?P<checkpoint_tx>[0-9]+) https_rx_bytes=(?P<checkpoint_rx>[0-9]+)\r?$"),
+        ("recv --checkpoint hello",
+         rb"(?m)^" + reply + rb"\r?\nread_bytes=0 reply_bytes=" + reply_bytes + rb"\r?$"),
+    )
+
+
+RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, NATIVE_INSPECT_GOAL: native_inspection_steps(),
                   "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
 NATIVE_CHECKPOINT_GOAL = "native-record-search"
@@ -225,12 +247,6 @@ SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
 NATIVE_MAX_TRAFFIC = 32768
-
-
-NATIVE_FAILURE_REPLIES = {
-    "mcp-tool-failed": b"MCP call tool failed",
-    "checkpoint-reply-limit": b"MCP call checkpoint reply allowance exceeded",
-}
 
 
 def native_steps(spec, release):
@@ -513,16 +529,7 @@ class MachineGoal:
             return
         if status not in NATIVE_FAILURE_REPLIES:
             raise ValueError("unknown retained native checkpoint outcome")
-        reason = re.escape(NATIVE_FAILURE_REPLIES[status])
-        boot, (_, state), _ = INSPECT_NATIVE_SEARCH
-        state = state.replace(b"native-completed", b"native-failed" if require_failure_status else rb"native-(?:failed|completed)")
-        traffic = rb".*^checkpoint_https_tx_bytes="
-        reason_line = rb".*^checkpoint_https_terminal=(?P<checkpoint_failure>[a-z-]+)\r?$"
-        if not require_failure_status:
-            reason_line = b"(?:" + reason_line + b")?"
-        state = state.replace(traffic, reason_line + traffic)
-        self.steps = (boot, ("agent status", state),
-                      ("recv --checkpoint hello", rb"(?m)^" + reason + rb"\r?\nread_bytes=0 reply_bytes=1\r?$"))
+        self.steps = native_inspection_steps(status, require_failure_status=require_failure_status)
         self.receipt["expected_failure"] = status
 
     def use_standalone(self):

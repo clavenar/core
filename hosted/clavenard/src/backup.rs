@@ -38,6 +38,29 @@ pub struct Backup {
     inherited_manifest_sha256: Option<String>,
 }
 
+impl Backup {
+    fn archive_directory(&self) -> io::Result<&FileIdentity> {
+        let directory = self
+            .publication_directory
+            .as_ref()
+            .ok_or_else(|| invalid("publication archive has no original directory identity"))?;
+        if self.version != 2
+            || self.inherited_manifest_sha256.is_some()
+            || self.publications.is_empty()
+            || self.publications.len() > MAX_GOALS
+            || self
+                .publications
+                .windows(2)
+                .any(|entries| entries[0].goal_id >= entries[1].goal_id)
+        {
+            return Err(invalid(
+                "Hosted publication manifest has inconsistent goal IDs or version",
+            ));
+        }
+        Ok(directory)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ArchivedPublication {
@@ -249,15 +272,9 @@ pub fn recovered_publication(
         ));
     }
     let bytes = read_private_at(directory, RECOVERY_MANIFEST, MAX_MANIFEST_BYTES)?;
-    if digest(&bytes) != expected {
-        return Err(invalid(
-            "restored publication manifest differs from the requested backup",
-        ));
-    }
-    let backup: Backup = serde_json::from_slice(&bytes)?;
+    let backup = parse_recovery_manifest(&bytes, expected)?;
     let wanted = ArchivedPublication::from_record(record);
-    if backup.version != 2
-        || backup.publication_directory.as_ref() != Some(&record.scope.directory)
+    if backup.archive_directory()? != &record.scope.directory
         || !backup.publications.contains(&wanted)
     {
         return Err(invalid(
@@ -410,12 +427,7 @@ fn read_recovery(
     mut read: impl FnMut(&str, u64) -> io::Result<Vec<u8>>,
 ) -> io::Result<Recovery> {
     let manifest = read(RECOVERY_MANIFEST, MAX_MANIFEST_BYTES)?;
-    if digest(&manifest) != expected {
-        return Err(invalid(
-            "restored publication manifest differs from the requested backup",
-        ));
-    }
-    let authority: Backup = serde_json::from_slice(&manifest)?;
+    let authority = parse_recovery_manifest(&manifest, expected)?;
     let payloads = archived_payloads(database, &authority, read)?;
     Ok(Recovery {
         manifest,
@@ -424,28 +436,21 @@ fn read_recovery(
     })
 }
 
+fn parse_recovery_manifest(manifest: &[u8], expected: &str) -> io::Result<Backup> {
+    if digest(manifest) != expected {
+        return Err(invalid(
+            "restored publication manifest differs from the requested backup",
+        ));
+    }
+    Ok(serde_json::from_slice(manifest)?)
+}
+
 fn archived_payloads(
     database: &Connection,
     authority: &Backup,
     mut read: impl FnMut(&str, u64) -> io::Result<Vec<u8>>,
 ) -> io::Result<Vec<Payload>> {
-    let directory = authority
-        .publication_directory
-        .as_ref()
-        .ok_or_else(|| invalid("publication archive has no original directory identity"))?;
-    if authority.version != 2
-        || authority.inherited_manifest_sha256.is_some()
-        || authority.publications.is_empty()
-        || authority.publications.len() > MAX_GOALS
-        || authority
-            .publications
-            .windows(2)
-            .any(|entries| entries[0].goal_id >= entries[1].goal_id)
-    {
-        return Err(invalid(
-            "Hosted publication manifest has inconsistent goal IDs or version",
-        ));
-    }
+    let directory = authority.archive_directory()?;
     let mut payloads = Vec::new();
     for archived in &authority.publications {
         let record = publication::get(database, &archived.goal_id)?
@@ -496,15 +501,13 @@ fn describe(path: &Path, bytes: &[u8]) -> io::Result<(Backup, Connection)> {
     {
         return Err(invalid("invalid or unsupported Hosted ledger"));
     }
-    let mut statement = database
+    let orphaned = database
         .prepare("PRAGMA foreign_key_check")
+        .and_then(|mut statement| statement.exists([]))
         .map_err(io::Error::other)?;
-    let mut violations = statement.query([]).map_err(io::Error::other)?;
-    if violations.next().map_err(io::Error::other)?.is_some() {
+    if orphaned {
         return Err(invalid("the Hosted ledger has orphaned records"));
     }
-    drop(violations);
-    drop(statement);
     let measurement = Backup {
         version: 1,
         schema,

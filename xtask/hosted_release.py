@@ -356,8 +356,6 @@ def read_selection(prefix):
 
 # The current link selects both release identities. All nested links are prepared first.
 def write_selection(prefix, chosen, previous):
-    if chosen == previous:
-        return
     target = Path("releases") / chosen
     if previous is not None:
         selections = prefix / "selections"
@@ -394,17 +392,25 @@ def selection_report(release, previous):
     return {"current": release, "previous_manifest_sha256": previous}
 
 
-def installation_status(prefix, expected=None):
-    with installation(prefix) as (prefix, releases):
-        current, previous = read_selection(prefix)
-        if expected is not None and current != expected:
-            raise ValueError("the current Hosted release differs from the expected manifest")
-        return selection_report(installed_release(releases, current) if current else None, previous)
-
-
 def verify_selection(current, expected):
     if expected is not None and current != expected:
         raise ValueError("the current Hosted release differs from the expected manifest")
+
+
+def installation_status(prefix, expected=None):
+    with installation(prefix) as (prefix, releases):
+        current, previous = read_selection(prefix)
+        verify_selection(current, expected)
+        return selection_report(installed_release(releases, current) if current else None, previous)
+
+
+def activate_release(prefix, release, current, previous, state):
+    with check_ledger(state, release["build"].get("ledger_schema")):
+        chosen = release["manifest_sha256"]
+        if chosen == current:
+            return previous
+        write_selection(prefix, chosen, current)
+    return current
 
 
 def select_installed(prefix, expected, *, expected_current=None, state=None):
@@ -412,11 +418,8 @@ def select_installed(prefix, expected, *, expected_current=None, state=None):
         release = installed_release(releases, expected)
         current, previous = read_selection(prefix)
         verify_selection(current, expected_current)
-        with check_ledger(state, release["build"].get("ledger_schema")):
-            if current == expected:
-                return selection_report(release, previous)
-            write_selection(prefix, expected, current)
-        return selection_report(release, current)
+        previous = activate_release(prefix, release, current, previous, state)
+        return selection_report(release, previous)
 
 
 def rollback_installation(prefix, expected, expected_current, *, state=None):
@@ -426,9 +429,8 @@ def rollback_installation(prefix, expected, expected_current, *, state=None):
         if previous is None or previous != expected:
             raise ValueError("the previous Hosted release differs from the requested rollback manifest")
         release = installed_release(releases, expected)
-        with check_ledger(state, release["build"].get("ledger_schema")):
-            write_selection(prefix, expected, current)
-        return selection_report(release, current)
+        previous = activate_release(prefix, release, current, previous, state)
+        return selection_report(release, previous)
 
 
 def durable_release(directory):
@@ -455,30 +457,27 @@ def install_bundle(bundle, prefix, expected, *, activate=False, expected_current
     if prefix.resolve().is_relative_to(bundle):
         raise ValueError("the installation prefix must be outside the input bundle")
     release = verify_bundle(bundle, expected)
+    pin = release["manifest_sha256"]
     with installation(prefix, create=True) as (prefix, releases):
         if activate:
             current, previous = read_selection(prefix)
             verify_selection(current, expected_current)
-        destination = releases / release["manifest_sha256"]
+        destination = releases / pin
         if destination.is_symlink():
             raise ValueError("the installed release path is a symbolic link")
         if destination.exists():
             owner_directory(destination)
-            verify_bundle(destination, expected)
+            verify_bundle(destination, pin)
         else:
             with TemporaryDirectory(prefix=".hosted-install-", dir=releases) as directory:
                 copied = Path(directory) / "bundle"
                 copytree(bundle, copied)
-                verify_bundle(copied, expected)
+                verify_bundle(copied, pin)
                 durable_release(copied)
                 copied.rename(destination)
                 sync_directory(releases)
         if activate:
-            with check_ledger(state, release["build"].get("ledger_schema")):
-                if current != release["manifest_sha256"]:
-                    write_selection(prefix, release["manifest_sha256"], current)
-                    previous = current
-                release["previous_manifest_sha256"] = previous
+            release["previous_manifest_sha256"] = activate_release(prefix, release, current, previous, state)
     return release | {"installed": str(destination), "activated": activate}
 
 
@@ -507,11 +506,70 @@ def machine_profile(bundle, expected, native, native_pin):
         raise ValueError("the Hosted package lacks a measured Goal Machine launcher")
     native = native.resolve()
     target, _, _, _, _, identity = boot_bundle(native, native_pin)
-    if target != "amd64" or identity.get("local_rank", {}).get("sha256") != receipt["build"].get("portable_classifier_sha256"):
+    classifier = receipt["build"].get("portable_classifier_sha256")
+    if classifier is None or target != "amd64" or identity.get("local_rank", {}).get("sha256") != classifier:
         raise ValueError("expected an AMD64 native bundle with the same measured classifier")
     return {"version": 2, "bridge": str(launcher), "bridge_sha256": digest(launcher),
             "launcher_manifest_sha256": manifest, "bundle": str(native), "bundle_sha256": native_pin,
             "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75}}
+
+
+def run_release_command(args):
+    if args.activate and args.install is None:
+        raise ValueError("--activate requires --install")
+    selecting = args.rollback or args.select_installed or args.activate
+    if not selecting and (args.state is not None or args.current_sha256 is not None):
+        raise ValueError("--state and --current-sha256 require a release selection")
+    if args.bundle_dir is None and (args.archive or args.verify_reproducible):
+        raise ValueError("--archive and --verify-reproducible require --bundle-dir")
+    if args.machine_profile is None and (args.native_bundle is not None or args.native_sha256 is not None):
+        raise ValueError("--native-bundle and --native-sha256 require --machine-profile")
+    if args.wasm_profile is None and args.launcher is not None:
+        raise ValueError("--launcher requires --wasm-profile")
+    installation_action = selecting or args.status or args.install is not None
+    if installation_action and args.prefix is None:
+        raise ValueError("--prefix is required for installation, status and release selection")
+    if not installation_action and args.prefix is not None:
+        raise ValueError("--prefix only applies to installation, status and release selection")
+
+    pin = args.manifest_sha256
+    if args.machine_profile is not None:
+        if args.native_bundle is None or args.native_sha256 is None or pin is None:
+            raise ValueError("--machine-profile requires --native-bundle, --native-sha256 and --manifest-sha256")
+        return machine_profile(args.machine_profile, pin, args.native_bundle, args.native_sha256)
+    if args.wasm_profile is not None:
+        if args.launcher is None or pin is None:
+            raise ValueError("--wasm-profile requires --launcher and --manifest-sha256")
+        return wasm_profile(args.wasm_profile, pin, args.launcher)
+    if args.rollback:
+        if pin is None or args.current_sha256 is None:
+            raise ValueError("--rollback requires --manifest-sha256 and --current-sha256")
+        return rollback_installation(args.prefix, pin, args.current_sha256, state=args.state)
+    if args.select_installed:
+        if pin is None:
+            raise ValueError("--select-installed requires --manifest-sha256")
+        return select_installed(args.prefix, pin, expected_current=args.current_sha256, state=args.state)
+    if args.status:
+        return installation_status(args.prefix, pin)
+    if args.install is not None:
+        if pin is None:
+            raise ValueError("--install requires --manifest-sha256")
+        return install_bundle(args.install, args.prefix, pin, activate=args.activate,
+                              expected_current=args.current_sha256, state=args.state)
+    if args.verify is not None:
+        return verify_bundle(args.verify, pin)
+
+    if pin is not None:
+        raise ValueError("--manifest-sha256 applies to verification, installation and profile generation")
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise ValueError("build the Hosted prototype on AMD64 Linux")
+    bundle_dir = args.bundle_dir.resolve()
+    revision = source_revision(bundle_dir)
+    binaries = build(args.target_dir.resolve())
+    if args.verify_reproducible:
+        check_rebuild(binaries)
+    return assemble(bundle_dir, revision, binaries, archive=args.archive,
+                    rebuild_verified=args.verify_reproducible)
 
 
 def main():
@@ -537,86 +595,10 @@ def main():
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     parser.add_argument("--activate", action="store_true", help="select the verified installation as current")
     args = parser.parse_args()
-    if args.state is not None and not (args.rollback or args.select_installed or args.install is not None and args.activate):
-        parser.error("--state requires a release selection")
-    if args.machine_profile is not None:
-        if args.native_bundle is None or args.native_sha256 is None or args.manifest_sha256 is None:
-            parser.error("--machine-profile requires --native-bundle, --native-sha256 and --manifest-sha256")
-        try:
-            print(json.dumps(machine_profile(args.machine_profile, args.manifest_sha256,
-                                             args.native_bundle, args.native_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError) as error:
-            parser.error(str(error))
-        return
-    if args.native_bundle is not None or args.native_sha256 is not None:
-        parser.error("--native-bundle and --native-sha256 require --machine-profile")
-    if args.wasm_profile is not None:
-        if args.launcher is None or args.manifest_sha256 is None:
-            parser.error("--wasm-profile requires --launcher and --manifest-sha256")
-        try:
-            print(json.dumps(wasm_profile(args.wasm_profile, args.manifest_sha256, args.launcher), sort_keys=True))
-        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
-            parser.error(str(error))
-        return
-    if args.launcher is not None:
-        parser.error("--launcher requires --wasm-profile")
-    if args.rollback:
-        if args.prefix is None or args.manifest_sha256 is None or args.current_sha256 is None or args.activate:
-            parser.error("--rollback requires --prefix, --manifest-sha256 and --current-sha256")
-        try:
-            print(json.dumps(rollback_installation(args.prefix, args.manifest_sha256, args.current_sha256, state=args.state), sort_keys=True))
-        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
-            parser.error(str(error))
-        return
-    if args.current_sha256 is not None and not (args.select_installed or args.install is not None and args.activate):
-        parser.error("--current-sha256 requires a release selection")
-    if args.select_installed:
-        if args.prefix is None or args.manifest_sha256 is None or args.activate:
-            parser.error("--select-installed requires --prefix and --manifest-sha256")
-        try:
-            print(json.dumps(select_installed(args.prefix, args.manifest_sha256, expected_current=args.current_sha256, state=args.state), sort_keys=True))
-        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
-            parser.error(str(error))
-        return
-    if args.status:
-        if args.prefix is None or args.activate:
-            parser.error("--status requires --prefix")
-        try:
-            print(json.dumps(installation_status(args.prefix, args.manifest_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
-            parser.error(str(error))
-        return
-    if args.install is not None:
-        if args.prefix is None or args.manifest_sha256 is None:
-            parser.error("--install requires --prefix and --manifest-sha256")
-        try:
-            print(json.dumps(install_bundle(args.install, args.prefix, args.manifest_sha256,
-                                            activate=args.activate, expected_current=args.current_sha256,
-                                            state=args.state), sort_keys=True))
-        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
-            parser.error(str(error))
-        return
-    if args.prefix is not None or args.activate:
-        parser.error("--prefix and --activate require --install")
-    if args.verify is not None:
-        try:
-            print(json.dumps(verify_bundle(args.verify, args.manifest_sha256), sort_keys=True))
-        except (OSError, ValueError, TypeError, sqlite3.Error) as error:
-            parser.error(str(error))
-        return
-    if args.manifest_sha256 is not None:
-        parser.error("--manifest-sha256 applies to verification, installation and profile generation")
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        parser.error("build the Hosted prototype on AMD64 Linux")
-    bundle_dir = args.bundle_dir.resolve()
     try:
-        revision = source_revision(bundle_dir)
-        binaries = build(args.target_dir.resolve())
-        if args.verify_reproducible:
-            check_rebuild(binaries)
-        print(assemble(bundle_dir, revision, binaries, archive=args.archive,
-                       rebuild_verified=args.verify_reproducible))
-    except (OSError, ValueError) as error:
+        result = run_release_command(args)
+        print(result if isinstance(result, Path) else json.dumps(result, sort_keys=True))
+    except (OSError, ValueError, TypeError, sqlite3.Error) as error:
         parser.error(str(error))
 
 

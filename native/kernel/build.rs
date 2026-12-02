@@ -41,12 +41,16 @@ fn main() {
         definition::build(&userspace.join("hello/definitions"), &output, id);
     }
     let amd64 = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64");
+    let kernel_linker = Path::new(env!("CARGO_MANIFEST_DIR")).join(if amd64 {
+        "../linker/amd64.ld"
+    } else {
+        "../linker/riscv64.ld"
+    });
+    println!("cargo:rerun-if-changed={}", kernel_linker.display());
     if amd64 {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../linker/amd64.ld");
-        println!("cargo:rerun-if-changed={}", script.display());
         // PVH enters at a physical address recorded in the ELF note.
         println!("cargo:rustc-link-arg=-no-pie");
-        println!("cargo:rustc-link-arg=-T{}", script.display());
+        println!("cargo:rustc-link-arg=-T{}", kernel_linker.display());
     }
     // The nested netd build uses the workspace profile and lockfile.
     for file in ["Cargo.toml", "Cargo.lock"] {

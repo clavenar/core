@@ -42,8 +42,7 @@ SECTIONS
     } :data
 
     .stack ALIGN(0x1000) (NOLOAD) : {
-        /* Reserve room for unoptimized supervisor code paths. */
-        . += 160K;
+        KEEP(*(.stack))
         __stack_top = .;
     } :data
 
@@ -52,6 +51,7 @@ SECTIONS
     } :data
 
     __kernel_end = .;
+    ASSERT(SIZEOF(.stack) > 0, "missing supervisor stack")
     ASSERT(__stack_guard + 4K == ADDR(.stack), "guard page must be directly below the supervisor stack")
     ASSERT((__text_start & 0x1fffff) == 0 && __kernel_end - __text_start <= 0x200000,
            "boot kernel must fit in one aligned 2 MiB region")

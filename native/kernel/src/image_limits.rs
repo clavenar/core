@@ -4,6 +4,7 @@ use clv_abi::{Program, USER_IMAGE_MAX_BYTES};
 pub(crate) const fn shell_image_max_bytes(amd64: bool) -> usize {
     if amd64 { 128 * 1024 } else { 108 * 1024 }
 }
+#[cfg(target_os = "none")]
 pub(crate) const SHELL_IMAGE_MAX_BYTES: usize = shell_image_max_bytes(cfg!(target_arch = "x86_64"));
 
 pub(crate) const fn netd_image_max_bytes(amd64: bool) -> usize {
@@ -13,6 +14,7 @@ pub(crate) const fn netd_image_max_bytes(amd64: bool) -> usize {
         USER_IMAGE_MAX_BYTES
     }
 }
+#[cfg(target_os = "none")]
 pub(crate) const NETD_IMAGE_MAX_BYTES: usize = netd_image_max_bytes(cfg!(target_arch = "x86_64"));
 
 pub(crate) const fn program_image_max_bytes(program: Program) -> usize {
