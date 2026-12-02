@@ -152,3 +152,4 @@ mcp-call mcp_invocation_authentication_required_call
 mcp-call mcp_invocation_authentication_required_list
 mcp-call mcp_invocation_bearer
 mcp-call mcp_invocation_call_wrong_id
+mcp-call mcp_invocation_cancelled
