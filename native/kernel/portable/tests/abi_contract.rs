@@ -20,4 +20,5 @@ syscall_numbers! {
     SYS_CLOSE = 8,
     SYS_WRITE = 9,
     SYS_UNLINK = 10,
+    SYS_MKDIR = 11,
 }
