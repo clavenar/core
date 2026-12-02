@@ -179,6 +179,46 @@ def managed(release, directory, definition, *options, succeeds=True):
     return record
 
 
+def review_tree(directory, digest, *, approve=True):
+    launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
+    action = "--approve-tree" if approve else "--reject-tree"
+    result = run([sys.executable, "-B", launcher, action, directory, "--tree-sha256", digest],
+                 check=True, capture_output=True, timeout=5)
+    return json.loads(result.stdout)["tree"]
+
+
+def verify_managed_tree(source, target, root):
+    producer = root / "tree-producer"
+    initial = managed(source, producer, "publish-note", "--retain-tree")
+    frozen = (producer / "tree.img").read_bytes()
+    receipt = initial["tree"]
+    digest = sha256(frozen).hexdigest()
+    assert receipt["state"] == "pending" and receipt["sha256"] == digest
+    options = ("--tree-from-machine", producer, "--tree-sha256", digest)
+    managed(target, root / "tree-unapproved", "inspect-tree", *options, succeeds=False)
+    assert review_tree(producer, digest)["state"] == "approved"
+
+    verified = managed(target, root / "tree-inspected", "inspect-tree", *options)
+    assert verified["storage"]["state"] == "unchanged" and verified["goal"]["tree_sha256"] == digest
+    assert verified["input_tree"]["machine_id"] == initial["machine_id"]
+
+    successor = root / "tree-successor"
+    published = managed(target, successor, "rename-input", *options,
+                        "--rename-tree-path", "/work/note.txt", "--retain-tree")
+    assert published["input_tree"]["sha256"] == digest
+    assert published["tree"]["generation"] == receipt["generation"] + 1
+    assert published["tree"]["batch_sha256"] == published["goal"]["batch_sha256"]
+    assert published["artifact"]["guest_path"] == "/work/final.txt"
+    assert (successor / "candidate.bin").read_bytes() == b"approved"
+    tree = published["tree"]
+    back = ("--tree-from-machine", successor, "--tree-sha256", tree["sha256"])
+    managed(source, root / "successor-unapproved", "inspect-tree", *back, succeeds=False)
+    assert review_tree(successor, tree["sha256"])["state"] == "approved"
+    returned = managed(source, root / "successor-inspected", "inspect-tree", *back)
+    assert returned["storage"]["revision"] == tree["revision"]
+    assert (producer / "tree.img").read_bytes() == frozen
+
+
 def verify_managed_checkpoint(source, target, root):
     for action, phase in (("resume-search", "completed"), ("cancel-search", "cancelled")):
         producer = root / ("producer-" + phase)
@@ -225,6 +265,7 @@ def verify_pair(first, second, revision=None):
             assert banner in guest.read_prompt("paired release boot").splitlines()
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
+            verify_managed_tree(source, target, Path(directory))
             verify_managed_checkpoint(source, target, Path(directory))
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
