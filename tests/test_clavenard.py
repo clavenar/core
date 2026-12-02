@@ -1483,6 +1483,39 @@ class SandboxTest(unittest.TestCase):
         self.assertFalse((exports / "note.bin").exists())
         self.assertFalse((moved / "note.bin").exists())
 
+    def test_restore_cannot_rebind_an_approved_publication_to_another_directory(self):
+        exports = self.runtime / "exports"
+        moved = self.runtime / "original-exports"
+        state = self.runtime / "state"
+        restored = self.runtime / "restored"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        with serve(self.runtime, "--state", state, "--publish-dir", exports, "--sandbox", profile):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-start", "goal", id=goal)
+            self.assertEqual(await_outcome(self.runtime, goal)["state"], "succeeded")
+            stage = require(self.runtime, "publication-stage", "publication", id=goal, target="note.bin")["receipt"]
+            digest = stage["review_sha256"]
+            approved = require(self.runtime, "publication-approve", "publication", id=goal, review_sha256=digest)
+        backup_and_restore(self.runtime, state, restored)
+        exports.rename(moved)
+        exports.mkdir(mode=0o700)
+        with serve(self.runtime, "--state", restored, "--publish-dir", exports):
+            self.assertEqual(require(self.runtime, "publication-status", "publication", id=goal), approved)
+            denied = require(self.runtime, "publication-commit", "error", id=goal, review_sha256=digest)
+            self.assertIn(denied["code"], ("unavailable", "conflict"))
+        self.assertFalse((exports / "note.bin").exists())
+        self.assertFalse((moved / "note.bin").exists())
+        exports.rename(self.runtime / "unused-exports")
+        moved.rename(exports)
+        with serve(self.runtime, "--state", restored, "--publish-dir", exports):
+            published = require(self.runtime, "publication-commit", "publication", id=goal, review_sha256=digest)
+            self.assertEqual(published["receipt"]["state"], "published")
+        self.assertEqual(sha256((exports / "note.bin").read_bytes()).hexdigest(), stage["scope"]["output_sha256"])
+
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
         exports = self.runtime / "exports"
         agents = self.runtime / "agents.json"
