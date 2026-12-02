@@ -1497,6 +1497,19 @@ pub fn durable_rename_status() -> Option<RenameJournalStatus> {
     RenameJournalStatus::from_registers(format, writable, generation, checksum)
 }
 
+/// Reads the write condition and recovery warning of the attached RamFS journal.
+pub fn durable_rename_health() -> Option<clv_abi::goal::JournalHealth> {
+    let (writes, invalid_slot, _, _) = ecall(
+        SYS_GOAL_STATUS,
+        0,
+        clv_abi::goal::GOAL_STATUS_DURABLE_HEALTH,
+        0,
+        0,
+        0,
+    );
+    clv_abi::goal::JournalHealth::from_registers(writes, invalid_slot)
+}
+
 /// Reads the latest confirmed journal receipt and the digest stored with it.
 pub fn durable_batch_digest() -> Option<(CommitReceipt, [u8; SHA256_BYTES])> {
     durable_batch_with_revision().map(|(receipt, digest, _)| (receipt, digest))

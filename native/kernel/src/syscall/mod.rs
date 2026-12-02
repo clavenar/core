@@ -743,6 +743,17 @@ pub(crate) fn dispatch(
                 SYSCALL_ERROR
             }
         }
+        SYS_GOAL_STATUS if a1 == clv_abi::goal::GOAL_STATUS_DURABLE_HEALTH => {
+            if a0 == 0 {
+                scheduler
+                    .durable_rename_health()
+                    .map_or(SYSCALL_ERROR, |health| {
+                        write_status(frame, health.registers())
+                    })
+            } else {
+                SYSCALL_ERROR
+            }
+        }
         SYS_GOAL_STATUS if a1 == GOAL_STATUS_DURABLE_DIGEST => {
             if a0 == 0 {
                 scheduler

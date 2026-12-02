@@ -421,6 +421,19 @@ impl Scheduler {
         slot == self.current
     }
 
+    pub(crate) fn durable_rename_health(&self) -> Option<clv_abi::goal::JournalHealth> {
+        if !self.is_shell() {
+            return None;
+        }
+        let disk = self.durable_disk.as_ref()?;
+        Some(clv_abi::goal::JournalHealth {
+            writes: disk.write_state(),
+            invalid_slot_sector: disk
+                .invalid_slot_sector()
+                .and_then(core::num::NonZeroU64::new),
+        })
+    }
+
     pub(crate) fn durable_rename_status(&self) -> Option<RenameJournalStatus> {
         if !self.is_shell() {
             return None;

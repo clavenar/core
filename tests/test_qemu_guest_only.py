@@ -3415,7 +3415,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             durable.write_bytes(b"CLVRNM02".ljust(5 * 512, b"\0"))
             checkpoint_disk = (
                 "-drive", f"file={checkpoint},format=raw,if=none,id=checkpoint,cache=writeback",
-                "-device", "virtio-blk-device,drive=checkpoint,bus=virtio-mmio-bus.0",
+                "-device", virtio(ARCH, "blk", "drive=checkpoint,bus=virtio-mmio-bus.0" if ARCH == "rv64" else "drive=checkpoint"),
             )
             with self.boot_shell(durable, qemu_args=checkpoint_disk) as boot:
                 self.assertIn(b"durable rename journal ready", boot.splitlines())
@@ -3431,6 +3431,7 @@ class GuestOnlyShellTest(unittest.TestCase):
 
             with self.boot_shell(durable, read_only=True, qemu_args=checkpoint_disk) as boot:
                 self.assertIn(b"durable rename recovered " + receipt, boot.splitlines())
+                self.expect_line("goal status --durable", b"journal_state=read-only")
                 self.expect_durable_receipt(b"pair", receipt, writable=False)
                 self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
                 self.assertIn(b"agent checkpoint recovered (paused)", boot.splitlines())
@@ -3882,6 +3883,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                         self.assertIn(b"durable rename journal degraded after read error", boot.splitlines())
                         self.assertNotIn(b"durable rename journal ignored invalid slot", boot)
                         self.assertIn(b"durable rename journal writes unavailable", boot.splitlines())
+                        self.expect_line("goal status --durable", b"journal_state=read-error")
                         self.expect_durable_receipt(b"snapshot", record[1], writable=False)
                         self.expect_line(f"cat /{visible}-a.txt", b"alpha")
                         self.expect_line(f"cat /{visible}-b.txt", b"beta")
@@ -5151,6 +5153,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 status = self.shell.command("goal status --durable")
                 self.assertIn(b"durable_format=full-tree journal_writes=unavailable " + receipt, status)
                 self.assertIn(b" revision=18446744073709551615", status)
+                self.assertIn(b"journal_state=revision-exhausted", status)
                 self.expect_line("goal close", b"goal closed")
                 self.expect_line("goal create --durable", b"cannot create durable goal")
             final = journal.read_bytes()

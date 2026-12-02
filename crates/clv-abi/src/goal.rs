@@ -28,6 +28,9 @@ pub const GOAL_STATUS_DURABLE_DIGEST: usize = 4;
 /// Copy the selected TLS peer's configured policy fingerprint in SYS_GOAL_STATUS.
 pub const GOAL_STATUS_HTTPS_FINGERPRINT: usize = 5;
 
+/// Read the rename journal's storage condition and recovery warning.
+pub const GOAL_STATUS_DURABLE_HEALTH: usize = 6;
+
 /// Select a recovered local checkpoint in a1 of SYS_GOAL_CANCEL with a0 set to zero.
 pub const GOAL_CANCEL_CHECKPOINT: usize = 1;
 
@@ -168,6 +171,60 @@ impl RenameJournalFormat {
 
     pub const fn saves_empty_directories(self) -> bool {
         matches!(self, Self::FullTree)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum JournalWriteState {
+    Ready = 1,
+    ReadOnly,
+    FlushUnavailable,
+    ReadError,
+    GenerationExhausted,
+    RevisionExhausted,
+    Failed,
+}
+
+impl JournalWriteState {
+    const fn decode(value: usize) -> Option<Self> {
+        Some(match value {
+            1 => Self::Ready,
+            2 => Self::ReadOnly,
+            3 => Self::FlushUnavailable,
+            4 => Self::ReadError,
+            5 => Self::GenerationExhausted,
+            6 => Self::RevisionExhausted,
+            7 => Self::Failed,
+            _ => return None,
+        })
+    }
+}
+
+/// Write availability and any slot ignored when recovering a journal.
+pub struct JournalHealth {
+    pub writes: JournalWriteState,
+    pub invalid_slot_sector: Option<NonZeroU64>,
+}
+
+impl JournalHealth {
+    pub fn registers(self) -> (usize, usize, usize) {
+        (
+            self.writes as usize,
+            self.invalid_slot_sector
+                .map_or(0, |sector| sector.get() as usize),
+            0,
+        )
+    }
+
+    pub const fn from_registers(writes: usize, invalid_slot: usize) -> Option<Self> {
+        let Some(writes) = JournalWriteState::decode(writes) else {
+            return None;
+        };
+        Some(Self {
+            writes,
+            invalid_slot_sector: NonZeroU64::new(invalid_slot as u64),
+        })
     }
 }
 

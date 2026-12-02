@@ -274,13 +274,6 @@ impl Journal {
         }
     }
 
-    pub(super) fn can_append(&self) -> bool {
-        !self.had_read_error
-            && self
-                .latest
-                .is_none_or(|record| record.generation < u64::MAX)
-    }
-
     fn next_slot(&self) -> usize {
         // Keep the latest record intact while writing its replacement.
         usize::from(

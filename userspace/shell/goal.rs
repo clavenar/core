@@ -945,6 +945,27 @@ fn show_https_status(handle: usize) {
     }
 }
 
+fn print_journal_health(health: clv_abi::goal::JournalHealth) {
+    use clv_abi::goal::JournalWriteState;
+    let state: &[u8] = match health.writes {
+        JournalWriteState::Ready => b"writable",
+        JournalWriteState::ReadOnly => b"read-only",
+        JournalWriteState::FlushUnavailable => b"flush-unavailable",
+        JournalWriteState::ReadError => b"read-error",
+        JournalWriteState::GenerationExhausted => b"generation-exhausted",
+        JournalWriteState::RevisionExhausted => b"revision-exhausted",
+        JournalWriteState::Failed => b"write-failed",
+    };
+    let mut line = ConsoleLine::new();
+    line.write(b"journal_state=");
+    line.write(state);
+    if let Some(sector) = health.invalid_slot_sector {
+        line.write(b" invalid_slot_sector=");
+        line.write(&hex(sector.get() as usize));
+    }
+    line.finish(&[]);
+}
+
 fn show_durable_status() {
     let Some(status) = goal::durable_rename_status() else {
         return print(b"durable journal unavailable\r\n");
@@ -987,6 +1008,9 @@ fn show_durable_status() {
         line.finish(&[]);
     } else {
         line.finish(&[b"none"]);
+    }
+    if let Some(health) = goal::durable_rename_health() {
+        print_journal_health(health);
     }
 }
 

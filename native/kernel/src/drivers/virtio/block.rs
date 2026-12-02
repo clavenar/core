@@ -6,6 +6,7 @@ use super::queue::{DEVICE_WRITES, Descriptor, NEXT, Ring, RingMemory};
 use crate::arch::monotonic_nanos;
 use crate::fs::ramfs::RenameJournalFormat;
 use clv_abi::bridge::CheckpointId;
+use clv_abi::goal::JournalWriteState;
 use core::task::Poll;
 
 use journal::{Append, Format, Journal, RecoveryMode};
@@ -298,10 +299,30 @@ impl JournalDisk {
     }
 
     pub(crate) fn is_writable(&self) -> bool {
-        !self.failed
-            && !self.revision_exhausted
-            && self.block.write_restriction().is_none()
-            && self.journal.can_append()
+        self.write_state() == JournalWriteState::Ready
+    }
+
+    pub(crate) fn write_state(&self) -> JournalWriteState {
+        if self.failed {
+            return JournalWriteState::Failed;
+        }
+        if self.journal.had_read_error {
+            return JournalWriteState::ReadError;
+        }
+        if self.revision_exhausted {
+            return JournalWriteState::RevisionExhausted;
+        }
+        if self
+            .latest_record()
+            .is_some_and(|record| record.generation == u64::MAX)
+        {
+            return JournalWriteState::GenerationExhausted;
+        }
+        match self.block.write_restriction() {
+            Some(WriteRestriction::ReadOnly) => JournalWriteState::ReadOnly,
+            Some(WriteRestriction::FlushUnavailable) => JournalWriteState::FlushUnavailable,
+            None => JournalWriteState::Ready,
+        }
     }
 
     pub(crate) fn exhaust_revision(&mut self) {
