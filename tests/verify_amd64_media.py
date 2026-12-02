@@ -201,7 +201,7 @@ def measure_firmware_input_in_hosted(hosted, scratch, restored, tree):
     return measurements, source
 
 
-def run_file_experiment(rv64, amd64, scratch, approved, tree):
+def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     measurements = tree["file_measurements"].get("words")
     if measurements is None:
         raise ValueError("the file experiment needs the paired portable word counter")
@@ -217,8 +217,9 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree):
     plan_path.write_text(json.dumps(plan, sort_keys=True))
     output = scratch / "file-experiment"
     command = [sys.executable, "-B", ROOT / "xtask/rank_experiment.py", plan_path]
+    limits = ("--resources",) if resources else ()
     executed = check_output([*command, "--rv64-bundle", rv64.directory, "--amd64-bundle", amd64.directory,
-                             "--output", output, "--workers", "2", "--tree-from-machine", approved], timeout=50)
+                             "--output", output, "--workers", "2", "--tree-from-machine", approved, *limits], timeout=50)
     report = json.loads(executed)
     if (len(report["trials"]) != len(platforms)
             or any(trial["result_sha256"] != measurements["result_sha256"] for trial in report["trials"])):
@@ -234,7 +235,7 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree):
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
                  managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None,
-                 hosted=None, file_experiment=False):
+                 hosted=None, file_experiment=False, experiment_resources=False):
     manifest, _ = verify_release_files(directory, manifest_sha256)
     target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
@@ -252,6 +253,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         rv64 = release(rv64_bundle, rv64_pin)
         if rv64.arch != "rv64" or rv64.metadata["git_revision"] != identity["revision"]:
             raise ValueError("RV64 firmware journal recovery requires the paired release revision")
+    if experiment_resources and not file_experiment:
+        raise ValueError("delegated accounting requires the file experiment")
     if file_experiment and rv64 is None:
         raise ValueError("the file experiment requires the managed firmware and paired RV64 releases")
     if hosted is not None:
@@ -315,7 +318,9 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             if rv64 is not None:
                 managed_tree["rv64"] = recover_managed_tree(rv64, scratch, restored, approval, name="rv64")
             if file_experiment:
-                managed_tree["file_experiment"] = run_file_experiment(rv64, native, scratch, restored, managed_tree)
+                managed_tree["file_experiment"] = run_file_experiment(
+                    rv64, native, scratch, restored, managed_tree, resources=experiment_resources,
+                )
             if hosted is not None:
                 measurements, origin = measure_firmware_input_in_hosted(hosted, scratch, restored, managed_tree)
                 managed_tree["hosted_file_measurements"] = measurements
@@ -347,6 +352,7 @@ if __name__ == "__main__":
     parser.add_argument("--hosted-sha256", type=digest_argument, help="pin the matching Hosted release")
     parser.add_argument("--bubblewrap", type=Path, help="use this executable for Hosted file measurement")
     parser.add_argument("--file-experiment", action="store_true", help="compare measured file trials on both native architectures")
+    parser.add_argument("--experiment-resources", action="store_true", help="measure each delegated file trial cgroup")
     parser.add_argument("--json", action="store_true", help="print the measured firmware acceptance result")
     args = parser.parse_args()
     if bool(args.rv64_bundle) != bool(args.rv64_sha256):
@@ -364,7 +370,7 @@ if __name__ == "__main__":
                            manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed,
                            rv64_bundle=args.rv64_bundle, rv64_pin=args.rv64_sha256,
                            code_pin=args.firmware_code_sha256, variables_pin=args.firmware_vars_sha256,
-                           hosted=hosted, file_experiment=args.file_experiment)
+                           hosted=hosted, file_experiment=args.file_experiment, experiment_resources=args.experiment_resources)
     if args.json:
         print(json.dumps(receipt, sort_keys=True))
     else:
