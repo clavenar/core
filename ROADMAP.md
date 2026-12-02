@@ -58,6 +58,12 @@ GRUB Multiboot2. The release verifier checks reproducibility, runs the
 measured classifier from optical and USB media, and recovers a reviewed
 file tree from a read-only VirtIO disk. [AMD64 UEFI quickstart](README.md#boot-the-amd64-uefi-image)
 
+Managed AMD64 UEFI boots use pinned OVMF code, a private copy of the
+initial variables and the measured release ISO. The same managed
+classifier and read-only publication recovery pass under TCG and KVM.
+The paired RV64 release opens the resulting approved journal.
+[Managed firmware qualification](README.md#boot-the-amd64-uefi-image)
+
 The Virtual V0.6 tree handoff retains a committed RamFS snapshot for
 digest-bound owner review. RV64 and AMD64 can recover it read-only or
 publish a reviewed successor while preserving the previous journal slot.

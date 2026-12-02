@@ -114,8 +114,10 @@ ELF bundle. Press Ctrl+a, then x, to exit QEMU.
 
 The build checks reproducibility of the ISO, kernel and portable assets.
 The verifier measures the kernel, initrd and EFI loaders inside the media.
-It boots both optical and USB paths and recovers a reviewed file with
-the journal attached read-only. For the bundle you just built, derive
+It boots optical and USB paths and recovers a reviewed file with
+the journal attached read-only. With `--managed` it also runs the
+leased classifier and verifies a managed tree after a separate owner
+approval. Set `CLV_AMD64_ACCEL=kvm` to use KVM. For the bundle you just built, derive
 its manifest pin locally. For a downloaded bundle, use the expected pin
 from the release.
 
@@ -123,7 +125,7 @@ from the release.
 amd64_pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f1)
 python3 -B tests/verify_amd64_media.py "$bundle" --manifest-sha256 "$amd64_pin" \
   --firmware-code "$ovmf/OVMF_CODE_4M.fd" --firmware-vars "$ovmf/OVMF_VARS_4M.fd" \
-  --require-reproducible --check-contents --usb
+  --require-reproducible --check-contents --usb --managed
 ```
 
 ## Run the Hosted control daemon
@@ -417,8 +419,11 @@ To qualify the packaged Hosted KVM path and its restored output, add
 `systemd-run --user --wait --pipe --collect --same-dir -p Delegate=yes -p DelegateSubgroup=manager`.
 For an AMD64 bundle built with `--uefi-media`, add `--uefi-code FILE`
 and `--uefi-vars FILE` with the OVMF firmware files. This adds the ISO's
-embedded measurements and read-only recovery from USB. Supply the
-previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
+embedded measurements and read-only recovery from USB. Add
+`--managed-uefi` to check the leased goal on both media and have the
+paired RV64 guest recover the approved tree. Optionally pin the two
+firmware files with `--uefi-code-sha256` and `--uefi-vars-sha256`.
+Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
 
 To qualify the standalone organizer as part of this deployment, use
