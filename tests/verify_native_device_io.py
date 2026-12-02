@@ -111,7 +111,17 @@ def measure_checkpoint(package, disk, accelerator):
 
         _, resumed = measure(qmp, resume)
         require_persisted(resumed, "checkpoint resume")
-    return {"pause": paused, "resume": resumed, "journal_sha256": sha256(disk.read_bytes()).hexdigest()}
+    frozen = disk.read_bytes()
+    with measured_boot(package, disk, accelerator, read_only=True) as (guest, qmp, _):
+        def replay():
+            require(guest, "agent status", b"checkpoint=completed egress=guest-only journal_writes=unavailable")
+            require(guest, "recv --show-protected --checkpoint hello", b"read_bytes=18 reply_bytes=36")
+
+        _, replayed = measure(qmp, replay)
+        require_passive(replayed, "read-only checkpoint replay")
+    if disk.read_bytes() != frozen:
+        raise ValueError("read-only checkpoint replay changed the recorded journal")
+    return {"pause": paused, "resume": resumed, "replay": replayed, "journal_sha256": sha256(frozen).hexdigest()}
 
 
 def verify(directory, approved, accelerator):
