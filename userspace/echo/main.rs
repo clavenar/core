@@ -61,18 +61,16 @@ extern "C" fn _start(_task: usize, _file: usize, grant_kind: usize, io: usize) -
 
 fn watch_denials(bytes: &[u8]) -> Option<()> {
     let request = DenialWatchRequest::decode(bytes)?;
-    for _ in 0..request.threshold {
-        let snapshot = clv::goal::wait_denial_snapshot()?;
-        if request.triggered_by(snapshot.first, snapshot.denials) {
-            let alert = DenialAlert {
-                first: snapshot.first,
-                action: request.action,
-            }
-            .encode();
-            return clv::send_reply(ReplyKind::DenialAlert, alert.as_flattened()).then_some(());
-        }
+    let snapshot = clv::goal::wait_denial_snapshot()?;
+    if !request.triggered_by(snapshot.first, snapshot.denials) {
+        return None;
     }
-    None
+    let alert = DenialAlert {
+        first: snapshot.first,
+        action: request.action,
+    }
+    .encode();
+    clv::send_reply(ReplyKind::DenialAlert, alert.as_flattened()).then_some(())
 }
 
 fn echo_stdio(handle: usize) -> Option<()> {
