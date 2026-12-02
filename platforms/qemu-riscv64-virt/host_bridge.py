@@ -26,7 +26,7 @@ from bridge_protocol import (
 )
 from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, reconcile_checkpoint
 from machine_artifact import (
-    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file, tree_base, tree_inventory,
+    EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
 from machine_tree_backup import backup_tree, restore_tree_backup, upgrade_tree, verify_tree_backup
 from machine_record import MachineRecord
@@ -589,7 +589,8 @@ def main() -> int:
     seeds.add_argument("--tree-from-machine", type=Path, help="seed private scratch with an approved tree snapshot")
     lease_options.add_argument("--tree-sha256", type=digest_argument, help="pin the retained RamFS journal")
     lease_options.add_argument("--add-to-tree", action="store_true", help="create one reviewed note in the approved tree")
-    lease_options.add_argument("--rename-tree-path", type=artifact_path, help="rename one file from the approved tree")
+    lease_options.add_argument("--tree-file", "--rename-tree-path", type=artifact_path,
+                               help="select one path from the approved tree for a reviewed update")
     seeds.add_argument("--scratch-base", type=Path, help="copy an existing full-tree image into private scratch")
     lease_options.add_argument("--scratch-base-sha256", type=digest_argument, help="pin the initial scratch image")
     lease_options.add_argument("--tree-review-ms", type=int, help="time to approve a retained tree")
@@ -785,13 +786,13 @@ def main() -> int:
         except (OSError, ValueError) as error:
             parser.error(str(error))
         args.scratch_tree = True
-    if args.add_to_tree and (tree_source is None or not args.retain_tree or args.rename_tree_path):
+    if args.add_to_tree and (tree_source is None or not args.retain_tree or args.tree_file):
         parser.error("--add-to-tree requires an approved tree and --retain-tree")
-    if args.rename_tree_path:
+    if args.tree_file:
         if tree_source is None or not args.retain_tree:
-            parser.error("--rename-tree-path requires an approved tree and --retain-tree")
+            parser.error("--tree-file requires an approved tree and --retain-tree")
         try:
-            provenance = select_tree_file(base, args.rename_tree_path, tree_source)
+            provenance = select_tree_file(base, args.tree_file, tree_source)
         except ValueError as error:
             parser.error(str(error))
     if args.scratch_base_sha256 and not args.scratch_base:
@@ -837,6 +838,8 @@ def main() -> int:
         try:
             if definition == "rename-input":
                 goal.expected_tree_files = renamed_files(base, provenance["guest_path"], goal.output_path)
+            if definition == "replace-input" and args.tree_file:
+                goal.expected_tree_files = replaced_file(base, goal.output_path, goal.output_data)
             if args.add_to_tree and definition == "publish-note":
                 goal.expected_tree_files = added_file(base, goal.output_path, goal.output_data)
         except ValueError as error:
@@ -849,11 +852,13 @@ def main() -> int:
         parser.error("tree handoff requires a standalone machine record")
     if args.add_to_tree and definition != "publish-note":
         parser.error("--add-to-tree requires the publish-note goal")
-    tree_read_only = tree_source is not None and not (args.rename_tree_path or args.add_to_tree)
+    tree_read_only = tree_source is not None and not (args.tree_file or args.add_to_tree)
     if tree_read_only and goal and goal.output_path:
         parser.error("approved tree handoff is read-only")
-    if args.rename_tree_path and definition != "rename-input":
-        parser.error("--rename-tree-path requires the rename-input goal")
+    if args.tree_file and definition not in ("rename-input", "replace-input"):
+        parser.error("--tree-file requires rename-input or replace-input")
+    if definition == "replace-input" and not args.tree_file:
+        parser.error("replace-input requires --tree-file")
     if args.rank_result and (definition != "local-rank" or goal.receipt["private"]
                              or any((args.scratch_tree, args.scratch_checkpoint, args.checkpoint_disk,
                                      args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):

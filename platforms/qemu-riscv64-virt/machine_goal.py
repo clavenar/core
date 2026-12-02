@@ -83,6 +83,36 @@ def rename_input(spec, provenance):
     return steps, directory.rstrip("/") + "/" + dest, provenance["sha256"]
 
 
+def replace_input(spec, provenance):
+    if set(spec) != {"schema", "definition", "source", "input_sha256", "text"} or not provenance:
+        raise ValueError("replace-input requires a pinned approved file and replacement text")
+    path, text = spec["source"], spec["text"]
+    if path != provenance["guest_path"] or spec["input_sha256"] != provenance["sha256"]:
+        raise ValueError("replacement source differs from the declared file")
+    parts = path.split("/")[1:]
+    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", part) for part in parts):
+        raise ValueError("replacement requires shell-safe path components")
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", text):
+        raise ValueError("expected 1 to 32 ASCII word characters in the replacement")
+    directory = path.rsplit("/", 1)[0] or "/"
+    create = (f"goal create --durable --publish-under {directory} "
+              f"--replacement-bytes {len(text)} --require-rename-review echo")
+    if len(create) > 511:
+        raise ValueError("replacement scope exceeds the shell command limit")
+    steps = (
+        (None, b"durable rename journal ready"),
+        (create, CREATED),
+        (f"goal grant-file --stage-write {text} {path}", b"file granted"),
+        ("agent run hello --stage-write", LAUNCHED),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("goal diff --digest", BATCH),
+        ("goal diff --via echo", REVIEW),
+        ("goal commit --digest {batch_sha256}", b"replacement committed"),
+        ("goal close", b"goal closed"),
+    )
+    return steps, path, text.encode("ascii")
+
+
 PRIVATE_SEARCH = (
     (None, b"host bridge ready"),
     ("goal create --egress guest-only --children 2 --allow-tool text.search@1 --read-bytes 18 --reply-bytes 36", CREATED),
@@ -148,7 +178,7 @@ CANCEL_SEARCH = (
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-DEFINITIONS = ("publish-note", "rename-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES)
+DEFINITIONS = ("publish-note", "rename-input", "replace-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
@@ -266,6 +296,8 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(name="note.txt", text="approved")
     elif name == "rename-input" and provenance:
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], destination="final.txt")
+    elif name == "replace-input" and provenance:
+        spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], text="updated")
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
     return MachineGoal(spec, provenance=provenance, release=release, tree=tree)
@@ -284,6 +316,9 @@ class MachineGoal:
             self.output_data = spec["text"].encode("ascii")
         elif spec["definition"] == "rename-input":
             self.steps, self.output_path, self.output_sha256 = rename_input(spec, provenance)
+        elif spec["definition"] == "replace-input":
+            self.steps, self.output_path, self.output_data = replace_input(spec, provenance)
+            self.output_sha256 = sha256(self.output_data).hexdigest()
         elif spec["definition"] == "inspect-tree":
             self.steps = inspect_tree(spec, tree)
         elif spec["definition"] == "local-rank":

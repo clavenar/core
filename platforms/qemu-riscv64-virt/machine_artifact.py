@@ -231,6 +231,13 @@ def renamed_files(base, source, destination):
     return files
 
 
+def replaced_file(base, source, data):
+    path = source.encode("utf-8")
+    if base.files[path] == data:
+        raise ValueError("replacement bytes match the existing approved file")
+    return {**base.files, path: data}
+
+
 def added_file(base, destination, data):
     path = destination.encode("utf-8")
     if len(base.files) >= base.format.max_files:
