@@ -23,6 +23,16 @@ DAEMON = BUILD / "debug" / "clavenard"
 LAUNCHER = os.getenv("CLV_HOSTED_BWRAP")
 
 
+def build_daemon():
+    run(["cargo", "build", "--locked", "-p", "clavenard", "--target-dir", BUILD], cwd=ROOT, check=True)
+
+
+def build_worker(path):
+    run(["rustc", "--edition=2024", "-C", "target-feature=+crt-static", "-C", "strip=symbols", "-O",
+         ROOT / "tests/fixtures/hosted_worker.rs", "-o", path], cwd=ROOT, check=True)
+    return sha256(path.read_bytes()).hexdigest()
+
+
 def connect(runtime):
     stream = socket.socket(socket.AF_UNIX)
     stream.settimeout(4)
@@ -682,9 +692,7 @@ class SandboxTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.worker = BUILD / "worker"
-        run(["rustc", "--edition=2024", "-C", "target-feature=+crt-static", "-C", "strip=symbols", "-O",
-             ROOT / "tests/fixtures/hosted_worker.rs", "-o", cls.worker], cwd=ROOT, check=True)
-        cls.worker_pin = sha256(cls.worker.read_bytes()).hexdigest()
+        cls.worker_pin = build_worker(cls.worker)
 
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="clv-worker-"))
@@ -997,5 +1005,5 @@ class SandboxTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    run(["cargo", "build", "--locked", "-p", "clavenard", "--target-dir", BUILD], cwd=ROOT, check=True)
+    build_daemon()
     unittest.main()
