@@ -97,6 +97,27 @@ def pause_search(guest, *, program="hello", pin=None):
     require(guest, "goal budget", b"available=0 reserved=18 spent=18")
 
 
+def verify_extended_tree(source, target, directory):
+    label = source.metadata.get("extended_tree_template")
+    if label is None:
+        return
+    disk = directory / "extended-tree.img"
+    disk.write_bytes((source.directory / label).read_bytes())
+    with source.boot(disk) as guest:
+        assert b"durable rename journal ready" in guest.read_prompt("extended tree producer")
+        guest.command("mkdir /work")
+        for index in range(8):
+            receipt = create_file(guest, f"note{index}.txt", f"content{index}")
+        assert b"durable_format=extended-tree" in receipt and b"generation=0x0000000000000008" in receipt
+    frozen = disk.read_bytes()
+    with target.boot(disk, read_only=True) as guest:
+        guest.read_prompt("extended tree consumer")
+        require(guest, "goal status --durable", receipt.replace(b"writes=available", b"writes=unavailable"))
+        for index in range(8):
+            require(guest, f"cat /work/note{index}.txt", f"content{index}".encode())
+    assert disk.read_bytes() == frozen
+
+
 def verify_checkpoint(source, target, directory):
     disk = directory / "checkpoint.img"
     source.new_checkpoint(disk)
@@ -315,6 +336,8 @@ def verify_pair(first, second, revision=None):
     if "local_rank_model" in first.metadata or "local_rank_model" in second.metadata:
         if first.metadata.get("local_rank_model_sha256") != second.metadata.get("local_rank_model_sha256"):
             raise ValueError("the packaged local model differs across architectures")
+    if first.metadata.get("extended_tree_template") != second.metadata.get("extended_tree_template"):
+        raise ValueError("the extended tree template is missing from one native release")
     if first.metadata["portable_worker_sha256"] == second.metadata["portable_worker_sha256"]:
         raise ValueError("the native worker measurements unexpectedly match across architectures")
     if revision is not None and first.metadata["git_revision"] != revision:
@@ -332,6 +355,7 @@ def verify_pair(first, second, revision=None):
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
+            verify_extended_tree(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
     print("Verified both native releases at", first.metadata["git_revision"])
 
