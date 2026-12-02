@@ -122,3 +122,4 @@ mcp-modern https_secondary_body_mismatch
 mcp-modern https_secondary_deadline_cleanup
 mcp-modern https_tx_charge_matches_link
 mcp-modern https_tx_limit_blocks_frame
+mcp-modern mcp_credentials_required_before_frames
