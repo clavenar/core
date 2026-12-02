@@ -2035,7 +2035,7 @@ python3 -B tests/verify_native_tap.py --tap "$native_tap" \
 In each direction, an organizer searches its scratch file with a scoped
 helper and invokes the approved remote MCP tool using guest HTTPS. The
 supervisor checks the reply digest. A separate reviewer and publication
-monitor confirm the rename to `/work/final.txt` and its committed batch.
+monitor confirm the rename to `/work/reviewed-note.txt` and its committed batch.
 The host verifies the file export after owner approval, archives the
 approved tree, and revokes the original producer. The other architecture
 inspects the restored tree read-only after a new owner approval. Add
@@ -2044,7 +2044,33 @@ inspects the restored tree read-only after a new owner approval. Add
 The peer should observe two `tools/call` requests, one from each
 producer. The offline inspection uses a guest without a NIC, and the
 additional one-byte transmit allowance case leaves the scratch storage
-discarded.
+discarded. A local search miss also leaves the tree empty and sends no
+MCP tool request.
+
+To run one organizer with your own scratch text, use a pinned goal
+specification. The source and destination are distinct filenames under
+`/work`. The source text can contain 1 to 62 printable ASCII characters.
+The native tool call sends the fixed search argument `Hello`.
+
+```sh
+out=$(mktemp -d)
+job="$out/organizer.json"
+printf '%s\n' '{"schema":1,"definition":"native-organize","peer":"primary","reply":"Hello from MCP","source_name":"draft.txt","destination":"reviewed.txt","text":"Hello from my scratch file","timeout_ms":7000}' > "$job"
+job_pin=$(sha256sum "$job" | cut -d ' ' -f 1)
+python3 -B platforms/qemu-riscv64-virt/host_bridge.py \
+  --bundle "$from_bundle" --bundle-sha256 "$from_pin" \
+  --standalone --native-tap "$native_tap" --lease-ms 15000 \
+  --goal-spec "$job" --goal-sha256 "$job_pin" --retain-tree \
+  --machine-dir "$out/organizer"
+```
+
+`timeout_ms` limits the whole guest goal. The selected peer has its own
+timeout from the measured build profile. Set `input_sha256` in the goal
+specification to pin the text bytes followed by a carriage return and
+newline. The machine receipt records that input digest, the plan digest,
+the native reply digest and the reviewed publication revision. Use the
+artifact and tree review commands to export the file or move the tree.
+[Artifact review](#run-a-disposable-goal-from-a-release) · [Approved tree handoff](#back-up-and-recover-an-approved-native-tree)
 
 ### Call MCP across a Linux route
 
