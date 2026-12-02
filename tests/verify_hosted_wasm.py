@@ -19,7 +19,8 @@ def build_runner():
     return BUILD / "release" / "clavenar-wasm-worker"
 
 
-def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *, pinned=False, stdin=None, daemon=DAEMON):
+def execute(runtime, launcher, worker, module, arguments, state, output, exit_code, *,
+            pinned=False, stdin=None, daemon=DAEMON, archive=False):
     profile = runtime / "profile.json"
     worker_sha256 = sha256(worker.read_bytes()).hexdigest()
     config = {
@@ -33,6 +34,7 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         config["module"] = {"file": str(path), "sha256": module_sha256}
     profile.write_text(json.dumps(config))
     exports = runtime / "published"
+    publication = None
     with serve(runtime, "--sandbox", profile, "--state", runtime / "state", "--publish-dir", exports,
                daemon=daemon):
         if pinned:
@@ -53,9 +55,12 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         observed = require(runtime, "goal-result", "goal-result", id=goal)
         assert bytes.fromhex(observed["stdout_hex"]) == output, observed
         if pinned and state == "succeeded":
-            confirm_portable_publication(runtime, goal, module_sha256, output)
+            publication = confirm_portable_publication(runtime, goal, module_sha256, output)
         if pinned:
             confirm_portable_audit(runtime, goal, summary)
+    if archive:
+        assert publication is not None
+        return confirm_portable_archive(runtime, daemon, goal, publication, output)
 
 
 def confirm_portable_publication(runtime, goal, module_sha256, output):
@@ -67,6 +72,28 @@ def confirm_portable_publication(runtime, goal, module_sha256, output):
     require(runtime, "publication-approve", "publication", id=goal, review_sha256=approval)
     require(runtime, "publication-commit", "publication", id=goal, review_sha256=approval)
     assert (runtime / "published" / target).read_bytes() == output
+    return approval
+
+
+def confirm_portable_archive(runtime, daemon, goal, review, output):
+    backup, restored = runtime / "publication-backup", runtime / "restored-publication"
+    def command(*arguments):
+        report = run([daemon, *arguments], capture_output=True, check=True, timeout=8)
+        return json.loads(report.stdout)
+
+    captured = command("backup", runtime / "state", backup, "--publish-dir", runtime / "published")
+    pin = captured["manifest_sha256"]
+    assert pin == sha256((backup / "backup.json").read_bytes()).hexdigest()
+    assert captured["backup"]["version"] == 2, captured
+    assert command("verify-backup", backup, "--sha256", pin) == captured
+    (runtime / "published" / (goal + ".bin")).unlink()
+    command("restore", backup, restored, "--sha256", pin)
+    assert (restored / f"publication-{goal}.bin").read_bytes() == output
+    destination = runtime / "recovered-result.bin"
+    recovered = command("extract-publication", backup, goal, destination, "--sha256", pin, "--review-sha256", review)
+    assert destination.read_bytes() == output
+    assert recovered["publication"]["review_sha256"] == review
+    return {"manifest_sha256": pin, "review_sha256": review, "output_sha256": sha256(output).hexdigest()}
 
 
 def confirm_portable_audit(runtime, goal, summary):
@@ -124,8 +151,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
         launch(command, ["command", "hey"], "failed", b"exit!\n", 116)
         launch(command, ["--fuel", "1", "command", "hey"], "failed", b"", 2)
         launch(command, ["command", "a" * 64], "failed", b"", 1)
-        launch(module, ["--module", "run", "4", "1"],
-                "succeeded", b"\x09\x00\x00\x00", 0, pinned=True)
+        archived = launch(module, ["--module", "run", "4", "1"],
+                          "succeeded", b"\x09\x00\x00\x00", 0, pinned=True, archive=hosted_bundle is None)
         stdin = build_wasm_fixture(runtime, "stdin").read_bytes()
         launch(stdin, ["--module", "run-stdin", "0"],
                 "succeeded", (69).to_bytes(4, "little"), 0, pinned=True, stdin=b"ABCD")
@@ -134,6 +161,8 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
         launch(stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True, stdin=b"A" * 65)
         hosted = {"module_sha256": sha256(module).hexdigest(), "result": 9}
+        if archived is not None:
+            hosted["publication_archive"] = archived
         hosted["native"] = [
             compare_native(runtime, architecture, accelerator, bundle, module, hosted["result"])
             for architecture, accelerator, bundle in (
