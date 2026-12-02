@@ -2801,11 +2801,19 @@ the supervisor stack faults through this path, with the access address in
 
 ### Native policy conformance
 
-Run the same shell transcripts for both QEMU targets from the repository root.
-They exercise directory grants, revocation, protected output, child identity,
-private file review, batch digests and recovered checkpoint status.
+Run the shared shell transcripts from the repository root. The roster in
+[tests/native_policy_cases.txt](../tests/native_policy_cases.txt) covers protected
+I/O, capability grants, private publication, goal and helper budgets, broker
+denials and checkpoint recovery. Timer cases use the instruction clock under
+TCG and the hardware timer under AMD64 KVM.
 
 ```sh
 CLV_TEST_ARCH=rv64 python3 tests/test_qemu_guest_only.py --native-policy
 CLV_TEST_ARCH=amd64 python3 tests/test_qemu_guest_only.py --native-policy
+CLV_TEST_ARCH=amd64 CLV_AMD64_ACCEL=kvm python3 tests/test_qemu_guest_only.py --native-policy
 ```
+
+Set `CLV_NATIVE_POLICY_REPORT` to a distinct JSON path for each run from a
+clean tracked checkout. Pass each receipt and its SHA-256 to
+`tests/verify_native_policy.py --receipt FILE SHA256` with the approved
+`--revision`. Include `--require-kvm` to require all three configurations.
