@@ -102,7 +102,14 @@ def verify_firmware(report, result_sha256, options):
                 or recovered["kernel_sha256"] != report["native"]["rv64"]["kernel_sha256"]
                 or recovered["tree_sha256"] != tree["tree_sha256"]):
             raise ValueError("managed UEFI goal or journal recovery differs from the paired deployment")
+        if recovered["file_measurements"] != tree["file_measurements"]:
+            raise ValueError("the paired native guests measured different recovered firmware bytes")
     if hosted_input:
+        modules = {"bytes": report["file_counter_sha256"], "words": report["word_counter_sha256"]}
+        for metric, module in modules.items():
+            measured = tree["file_measurements"].get(metric)
+            if module is not None and (measured is None or measured["module_sha256"] != module):
+                raise ValueError(f"the firmware input result lacks the approved {metric} module")
         origin = tree["hosted_input_source"]
         if (tree["hosted_file_measurements"] != tree["file_measurements"]
                 or origin["backup_sha256"] != tree["backup_sha256"]
