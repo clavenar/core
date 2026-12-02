@@ -901,6 +901,11 @@ def main() -> int:
             record.update("starting", checkpoint_source=checkpoint_source)
             if definition == "inspect-search":
                 worker_args.append("--checkpoint-read-only")
+        if checkpoint_source and definition != "inspect-search":
+            record.update("starting", checkpoint_completion={
+                "state": "unconfirmed", "source_sha256": checkpoint_source["sha256"],
+                "phase": "completed" if definition == "resume-search" else "cancelled",
+            })
         if record and provenance:
             record.update("starting", input_artifact=provenance)
         if record and tree_source:
