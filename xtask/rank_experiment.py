@@ -70,14 +70,17 @@ def read_regular(path, limit):
 def read_plan(path):
     data = read_regular(path, MAX_PLAN_BYTES)
     value = decode_json(data)
-    if (not isinstance(value, dict) or set(value) != {"version", "trials"}
+    if (not isinstance(value, dict) or set(value) - {"module_sha256"} != {"version", "trials"}
             or type(value["version"]) is not int or value["version"] != 1
             or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS):
         raise ValueError("expected a version 1 plan with two to eight trials")
+    declared = value.get("module_sha256")
+    if "module_sha256" in value and (not isinstance(declared, str) or not DIGEST.fullmatch(declared)):
+        raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
     trials = [Trial.from_json(item) for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
-    return sha256(data).hexdigest(), trials
+    return sha256(data).hexdigest(), trials, declared
 
 
 def approve(trials, bundles):
@@ -269,8 +272,10 @@ def main():
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
     try:
-        plan_sha256, trials = read_plan(options.plan)
+        plan_sha256, trials, declared = read_plan(options.plan)
         module = approve(trials, bundles)
+        if declared is not None and declared != module:
+            raise ValueError("native release module SHA-256 differs from the rank plan")
         report = {"plan_sha256": plan_sha256, "module_sha256": module}
         if options.verify_report is not None:
             report = verify_report(options.verify_report, options.report_sha256, report, trials)
