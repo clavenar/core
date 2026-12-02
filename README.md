@@ -213,6 +213,29 @@ python3 -B tests/test_clavenard.py
 CLV_HOSTED_BWRAP="$(command -v bwrap)" python3 -B tests/test_clavenard.py
 ```
 
+### Verify the Hosted organizer
+
+Use the same AMD64 Linux prerequisites. Run Ollama on loopback with cloud
+disabled and `qwen2.5:0.5b` available. The approved MCP fixture on port 8765
+must expose stateless Streamable HTTP and return `Hello from MCP` for the
+literal `Hello`. The test uses an independent review request before it
+publishes the worker's file, then verifies the file and receipts after restart.
+[Ollama and MCP setup](docs/qemu-walkthroughs.md#verify-brokered-publication-from-a-release)
+
+```sh
+systemd-run --user --wait --pipe --collect \
+  -p Delegate=yes -p DelegateSubgroup=manager \
+  /usr/bin/python3 -B "$PWD/tests/verify_hosted_organizer.py" \
+  --bubblewrap "$(command -v bwrap)" --resources \
+  --ollama-model qwen2.5:0.5b --ollama-port 11435 --mcp-port 8765
+```
+
+The receipt reports measured model tokens, one confirmed tool call, and
+the worker, review and output digests. The verifier uses a private
+temporary state and publication directory. The daemon accepts `--state`
+to keep goal records and `--publish-dir` to configure the approved export
+directory for another run.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,

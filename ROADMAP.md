@@ -60,6 +60,12 @@ delegated cgroup CPU, memory and task limits. The daemon captures a bounded
 reply, reaps cancelled processes and retains their outcome and usage.
 [Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)
 
+The Hosted organizer verifies a real loopback Ollama decision, a
+definition-pinned MCP search, a sealed worker input and an owner-reviewed
+file. Its durable ledger accounts for confirmed use and holds the
+reservation for an interrupted provider call. The reviewed file and
+receipts survive daemon restart. [Hosted organizer](README.md#verify-the-hosted-organizer)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
