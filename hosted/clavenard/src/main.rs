@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE]
        clavenard features ABSOLUTE_RUNTIME_DIR
-       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N]
+       clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
@@ -26,19 +26,7 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "goal arguments must be UTF-8"))?;
     match arguments.as_slice() {
         [action] if action == "list" => Ok(Operation::GoalList {}),
-        [action, name] if action == "create" => Ok(Operation::GoalCreate {
-            name: name.clone(),
-            timeout_ms: None,
-        }),
-        [action, name, flag, value] if action == "create" && flag == "--timeout-ms" => {
-            let time = value.parse().map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "expected milliseconds")
-            })?;
-            Ok(Operation::GoalCreate {
-                name: name.clone(),
-                timeout_ms: Some(time),
-            })
-        }
+        [action, name, options @ ..] if action == "create" => goal_create(name, options),
         [action, value] => {
             let id = GoalId::try_from(value.clone())
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
@@ -55,6 +43,29 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
     }
+}
+
+fn goal_create(name: &str, options: &[String]) -> io::Result<Operation> {
+    let bad_options = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    let mut timeout_ms = None;
+    let mut cpu_ms = None;
+    let pairs = options.chunks_exact(2);
+    if !pairs.remainder().is_empty() {
+        return Err(bad_options());
+    }
+    for pair in pairs {
+        let value = pair[1].parse().map_err(|_| bad_options())?;
+        match pair[0].as_str() {
+            "--timeout-ms" if timeout_ms.is_none() => timeout_ms = Some(value),
+            "--cpu-ms" if cpu_ms.is_none() => cpu_ms = Some(value),
+            _ => return Err(bad_options()),
+        }
+    }
+    Ok(Operation::GoalCreate {
+        name: name.into(),
+        timeout_ms,
+        cpu_ms,
+    })
 }
 
 fn display(response: protocol::Response) -> io::Result<ExitCode> {

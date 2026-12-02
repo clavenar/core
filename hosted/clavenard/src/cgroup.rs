@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CGROUP2_MAGIC: libc::c_long = 0x63677270;
+pub const MAX_CPU_MS: u32 = 3000;
 const CPU_PERIOD_US: u32 = 100_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -49,7 +50,7 @@ impl Delegation {
             || !(1..=100).contains(&limits.cpu_percent)
             || limits
                 .cpu_ms
-                .is_some_and(|budget| !(1..=3000).contains(&budget))
+                .is_some_and(|budget| !(1..=MAX_CPU_MS).contains(&budget))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

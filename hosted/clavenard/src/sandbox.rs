@@ -105,7 +105,11 @@ impl Sandbox {
         self.info.clone()
     }
 
-    pub fn spawn(&self, id: &str, timeout_ms: u32) -> io::Result<Run> {
+    pub fn limits(&self) -> Option<ResourceLimits> {
+        self.info.limits
+    }
+
+    pub fn spawn(&self, id: &str, timeout_ms: u32, cpu_ms: Option<u32>) -> io::Result<Run> {
         let domain = self
             .delegation
             .as_ref()
@@ -170,14 +174,10 @@ impl Sandbox {
                 return Err(error);
             }
         };
-        let cpu = self
-            .info
-            .limits
-            .and_then(|limits| limits.cpu_ms)
-            .map(|budget| CpuBudget {
-                usec: u64::from(budget) * 1000,
-                next_sample: started,
-            });
+        let cpu = cpu_ms.map(|budget| CpuBudget {
+            usec: u64::from(budget) * 1000,
+            next_sample: started,
+        });
         let mut run = Run {
             child,
             pidfd,

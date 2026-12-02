@@ -24,6 +24,7 @@ pub enum Operation {
     GoalCreate {
         name: String,
         timeout_ms: Option<u32>,
+        cpu_ms: Option<u32>,
     },
     GoalForget {
         id: GoalId,
