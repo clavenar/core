@@ -319,10 +319,16 @@ def installation_status(prefix, expected=None):
         return selection_report(installed_release(releases, current) if current else None, previous)
 
 
-def select_installed(prefix, expected):
+def verify_selection(current, expected):
+    if expected is not None and current != expected:
+        raise ValueError("the current Hosted release differs from the expected manifest")
+
+
+def select_installed(prefix, expected, *, expected_current=None):
     with installation(prefix) as (prefix, releases):
         release = installed_release(releases, expected)
         current, previous = read_selection(prefix)
+        verify_selection(current, expected_current)
         if current == expected:
             return selection_report(release, previous)
         write_selection(prefix, expected, current)
@@ -332,8 +338,7 @@ def select_installed(prefix, expected):
 def rollback_installation(prefix, expected, expected_current):
     with installation(prefix) as (prefix, releases):
         current, previous = read_selection(prefix)
-        if current != expected_current:
-            raise ValueError("the current Hosted release differs from the expected manifest")
+        verify_selection(current, expected_current)
         if previous is None or previous != expected:
             raise ValueError("the previous Hosted release differs from the requested rollback manifest")
         release = installed_release(releases, expected)
@@ -360,12 +365,15 @@ def durable_release(directory):
         sync_directory(folder)
 
 
-def install_bundle(bundle, prefix, expected, *, activate=False):
+def install_bundle(bundle, prefix, expected, *, activate=False, expected_current=None):
     bundle = bundle.resolve()
     if prefix.resolve().is_relative_to(bundle):
         raise ValueError("the installation prefix must be outside the input bundle")
     release = verify_bundle(bundle, expected)
     with installation(prefix, create=True) as (prefix, releases):
+        if activate:
+            current, previous = read_selection(prefix)
+            verify_selection(current, expected_current)
         destination = releases / release["manifest_sha256"]
         if destination.is_symlink():
             raise ValueError("the installed release path is a symbolic link")
@@ -381,10 +389,9 @@ def install_bundle(bundle, prefix, expected, *, activate=False):
                 copied.rename(destination)
                 sync_directory(releases)
         if activate:
-            chosen, previous = read_selection(prefix)
-            if chosen != release["manifest_sha256"]:
-                write_selection(prefix, release["manifest_sha256"], chosen)
-                previous = chosen
+            if current != release["manifest_sha256"]:
+                write_selection(prefix, release["manifest_sha256"], current)
+                previous = current
             release["previous_manifest_sha256"] = previous
     return release | {"installed": str(destination), "activated": activate}
 
@@ -442,13 +449,13 @@ def main():
         except (OSError, ValueError, TypeError) as error:
             parser.error(str(error))
         return
-    if args.current_sha256 is not None:
-        parser.error("--current-sha256 requires --rollback")
+    if args.current_sha256 is not None and not (args.select_installed or args.install is not None and args.activate):
+        parser.error("--current-sha256 requires a release selection")
     if args.select_installed:
         if args.prefix is None or args.manifest_sha256 is None or args.activate:
             parser.error("--select-installed requires --prefix and --manifest-sha256")
         try:
-            print(json.dumps(select_installed(args.prefix, args.manifest_sha256), sort_keys=True))
+            print(json.dumps(select_installed(args.prefix, args.manifest_sha256, expected_current=args.current_sha256), sort_keys=True))
         except (OSError, ValueError, TypeError) as error:
             parser.error(str(error))
         return
@@ -464,7 +471,8 @@ def main():
         if args.prefix is None or args.manifest_sha256 is None:
             parser.error("--install requires --prefix and --manifest-sha256")
         try:
-            print(json.dumps(install_bundle(args.install, args.prefix, args.manifest_sha256, activate=args.activate), sort_keys=True))
+            print(json.dumps(install_bundle(args.install, args.prefix, args.manifest_sha256,
+                                            activate=args.activate, expected_current=args.current_sha256), sort_keys=True))
         except (OSError, ValueError, TypeError) as error:
             parser.error(str(error))
         return
