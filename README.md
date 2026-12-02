@@ -186,6 +186,33 @@ separately built AMD64 native release. After selecting a release with
 python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest_digest"
 ```
 
+### Back up Hosted state
+
+Stop the daemon before copying its SQLite ledger. For the packaged
+systemd service, the default state directory is
+`${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted`.
+Choose a private location for the backup.
+
+```sh
+systemctl --user stop clavenard.service
+snapshot_root=$(mktemp -d)
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/clavenar-hosted"
+receipt=$("$prefix/current/bin/clavenard" backup "$state_dir" "$snapshot_root/backup")
+snapshot_digest=$(printf '%s' "$receipt" |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["manifest_sha256"])')
+"$prefix/current/bin/clavenard" verify-backup "$snapshot_root/backup" --sha256 "$snapshot_digest"
+"$prefix/current/bin/clavenard" restore "$snapshot_root/backup" "$snapshot_root/restored" \
+  --sha256 "$snapshot_digest"
+systemctl --user start clavenard.service
+```
+
+The backup contains goal records, checkpoints, reviewed publication
+metadata and provider accounting. Keep the approved manifest digest
+with the backup. The restore creates a new state directory. Start a
+separate test instance with `--state` to inspect it. Publication
+approvals keep their original directory identity. The exported files
+and native machine directories have separate storage.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.
