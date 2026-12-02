@@ -18,6 +18,12 @@ const KVM_API_VERSION: libc::c_int = 12;
 const MAX_PROFILE_BYTES: u64 = 4096;
 const MAX_MANIFEST_BYTES: u64 = 16384;
 
+const DEFAULT_COUNTS: [u8; 2] = [4, 1];
+
+fn default_counts() -> [u8; 2] {
+    DEFAULT_COUNTS
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachinePlan {
@@ -27,6 +33,8 @@ pub struct MachinePlan {
     bundle: PathBuf,
     bundle_sha256: String,
     limits: ResourceLimits,
+    #[serde(default = "default_counts")]
+    counts: [u8; 2],
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -34,6 +42,7 @@ pub struct MachinePlan {
 pub struct MachineInfo {
     pub profile: String,
     pub accelerator: String,
+    pub counts: [u8; 2],
     pub bridge_sha256: String,
     pub bundle_sha256: String,
     pub policy_sha256: String,
@@ -63,6 +72,9 @@ impl MachinePlan {
             return Err(invalid(
                 "expected a version 1 absolute native machine profile",
             ));
+        }
+        if self.counts.iter().any(|&count| count > 127) {
+            return Err(invalid("rank counts must be between zero and 127"));
         }
         self.limits.validate()?;
         let bridge = read_regular(&self.bridge, 128 * 1024)?;
@@ -98,9 +110,14 @@ impl MachinePlan {
             &self.bundle_sha256,
             self.limits,
         ))?);
+        if self.counts != DEFAULT_COUNTS {
+            policy.update(b"\0counts\0");
+            policy.update(self.counts);
+        }
         Ok(MachineInfo {
             profile: "amd64-kvm-rank-v1".into(),
             accelerator: "kvm".into(),
+            counts: self.counts,
             bridge_sha256: self.bridge_sha256.clone(),
             bundle_sha256: self.bundle_sha256.clone(),
             policy_sha256: format!("{:x}", policy.finalize()),
@@ -215,6 +232,11 @@ impl Machine {
         let path = self.records.join(id).join("machine.json");
         let record: NativeRecord =
             serde_json::from_slice(&read_regular(&path, MAX_MANIFEST_BYTES)?)?;
+        let [greetings, farewells] = self.info.counts;
+        let spec = format!(
+            r#"{{"definition":"local-rank","farewells":{farewells},"greetings":{greetings},"schema":1}}"#,
+        );
+        let spec_sha256 = sha256(spec.as_bytes());
         let goal = record.goal;
         let release = record.release;
         if record.schema != 1
@@ -237,7 +259,7 @@ impl Machine {
             || goal.private
             || goal.reply_bytes != 4
             || goal.cpu_ns == 0
-            || !digest_valid(&goal.spec_sha256)
+            || goal.spec_sha256 != spec_sha256
             || output != goal.score.to_le_bytes()
             || sha256(output) != goal.result_sha256
         {
@@ -290,6 +312,8 @@ impl Machine {
             .arg(&self.plan.bundle)
             .arg("--bundle-sha256")
             .arg(&self.plan.bundle_sha256)
+            .arg("--rank-counts")
+            .args(self.info.counts.map(|count| count.to_string()))
             .arg("--lease-ms")
             .arg(timeout_ms.to_string())
             .arg("--machine-dir")

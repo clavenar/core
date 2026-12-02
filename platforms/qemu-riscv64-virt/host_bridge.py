@@ -574,6 +574,8 @@ def main() -> int:
     definitions = lease_options.add_mutually_exclusive_group()
     definitions.add_argument("--goal-spec", type=Path, help="execute a bounded JSON goal specification")
     definitions.add_argument("--run-goal", choices=DEFINITIONS, help="execute a native goal unattended")
+    lease_options.add_argument("--rank-counts", nargs=2, type=int, metavar=("GREETINGS", "FAREWELLS"),
+                               help="select the two counts for the built-in local-rank goal")
     lease_options.add_argument("--rank-result", action="store_true", help="write the confirmed public rank as four binary bytes")
     lease_options.add_argument("--goal-sha256", type=digest_argument, help="required digest of the goal specification")
     seeds = lease_options.add_mutually_exclusive_group()
@@ -624,6 +626,8 @@ def main() -> int:
         help="host response to exercise (interactive default: search)",
     )
     args = parser.parse_args()
+    if args.rank_counts and args.run_goal != "local-rank":
+        parser.error("--rank-counts requires --run-goal local-rank")
     if args.rank_result and (not args.standalone or not args.bundle_sha256
                              or not (args.run_goal == "local-rank" or args.goal_spec)):
         parser.error("--rank-result requires a standalone rank goal with a pinned native bundle")
@@ -692,7 +696,8 @@ def main() -> int:
         if args.machine_dir is None:
             parser.error("a managed goal requires --machine-dir for the result")
         try:
-            goal = read_goal(args.goal_spec, provenance, release) if args.goal_spec else default_goal(args.run_goal, provenance, release)
+            goal = read_goal(args.goal_spec, provenance, release) if args.goal_spec else default_goal(
+                args.run_goal, provenance, release, args.rank_counts or (4, 1))
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]

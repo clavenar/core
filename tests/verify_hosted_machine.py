@@ -121,6 +121,14 @@ def verify(bundle):
         with serve(runtime, "--state", state, "--machine", profile):
             require(runtime, "goal-start", "goal", id=pending)
             assert await_outcome(runtime, pending)["state"] == "succeeded"
+        profile.write_text(json.dumps(config | {"counts": [0, 3]}))
+        with serve(runtime, "--state", state, "--machine", profile):
+            score = create(runtime, "Rank the alternate approved counts")
+            require(runtime, "goal-start", "goal", id=score)
+            scored = await_outcome(runtime, score)
+            assert scored["state"] == "succeeded", scored
+            raw = require(runtime, "goal-result", "goal-result", id=score)["stdout_hex"]
+            assert int.from_bytes(bytes.fromhex(raw), "little", signed=True) == -9, raw
         cancel_running_machine(runtime, state, profile, config)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],

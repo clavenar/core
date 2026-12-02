@@ -245,14 +245,14 @@ def public_rank_result(record):
     return encoded
 
 
-def default_goal(name, provenance=None, release=None):
+def default_goal(name, provenance=None, release=None, rank_counts=(4, 1)):
     spec = {"schema": 1, "definition": name}
     if name == "publish-note":
         spec.update(name="note.txt", text="approved")
     elif name == "rename-input" and provenance:
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], destination="final.txt")
     elif name == "local-rank":
-        spec.update(greetings=4, farewells=1)
+        spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
     return MachineGoal(spec, provenance=provenance, release=release)
 
 
