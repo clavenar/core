@@ -1746,7 +1746,11 @@ impl Goals {
         match goal.summary.state {
             GoalState::Running => {
                 let run = goal.run.as_mut().expect("running goal has a worker");
-                if let Err(error) = run.terminate() {
+                let stopped = match self.sandbox {
+                    Some(Backend::Kvm(_)) => run.stop_supervisor(),
+                    _ => run.terminate(),
+                };
+                if let Err(error) = stopped {
                     eprintln!("clavenard worker cancellation: {error}");
                     return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
                 }

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from subprocess import run
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 from test_clavenard import DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
 
@@ -22,6 +23,29 @@ def configuration(bundle):
         "bundle_sha256": sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest(),
         "limits": {"tasks": 32, "memory_mib": 384, "cpu_percent": 75},
     }
+
+
+def cancel_running_machine(runtime, state, profile, config):
+    profile.write_text(json.dumps(config | {"limits": config["limits"] | {"cpu_percent": 20}}))
+    with serve(runtime, "--state", state, "--machine", profile):
+        goal = create(runtime, "Cancel an active machine")
+        require(runtime, "goal-start", "goal", id=goal)
+        record = state / "machines" / goal / "machine.json"
+        deadline = monotonic() + 2.5
+        while monotonic() < deadline:
+            if record.exists() and json.loads(record.read_bytes())["state"] in ("booting", "running"):
+                break
+            sleep(0.01)
+        else:
+            raise AssertionError("native machine did not begin booting")
+        cancelled = require(runtime, "goal-cancel", "goal", id=goal)["goal"]
+        assert cancelled["state"] == "cancelled" and "machine" not in cancelled, cancelled
+        assert json.loads(record.read_bytes())["state"] == "cancelled"
+        assert not (record.parent / "runtime").exists()
+        membership = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
+        domain = (Path("/sys/fs/cgroup") / membership).parent / f"clv-goal-{goal}"
+        assert not domain.exists()
+        require(runtime, "goal-close", "goal", id=goal)
 
 
 def verify(bundle):
@@ -86,6 +110,7 @@ def verify(bundle):
         exported.write_text(json.dumps(tampered))
         refused = run([DAEMON, "verify-audit", exported], capture_output=True, timeout=3)
         assert refused.returncode != 0 and b"failed verification" in refused.stderr
+        cancel_running_machine(runtime, state, profile, config)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
                 "audit_sha256": audit["sha256"]}

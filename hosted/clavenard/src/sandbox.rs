@@ -505,6 +505,33 @@ impl Run {
         }
     }
 
+    pub fn stop_supervisor(&mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_none() {
+            // SAFETY: Signal only the process represented by this live pidfd.
+            let signalled = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    self.pidfd.as_raw_fd(),
+                    libc::SIGTERM,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                )
+            };
+            if signalled != 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    eprintln!("clavenard supervisor signal: {error}");
+                }
+            } else {
+                let deadline = Instant::now() + Duration::from_millis(200);
+                while Instant::now() < deadline && self.child.try_wait()?.is_none() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+        self.terminate()
+    }
+
     pub fn terminate(&mut self) -> io::Result<()> {
         if let Some(domain) = &self.domain {
             domain.drain()?;

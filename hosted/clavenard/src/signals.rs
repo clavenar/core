@@ -20,25 +20,33 @@ pub struct ClientWait<'a> {
     pub deadline: Instant,
 }
 
+pub fn shutdown_mask() -> io::Result<libc::sigset_t> {
+    let mut mask = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: sigemptyset initializes the mask before the other calls use it.
+    unsafe {
+        let pointer = mask.as_mut_ptr();
+        if libc::sigemptyset(pointer) != 0
+            || libc::sigaddset(pointer, libc::SIGINT) != 0
+            || libc::sigaddset(pointer, libc::SIGTERM) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(mask.assume_init())
+    }
+}
+
 pub struct Shutdown(OwnedFd);
 
 impl Shutdown {
     pub fn register() -> io::Result<Self> {
-        let mut mask = MaybeUninit::<libc::sigset_t>::uninit();
-        // SAFETY: sigemptyset initializes mask before the other calls use it.
+        let mask = shutdown_mask()?;
+        // SAFETY: Both calls use the initialized mask without retaining it.
         unsafe {
-            let mask = mask.as_mut_ptr();
-            if libc::sigemptyset(mask) != 0
-                || libc::sigaddset(mask, libc::SIGINT) != 0
-                || libc::sigaddset(mask, libc::SIGTERM) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            let error = libc::pthread_sigmask(libc::SIG_BLOCK, mask, std::ptr::null_mut());
+            let error = libc::pthread_sigmask(libc::SIG_BLOCK, &mask, std::ptr::null_mut());
             if error != 0 {
                 return Err(io::Error::from_raw_os_error(error));
             }
-            let fd = libc::signalfd(-1, mask, libc::SFD_CLOEXEC);
+            let fd = libc::signalfd(-1, &mask, libc::SFD_CLOEXEC);
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }

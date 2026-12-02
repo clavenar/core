@@ -297,9 +297,13 @@ impl Machine {
             .stdin(Stdio::null())
             .stderr(Stdio::null());
 
+        let shutdown_mask = crate::signals::shutdown_mask()?;
         // SAFETY: The pre-exec closure only calls libc with the live admission fd and parent PID.
         unsafe {
             command.pre_exec(move || {
+                if libc::sigprocmask(libc::SIG_UNBLOCK, &shutdown_mask, std::ptr::null_mut()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
                     return Err(io::Error::last_os_error());
                 }
