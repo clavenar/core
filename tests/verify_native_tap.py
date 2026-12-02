@@ -103,7 +103,21 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected, public
     return restored, recovery["machine_id"]
 
 
-def recover_organizer(producer, machine, consumer, target_args, recover_backup, workload):
+def measure_recovered_file(source, consumer, target_args, tree, artifact, module):
+    machine = consumer.with_name(consumer.name + "-wasm")
+    run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args[:-1], machine,
+         "--run-goal", "measure-input", "--tree-from-machine", source, "--tree-sha256", tree,
+         "--tree-file", artifact["guest_path"]], cwd=ROOT, check=True, timeout=25)
+    record = status("--machine-status", machine)
+    result = record["goal"]
+    assert record["state"] == "finished" and record["transport"] == "standalone", record
+    assert record["storage"]["state"] == "unchanged" and record["broker_session"] is None, record
+    assert result["input_sha256"] == artifact["sha256"] and result["measured_bytes"] == artifact["bytes"]
+    assert result["module_sha256"] == module["sha256"] and result["module_bytes"] == module["bytes"]
+    return {key: result[key] for key in ("input_sha256", "input_bytes", "module_sha256", "result_sha256")}
+
+
+def recover_organizer(producer, machine, consumer, target_args, recover_backup, workload, target_release):
     artifact, tree, goal = machine["artifact"], machine["tree"], machine["goal"]
     expected = workload["text"].encode("ascii") + b"\r\n"
     guest_path = "/work/" + workload["destination"]
@@ -149,6 +163,8 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert observed["broker_session"] is None and observed["storage"]["state"] == "unchanged", observed
     assert observed["goal"]["tree_sha256"] == pin and observed["input_tree"]["machine_id"] == source_id
     assert observed["input_tree"]["publication"] == publication
+    if "text_bytes" in target_release:
+        measure_recovered_file(source, consumer, target_args, pin, artifact, target_release["text_bytes"])
     assert (source / "tree.img").read_bytes() == saved
 
 
@@ -196,7 +212,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert machine["broker_session"] is None and not (producer / "broker.sqlite3").exists()
             assert machine["network"]["profile_sha256"] == release["native_network"]["profile_sha256"]
             if organizer:
-                recover_organizer(producer, machine, consumer, target_args, recover_backup, workload)
+                recover_organizer(producer, machine, consumer, target_args, recover_backup, workload, target_release)
                 verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}",
                                       tap, peer, reply, definition, persistence)
                 verify_local_miss(source_args, root / f"local-miss-{index}", tap, workload)
