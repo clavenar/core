@@ -1715,6 +1715,26 @@ class SandboxTest(unittest.TestCase):
         copied.write_bytes(b"existing")
         refused = run([*extract, digest], capture_output=True, timeout=4)
         self.assertNotEqual(refused.returncode, 0)
+        original = exports / "note.bin"
+        moved = exports / "original.bin"
+        original.rename(moved)
+        original.write_bytes(moved.read_bytes())
+        self.assertNotEqual(original.stat().st_ino, moved.stat().st_ino)
+        replacement = self.runtime / "wrong-identity"
+        archived = run([DAEMON, "backup", state, replacement, "--publish-dir", exports],
+                       capture_output=True, timeout=4)
+        self.assertNotEqual(archived.returncode, 0)
+        self.assertIn(b"published file differs from its approval", archived.stderr)
+        self.assertFalse(replacement.exists())
+
+        (backup / name).write_bytes(b"bad")
+        rejected = run([DAEMON, "verify-backup", backup, "--sha256", pin], capture_output=True, timeout=4)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b"differ from the approved output", rejected.stderr)
+        missing = self.runtime / "corrupt-restoration"
+        rejected = run([DAEMON, "restore", backup, missing, "--sha256", pin], capture_output=True, timeout=4)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(missing.exists())
         self.assertEqual(copied.read_bytes(), b"existing")
 
     def test_publication_review_can_require_confirmed_mcp_evidence(self):
