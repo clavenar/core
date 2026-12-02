@@ -10,7 +10,7 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from test_amd64 import boot_until, pci_disk
-from verify_native_pair import managed, release
+from verify_native_pair import managed, release, review_tree
 from machine_goal import public_rank_result
 from boot_bundle import boot_bundle, verify_release_files
 from boot_images import snapshot
@@ -85,6 +85,20 @@ def verify_managed_rank(bundle, scratch, identity, firmware, variables, loader, 
     return results
 
 
+def publish_managed_tree(bundle, scratch, firmware, variables):
+    producer = scratch / "managed-tree"
+    published = managed(bundle, producer, "publish-note", "--retain-tree",
+                        *uefi_options("optical", firmware, variables))
+    tree = published["tree"]
+    if (tree["state"] != "pending" or tree["batch_sha256"] != published["goal"]["batch_sha256"]
+            or sha256((producer / "tree.img").read_bytes()).hexdigest() != tree["sha256"]
+            or (producer / "candidate.bin").read_bytes() != b"approved"):
+        raise ValueError("the managed UEFI publication differs from its reviewed bytes")
+    if review_tree(producer, tree["sha256"])["state"] != "approved":
+        raise ValueError("the UEFI tree approval did not bind the measured journal")
+    return published
+
+
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
                  managed_boot=False):
@@ -131,16 +145,20 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         if usb:
             boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
         managed_result = None
+        managed_tree = None
         if managed_boot:
             native = release(directory, manifest)
             managed_result = verify_managed_rank(native, scratch, identity, firmware, variables, loader,
                                                  kernel_pin, initrd_pin, usb=usb)
+            published = publish_managed_tree(native, scratch, firmware, variables)
+            managed_tree = {"tree_sha256": published["tree"]["sha256"],
+                            "batch_sha256": published["tree"]["batch_sha256"]}
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
             "efi_loader_sha256": loader,
             "accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "usb": usb, "checked_contents": checked,
-            "score": 9, "journal": journal, "managed_rank": managed_result}
+            "score": 9, "journal": journal, "managed_rank": managed_result, "managed_tree": managed_tree}
 
 
 if __name__ == "__main__":
