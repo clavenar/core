@@ -208,8 +208,11 @@ DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", 
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
+NATIVE_MAX_TRAFFIC = 32768
+
+
 def native_steps(spec, release):
-    if set(spec) - {"timeout_ms"} != {"schema", "definition", "peer", "reply"}:
+    if set(spec) - {"timeout_ms", "tx_bytes", "rx_bytes"} != {"schema", "definition", "peer", "reply"}:
         raise ValueError("a native network goal requires a peer and the expected text")
     peer, reply = spec["peer"], spec["reply"]
     anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
@@ -220,6 +223,10 @@ def native_steps(spec, release):
     timeout = spec.get("timeout_ms", 5000)
     if type(timeout) is not int or not 100 <= timeout <= 30000:
         raise ValueError("native goal timeout must be between 100 and 30000 milliseconds")
+    tx_limit = spec.get("tx_bytes", NATIVE_MAX_TRAFFIC)
+    rx_limit = spec.get("rx_bytes", NATIVE_MAX_TRAFFIC)
+    if any(type(n) is not int or not 1 <= n <= NATIVE_MAX_TRAFFIC for n in (tx_limit, rx_limit)):
+        raise ValueError("native traffic allowances must be between 1 and 32768 bytes per direction")
     operation = NATIVE_GOALS[spec["definition"]]
     wire_reply = reply.encode("ascii") + (b"\n" if operation == "https-probe" else b"")
     reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
@@ -233,7 +240,7 @@ def native_steps(spec, release):
     steps = (
         (None, b"Clavenar kernel booted"),
         (f"goal create --reply-bytes {len(wire_reply)} --allow-{operation} --https-peer {peer} "
-         f"--https-tx-bytes 32768 --https-rx-bytes 32768 --timeout-ms {timeout}", CREATED),
+         f"--https-tx-bytes {tx_limit} --https-rx-bytes {rx_limit} --timeout-ms {timeout}", CREATED),
         (f"agent run hello --{operation}", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("recv hello", reply_pattern),
@@ -426,7 +433,9 @@ class MachineGoal:
 
         if spec["definition"] in NATIVE_GOALS:
             self.receipt.update(peer=spec["peer"], operation=NATIVE_GOALS[spec["definition"]],
-                                expected_reply_sha256=response_digest, timeout_ms=spec.get("timeout_ms", 5000))
+                                expected_reply_sha256=response_digest, timeout_ms=spec.get("timeout_ms", 5000),
+                                tx_limit=spec.get("tx_bytes", NATIVE_MAX_TRAFFIC),
+                                rx_limit=spec.get("rx_bytes", NATIVE_MAX_TRAFFIC))
 
         change = file_update(spec["definition"], provenance, self.output_path, self.output_sha256)
         if change:
@@ -486,7 +495,8 @@ class MachineGoal:
             raise ValueError("the reflex alert differs from the admitted goal or threshold")
         if "network_goal" in fields and (fields.pop("network_goal") != self.receipt["goal_id"]
                                           or fields.pop("network_child") != self.receipt["child_id"]
-                                          or any(not 0 < int(fields[key]) <= 32768 for key in ("network_tx", "network_rx"))):
+                                          or not 0 < int(fields["network_tx"]) <= self.receipt["tx_limit"]
+                                          or not 0 < int(fields["network_rx"]) <= self.receipt["rx_limit"]):
             raise ValueError("native HTTPS audit differs from the admitted launch or traffic budget")
         for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
                      "samples", "network_tx", "network_rx", "network_elapsed"):
