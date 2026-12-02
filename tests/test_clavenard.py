@@ -723,6 +723,9 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(require(self.runtime, "publication-stage", "publication", id=goal_id,
                                  target="note.bin"), staged)
         self.assertEqual(require(self.runtime, "publication-status", "publication", id=goal_id), staged)
+        diff = require(self.runtime, "publication-diff", "publication-diff", id=goal_id)
+        self.assertEqual(bytes.fromhex(diff["created_hex"]), b"\0\xff\n")
+        self.assertEqual(diff["receipt"], receipt)
         self.assertFalse((exports / "note.bin").exists())
 
     def test_worker_reads_only_the_sealed_input(self):

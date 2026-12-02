@@ -5,7 +5,7 @@ use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
-use crate::publication::{PublicationRoot, valid_target};
+use crate::publication::{Publication, PublicationRoot, valid_target};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
@@ -309,6 +309,7 @@ impl Goals {
                 agents: self.definitions.list(),
             },
             Operation::PublicationStage { id, target } => self.stage_publication(owner, id, target),
+            Operation::PublicationDiff { id } => self.publication_diff(owner, id),
             Operation::PublicationStatus { id } => self.publication_status(owner, id),
             Operation::ToolReserve {
                 id,
@@ -401,17 +402,53 @@ impl Goals {
         }
     }
 
+    fn owned_publication(
+        &self,
+        owner: libc::uid_t,
+        id: &GoalId,
+    ) -> Result<(&Goal, Publication), Reply> {
+        let goal = self
+            .goals
+            .get(id)
+            .filter(|goal| goal.owner == owner)
+            .ok_or_else(|| Reply::error(ErrorCode::NotFound, "goal does not exist"))?;
+        let store = self.store.as_ref().ok_or_else(|| {
+            Reply::error(ErrorCode::Unavailable, "publication needs durable state")
+        })?;
+        let receipt = store
+            .publication(id)
+            .map_err(publication_error)?
+            .ok_or_else(|| {
+                Reply::error(ErrorCode::NotFound, "the goal has no staged publication")
+            })?;
+        Ok((goal, receipt))
+    }
+
     fn publication_status(&self, owner: libc::uid_t, id: GoalId) -> Reply {
-        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
-            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        match self.owned_publication(owner, &id) {
+            Ok((_, receipt)) => Reply::Publication { receipt },
+            Err(reply) => reply,
         }
-        let Some(store) = &self.store else {
-            return Reply::error(ErrorCode::Unavailable, "publication needs durable state");
+    }
+
+    fn publication_diff(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let (goal, receipt) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
         };
-        match store.publication(&id) {
-            Ok(Some(receipt)) => Reply::Publication { receipt },
-            Ok(None) => Reply::error(ErrorCode::NotFound, "the goal has no staged publication"),
-            Err(error) => publication_error(error),
+        let Some(output) = goal
+            .output
+            .as_deref()
+            .filter(|output| receipt.scope.matches_output(output))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the captured output differs from the review",
+            );
+        };
+        Reply::PublicationDiff {
+            receipt,
+            created_hex: crate::protocol::encode_hex(output),
         }
     }
 

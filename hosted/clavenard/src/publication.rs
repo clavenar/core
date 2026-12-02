@@ -35,6 +35,13 @@ pub struct ReviewScope {
     pub bytes: u16,
 }
 
+impl ReviewScope {
+    pub fn matches_output(&self, output: &[u8]) -> bool {
+        usize::from(self.bytes) == output.len()
+            && self.output_sha256 == format!("{:x}", Sha256::digest(output))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PublicationState {

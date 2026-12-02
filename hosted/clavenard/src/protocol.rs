@@ -31,6 +31,9 @@ pub enum Operation {
         id: GoalId,
         target: String,
     },
+    PublicationDiff {
+        id: GoalId,
+    },
     PublicationStatus {
         id: GoalId,
     },
@@ -139,6 +142,10 @@ pub enum Reply {
     ModelBudget {
         id: GoalId,
         budget: ModelBudget,
+    },
+    PublicationDiff {
+        receipt: Publication,
+        created_hex: String,
     },
     Publication {
         receipt: Publication,
