@@ -245,7 +245,7 @@ const NETD_STARTUP_TIMEOUT_NS: u64 = 500_000_000;
 enum NetdState {
     Stopped,
     Starting { deadline: u64, restarted: bool },
-    Ready,
+    Ready { since: u64 },
 }
 
 // Boot initializes the table in place so unoptimized builds need room for
@@ -422,15 +422,23 @@ impl Scheduler {
         else {
             return None;
         };
-        if monotonic_nanos() >= deadline {
+        let now = monotonic_nanos();
+        if now >= deadline {
             return None;
         }
-        self.netd_state = NetdState::Ready;
+        self.netd_state = NetdState::Ready { since: now };
         Some(restarted)
     }
 
     pub(crate) fn netd_ready(&self) -> bool {
-        matches!(self.netd_state, NetdState::Ready)
+        self.netd_ready_since().is_some()
+    }
+
+    pub(crate) fn netd_ready_since(&self) -> Option<u64> {
+        match self.netd_state {
+            NetdState::Ready { since } => Some(since),
+            _ => None,
+        }
     }
 
     pub(crate) fn stop_netd(&mut self, fs: &mut RamFs) {

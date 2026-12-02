@@ -8,9 +8,13 @@ use crate::scheduler::{HttpsServiceTimeout, Scheduler};
 use clv_abi::TaskCompletion;
 use core::{ops::ControlFlow, task::Poll};
 
+const RESTART_LIMIT: u8 = 3;
+const HEALTHY_BEFORE_RESTART_NS: u64 = 2_000_000_000;
+
 pub(crate) struct Network {
     pub(crate) nic: Option<Nic>,
     restart_entropy: Option<Rng>,
+    restarts: u8,
     pending_restart: Option<NetdRestart>,
 }
 
@@ -64,6 +68,7 @@ impl Network {
         Self {
             nic,
             restart_entropy,
+            restarts: 0,
             pending_restart: None,
         }
     }
@@ -93,12 +98,13 @@ impl Network {
         fs: &mut RamFs,
         outcome: TaskCompletion,
     ) {
+        let ready_since = scheduler.netd_ready_since();
         scheduler.stop_current(fs, outcome);
         if scheduler.is_netd() {
             match outcome {
-                TaskCompletion::Faulted(_) => self.begin_restart(NetdFailure::Fault),
+                TaskCompletion::Faulted(_) => self.begin_restart(NetdFailure::Fault, ready_since),
                 TaskCompletion::Exited(status) if status != 0 && self.nic.is_some() => {
-                    self.begin_restart(NetdFailure::FailedExit);
+                    self.begin_restart(NetdFailure::FailedExit, ready_since);
                 }
                 _ => net::shutdown(&mut self.nic),
             }
@@ -110,8 +116,9 @@ impl Network {
     }
 
     fn restart_service(&mut self, scheduler: &mut Scheduler, fs: &mut RamFs, failure: NetdFailure) {
+        let ready_since = scheduler.netd_ready_since();
         scheduler.stop_netd(fs);
-        self.begin_restart(failure);
+        self.begin_restart(failure, ready_since);
     }
 
     /// Advances recovery and checks deadlines on a timer wake.
@@ -172,14 +179,20 @@ impl Network {
         }
     }
 
-    fn begin_restart(&mut self, failure: NetdFailure) {
+    fn begin_restart(&mut self, failure: NetdFailure, ready_since: Option<u64>) {
         uart::write(b"netd restart cause=");
         uart::write(failure.name());
         uart::write(b"\r\n");
-        // Consume the restart allowance and remove the NIC from request admission.
-        if let Some(entropy) = self.restart_entropy.take()
+        let recovered = self.restarts == 0
+            || ready_since.is_some_and(|since| {
+                monotonic_nanos().saturating_sub(since) >= HEALTHY_BEFORE_RESTART_NS
+            });
+        if self.restarts < RESTART_LIMIT
+            && recovered
+            && let Some(entropy) = self.restart_entropy.take()
             && let Some(nic) = self.nic.take()
         {
+            self.restarts += 1;
             self.pending_restart = Some(NetdRestart::StartingNic {
                 startup: nic.begin_restart(),
                 entropy,
@@ -221,6 +234,8 @@ impl Network {
                 Poll::Ready(Some(seeds)) => {
                     scheduler.start_netd(nic.mac(), seeds, true);
                     nic.enable_interrupt();
+                    // The entropy read acknowledged reset and returned its DMA storage.
+                    self.restart_entropy = Some(entropy);
                     self.nic = Some(nic);
                     return;
                 }
