@@ -270,7 +270,9 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
             instructions += (
                 "\nFor native HTTPS, attach VirtIO-net and VirtIO RNG and route the configured peers.\n"
                 "A managed TLS launch can attach a TAP and retain one settled MCP checkpoint.\n"
-                "See Call MCP across a Linux route in docs/qemu-walkthroughs.md.\n"
+                "The native-organize goal uses the measured external2 ELF and organizer plan.\n"
+                "Run it with --native-tap and --retain-tree to keep a reviewed publication.\n"
+                "See Run and recover a native organizer publication in docs/qemu-walkthroughs.md.\n"
             )
         (output / "BOOT.txt").write_text(instructions)
         checksums = []
