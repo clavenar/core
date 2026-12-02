@@ -28,4 +28,5 @@ syscall_numbers! {
     SYS_WAIT = 16,
     SYS_OPEN_AT = 17,
     SYS_SPAWN_AT = 18,
+    SYS_MESSAGE_SEND = 19,
 }
