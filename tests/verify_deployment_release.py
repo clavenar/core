@@ -534,6 +534,8 @@ def main():
     options = parser.parse_args()
     if options.require_network_kvm and not options.native_network_receipt:
         parser.error("--require-network-kvm requires --native-network-receipt")
+    if options.measure_native_devices and not (options.rv64_sha256 and options.amd64_sha256):
+        parser.error("--measure-native-devices requires both native manifest pins")
     if options.require_policy_kvm and not options.policy_receipt:
         parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
