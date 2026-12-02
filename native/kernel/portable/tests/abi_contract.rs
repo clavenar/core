@@ -24,4 +24,5 @@ syscall_numbers! {
     SYS_CHDIR = 12,
     SYS_GETCWD = 13,
     SYS_RMDIR = 14,
+    SYS_SPAWN = 15,
 }
