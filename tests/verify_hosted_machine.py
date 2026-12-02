@@ -61,6 +61,17 @@ def cancel_running_machine(runtime, state, profile, config, daemon):
         require(runtime, "goal-close", "goal", id=goal)
 
 
+def recover_machine_publication(runtime, daemon, goal, approval, output, audit):
+    from verify_hosted_wasm import confirm_portable_archive
+    archived = confirm_portable_archive(runtime, daemon, goal, approval, output)
+    restored = runtime / "restored-publication"
+    assert not (restored / "machines").exists()
+    with serve(runtime, "--state", restored, daemon=daemon):
+        recovered = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
+        assert recovered == audit, recovered
+    return archived
+
+
 def reject_changed_legacy_launcher(runtime, state, profile, config, daemon):
     directory = runtime / "legacy"
     directory.mkdir()
@@ -184,9 +195,13 @@ def verify(bundle, hosted_bundle=None):
         if hosted_bundle is None:
             reject_changed_legacy_launcher(runtime, state, profile, config, daemon)
         cancel_running_machine(runtime, state, profile, config, daemon)
+        archive = None
+        if hosted_bundle is None or json.loads((hosted_bundle / "build.json").read_bytes()).get("publication_backup") in (2, 3):
+            archive = recover_machine_publication(runtime, daemon, goal, approval, output, audit)
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
-                "audit_sha256": audit["sha256"], "launcher_manifest_sha256": backend.get("launcher_manifest_sha256")}
+                "audit_sha256": audit["sha256"], "launcher_manifest_sha256": backend.get("launcher_manifest_sha256"),
+                "publication_archive": archive}
 
 
 if __name__ == "__main__":
