@@ -338,3 +338,8 @@ fn publication_literal_fills_64_bytes() {
         literal
     );
 }
+
+#[test]
+fn publication_literal_requires_zero_padding() {
+    assert!(decode_goal_fields(8, 26, &[(19, 1)]).is_none());
+}
