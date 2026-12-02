@@ -24,11 +24,13 @@ class Release(NamedTuple):
     metadata: dict
     directory: Path
     manifest_sha256: str
+    kernel_sha256: str
+    initrd_sha256: str
 
     @classmethod
     def from_bundle(cls, bundle):
         return cls(bundle.arch, bundle.kernel, bundle.initrd, bundle.metadata,
-                   bundle.directory, bundle.identity["manifest_sha256"])
+                   bundle.directory, bundle.identity["manifest_sha256"], bundle.kernel_sha256, bundle.initrd_sha256)
 
     def new_checkpoint(self, destination):
         name = self.metadata.get("local_checkpoint_template")
@@ -494,7 +496,9 @@ def verify_upgrade(previous, candidate, revision=None):
 
     def identity(bundle):
         return {"architecture": bundle.arch, "revision": bundle.metadata["git_revision"],
-                "core_version": bundle.metadata["kernel_version"], "manifest_sha256": bundle.manifest_sha256}
+                "core_version": bundle.metadata["kernel_version"], "abi_version": bundle.metadata["abi_version"],
+                "manifest_sha256": bundle.manifest_sha256, "kernel_sha256": bundle.kernel_sha256,
+                "initrd_sha256": bundle.initrd_sha256}
 
     checks = ["tree", "checkpoint-resume", "checkpoint-cancel"]
     for bundle in (previous, candidate):
