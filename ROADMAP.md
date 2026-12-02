@@ -235,10 +235,11 @@ bytes for denied launches, and local checkpoint recovery with the policy
 intact. The same goal still permits independently reviewed local file
 publication. [Offline policy](docs/qemu-walkthroughs.md#keep-a-reviewed-goal-offline)
 
-Managed local goals use the offline policy when the pinned release
-advertises it. The machine receipt comes from the guest's policy status.
-Paired publication checks, UEFI boots and protected checkpoint resume
-exercise the same policy admission on both native architectures.
+Managed local goals confirm their egress policy from guest status when
+the pinned release advertises offline policy support. Publication and
+classifier goals use `offline`. Protected search confirms `guest-only`
+both when it starts and after checkpoint resume. Paired checks cover
+both native architectures, including managed AMD64 UEFI boots.
 [Deployment verification](README.md#verify-one-deployment-revision)
 
 Hosted applies the offline policy to model and tool reservation and
@@ -246,10 +247,11 @@ dispatch. The packaged service verifies worker execution with sealed input,
 checkpoint claims, empty provider ledgers and an audit retained through the
 schema 14 to 15 upgrade. [Hosted offline goal](README.md#keep-a-hosted-goal-offline)
 
-Phase 17 runs the same native user-mode scenarios on RV64 and AMD64.
-The paired CI gate records both case lists, the common source and ABI,
-and the measured base kernels. Each scenario can build its own instrumented
-fixture where needed. [Native policy verifier](tests/verify_native_policy.py)
+Phase 17 runs the same native scenarios on RV64 TCG and AMD64 TCG in CI.
+Local qualification also runs the roster on AMD64 KVM. Receipts bind
+the cases to one source revision, ABI source digest and base kernel per
+architecture. Individual cases can build instrumented fixtures.
+[Native policy verifier](tests/verify_native_policy.py)
 
 ## Verification by native phase
 
@@ -267,7 +269,7 @@ fixture where needed. [Native policy verifier](tests/verify_native_policy.py)
 | 16 · Information flow | Guest-only goals protect file names, output and completion details and refuse publication. Offline goals deny external calls and keep local checkpoint recovery and independently reviewed publication available. Hosted records the offline policy in the goal, checkpoint and audit. | [Guest-only goal](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Publication denial](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Egress audit](docs/native-syscall-abi.md#egress-denial-audit) |
 | 17 · AMD64 conformance | RV64 TCG, AMD64 TCG and AMD64 KVM run the same 152 policy cases. Paired releases transfer protected search checkpoints and reviewed file trees in both directions. The deployment verifier binds the case roster and ABI sources to the approved revision. | [Native release interoperability](docs/qemu-walkthroughs.md#exchange-journals-between-native-releases) |
 | 18 · Portable execution | Both native targets and Hosted run the shared integer Wasm interpreter. Paired packages execute the same pinned WASI stream with sealed stdin and bounded stdout, verify fuel rejection and compare results. The classifier and file counters run under measured virtual configurations. Physical boards and accelerators remain open. | [Portable worker](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf) · [Wasm audit](docs/native-syscall-abi.md#webassembly-launch-audit) |
-| 19 · Native experiments | Measured file plans run the approved archive twice per platform across RV64 TCG, AMD64 TCG and AMD64 KVM. A merged report retains pinned shard and machine receipts, guest CPU, lease duration and cgroup measurements. A fresh approval of the same archive can resume confirmed trials. | [Native rank experiment](docs/qemu-walkthroughs.md#compare-standalone-rank-trials-across-native-machines) |
+| 19 · Native experiments | Measured file plans run the approved archive twice per platform across RV64 TCG, AMD64 TCG and AMD64 KVM. A merged report retains pinned shard and machine receipts, guest CPU, lease duration and cgroup measurements. A fresh approval of the same archive can resume confirmed trials. | [Measured file experiment](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines) |
 
 Section 24 maps the file-organizer scenarios to their QEMU walkthroughs and
 records the scope of each demonstration. [MVP scenario status](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#241-demonstration-scenario)

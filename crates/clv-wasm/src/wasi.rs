@@ -7,6 +7,8 @@ pub const MAX_COMMAND_ARGUMENTS: usize = 4;
 pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 64;
 const MAX_IOVECS: usize = 4;
 const IOVEC_BYTES: usize = 8;
+const STDIN_FD: i32 = 0;
+const STDOUT_FD: i32 = 1;
 const FDSTAT_BYTES: usize = 24;
 const FD_DATASYNC: u64 = 1 << 0;
 const FD_READ: u64 = 1 << 1;
@@ -149,12 +151,14 @@ impl Import {
                 fuel,
             )?,
             Self::Tell => match stdin.as_ref() {
-                Some(input) if arguments[0] == 0 && !input.closed => write_descriptor_result(
-                    arguments[1],
-                    &(input.position as u64).to_le_bytes(),
-                    memory,
-                    fuel,
-                )?,
+                Some(input) if arguments[0] == STDIN_FD && !input.closed => {
+                    write_descriptor_result(
+                        arguments[1],
+                        &(input.position as u64).to_le_bytes(),
+                        memory,
+                        fuel,
+                    )?
+                }
                 _ => BADF,
             },
             Self::Sync | Self::DataSync => sync_stdout(arguments[0], stdout.as_ref()),
@@ -259,8 +263,8 @@ impl<'a> ArgumentList<'a> {
 
 fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) -> i32 {
     let closed = match fd {
-        0 => stdin.map(|input| &mut input.closed),
-        1 => stdout.map(|output| &mut output.closed),
+        STDIN_FD => stdin.map(|input| &mut input.closed),
+        STDOUT_FD => stdout.map(|output| &mut output.closed),
         _ => None,
     };
     if closed.is_some_and(|closed| !core::mem::replace(closed, true)) {
@@ -272,7 +276,7 @@ fn close(fd: i32, stdin: Option<&mut Stdin<'_>>, stdout: Option<&mut Stdout>) ->
 
 fn sync_stdout(fd: i32, stdout: Option<&Stdout>) -> i32 {
     // Captured output is already in its final bounded memory buffer.
-    if fd == 1 && stdout.is_some_and(|output| !output.closed) {
+    if fd == STDOUT_FD && stdout.is_some_and(|output| !output.closed) {
         SUCCESS
     } else {
         BADF
@@ -287,8 +291,10 @@ fn fdstat(
     fuel: &mut Fuel,
 ) -> Result<i32, Error> {
     let rights = match fd {
-        0 if stdin.is_some_and(|input| !input.closed) => FD_READ | FD_TELL,
-        1 if stdout.is_some_and(|output| !output.closed) => FD_WRITE | FD_SYNC | FD_DATASYNC,
+        STDIN_FD if stdin.is_some_and(|input| !input.closed) => FD_READ | FD_TELL,
+        STDOUT_FD if stdout.is_some_and(|output| !output.closed) => {
+            FD_WRITE | FD_SYNC | FD_DATASYNC
+        }
         _ => return Ok(BADF),
     };
     // Unknown file type, zero flags and no inheriting rights for in-memory streams.
@@ -370,7 +376,7 @@ impl<'a> Stdin<'a> {
         fuel: &mut Fuel,
         [fd, iovecs, count, result]: [i32; 4],
     ) -> Result<i32, Error> {
-        if fd != 0 || self.closed {
+        if fd != STDIN_FD || self.closed {
             return Ok(BADF);
         }
         let (descriptors, count) = match read_iovecs(memory, iovecs, count, result) {
@@ -429,7 +435,7 @@ impl Stdout {
         fuel: &mut Fuel,
         [fd, iovecs, count, written]: [i32; 4],
     ) -> Result<i32, Error> {
-        if fd != 1 || self.closed {
+        if fd != STDOUT_FD || self.closed {
             return Ok(BADF);
         }
         let (descriptors, count) = match read_iovecs(memory, iovecs, count, written) {

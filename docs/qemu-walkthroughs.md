@@ -8,6 +8,8 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 
 - [Verify a bounded userspace reflex](#verify-a-bounded-userspace-reflex)
 - [Run inference entirely inside a native guest](#run-inference-entirely-inside-a-native-guest)
+- [Compare standalone rank trials across native machines](#compare-standalone-rank-trials-across-native-machines)
+  - [Measure an approved file across native machines](#measure-an-approved-file-across-native-machines)
 - [Inspect a native checkpoint without a broker](#inspect-a-native-checkpoint-without-a-broker)
 - [Hand a paused search to another native machine](#hand-a-paused-search-to-another-native-machine)
 - [Exchange journals between native releases](#exchange-journals-between-native-releases)
@@ -54,6 +56,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
   - [Replay a reply-budget rule](#replay-a-reply-budget-rule)
   - [Replay denials after closing a goal](#replay-denials-after-closing-a-goal)
   - [Restart a faulted goal monitor](#restart-a-faulted-goal-monitor)
+  - [Keep a reviewed goal offline](#keep-a-reviewed-goal-offline)
   - [Use a guest-only goal](#use-a-guest-only-goal)
   - [Restrict direct serial output](#restrict-direct-serial-output)
   - [Watch for an egress denial](#watch-for-an-egress-denial)
@@ -243,37 +246,50 @@ report digest.
 
 ### Measure an approved file across native machines
 
-A version 3 measured plan pins the restored archive, module and per-trial
-kernel and initrd. Set `resources` to `true`. Each trial runs in the
-configured delegated cgroup and retains its exact machine record digest,
-guest CPU charge and monotonic lease duration. Repeated trials report
-minima and maxima for guest CPU, lease duration and cgroup CPU. The
-optional firmware deployment gate measures two trials per platform
-through two independently executed shards.
+File plans run the packaged `text_words.wasm` module on one approved
+file of up to 40 bytes. Pin its digest in `module_sha256` and omit
+`counts` from each trial. The `input` object identifies `guest_path`,
+the approved image's `tree_sha256` and the file's `sha256`. Trials boot
+offline and attach the journal read-only. [Restore and approve a tree](#back-up-and-recover-an-approved-native-tree)
 
-Pass `--verify-records DIR` along with `--verify-report`, its SHA-256 and
-`--tree-from-machine DIR` to check the original machine records against
-the report. Repeat `--verify-records` for the two shard directories when
-verifying a merged report. A newly approved restore of the same archive
-can verify or resume a shard while preserving the original trial receipts.
+A version 3 plan also requires `input.backup_sha256`, `resources` set to
+`true` and a `boot` object in every trial with `kernel_sha256` and
+`initrd_sha256`. Use the kernel and `portable.cpio` entries from each
+approved `SHA256SUMS` manifest. All trials on one architecture use the
+same release and boot pins. Run the plan in a delegated cgroup v2 service.
+Set `plan` to the JSON file, `approved_tree` to the approved restore
+directory and `results` to a new directory. Use the same `rv64_bundle`
+and `amd64_bundle` variables as in the rank example above.
 
-A version 2 plan runs the packaged `text_words.wasm` module on one
-approved file. Set `module_sha256` to that module's pin, omit `counts`
-from each trial, and add an `input` object with `guest_path`,
-`tree_sha256` and `sha256`. These values identify the scoped file,
-the approved tree image and the exact file bytes. After restoring
-an archive, include `backup_sha256` to pin it in the plan as well.
+```sh
+systemd-run --user --wait --pipe --collect --same-dir \
+  -p Delegate=yes -p DelegateSubgroup=manager \
+  python3 -B xtask/rank_experiment.py "$plan" \
+  --rv64-bundle "$rv64_bundle" --amd64-bundle "$amd64_bundle" \
+  --tree-from-machine "$approved_tree" --output "$results" --workers 2
+```
 
-Use the same execution command with `--tree-from-machine DIRECTORY`
-pointing to the owner-approved tree. The workload accepts up to 40
-bytes. Trials boot offline and attach the journal read-only. The
-report binds the measured word count, guest CPU time and optional
-cgroup usage to each machine that ran it.
+The report retains the word count, machine record digest, guest CPU
+charge, monotonic lease duration and cgroup counters for each trial.
+Repeating a platform adds minima and maxima for guest CPU, lease
+duration and cgroup CPU. The firmware deployment check runs two trials
+per platform across two shards.
 
-For offline verification, supply the saved report and its digest.
-Adding `--tree-from-machine DIRECTORY` also checks the count and
-lineage against the approved bytes. Independent shards can use
-separate approvals of the same pinned archive.
+Store the printed `report_sha256` as `report_pin`. Use it to verify the
+report, the approved file and the exact local machine records.
+
+```sh
+python3 -B xtask/rank_experiment.py "$plan" \
+  --verify-report "$results/report.json" --report-sha256 "$report_pin" \
+  --tree-from-machine "$approved_tree" --verify-records "$results"
+```
+
+For a merged report, repeat `--verify-records` with each original shard
+directory. A new approval of the same archive can verify the report or
+resume a shard while retaining its confirmed machine receipts. Version 2
+plans support an optional archive pin and delegate cgroup measurements
+through `--resources`. Their reports can be checked with `--verify-report`
+and `--tree-from-machine`.
 
 ## Inspect a native checkpoint without a broker
 

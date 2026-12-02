@@ -22,14 +22,29 @@ sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
 from host_json import decode_json
 from machine_artifact import approved_tree_seed
-from machine_goal import public_rank_result
+from machine_goal import INPUT_METRICS, public_rank_result
 from machine_record import read_status, sync_directory
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
+WORD_COUNTER, MAX_WORD_INPUT_BYTES = INPUT_METRICS["words"]
 HOST_LIMITS = {"pids_max": 32, "memory_bytes": 384 * 1024**2, "swap_bytes": 0, "cpu_percent": 100}
 DIGEST = re.compile(r"[0-9a-f]{64}")
+MACHINE_ID = re.compile(r"[a-f0-9]{32}")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+
+
+def valid_counts(counts):
+    return (isinstance(counts, list) and len(counts) == 2
+            and all(type(count) is int and 0 <= count <= 127 for count in counts))
+
+
+def valid_digest(value):
+    return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+
+def valid_machine_id(value):
+    return isinstance(value, str) and MACHINE_ID.fullmatch(value) is not None
 
 
 @dataclass(frozen=True)
@@ -57,14 +72,13 @@ class Trial:
             raise ValueError("invalid rank trial name")
         if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
             raise ValueError("unsupported rank trial platform")
-        if not file_input and (not isinstance(counts, list) or len(counts) != 2
-                               or any(type(count) is not int or not 0 <= count <= 127 for count in counts)):
+        if not file_input and not valid_counts(counts):
             raise ValueError("two integer counts from zero through 127 are required")
-        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+        if not valid_digest(digest):
             raise ValueError("a lowercase native manifest SHA-256 is required")
         boot = value.get("boot")
         if pinned_boot and (not isinstance(boot, dict) or set(boot) != {"kernel_sha256", "initrd_sha256"}
-                            or any(not isinstance(pin, str) or not DIGEST.fullmatch(pin) for pin in boot.values())):
+                            or not all(valid_digest(pin) for pin in boot.values())):
             raise ValueError("a measured trial requires kernel and initrd SHA-256 pins")
         return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest, boot)
 
@@ -101,23 +115,21 @@ def read_plan(path):
                 or set(selected) - {"backup_sha256"} != {"guest_path", "tree_sha256", "sha256"}
                 or not isinstance(selected["guest_path"], str)
                 or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", selected["guest_path"])
-                or any(not isinstance(selected[key], str) or not DIGEST.fullmatch(selected[key])
-                       for key in ("tree_sha256", "sha256"))
-                or "backup_sha256" in selected and (not isinstance(selected["backup_sha256"], str)
-                                                    or not DIGEST.fullmatch(selected["backup_sha256"]))):
+                or not all(valid_digest(pin) for key, pin in selected.items() if key != "guest_path")):
             raise ValueError("the rank input requires a pinned native tree and a scoped file")
         if measured and "backup_sha256" not in selected:
             raise ValueError("a measured plan requires a pinned native archive")
     declared = value.get("module_sha256")
-    if "module_sha256" in value and (not isinstance(declared, str) or not DIGEST.fullmatch(declared)):
+    if "module_sha256" in value and not valid_digest(declared):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
     trials = [Trial.from_json(item, file_input=file_input, pinned_boot=measured) for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
     if measured:
-        for arch in {trial.arch for trial in trials}:
-            inputs = {(trial.bundle_sha256, trial.boot["kernel_sha256"], trial.boot["initrd_sha256"]) for trial in trials if trial.arch == arch}
-            if len(inputs) != 1:
+        admitted = {}
+        for trial in trials:
+            inputs = (trial.bundle_sha256, trial.boot)
+            if admitted.setdefault(trial.arch, inputs) != inputs:
                 raise ValueError("measured trials on one architecture require identical boot pins")
     return sha256(data).hexdigest(), trials, declared, selected, measured
 
@@ -133,7 +145,7 @@ def approve(trials, bundles):
             native = boot_bundle(bundle, trial.bundle_sha256, verify_files=True)
             if native.arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
-            workload = "text_words" if trial.counts is None else "local_rank"
+            workload = WORD_COUNTER if trial.counts is None else "local_rank"
             model = native.identity.get(workload)
             if model is None:
                 raise ValueError(f"{native.arch} release lacks the measured {workload} module")
@@ -159,8 +171,8 @@ def admit_file(directory, selected):
     if "backup_sha256" in selected and approval.get("backup_sha256") != selected["backup_sha256"]:
         raise ValueError("the approved rank input differs from its pinned archive")
     data = base.files.get(selected["guest_path"].encode("ascii"))
-    if data is None or len(data) > 40 or sha256(data).hexdigest() != selected["sha256"]:
-        raise ValueError("the approved rank input differs from its file pin or 40-byte limit")
+    if data is None or len(data) > MAX_WORD_INPUT_BYTES or sha256(data).hexdigest() != selected["sha256"]:
+        raise ValueError(f"the approved rank input differs from its file pin or {MAX_WORD_INPUT_BYTES}-byte limit")
     return {"directory": directory, "input": selected, "bytes": len(data),
             "words": len(re.findall(rb"[\x21-\xff]+", data)), "approval": approval}
 
@@ -221,9 +233,10 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
     goal = receipt["goal"]
     if source is None:
         output = public_rank_result(receipt)
-        if goal["counts"] != list(trial.counts) or goal["read_bytes"] != goal["module_bytes"]:
+        counts = goal["counts"]
+        if not valid_counts(counts) or counts != list(trial.counts) or goal["read_bytes"] != goal["module_bytes"]:
             raise ValueError(f"rank trial {trial.name} differs from the admitted counts")
-        workload = {"counts": goal["counts"], "score": goal["score"]}
+        workload = {"counts": counts, "score": goal["score"]}
     else:
         output = b""
         selected = source["input"]
@@ -385,7 +398,7 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
             report["repeated_measurements"] = repeated_measurements(report["trials"])
         encoded = report_bytes(report)
         report_pin = sha256(encoded).hexdigest()
-        verify_report(report, report_pin, approved, trials, boots, source)
+        verify_report(report, approved, trials, boots, source)
         write_record(directory, "report.json", encoded)
         report["report_sha256"] = report_pin
 
@@ -400,7 +413,66 @@ def load_report(path, expected):
     return record
 
 
-def verify_report(confirmed, expected, report, trials, boots=None, source=None):
+def valid_file_result(receipt, selected, source):
+    if receipt["input"] != selected:
+        return False
+    length = MAX_WORD_INPUT_BYTES
+    if "approved_machine_id" in receipt:
+        length = receipt.get("input_bytes")
+        if (not valid_machine_id(receipt["approved_machine_id"])
+                or type(length) is not int or not 0 <= length <= MAX_WORD_INPUT_BYTES):
+            return False
+    # Each word after the first needs a separator.
+    maximum_words = (length + 1) // 2
+    words = receipt["word_count"]
+    if type(words) is not int or not 0 <= words <= maximum_words:
+        return False
+    if "source_machine_id" in receipt and not valid_machine_id(receipt["source_machine_id"]):
+        return False
+    backup = receipt.get("backup_sha256")
+    if "backup_sha256" in receipt and (not valid_digest(backup)
+                                       or not {"source_machine_id", "approved_machine_id"} <= receipt.keys()):
+        return False
+    if "backup_sha256" in selected and backup != selected["backup_sha256"]:
+        return False
+    if source is None:
+        return True
+    if words != source["words"] or receipt.get("input_bytes", source["bytes"]) != source["bytes"]:
+        return False
+    if "source_machine_id" in receipt:
+        approval = source["approval"]
+        return receipt["source_machine_id"] == approval["source_machine_id"] and backup == approval.get("backup_sha256")
+    return True
+
+
+def verify_trial_evidence(receipt, pinned_boot, approved_boot):
+    host_usage = receipt.get("host_usage")
+    elapsed = receipt.get("elapsed_ns")
+    lease = receipt.get("lease_elapsed_ns")
+    limits = receipt.get("host_limits")
+    record_pin = receipt.get("machine_record_sha256")
+    if pinned_boot is not None and (receipt.get("egress") != "offline" or lease is None or host_usage is None
+                                    or limits != HOST_LIMITS or record_pin is None):
+        raise ValueError("the pinned trial is missing measured lease, resource or policy evidence")
+    if "host_limits" in receipt and (limits != HOST_LIMITS or host_usage is None):
+        raise ValueError("the rank report does not match the delegated resource limits")
+    if (host_usage is not None and not valid_host_usage(host_usage)
+            or any(value is not None and (type(value) is not int or value <= 0) for value in (elapsed, lease))):
+        raise ValueError("the rank trial has invalid resource measurements")
+    if "machine_record_sha256" in receipt and not valid_digest(record_pin):
+        raise ValueError("invalid machine receipt measurement")
+    if pinned_boot is not None and any(receipt.get(key) != value for key, value in pinned_boot.items()):
+        raise ValueError("the pinned trial boot differs from the measured report")
+    if "egress" in receipt and receipt["egress"] != "offline":
+        raise ValueError("rank report lacks the approved offline policy")
+    initrd = receipt.get("initrd_sha256")
+    if ("initrd_sha256" in receipt and not valid_digest(initrd)
+            or approved_boot is not None and (receipt.get("kernel_sha256") != approved_boot["kernel_sha256"]
+                                              or initrd is not None and initrd != approved_boot["initrd_sha256"])):
+        raise ValueError("rank report boot inputs differ from the approved release")
+
+
+def verify_report(confirmed, report, trials, boots=None, source=None):
     if ("measured_resources" in confirmed and confirmed["measured_resources"] is not True
             or confirmed.get("shard") != report.get("shard")
             or any(confirmed.get(field) != value for field, value in report.items())):
@@ -408,7 +480,7 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
     if "source_reports" in confirmed:
         sources = confirmed["source_reports"]
         if (not isinstance(sources, list) or not 2 <= len(sources) <= len(trials)
-                or any(not isinstance(pin, str) or not DIGEST.fullmatch(pin) for pin in sources)
+                or not all(valid_digest(pin) for pin in sources)
                 or len(set(sources)) != len(sources) or "shard" in confirmed
                 or {"workers", "elapsed_ns"} & confirmed.keys()):
             raise ValueError("invalid pinned rank shard sources")
@@ -419,73 +491,27 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
     entries = confirmed["trials"]
     if not isinstance(entries, list) or len(entries) != len(trials):
         raise ValueError("rank report has missing or extra trials")
+    selected = report.get("input")
+    boots = boots or {}
     machines = set()
     for trial, receipt in zip(trials, entries, strict=True):
-        selected = report.get("input")
+        if not isinstance(receipt, dict):
+            raise ValueError("expected a rank trial receipt object")
+        verify_trial_evidence(receipt, trial.boot, boots.get(trial.arch))
         if selected is None:
             value = receipt["score"]
-            workload_matches = receipt["counts"] == list(trial.counts)
-            minimum, maximum = -(2**31), 2**31 - 1
+            counts = receipt["counts"]
+            workload_matches = (valid_counts(counts) and counts == list(trial.counts)
+                                and type(value) is int and -(2**31) <= value < 2**31)
         else:
             value = receipt["word_count"]
-            workload_matches = receipt["input"] == selected
-            minimum, maximum = 0, 20
-            if "approved_machine_id" in receipt:
-                identifier = receipt["approved_machine_id"]
-                length = receipt["input_bytes"]
-                workload_matches &= (isinstance(identifier, str) and re.fullmatch(r"[a-f0-9]{32}", identifier)
-                                     is not None and type(length) is int and 0 <= length <= 40)
-                if type(length) is int:
-                    maximum = min(maximum, (length + 1) // 2)
-            if "source_machine_id" in receipt:
-                origin = receipt["source_machine_id"]
-                workload_matches &= isinstance(origin, str) and re.fullmatch(r"[a-f0-9]{32}", origin) is not None
-            if "backup_sha256" in receipt:
-                backup = receipt["backup_sha256"]
-                workload_matches &= (isinstance(backup, str) and DIGEST.fullmatch(backup) is not None
-                                     and "source_machine_id" in receipt and "approved_machine_id" in receipt)
-            if "backup_sha256" in selected:
-                workload_matches &= receipt.get("backup_sha256") == selected["backup_sha256"]
-            if source is not None:
-                approval = source["approval"]
-                workload_matches &= (value == source["words"]
-                                     and receipt.get("input_bytes", source["bytes"]) == source["bytes"])
-                if "source_machine_id" in receipt:
-                    workload_matches &= (receipt["source_machine_id"] == approval["source_machine_id"]
-                                         and receipt.get("backup_sha256") == approval.get("backup_sha256"))
+            workload_matches = valid_file_result(receipt, selected, source)
         machine = receipt["machine_id"]
-        host_usage = receipt.get("host_usage")
-        elapsed = receipt.get("elapsed_ns")
-        lease = receipt.get("lease_elapsed_ns")
-        if trial.boot is not None and (
-                receipt.get("egress") != "offline" or lease is None or host_usage is None
-                or receipt.get("host_limits") != HOST_LIMITS or receipt.get("machine_record_sha256") is None):
-            raise ValueError("the pinned trial is missing measured lease, resource or policy evidence")
-        if "host_limits" in receipt and (receipt["host_limits"] != HOST_LIMITS or host_usage is None):
-            raise ValueError("the rank report does not match the delegated resource limits")
-        if ((host_usage is not None and not valid_host_usage(host_usage))
-                or (elapsed is not None and (type(elapsed) is not int or elapsed <= 0))
-                or (lease is not None and (type(lease) is not int or lease <= 0))):
-            raise ValueError("the rank trial has invalid resource measurements")
-        record_pin = receipt.get("machine_record_sha256")
-        if "machine_record_sha256" in receipt and (not isinstance(record_pin, str) or not DIGEST.fullmatch(record_pin)):
-            raise ValueError("invalid machine receipt measurement")
-        boot = (boots or {}).get(trial.arch)
-        initrd = receipt.get("initrd_sha256")
-        if trial.boot is not None and any(receipt.get(key) != value for key, value in trial.boot.items()):
-            raise ValueError("the pinned trial boot differs from the measured report")
-        if "egress" in receipt and receipt["egress"] != "offline":
-            raise ValueError("rank report lacks the approved offline policy")
-        if (("initrd_sha256" in receipt and (not isinstance(initrd, str) or not DIGEST.fullmatch(initrd)))
-                or boot is not None and (receipt.get("kernel_sha256") != boot["kernel_sha256"]
-                                         or initrd is not None and initrd != boot["initrd_sha256"])):
-            raise ValueError("rank report boot inputs differ from the approved release")
-        if (type(value) is not int or not minimum <= value <= maximum or not workload_matches
-                or not isinstance(machine, str) or not re.fullmatch(r"[a-f0-9]{32}", machine) or machine in machines
+        if (not workload_matches or not valid_machine_id(machine) or machine in machines
                 or receipt["name"] != trial.name or receipt["bundle_sha256"] != trial.bundle_sha256
                 or receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
                 or type(receipt["guest_cpu_ns"]) is not int or receipt["guest_cpu_ns"] <= 0
-                or not DIGEST.fullmatch(receipt["kernel_sha256"])
+                or not valid_digest(receipt["kernel_sha256"])
                 or receipt["result_sha256"] != sha256(value.to_bytes(4, "little", signed=True)).hexdigest()):
             raise ValueError("rank report trial attribution differs")
         machines.add(machine)
@@ -494,7 +520,6 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
     if "repeated_measurements" in confirmed and (report.get("measured_resources") is not True
             or confirmed["repeated_measurements"] != repeated_measurements(entries)):
         raise ValueError("the repeated platform measurements differ from their trials")
-    return confirmed | {"report_sha256": expected}
 
 
 def verify_machine_records(directories, trials, report, source):
@@ -540,7 +565,7 @@ def merge_reports(inputs, report, trials):
         subset = shard_trials(trials, index, total)
         if index in pinned:
             raise ValueError("duplicate rank report shard")
-        verify_report(record, digest, report | {"shard": shard}, subset)
+        verify_report(record, report | {"shard": shard}, subset)
         pinned[index] = digest
         for result in record["trials"]:
             machine = result["machine_id"]
@@ -553,7 +578,7 @@ def merge_reports(inputs, report, trials):
                        "trials": entries, "comparisons": compare(entries)}
     if report.get("measured_resources") is True:
         result["repeated_measurements"] = repeated_measurements(entries)
-    verify_report(result, sha256(report_bytes(result)).hexdigest(), report, trials)
+    verify_report(result, report, trials)
     return result
 
 
@@ -601,15 +626,16 @@ def main():
         source = None
         if selected is not None and (options.output or options.tree_from_machine):
             source = admit_file(options.tree_from_machine, selected)
+        report = {"plan_sha256": plan_sha256}
+        if measured:
+            report["measured_resources"] = True
+        if selected is not None:
+            report["input"] = selected
         if options.merge_report:
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
-            root = {"plan_sha256": plan_sha256, "module_sha256": declared}
-            if measured:
-                root["measured_resources"] = True
-            if selected is not None:
-                root["input"] = selected
-            merged = merge_reports(options.merge_report, root, trials)
+            report["module_sha256"] = declared
+            merged = merge_reports(options.merge_report, report, trials)
             if options.merge_output:
                 directory = options.merge_output.absolute()
                 directory.mkdir(mode=0o700)
@@ -619,11 +645,6 @@ def main():
                 merged["report_sha256"] = sha256(encoded).hexdigest()
             print(json.dumps(merged, sort_keys=True))
             return
-        report = {"plan_sha256": plan_sha256}
-        if measured:
-            report["measured_resources"] = True
-        if selected is not None:
-            report["input"] = selected
         if options.shard:
             if declared is None:
                 raise ValueError("a distributed shard requires an explicit plan module SHA-256")
@@ -639,8 +660,9 @@ def main():
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module
         if options.verify_report is not None:
-            report = verify_report(load_report(options.verify_report, options.report_sha256),
-                                   options.report_sha256, report, trials, boots, source)
+            confirmed = load_report(options.verify_report, options.report_sha256)
+            verify_report(confirmed, report, trials, boots, source)
+            report = confirmed | {"report_sha256": options.report_sha256}
             if options.verify_records:
                 verify_machine_records(options.verify_records, trials, report, source)
         elif options.output is None:

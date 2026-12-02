@@ -12,7 +12,7 @@ from subprocess import check_output
 from tempfile import TemporaryDirectory
 
 from test_amd64 import ROOT, boot_until, pci_disk
-from verify_native_pair import Release, managed, owner_action, release, review_tree, verify_egress_policy
+from verify_native_pair import Release, managed, owner_action, review_tree, verify_egress_policy
 from machine_goal import public_rank_result
 from boot_bundle import boot_bundle
 from boot_images import digest_argument, snapshot
@@ -211,18 +211,24 @@ def run_file_experiment(rv64, amd64, scratch, approved, tree, *, resources):
     platforms = [(rv64, "tcg"), (amd64, "tcg")]
     if os.getenv("CLV_AMD64_ACCEL") == "kvm":
         platforms.append((amd64, "kvm"))
-    measured = resources and all(bundle.metadata.get("offline_goal_policy") == 1 for bundle, _ in platforms)
+    measured = resources and all(bundle.identity.get("offline_goal_policy") == 1 for bundle, _ in platforms)
+    samples = 2 if measured else 1
+    trials = []
+    for sample in range(1, samples + 1):
+        for bundle, accel in platforms:
+            name = f"{bundle.arch}-{accel}"
+            trial = {"name": name, "arch": bundle.arch, "accel": accel,
+                     "bundle_sha256": bundle.identity["manifest_sha256"]}
+            if measured:
+                trial["name"] = f"{name}-{sample}"
+                trial["boot"] = {"kernel_sha256": bundle.kernel_sha256, "initrd_sha256": bundle.initrd_sha256}
+            trials.append(trial)
     plan = {"version": 3 if measured else 2, "module_sha256": measurements["module_sha256"],
             "input": {"guest_path": "/work/note.txt", "tree_sha256": tree["tree_sha256"],
                       "sha256": measurements["input_sha256"], "backup_sha256": tree["backup_sha256"]},
-            "trials": [{"name": f"{bundle.arch}-{accel}" + (f"-{sample + 1}" if measured else ""),
-                        "arch": bundle.arch, "accel": accel, "bundle_sha256": bundle.manifest_sha256}
-                       for sample in range(2 if measured else 1) for bundle, accel in platforms]}
+            "trials": trials}
     if measured:
         plan["resources"] = True
-        for trial, (bundle, _) in zip(plan["trials"], platforms * 2, strict=True):
-            trial["boot"] = {"kernel_sha256": sha256(bundle.kernel.read_bytes()).hexdigest(),
-                             "initrd_sha256": bundle.metadata["portable_initrd_sha256"]}
     plan_path = scratch / "file-experiment.json"
     plan_path.write_text(json.dumps(plan, sort_keys=True))
     output = scratch / "file-experiment"
@@ -271,8 +277,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
     if rv64_bundle is not None:
         if rv64_pin is None or not managed_boot:
             raise ValueError("RV64 firmware journal recovery requires a pinned bundle and managed verification")
-        rv64 = release(rv64_bundle, rv64_pin)
-        if rv64.arch != "rv64" or rv64.metadata["git_revision"] != identity["revision"]:
+        rv64 = boot_bundle(rv64_bundle, rv64_pin, verify_files=True)
+        if rv64.arch != "rv64" or rv64.identity["revision"] != identity["revision"]:
             raise ValueError("RV64 firmware journal recovery requires the paired release revision")
     if experiment_resources and not file_experiment:
         raise ValueError("delegated accounting requires the file experiment")
@@ -337,10 +343,12 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             restored, approval = archive_managed_tree(native, scratch, published, *boot_options)
             managed_tree = recover_managed_tree(native, scratch, restored, approval, *boot_options, name="uefi")
             if rv64 is not None:
-                managed_tree["rv64"] = recover_managed_tree(rv64, scratch, restored, approval, name="rv64")
+                managed_tree["rv64"] = recover_managed_tree(
+                    Release.from_bundle(rv64), scratch, restored, approval, name="rv64",
+                )
             if file_experiment:
                 managed_tree["file_experiment"] = run_file_experiment(
-                    rv64, native, scratch, restored, managed_tree, resources=experiment_resources,
+                    rv64, bundle, scratch, restored, managed_tree, resources=experiment_resources,
                 )
             if hosted is not None:
                 measurements, origin = measure_firmware_input_in_hosted(hosted, scratch, restored, managed_tree)

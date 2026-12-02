@@ -449,9 +449,10 @@ is revoked. With file measurement support, the verifier compares the
 restored bytes on AMD64, RV64 and Hosted and checks the sealed Hosted
 input approval. Optionally pin the two
 firmware files with `--uefi-code-sha256` and `--uefi-vars-sha256`.
-Add `--file-experiment` to include measured word-count trials from that
-same approved archive. To record delegated cgroup usage, add
-`--experiment-resources` and use the systemd wrapper above.
+Add `--file-experiment` to compare word counts from the approved archive.
+With the current bundles, `--experiment-resources` uses a version 3 plan
+under the systemd wrapper above. It runs two trials per platform across
+two shards and verifies their reports against the original machine records.
 [Native file experiment](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines)
 
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
