@@ -24,7 +24,7 @@ from native_release import ROOT, package_version, portable_module, source_revisi
 from boot_bundle import boot_bundle
 from boot_bundle import read_limited
 from machine_record import sync_directory
-from qemu_artifacts import native_abi_sha256
+from qemu_artifacts import native_abi_sha256, native_policy_cases, policy_cases_sha256
 
 
 TARGET = "x86_64-unknown-linux-gnu"
@@ -123,10 +123,11 @@ def verify_bundle(directory, expected=None):
         abi = metadata["core_abi_version"]
         if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
             raise ValueError("invalid Hosted Core ABI version")
-    if "core_abi_source_sha256" in metadata:
-        pin = metadata["core_abi_source_sha256"]
-        if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
-            raise ValueError("invalid Hosted ABI source measurement")
+    for field in ("core_abi_source_sha256", "native_policy_cases_sha256"):
+        if field in metadata:
+            pin = metadata[field]
+            if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:
+                raise ValueError(f"invalid Hosted {field} measurement")
     for asset, field in PORTABLE_ASSETS.items():
         relative = f"assets/{asset}.wasm"
         if field in metadata and (not isinstance(metadata[field], str) or admitted.get(relative) != metadata[field]):
@@ -238,6 +239,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_abi_version": package_version("crates/clv-abi/Cargo.toml"),
                 "core_abi_source_sha256": native_abi_sha256(),
+                "native_policy_cases_sha256": policy_cases_sha256(native_policy_cases()),
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
                 "ledger_schema": schema,
