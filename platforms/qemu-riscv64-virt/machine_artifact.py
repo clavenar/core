@@ -586,13 +586,28 @@ def approved_tree(directory, digest):
                         "tree transfer requires an approved snapshot with the requested digest")
 
 
-def image_inventory(image):
-    base = tree_base(image)
+def contents_inventory(files, directories):
     return {
-        "directories": [path.hex() for path in sorted(base.directories)],
+        "directories": [path.hex() for path in sorted(directories)],
         "files": [{"path_hex": path.hex(), "bytes": len(data), "sha256": sha256(data).hexdigest()}
-                  for path, data in sorted(base.files.items())],
+                  for path, data in sorted(files.items())],
     }
+
+
+def image_inventory(image):
+    slots = tree_slots(image, parse_tree_format(image))
+    latest = slots[-1].contents if slots else None
+    inventory = contents_inventory(latest.files, latest.directories) if latest else contents_inventory({}, ())
+    inventory["previous"] = None
+    if len(slots) == 2:
+        older = slots[0]
+        contents = older.contents
+        inventory["previous"] = {
+            "generation": older.generation, "revision": contents.revision,
+            "batch_sha256": contents.batch_digest, "checksum": f"{older.checksum:08x}",
+            **contents_inventory(contents.files, contents.directories),
+        }
+    return inventory
 
 
 def tree_inventory(directory, digest):
