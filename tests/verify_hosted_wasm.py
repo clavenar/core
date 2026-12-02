@@ -63,7 +63,7 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         return confirm_portable_archive(runtime, daemon, goal, publication, output, handoff=handoff)
 
 
-def verify_file_counter(bundle, pin, launcher, data):
+def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None):
     from hosted_release import wasm_profile
 
     profile = wasm_profile(bundle, pin, launcher, file_counter=True)
@@ -76,8 +76,11 @@ def verify_file_counter(bundle, pin, launcher, data):
         with serve(runtime, "--sandbox", config, "--state", runtime / "state",
                    daemon=bundle / "bin/clavenard"):
             goal = create(runtime, "Measure the approved input")
-            grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex=data.hex())["input"]
-            assert grant["sha256"] == input_pin, grant
+            input_request = {"id": goal, "data_hex": data.hex()}
+            if native_tree is not None:
+                input_request["native_tree"] = native_tree
+            grant = require(runtime, "goal-grant-input", "goal-input", **input_request)["input"]
+            assert grant["sha256"] == input_pin and grant.get("native_tree") == native_tree, grant
             require(runtime, "goal-start", "goal", id=goal)
             summary = await_outcome(runtime, goal)
             assert summary["state"] == "succeeded" and summary["exit_code"] == 0, summary
@@ -86,7 +89,8 @@ def verify_file_counter(bundle, pin, launcher, data):
             observed = require(runtime, "goal-result", "goal-result", id=goal)
             result = bytes.fromhex(observed["stdout_hex"])
             assert result == len(data).to_bytes(4, "little"), observed
-            confirm_portable_audit(runtime, goal, summary)
+            audit = confirm_portable_audit(runtime, goal, summary)
+            assert audit["record"]["input"].get("native_tree") == native_tree, audit
     return {"module_sha256": module_pin, "input_sha256": input_pin,
             "input_bytes": len(data), "result_sha256": sha256(result).hexdigest()}
 
@@ -206,6 +210,7 @@ def confirm_portable_audit(runtime, goal, summary):
     require(runtime, "goal-close", "goal", id=goal)
     packet = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
     assert packet["record"]["goal"]["module_sha256"] == summary["module_sha256"], packet
+    return packet
 
 
 def compare_native(runtime, architecture, accelerator, bundle, module, score):
