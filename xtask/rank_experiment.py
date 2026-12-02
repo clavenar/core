@@ -92,23 +92,23 @@ def approve(trials, bundles):
             raise ValueError(f"{trial.arch} trials require a native bundle")
         if trial.arch not in checked:
             pin, _ = verify_release_files(bundle, trial.bundle_sha256)
-            arch, _, _, _, _, release = boot_bundle(bundle, pin)
+            arch, _, kernel, _, _, release = boot_bundle(bundle, pin)
             if arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
             model = release.get("local_rank")
             if model is None:
                 raise ValueError(f"{arch} release lacks the measured ranker")
-            checked[arch] = release
+            checked[arch] = release | {"kernel_sha256": kernel}
             modules.add(model["sha256"])
         if trial.bundle_sha256 != checked[trial.arch]["manifest_sha256"]:
             raise ValueError("trials on one platform must use the approved release")
     if len(modules) != 1:
         raise ValueError("rank trials must use identical portable module bytes")
     module, = modules
-    return module
+    return module, checked
 
 
-def measure(trial, bundle, module, directory, resources):
+def measure(trial, bundle, module, directory, resources, boot):
     record = directory / trial.name
     command = [sys.executable, "-B", PLATFORM / "host_bridge.py",
                "--arch", trial.arch, "--accel", trial.accel, "--standalone",
@@ -124,15 +124,16 @@ def measure(trial, bundle, module, directory, resources):
     if result.returncode:
         raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
     receipt = decode_json(read_regular(record / "machine.json", 16384))
-    observed = confirm(trial, receipt, module, resources, elapsed, result.stdout)
+    observed = confirm(trial, receipt, module, resources, elapsed, boot, result.stdout)
     return observed
 
 
-def confirm(trial, receipt, module, resources, elapsed, stdout=None):
+def confirm(trial, receipt, module, resources, elapsed, boot, stdout=None):
     output = public_rank_result(receipt)
     goal = receipt["goal"]
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
+            or receipt["kernel_sha256"] != boot["kernel_sha256"]
             or goal["module_sha256"] != module or goal["counts"] != list(trial.counts)
             or goal["read_bytes"] != goal["module_bytes"] or goal["cpu_ns"] <= 0
             or stdout is not None and stdout != output):
@@ -163,17 +164,17 @@ def compare(results):
     return comparisons
 
 
-def complete_trial(trial, bundles, module, directory, resources):
+def complete_trial(trial, bundles, module, directory, resources, boots):
     record = directory / trial.name
     if record.exists():
         receipt = read_status(record)
-        return confirm(trial, receipt, module, resources, None)
-    return measure(trial, bundles[trial.arch], module, directory, resources)
+        return confirm(trial, receipt, module, resources, None, boots[trial.arch])
+    return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch])
 
 
-def execute(trials, bundles, module, directory, workers, resources):
+def execute(trials, bundles, module, directory, workers, resources, boots):
     def launch(trial):
-        return complete_trial(trial, bundles, module, directory, resources)
+        return complete_trial(trial, bundles, module, directory, resources, boots)
 
     started = monotonic_ns()
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -200,7 +201,7 @@ def report_bytes(report):
     return json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
 
 
-def run_experiment(options, report, trials, bundles, module):
+def run_experiment(options, report, trials, bundles, module, boots):
     directory = options.output.absolute()
     if options.resume:
         info = directory.lstat()
@@ -225,7 +226,7 @@ def run_experiment(options, report, trials, bundles, module):
                 raise ValueError("the experiment already has a completed report")
         else:
             write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
-        report.update(execute(trials, bundles, module, directory, options.workers, options.resources))
+        report.update(execute(trials, bundles, module, directory, options.workers, options.resources, boots))
         encoded = report_bytes(report)
         write_record(directory, "report.json", encoded)
         report["report_sha256"] = sha256(encoded).hexdigest()
@@ -355,10 +356,11 @@ def main():
             index, total = options.shard
             trials = shard_trials(trials, index, total)
             report["shard"] = {"index": index, "total": total}
+        boots = {}
         if options.verify_report is not None and declared is not None and not bundles:
             module = declared
         else:
-            module = approve(trials, bundles)
+            module, boots = approve(trials, bundles)
         if declared is not None and declared != module:
             raise ValueError("native release module SHA-256 differs from the rank plan")
         report["module_sha256"] = module
@@ -368,7 +370,7 @@ def main():
         elif options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
-            run_experiment(options, report, trials, bundles, module)
+            run_experiment(options, report, trials, bundles, module, boots)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
