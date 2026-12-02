@@ -122,6 +122,7 @@ impl Packet {
             || self.sha256 != digest(record)?
             || expected.is_some_and(|expected| self.sha256 != expected)
             || !record.effects_valid()
+            || !record.machine_valid()
             || !publication_valid
         {
             return Err(io::Error::new(
@@ -139,6 +140,23 @@ impl Packet {
 }
 
 impl Record {
+    fn machine_valid(&self) -> bool {
+        let Some(machine) = &self.goal.machine else {
+            return true;
+        };
+        self.goal.outcome == Some(GoalState::Succeeded)
+            && self.goal.worker_sha256.is_some()
+            && self.goal.module_sha256.is_some()
+            && self.goal.sandbox_sha256.is_some()
+            && self.input.is_none()
+            && self.model_operations.is_empty()
+            && self.tool_operations.is_empty()
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|output| machine.validates(&output.sha256, output.bytes))
+    }
+
     fn effects_valid(&self) -> bool {
         let pin = self
             .goal

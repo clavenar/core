@@ -123,6 +123,24 @@ pub struct MachineReceipt {
     pub output_sha256: String,
 }
 
+impl MachineReceipt {
+    pub fn validates(&self, output_sha256: &str, output_bytes: usize) -> bool {
+        crate::ledger::valid_id(&self.machine_id)
+            && [
+                &self.bundle_sha256,
+                &self.kernel_sha256,
+                &self.initrd_sha256,
+                &self.spec_sha256,
+                &self.output_sha256,
+            ]
+            .into_iter()
+            .all(|sha256| digest_valid(sha256))
+            && self.guest_cpu_ns > 0
+            && output_bytes == 4
+            && self.output_sha256 == output_sha256
+    }
+}
+
 #[derive(Deserialize)]
 struct NativeRecord {
     schema: u16,

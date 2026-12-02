@@ -4,9 +4,10 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
+from subprocess import run
 from tempfile import TemporaryDirectory
 
-from test_clavenard import ROOT, await_outcome, build_daemon, create, require, serve
+from test_clavenard import DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
 
 
 BRIDGE = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
@@ -70,6 +71,21 @@ def verify(bundle):
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
         with serve(runtime, "--state", state):
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+            envelope = run([DAEMON, "goal", runtime, "audit", goal], capture_output=True,
+                           check=True, timeout=3).stdout
+        exported = runtime / "audit.json"
+        exported.write_bytes(envelope)
+        verified = run([DAEMON, "verify-audit", exported, "--sha256", audit["sha256"]],
+                       capture_output=True, check=True, timeout=3)
+        assert json.loads(verified.stdout)["goal"] == goal
+        tampered = json.loads(envelope)
+        packet = tampered["result"]["packet"]
+        packet["record"]["goal"]["machine"]["output_sha256"] = "0" * 64
+        body = json.dumps(packet["record"], separators=(",", ":"), ensure_ascii=False).encode()
+        packet["sha256"] = sha256(b"clavenar-hosted-audit-v1\0" + body).hexdigest()
+        exported.write_text(json.dumps(tampered))
+        refused = run([DAEMON, "verify-audit", exported], capture_output=True, timeout=3)
+        assert refused.returncode != 0 and b"failed verification" in refused.stderr
         return {"goal": goal, "bundle_sha256": config["bundle_sha256"],
                 "result_sha256": proof["goal"]["result_sha256"], "cpu_usec": usage["usage"]["cpu_usec"],
                 "audit_sha256": audit["sha256"]}
