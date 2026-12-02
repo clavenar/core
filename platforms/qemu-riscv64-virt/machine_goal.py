@@ -460,7 +460,7 @@ def measure_input_steps(spec, provenance, tree, release, bundle):
         ("goal close", b"goal closed"),
     )
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
-                   "module_bytes": len(module), "worker_sha256": worker,
+                   "module_bytes": len(module), "agent_program": "external", "expected_worker_sha256": worker,
                    "expected_result_sha256": sha256(value.to_bytes(4, "little")).hexdigest()}
 
 
@@ -712,7 +712,7 @@ class MachineGoal:
         if self.index == 0 and worker_pin:
             measurement = f"User ELF measured program={self.receipt['agent_program']} sha256={worker_pin}".encode("ascii")
             if measurement not in response.splitlines():
-                raise ValueError("the booted organizer ELF differs from its measured release")
+                raise ValueError("the guest worker ELF differs from its measured release")
             self.receipt["worker_sha256"] = worker_pin
         if (self.receipt["definition"] == NATIVE_CHECKPOINT_GOAL and pattern == LAUNCHED
                 and b"agent native MCP checkpoint saved (pending)" not in response.splitlines()):
