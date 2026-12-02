@@ -101,7 +101,7 @@ def build_external_probe(path, *, writable=False, read_file=False, source="tests
 
 
 @contextmanager
-def mcp_search_fixture(*, drop_reply=False, before_tool_reply=None):
+def mcp_search_fixture(*, drop_reply=False, before_tool_reply=None, tool_name="text.search"):
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -131,7 +131,7 @@ def mcp_search_fixture(*, drop_reply=False, before_tool_reply=None):
                 }
             elif method == "tools/list":
                 tool = {
-                    "name": "text.search",
+                    "name": tool_name,
                     "inputSchema": {
                         "type": "object",
                         "properties": {"pattern": {"type": "string"}},

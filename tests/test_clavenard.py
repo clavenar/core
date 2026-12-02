@@ -642,6 +642,16 @@ class McpTest(unittest.TestCase):
             finally:
                 release.set()
 
+    def test_wrong_mcp_catalog_is_rejected_before_charging_a_call(self):
+        with mcp_search_fixture(tool_name="other.search") as (port, calls):
+            with serve(self.runtime, *self.arguments(port)):
+                goal = self.begin()
+                settlement = self.settle(goal)["operation"]
+                self.assertEqual((settlement["state"], settlement["charged_calls"]), ("failed", 0))
+                budget = require(self.runtime, "tool-budget", "tool-budget", id=goal)["budget"]
+                self.assertEqual((budget["held_calls"], budget["available_calls"]), (0, 1))
+            self.assertEqual(calls, [])
+
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
 class SandboxTest(unittest.TestCase):
