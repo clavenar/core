@@ -137,3 +137,4 @@ replay_an_organizer_with_recorded_mcp_receipts
 guest_only_host_plan_denial
 guest_only_host_tool_denial
 guest_only_host_checkpoint_denial
+egress_denial_watch_counts_shell_and_agent
