@@ -47,3 +47,4 @@ tls tls_rejects_untrusted_ca
 tls tls_rejects_wrong_certificate_name
 tls tls_requires_clock
 tls tls_requires_entropy
+ethernet ethernet_arp_icmp_udp_tcp
