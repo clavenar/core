@@ -307,7 +307,15 @@ def verify_report(confirmed, expected, report, trials, boots=None):
         raise ValueError("rank report has missing or extra trials")
     machines = set()
     for trial, receipt in zip(trials, entries, strict=True):
-        score = receipt["score"]
+        selected = report.get("input")
+        if selected is None:
+            value = receipt["score"]
+            workload_matches = receipt["counts"] == list(trial.counts)
+            minimum, maximum = -(2**31), 2**31 - 1
+        else:
+            value = receipt["word_count"]
+            workload_matches = receipt["input"] == selected
+            minimum, maximum = 0, 20
         machine = receipt["machine_id"]
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
@@ -315,14 +323,13 @@ def verify_report(confirmed, expected, report, trials, boots=None):
                 or boot is not None and (receipt.get("kernel_sha256") != boot["kernel_sha256"]
                                          or initrd is not None and initrd != boot["initrd_sha256"])):
             raise ValueError("rank report boot inputs differ from the approved release")
-        if (type(score) is not int or not -(2**31) <= score < 2**31
+        if (type(value) is not int or not minimum <= value <= maximum or not workload_matches
                 or not isinstance(machine, str) or not re.fullmatch(r"[a-f0-9]{32}", machine) or machine in machines
                 or receipt["name"] != trial.name or receipt["bundle_sha256"] != trial.bundle_sha256
                 or receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
-                or receipt["counts"] != list(trial.counts)
                 or type(receipt["guest_cpu_ns"]) is not int or receipt["guest_cpu_ns"] <= 0
                 or not DIGEST.fullmatch(receipt["kernel_sha256"])
-                or receipt["result_sha256"] != sha256(score.to_bytes(4, "little", signed=True)).hexdigest()):
+                or receipt["result_sha256"] != sha256(value.to_bytes(4, "little", signed=True)).hexdigest()):
             raise ValueError("rank report trial attribution differs")
         machines.add(machine)
     if confirmed["comparisons"] != compare(entries):
@@ -398,8 +405,8 @@ def main():
     ) if path is not None}
     try:
         plan_sha256, trials, declared, selected = read_plan(options.plan)
-        if selected is not None and (options.verify_report or options.merge_report):
-            raise ValueError("this launcher executes version 2 plans locally")
+        if selected is not None and options.merge_report:
+            raise ValueError("verify individual file experiment reports before merging")
         if selected is None and options.tree_from_machine is not None:
             raise ValueError("--tree-from-machine requires a version 2 file plan")
         source = admit_file(options.tree_from_machine, selected) if selected is not None and options.output else None
