@@ -141,6 +141,19 @@ def measure_restored_file(bundle, scratch, name, tree_options, boot_options):
     return metrics
 
 
+def verify_protected_firmware_measurement(bundle, scratch, options, boot_options, metrics):
+    metric = "words" if "words" in metrics else "bytes"
+    protected = managed(bundle, scratch / "managed-uefi-protected", "measure-input",
+                        *options, *boot_options, "--tree-file", "/work/note.txt",
+                        "--input-metric", metric, "--private-input-result")
+    goal = protected["goal"]
+    if (protected["storage"]["state"] != "unchanged" or goal["result_visibility"] != "guest-only"
+            or goal["input_sha256"] != metrics[metric]["input_sha256"]
+            or {"expected_result_sha256", "result_sha256", "measured_words", "measured_bytes"} & goal.keys()):
+        raise ValueError("the managed firmware boot did not keep its private result inside the guest")
+    return {"metric": metric, "input_sha256": goal["input_sha256"], "result_visibility": goal["result_visibility"]}
+
+
 def recover_managed_tree(bundle, scratch, source, approval, *boot_options, name):
     tree = approval["tree"]
     frozen = (source / "tree.img").read_bytes()
@@ -152,12 +165,15 @@ def recover_managed_tree(bundle, scratch, source, approval, *boot_options, name)
             or (source / "tree.img").read_bytes() != frozen):
         raise ValueError("managed UEFI recovery differs from the approved read-only journal")
     metrics = measure_restored_file(bundle, scratch, name, options, boot_options)
-    return {"tree_sha256": tree["sha256"], "batch_sha256": tree["batch_sha256"], "file_measurements": metrics,
+    report = {"tree_sha256": tree["sha256"], "batch_sha256": tree["batch_sha256"], "file_measurements": metrics,
             "producer": approval["restored_from"]["source_machine_id"],
             "approved_source": approval["machine_id"], "consumer": recovered["machine_id"],
             "backup_sha256": approval["restored_from"]["backup_sha256"],
             "architecture": recovered["architecture"], "kernel_sha256": recovered["kernel_sha256"],
             "medium": recovered.get("firmware", {}).get("medium", "direct")}
+    if boot_options and metrics:
+        report["protected_measurement"] = verify_protected_firmware_measurement(bundle, scratch, options, boot_options, metrics)
+    return report
 
 
 def verify_media(directory, code, initial_variables, revision=None, *,
