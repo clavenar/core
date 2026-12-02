@@ -10,13 +10,13 @@ from host_json import decode_json
 
 from machine_artifact import (
     TREE_MAX_BYTES, approved_tree, image_inventory, install_verified, latest_tree, pruned_tree_image, retain_tree,
-    tree_receipt, upgraded_tree_image,
+    organizer_publication, tree_receipt, upgraded_tree_image, verified_organizer_publication,
 )
 from machine_record import MachineRecord, runtime_directory
 
 
 STORAGE_RECEIPT = ("state", "generation", "checksum", "revision", "batch_sha256")
-MAX_BACKUP_BYTES = 4 * ((TREE_MAX_BYTES + 2) // 3) + 2048
+MAX_BACKUP_BYTES = 4 * ((TREE_MAX_BYTES + 2) // 3) + 4096
 TREE_RECEIPT = ("generation", "checksum", "revision", "batch_sha256", "bytes", "sha256", "files")
 
 
@@ -25,9 +25,11 @@ def load_tree_backup(path, pin):
     if sha256(encoded).hexdigest() != pin:
         raise ValueError("tree backup SHA-256 mismatch")
     document = decode_json(encoded)
-    if (not isinstance(document, dict)
-            or set(document) != {"schema", "source_machine_id", "storage", "tree", "image_base64"}
-            or type(document["schema"]) is not int or document["schema"] != 1
+    schema = document.get("schema") if isinstance(document, dict) else None
+    fields = {"schema", "source_machine_id", "storage", "tree", "image_base64"}
+    if schema == 2:
+        fields.add("publication")
+    if (type(schema) is not int or schema not in (1, 2) or set(document) != fields
             or not isinstance(document["source_machine_id"], str)
             or not re.fullmatch(r"[a-f0-9]{32}", document["source_machine_id"])):
         raise ValueError("unrecognized native tree backup")
@@ -44,13 +46,18 @@ def load_tree_backup(path, pin):
             or any(type(value) is not type(tree[key]) or value != tree[key] for key, value in verified.items())
             or any(type(storage[key]) is not type(verified[key]) for key in STORAGE_RECEIPT if key != "state")):
         raise ValueError("native tree backup receipt differs from the journal")
+    if schema == 2:
+        verified_organizer_publication(image, document["publication"])
     return image, document
 
 
 def verify_tree_backup(path, pin):
     image, document = load_tree_backup(path, pin)
-    return {"backup_sha256": pin, "source_machine_id": document["source_machine_id"],
-            "tree": document["tree"], **image_inventory(image)}
+    result = {"backup_sha256": pin, "source_machine_id": document["source_machine_id"],
+              "tree": document["tree"], **image_inventory(image)}
+    if document["schema"] == 2:
+        result["publication"] = document["publication"]
+    return result
 
 
 def retain_offline_tree(directory, image, storage, transport, review_ms, **provenance):
@@ -99,6 +106,9 @@ def backup_tree(directory, digest, output):
         "tree": {key: machine["tree"][key] for key in TREE_RECEIPT},
         "image_base64": b64encode(image).decode("ascii"),
     }
+    publication = organizer_publication(image, machine)
+    if publication is not None:
+        document.update(schema=2, publication=publication)
     encoded = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
     pin = sha256(encoded).hexdigest()
 

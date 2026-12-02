@@ -620,26 +620,67 @@ def image_inventory(image):
     return inventory
 
 
+def verified_organizer_publication(image, publication):
+    fields = {"schema", "machine_id", "source_path", "path", "sha256", "batch_sha256",
+              "revision", "network", "launch"}
+    if (not isinstance(publication, dict) or set(publication) - {"release"} != fields
+            or type(publication["schema"]) is not int or publication["schema"] != 1
+            or not text_matches(publication["machine_id"], r"[a-f0-9]{32}")):
+        raise ValueError("unrecognized native organizer publication")
+    source, path = publication["source_path"], publication["path"]
+    for name in (source, path):
+        if not text_matches(name, r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}"):
+            raise ValueError("the organizer publication has an invalid workspace path")
+    record = latest_tree(image)
+    if record is None:
+        raise ValueError("the organizer publication requires a committed tree")
+    latest = record.contents
+    data = latest.files.get(path.encode("ascii"))
+    if (source == path or source.encode("ascii") in latest.files or data is None
+            or sha256(data).hexdigest() != publication["sha256"]
+            or latest.batch_digest != publication["batch_sha256"]
+            or type(publication["revision"]) is not int or latest.revision != publication["revision"]):
+        raise ValueError("the organizer publication differs from its reviewed tree")
+    network = publication["network"]
+    if (not isinstance(network, dict)
+            or set(network) != {"peer", "peer_policy_sha256", "reply_sha256", "request_id",
+                                "tx_bytes", "rx_bytes", "tx_limit", "rx_limit"}
+            or network["peer"] not in ("primary", "secondary", "tertiary", "quaternary")
+            or not text_matches(network["request_id"], r"0x[0-9a-f]{16}")
+            or not all(text_matches(network[key], r"[a-f0-9]{64}") for key in ("peer_policy_sha256", "reply_sha256"))
+            or not all(type(network[key]) is int for key in ("tx_bytes", "rx_bytes", "tx_limit", "rx_limit"))
+            or not 0 < network["tx_bytes"] <= network["tx_limit"] <= 32768
+            or not 0 < network["rx_bytes"] <= network["rx_limit"] <= 32768):
+        raise ValueError("invalid native organizer network provenance")
+    launch = publication["launch"]
+    roles = {"child_id", "search_helper", "reviewer_id", "monitor_id"}
+    if (not isinstance(launch, dict) or set(launch) != roles | {"goal_id"}
+            or not all(text_matches(handle, r"0x[0-9a-f]{16}") for handle in launch.values())
+            or len({launch[key] for key in roles}) != len(roles)):
+        raise ValueError("the native publication requires distinct observed guest roles")
+    if "release" in publication:
+        release = publication["release"]
+        pins = {"manifest_sha256", "plan_sha256", "kernel_sha256", "initrd_sha256"}
+        if (not isinstance(release, dict) or set(release) - {"worker_sha256"} != pins | {"architecture"}
+                or release["architecture"] not in ("rv64", "amd64")
+                or not all(text_matches(value, r"[a-f0-9]{64}")
+                           for key, value in release.items() if key != "architecture")):
+            raise ValueError("invalid native organizer release provenance")
+    return publication
+
+
+def text_matches(value, pattern):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
 def organizer_publication(image, machine):
     goal = machine.get("goal", {})
     if (machine.get("transport") != "native-network" or goal.get("definition") != "native-organize"
             or "input_sha256" not in goal):
         return None
-    path = goal["publication_path"]
-    source = goal["source_path"]
-    for name in (source, path):
-        if not isinstance(name, str) or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", name):
-            raise ValueError("the organizer publication has an invalid workspace path")
-    latest = latest_tree(image).contents
-    contents = latest.files.get(path.encode("ascii"))
-    if (source == path or source.encode("ascii") in latest.files or contents is None
-            or sha256(contents).hexdigest() != goal["input_sha256"]
-            or latest.batch_digest != goal["batch_sha256"]
-            or latest.revision != goal["publication_revision"]):
-        raise ValueError("the organizer publication differs from its reviewed tree")
-    publication = {"schema": 1, "machine_id": machine["machine_id"], "source_path": source,
-                   "path": path, "sha256": goal["input_sha256"], "batch_sha256": latest.batch_digest,
-                   "revision": latest.revision}
+    publication = {"schema": 1, "machine_id": machine["machine_id"], "source_path": goal["source_path"],
+                   "path": goal["publication_path"], "sha256": goal["input_sha256"],
+                   "batch_sha256": goal["batch_sha256"], "revision": goal["publication_revision"]}
     if "definition_sha256" in goal:
         release = {"architecture": machine["architecture"],
                    "manifest_sha256": machine["release"]["manifest_sha256"],
@@ -652,16 +693,12 @@ def organizer_publication(image, machine):
                "reply_sha256": goal["reply_sha256"], "request_id": goal["network_request"],
                "tx_bytes": goal["network_tx"], "rx_bytes": goal["network_rx"],
                "tx_limit": goal["tx_limit"], "rx_limit": goal["rx_limit"]}
-    if (goal["operation"] != "mcp-call" or goal["network_reply_sha256"] != network["reply_sha256"]
-            or not 0 < network["tx_bytes"] <= network["tx_limit"]
-            or not 0 < network["rx_bytes"] <= network["rx_limit"]):
+    if goal["operation"] != "mcp-call" or goal["network_reply_sha256"] != network["reply_sha256"]:
         raise ValueError("the native publication differs from its approved MCP result or allowance")
     publication["network"] = network
     launch = {key: goal[key] for key in ("goal_id", "child_id", "search_helper", "reviewer_id", "monitor_id")}
-    if len({launch[key] for key in ("child_id", "search_helper", "reviewer_id", "monitor_id")}) != 4:
-        raise ValueError("the native publication requires distinct observed guest roles")
     publication["launch"] = launch
-    return publication
+    return verified_organizer_publication(image, publication)
 
 
 def tree_inventory(directory, digest):
