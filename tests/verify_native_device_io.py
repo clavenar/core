@@ -13,7 +13,7 @@ from test_qemu_guest_only import QemuShell
 from boot_images import digest_argument
 from qemu_monitor import block_stats, qmp_session
 from qemu_native import machine
-from verify_native_pair import release, require
+from verify_native_pair import pause_search, release, require
 
 COUNTERS = (
     "rd_bytes", "wr_bytes", "rd_operations", "wr_operations", "flush_operations",
@@ -95,6 +95,15 @@ def measure_publication(package, disk, accelerator, *, extended=False):
             "journal_sha256": sha256(frozen).hexdigest()}
 
 
+
+def measure_checkpoint(package, disk, accelerator):
+    package.new_checkpoint(disk)
+    with measured_boot(package, disk, accelerator) as (guest, qmp, _):
+        _, paused = measure(qmp, lambda: pause_search(guest))
+        require_persisted(paused, "paused checkpoint")
+    return {"pause": paused, "journal_sha256": sha256(disk.read_bytes()).hexdigest()}
+
+
 def verify(directory, approved, accelerator):
     package = release(directory, approved)
     qemu = machine(package.arch, accelerator)[0]
@@ -104,6 +113,7 @@ def verify(directory, approved, accelerator):
             "compact": measure_publication(package, root / "compact.img", accelerator),
             "extended": measure_publication(package, root / "extended.img", accelerator, extended=True),
         }
+        checkpoint = measure_checkpoint(package, root / "checkpoint.img", accelerator)
     return {
         "schema": 1, "revision": package.metadata["git_revision"],
         "core_version": package.metadata["kernel_version"], "architecture": package.arch,
@@ -111,6 +121,7 @@ def verify(directory, approved, accelerator):
         "kernel_sha256": package.kernel_sha256, "initrd_sha256": package.initrd_sha256,
         "qemu_version": check_output([qemu, "--version"], text=True).splitlines()[0],
         "clock": "host_monotonic_ns", "block_cache": "writeback", "publication": publication,
+        "checkpoint": checkpoint,
     }
 
 
