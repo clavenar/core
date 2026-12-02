@@ -12,21 +12,26 @@ sys.path.insert(0, str(PLATFORM))
 from boot_bundle import read_limited
 from host_json import decode_json
 from native_policy import CASES
+from qemu_artifacts import policy_cases_sha256
 
 IDENTITY = ("revision", "core_version", "abi_version", "abi_source_sha256")
 MATRIX = {("rv64", "tcg"), ("amd64", "tcg")}
 
 
-def verified_report(path, expected):
+def verified_report(path, expected, expected_cases):
     raw = read_limited(path, 32768)
     if sha256(raw).hexdigest() != expected:
         raise ValueError("native policy receipt differs from its manifest pin")
     report = decode_json(raw)
     if (not isinstance(report, dict)
             or set(report) != {"schema", *IDENTITY, "architecture", "accelerator", "base_kernel_sha256", "cases"}
-            or type(report["schema"]) is not int or report["schema"] != 1
-            or report["cases"] != list(CASES)):
-        raise ValueError("native policy receipt has an unexpected schema or case set")
+            or type(report["schema"]) is not int or report["schema"] != 1):
+        raise ValueError("native policy receipt has an unexpected schema")
+    cases = report["cases"]
+    if (not isinstance(cases, list) or not cases
+            or any(not isinstance(case, str) or re.fullmatch(r"[a-z0-9_]+", case) is None for case in cases)
+            or len(set(cases)) != len(cases) or policy_cases_sha256(cases) != expected_cases):
+        raise ValueError("native policy receipt has an unexpected case set")
     for key, pattern in (("revision", r"[0-9a-f]{40}"), ("core_version", r"[0-9]+\.[0-9]+\.[0-9]+"),
                          ("abi_version", r"[0-9]+\.[0-9]+\.[0-9]+"), ("abi_source_sha256", r"[0-9a-f]{64}"),
                          ("base_kernel_sha256", r"[0-9a-f]{64}")):
@@ -35,11 +40,12 @@ def verified_report(path, expected):
     return report
 
 
-def qualify(artifacts, *, revision=None, require_kvm=False):
+def qualify(artifacts, *, revision=None, require_kvm=False, expected_cases=None):
+    case_set = expected_cases if expected_cases is not None else policy_cases_sha256(CASES)
     identities = []
     platforms = {}
     for path, pin in artifacts:
-        report = verified_report(path, pin)
+        report = verified_report(path, pin, case_set)
         platform = (report["architecture"], report["accelerator"])
         if (platform not in MATRIX | {("amd64", "kvm")} or platform in platforms):
             raise ValueError("unexpected or repeated native policy platform")
@@ -52,7 +58,7 @@ def qualify(artifacts, *, revision=None, require_kvm=False):
     required = MATRIX | ({("amd64", "kvm")} if require_kvm else set())
     if not required <= platforms.keys():
         raise ValueError("native policy receipts do not cover the required platform matrix")
-    return {**identities[0], "cases": len(CASES),
+    return {**identities[0], "cases": len(report["cases"]), "case_set_sha256": case_set,
             "platforms": [platforms[key] for key in sorted(platforms)]}
 
 
@@ -61,10 +67,12 @@ def main():
     parser.add_argument("--receipt", metavar=("FILE", "SHA256"), nargs=2, action="append", required=True)
     parser.add_argument("--revision")
     parser.add_argument("--require-kvm", action="store_true")
+    parser.add_argument("--case-set-sha256", help="approve an archived conformance roster")
     args = parser.parse_args()
     try:
         report = qualify(((Path(path), pin) for path, pin in args.receipt),
-                         revision=args.revision, require_kvm=args.require_kvm)
+                         revision=args.revision, require_kvm=args.require_kvm,
+                         expected_cases=args.case_set_sha256)
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
     print(json.dumps(report, sort_keys=True))
