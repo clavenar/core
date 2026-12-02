@@ -127,6 +127,16 @@ impl Delegation {
         })
     }
 
+    pub fn recover(&self, id: &str, identity: &DomainIdentity) -> io::Result<Option<Domain>> {
+        let path = self.parent.join(format!("clv-goal-{id}"));
+        match DomainIdentity::read(&path) {
+            Ok(current) if &current == identity => Ok(Some(Domain { path })),
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn create(&self, id: &str) -> io::Result<Domain> {
         let path = self.parent.join(format!("clv-goal-{id}"));
         fs::create_dir(&path)?;

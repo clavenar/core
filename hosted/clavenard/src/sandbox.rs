@@ -1,6 +1,6 @@
 //! Launch the operator-pinned Linux worker in a private namespace.
 
-use crate::cgroup::{Delegation, Domain, ResourceLimits, ResourceUsage};
+use crate::cgroup::{Delegation, Domain, DomainIdentity, ResourceLimits, ResourceUsage};
 use crate::linux_elf;
 use crate::seccomp::SyscallProfile;
 use crate::tool_ledger::ToolEvidence;
@@ -237,6 +237,17 @@ impl Sandbox {
 
     pub fn limits(&self) -> Option<ResourceLimits> {
         self.info.limits
+    }
+
+    pub fn recover_domain(
+        &self,
+        id: &str,
+        identity: &DomainIdentity,
+    ) -> io::Result<Option<Domain>> {
+        match &self.delegation {
+            Some(delegation) => delegation.recover(id, identity),
+            None => Ok(None),
+        }
     }
 
     pub fn prepare_domain(&self, id: &str) -> io::Result<Option<Domain>> {

@@ -168,6 +168,13 @@ impl Goals {
                 let mut input = stored.input;
                 let mut changed = false;
                 if summary.state == GoalState::Running {
+                    if let (Some(sandbox), Some(identity)) =
+                        (&sandbox, store.worker_domain(&summary.id)?)
+                        && let Some(domain) =
+                            sandbox.recover_domain(summary.id.as_str(), &identity)?
+                    {
+                        domain.drain()?;
+                    }
                     summary.state = GoalState::Interrupted;
                     summary.outcome = Some(GoalState::Interrupted);
                     summary.exit_code = None;

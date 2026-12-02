@@ -13,7 +13,7 @@ use crate::publication::{self, Publication, PublicationRoot, PublicationState};
 use crate::reflex::{self, ActionState, GrantObservation, Metrics, Rule, Watch, WatchChange};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -127,6 +127,23 @@ impl Store {
             });
         }
         Ok(goals)
+    }
+
+    pub fn worker_domain(&self, id: &GoalId) -> io::Result<Option<DomainIdentity>> {
+        let record: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT identity FROM worker_domains WHERE goal_id=?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        record
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(io::Error::other)
     }
 
     pub fn admit(

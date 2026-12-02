@@ -1153,6 +1153,35 @@ class SandboxTest(unittest.TestCase):
                 self.assertEqual(database.execute("SELECT count(*) FROM worker_domains").fetchone()[0], 0)
             self.assertFalse(domain.exists())
 
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_restart_removes_the_interrupted_workers_recorded_domain(self):
+        state = self.runtime / "state"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1,
+            "launcher": LAUNCHER,
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+            "arguments": ["spin"],
+            "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 50},
+        }))
+        membership = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
+        parent = (Path("/sys/fs/cgroup") / membership).parent
+        args = ("--state", state, "--sandbox", profile)
+        with serve(self.runtime, *args) as daemon:
+            goal = create(self.runtime, timeout_ms=3000)
+            require(self.runtime, "goal-start", "goal", id=goal)
+            domain = parent / f"clv-goal-{goal}"
+            self.assertIn("populated 1", (domain / "cgroup.events").read_text())
+            daemon.kill()
+            daemon.wait(timeout=3)
+        self.assertTrue(domain.exists())
+        with serve(self.runtime, *args):
+            recovered = require(self.runtime, "goal-status", "goal", id=goal)["goal"]
+            self.assertEqual(recovered["state"], "interrupted")
+            self.assertFalse(domain.exists())
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            self.assertEqual(database.execute("SELECT count(*) FROM worker_domains").fetchone()[0], 0)
+
     def test_staged_publication_binds_output_and_keeps_the_destination_empty(self):
         exports = self.runtime / "exports"
         self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
