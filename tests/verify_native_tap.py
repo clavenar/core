@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms" / "qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
-from boot_bundle import boot_bundle, verify_release_files
+from boot_bundle import boot_bundle
 from machine_goal import NATIVE_FAILURE_REPLIES, NATIVE_ORGANIZER_GOAL
 from native_tap import tap_name
 
@@ -22,14 +22,10 @@ def status(*options):
     return json.loads(result.stdout)
 
 
-def boot_options(directory, pin, accel, receipt):
-    arch, _, _, _, _, release = boot_bundle(directory, pin)
-    if "native_network" not in release:
-        raise ValueError("the acceptance requires a measured native TLS profile")
-    options = ["--bundle", directory, "--bundle-sha256", pin, "--standalone",
-               "--accel", accel if arch == "amd64" else "tcg", "--lease-ms", "15000",
-               "--machine-dir", receipt]
-    return arch, release, options
+def boot_options(bundle, accel, receipt):
+    return ["--bundle", bundle.directory, "--bundle-sha256", bundle.identity["manifest_sha256"],
+            "--standalone", "--accel", accel if bundle.arch == "amd64" else "tcg",
+            "--lease-ms", "15000", "--machine-dir", receipt]
 
 
 def verify_tiny_allowance(options, directory, request, tap, peer, reply, definition, persistence):
@@ -231,23 +227,12 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
                 recover_backup=False, organizer=False, hosted=None, progress=True):
     if organizer and failure:
         raise ValueError("the organizer check expects a successful publication")
-    hosted_identity = None
-    if hosted is not None:
-        if not organizer:
-            raise ValueError("Hosted measurement requires the native organizer check")
-        from verify_deployment_release import check_identity
-
-        bundle, pin, _ = hosted
-        natives = {"rv64": first, "amd64": second}
-        hosted_identity = check_identity(bundle, pin, natives["rv64"][0], natives["amd64"][0], revision,
-                                         rv64_pin=natives["rv64"][1], amd64_pin=natives["amd64"][1])
-        if hosted_identity["file_counter_sha256"] is None:
-            raise ValueError("the paired deployment lacks a measured file counter")
-    verify_release_files(*first)
-    verify_release_files(*second)
-    first_arch, _, _, _, _, left = boot_bundle(*first)
-    second_arch, _, _, _, _, right = boot_bundle(*second)
-    if {first_arch, second_arch} != {"rv64", "amd64"} or left["revision"] != right["revision"]:
+    if hosted is not None and not organizer:
+        raise ValueError("Hosted measurement requires the native organizer check")
+    first = boot_bundle(*first, verify_files=True)
+    second = boot_bundle(*second, verify_files=True)
+    left, right = first.identity, second.identity
+    if {first.arch, second.arch} != {"rv64", "amd64"} or left["revision"] != right["revision"]:
         raise ValueError("expected RV64 and AMD64 TLS bundles from the same commit")
     if revision is not None and left["revision"] != revision:
         raise ValueError("native TLS bundles differ from the requested commit")
@@ -260,15 +245,27 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
         for name in ("text_bytes", "text_words"):
             if left.get(name) != right.get(name):
                 raise ValueError(f"native organizer bundles must measure the same {name} module")
+    hosted_identity = None
+    if hosted is not None:
+        from verify_deployment_release import check_identity
+
+        bundle, pin, _ = hosted
+        rv64, amd64 = (first, second) if first.arch == "rv64" else (second, first)
+        hosted_identity = check_identity(bundle, pin, rv64.directory, amd64.directory, revision,
+                                         rv64_pin=rv64.identity["manifest_sha256"],
+                                         amd64_pin=amd64.identity["manifest_sha256"])
+        if hosted_identity["file_counter_sha256"] is None:
+            raise ValueError("the paired deployment lacks a measured file counter")
     reports = []
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
         for index, (source, target) in enumerate(((first, second), (second, first))):
             producer = root / f"producer-{index}"
             consumer = root / f"inspection-{index}"
-            arch, release, source_args = boot_options(*source, accel, producer)
-            target_arch, target_release, target_args = boot_options(*target, accel, consumer)
-            assert target_release["native_network"] == release["native_network"]
+            arch, target_arch = source.arch, target.arch
+            release, target_release = source.identity, target.identity
+            source_args = boot_options(source, accel, producer)
+            target_args = boot_options(target, accel, consumer)
             spec = root / f"request-{index}.json"
             expected = {"reply": reply} if failure is None else {"expected_failure": failure}
             definition = NATIVE_ORGANIZER_GOAL if organizer else "native-record-search"

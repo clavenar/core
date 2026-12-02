@@ -846,15 +846,17 @@ def main() -> int:
         if any((args.kernel, args.initrd, args.kernel_sha256, args.initrd_sha256)):
             parser.error("--bundle supplies the kernel, initrd and their digests")
         try:
-            arch, args.kernel, args.kernel_sha256, args.initrd, args.initrd_sha256, release = boot_bundle(
-                args.bundle, args.bundle_sha256)
+            bundle = boot_bundle(args.bundle, args.bundle_sha256)
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
-        if args.arch is not None and args.arch != arch:
+        release = bundle.identity
+        if args.arch is not None and args.arch != bundle.arch:
             parser.error("release target differs from the requested architecture")
-        if args.uefi_boot and (arch != "amd64" or "boot_media" not in release):
+        if args.uefi_boot and (bundle.arch != "amd64" or "boot_media" not in release):
             parser.error("--uefi-boot requires packaged AMD64 UEFI media")
-        args.arch = arch
+        args.arch = bundle.arch
+        args.kernel, args.kernel_sha256 = bundle.kernel, bundle.kernel_sha256
+        args.initrd, args.initrd_sha256 = bundle.initrd, bundle.initrd_sha256
     if args.native_tap is not None:
         if not (args.standalone and args.bundle_sha256 and release and release.get("native_network")):
             parser.error("--native-tap requires --standalone and a pinned native TLS bundle")

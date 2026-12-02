@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PLATFORM = ROOT / "platforms/qemu-riscv64-virt"
 sys.path.insert(0, str(PLATFORM))
 
-from boot_bundle import boot_bundle, verify_release_files
+from boot_bundle import boot_bundle
 from host_json import decode_json
 from machine_artifact import approved_tree_seed
 from machine_goal import public_rank_result
@@ -109,15 +109,15 @@ def approve(trials, bundles):
         if bundle is None:
             raise ValueError(f"{trial.arch} trials require a native bundle")
         if trial.arch not in checked:
-            pin, _ = verify_release_files(bundle, trial.bundle_sha256)
-            arch, _, kernel, _, initrd, release = boot_bundle(bundle, pin)
-            if arch != trial.arch:
+            native = boot_bundle(bundle, trial.bundle_sha256, verify_files=True)
+            if native.arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
             workload = "text_words" if trial.counts is None else "local_rank"
-            model = release.get(workload)
+            model = native.identity.get(workload)
             if model is None:
-                raise ValueError(f"{arch} release lacks the measured {workload} module")
-            checked[arch] = release | {"kernel_sha256": kernel, "initrd_sha256": initrd}
+                raise ValueError(f"{native.arch} release lacks the measured {workload} module")
+            checked[native.arch] = native.identity | {"kernel_sha256": native.kernel_sha256,
+                                                     "initrd_sha256": native.initrd_sha256}
             modules.add(model["sha256"])
         if trial.bundle_sha256 != checked[trial.arch]["manifest_sha256"]:
             raise ValueError("trials on one platform must use the approved release")

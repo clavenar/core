@@ -1,7 +1,9 @@
 """Resolve native boot inputs from a release checksum manifest."""
 
+from dataclasses import dataclass
 from hashlib import file_digest, sha256
 import os
+from pathlib import Path
 import re
 import stat
 
@@ -9,6 +11,20 @@ from host_json import decode_json
 from machine_artifact import EMPTY_EXTENDED_TREE
 from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_native import TARGETS
+
+
+@dataclass(frozen=True)
+class BootBundle:
+    """Boot paths and digests derived from the verified release metadata."""
+
+    directory: Path
+    arch: str
+    kernel: Path
+    kernel_sha256: str
+    initrd: Path
+    initrd_sha256: str
+    identity: dict
+    metadata: dict
 
 
 def read_limited(path, limit):
@@ -69,6 +85,16 @@ def verify_release_files(directory, expected=None):
     return manifest, sums
 
 
+def read_build_metadata(directory, expected_sha256):
+    raw = read_limited(directory / "build.json", 65536)
+    if sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("release metadata SHA-256 mismatch")
+    metadata = decode_json(raw)
+    if not isinstance(metadata, dict):
+        raise ValueError("invalid release metadata")
+    return metadata
+
+
 AMD64_UEFI_IMAGE = "clavenar-amd64-uefi.iso"
 
 
@@ -99,14 +125,13 @@ def portable_stdin_module(directory, metadata, sums, identifier):
     return {"name": name, "sha256": digest, "bytes": len(module)}
 
 
-def boot_bundle(directory, expected=None):
-    manifest, sums = release_measurements(directory, expected)
-    raw = read_limited(directory / "build.json", 65536)
-    if sha256(raw).hexdigest() != sums.get("build.json"):
-        raise ValueError("release metadata SHA-256 mismatch")
-    metadata = decode_json(raw)
-    if not isinstance(metadata, dict):
-        raise ValueError("invalid release metadata")
+def boot_bundle(directory, expected=None, *, verify_files=False):
+    """Resolve pinned boot inputs and retain the metadata that passed verification."""
+    if verify_files:
+        manifest, sums = verify_release_files(directory, expected)
+    else:
+        manifest, sums = release_measurements(directory, expected)
+    metadata = read_build_metadata(directory, sums.get("build.json"))
     arch = next((name for name, triple in TARGETS.items() if triple == metadata.get("target")), None)
     if arch is None or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(metadata.get("kernel_version"))):
         raise ValueError("unsupported release platform or version")
@@ -190,5 +215,13 @@ def boot_bundle(directory, expected=None):
         module = portable_stdin_module(directory, metadata, sums, identifier)
         if module is not None:
             release[identifier] = module
-    return (arch, directory / images[0], sums[images[0]], directory / "portable.cpio", sums["portable.cpio"],
-            release)
+    return BootBundle(
+        directory=directory,
+        arch=arch,
+        kernel=directory / images[0],
+        kernel_sha256=sums[images[0]],
+        initrd=directory / "portable.cpio",
+        initrd_sha256=sums["portable.cpio"],
+        identity=release,
+        metadata=metadata,
+    )

@@ -528,9 +528,10 @@ def machine_profile(bundle, expected, native, native_pin):
     if manifest is None:
         raise ValueError("the Hosted package lacks a measured Goal Machine launcher")
     native = native.resolve()
-    target, _, _, _, _, identity = boot_bundle(native, native_pin)
+    release = boot_bundle(native, native_pin)
     classifier = receipt["build"].get("portable_classifier_sha256")
-    if classifier is None or target != "amd64" or identity.get("local_rank", {}).get("sha256") != classifier:
+    if (classifier is None or release.arch != "amd64"
+            or release.identity.get("local_rank", {}).get("sha256") != classifier):
         raise ValueError("expected an AMD64 native bundle with the same measured classifier")
     return {"version": 2, "bridge": str(launcher), "bridge_sha256": digest(launcher),
             "launcher_manifest_sha256": manifest, "bundle": str(native), "bundle_sha256": native_pin,

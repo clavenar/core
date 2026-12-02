@@ -200,6 +200,11 @@ check retains the previous audit, restores its pinned pre-upgrade
 ledger when schemas differ, and reopens the preserved upgraded
 ledger. [Deployment verification](README.md#verify-one-deployment-revision) · [Native file trials](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines)
 
+The reproducible RV64 TLS bundle passed local standalone qualification.
+The published RV64 MCP job failed while linking the instrumented
+`claim-timeout` restart fixture at the 2 MiB boot limit. The RV64 guest
+suite and the paired native release check passed. [Published RV64 workflow](https://github.com/clavenar/core/actions/runs/46934970202)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

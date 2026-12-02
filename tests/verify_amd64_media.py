@@ -12,9 +12,9 @@ from subprocess import check_output
 from tempfile import TemporaryDirectory
 
 from test_amd64 import ROOT, boot_until, pci_disk
-from verify_native_pair import managed, owner_action, release, review_tree
+from verify_native_pair import Release, managed, owner_action, release, review_tree
 from machine_goal import public_rank_result
-from boot_bundle import boot_bundle, verify_release_files
+from boot_bundle import boot_bundle
 from boot_images import digest_argument, snapshot
 from uefi_media import verify_payloads
 from qemu_native import uefi_arguments
@@ -236,10 +236,10 @@ def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
                  managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None,
                  hosted=None, file_experiment=False, experiment_resources=False):
-    manifest, _ = verify_release_files(directory, manifest_sha256)
-    target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
-    metadata = json.loads((directory / "build.json").read_bytes())
-    if target != "amd64" or (revision and identity["revision"] != revision):
+    bundle = boot_bundle(directory, manifest_sha256, verify_files=True)
+    identity = bundle.identity
+    kernel_pin, initrd_pin = bundle.kernel_sha256, bundle.initrd_sha256
+    if bundle.arch != "amd64" or (revision and identity["revision"] != revision):
         raise ValueError("the UEFI bundle differs from its expected target or revision")
     media = identity.get("boot_media")
     if media is None:
@@ -272,7 +272,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             module = identity.get(identifier, {}).get("sha256")
             if module != build.get(field):
                 raise ValueError(f"the hosted firmware input profile differs for {identifier}")
-    banner = f"Clavenar kernel booted (v{metadata['kernel_version']})".encode()
+    banner = f"Clavenar kernel booted (v{identity['version']})".encode()
+    model = identity["local_rank"]
     with TemporaryDirectory(prefix="clavenar-uefi-") as scratch:
         scratch = Path(scratch)
         boot_image = snapshot(directory / media["file"], scratch / media["file"],
@@ -283,16 +284,15 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         code, initial_variables = firmware.path, variables.path
         checked = check_contents or managed_boot
         loader = verify_payloads(image, scratch, kernel_pin, initrd_pin) if checked else None
-        model_size = (directory / "text_rank.wasm").stat().st_size
         launch = (
-            f"agent run external --wasm-file text_rank.wasm --module-sha256 {metadata['local_rank_model_sha256']} "
+            f"agent run external --wasm-file {model['name']} --module-sha256 {model['sha256']} "
             "--fuel 32 4 1"
         )
         commands = (
             ("cat /hello.txt", b"Hello from RamFS"),
             ("ls /initrd", b"text_rank.wasm"),
-            (f"goal create --agent-sha256 {metadata['portable_worker_sha256']} --read-under /initrd "
-             f"--read-bytes {model_size} --reply-bytes 4", b"goal created"),
+            (f"goal create --agent-sha256 {model['worker_sha256']} --read-under /initrd "
+             f"--read-bytes {model['bytes']} --reply-bytes 4", b"goal created"),
             ("goal grant-file --directory /initrd", b"file granted"),
             (launch, b"child=0x"),
             ("wait external", b"external exited 0x0000000000000000"),
@@ -301,13 +301,13 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         )
         boot_media(image, code, initial_variables, scratch, banner, commands=commands)
         journal = verify_journal(image, code, initial_variables, scratch, banner,
-                                 directory / metadata["ramfs_journal_template"], usb_recovery=usb)
+                                 directory / bundle.metadata["ramfs_journal_template"], usb_recovery=usb)
         if usb:
             boot_media(image, code, initial_variables, scratch, banner, commands=commands, usb=True)
         managed_result = None
         managed_tree = None
         if managed_boot:
-            native = release(directory, manifest)
+            native = Release.from_bundle(bundle)
             managed_result = verify_managed_rank(native, scratch, identity, firmware, variables, loader,
                                                  kernel_pin, initrd_pin, usb=usb)
             published = publish_managed_tree(native, scratch, firmware, variables)
@@ -325,7 +325,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
                 measurements, origin = measure_firmware_input_in_hosted(hosted, scratch, restored, managed_tree)
                 managed_tree["hosted_file_measurements"] = measurements
                 managed_tree["hosted_input_source"] = origin
-    return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
+    return {"version": identity["version"], "revision": identity["revision"],
+            "manifest_sha256": identity["manifest_sha256"],
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
             "efi_loader_sha256": loader,

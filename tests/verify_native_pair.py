@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
-from boot_bundle import boot_bundle, verify_release_files
+from boot_bundle import boot_bundle
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
 
@@ -25,6 +25,11 @@ class Release(NamedTuple):
     directory: Path
     manifest_sha256: str
 
+    @classmethod
+    def from_bundle(cls, bundle):
+        return cls(bundle.arch, bundle.kernel, bundle.initrd, bundle.metadata,
+                   bundle.directory, bundle.identity["manifest_sha256"])
+
     def new_checkpoint(self, destination):
         name = self.metadata.get("local_checkpoint_template")
         initial = (self.directory / name).read_bytes() if name else b"CLVCHK01".ljust(3 * 512, b"\0")
@@ -36,10 +41,7 @@ class Release(NamedTuple):
 
 
 def release(directory, expected=None):
-    manifest, _ = verify_release_files(directory, expected)
-    arch, kernel, _, initrd, _, _ = boot_bundle(directory, manifest)
-    metadata = json.loads((directory / "build.json").read_bytes())
-    return Release(arch, kernel, initrd, metadata, directory, manifest)
+    return Release.from_bundle(boot_bundle(directory, expected, verify_files=True))
 
 
 def require(guest, command, expected):

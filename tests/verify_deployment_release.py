@@ -10,7 +10,7 @@ import sys
 
 from test_clavenard import ROOT
 from boot_images import digest_argument
-from boot_bundle import boot_bundle, verify_release_files
+from boot_bundle import boot_bundle
 
 sys.path.insert(0, str(ROOT / "xtask"))
 from hosted_release import verify_bundle
@@ -36,11 +36,11 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     abi = build.get("core_abi_version")
     identities = {}
     for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
-        pin, _ = verify_release_files(bundle, approved)
-        architecture, _, kernel, _, initrd, release = boot_bundle(bundle, pin)
+        native = boot_bundle(bundle, approved, verify_files=True)
+        release = native.identity
         if require_reproducible and release.get("rebuild_verified") is not True:
             raise ValueError(f"{expected} lacks an independently verified rebuild")
-        if architecture != expected:
+        if native.arch != expected:
             raise ValueError(f"{expected} bundle target differs")
         if (release["revision"] != revision or release["version"] != version
                 or release.get("local_rank", {}).get("sha256") != module):
@@ -51,12 +51,13 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} portable word counter differs from the Hosted release")
         if abi is not None and release.get("abi_version") != abi:
             raise ValueError(f"{expected} shared ABI differs from the Hosted release")
-        identities[architecture] = {"manifest_sha256": pin, "kernel_sha256": kernel,
-                                    "initrd_sha256": initrd}
+        identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
+                    "initrd_sha256": native.initrd_sha256}
         if "native_network" in release:
-            identities[architecture]["network"] = release["native_network"]
+            identity["network"] = release["native_network"]
         if "native_organizer" in release:
-            identities[architecture]["organizer_plan_sha256"] = release["native_organizer"]["plan_sha256"]
+            identity["organizer_plan_sha256"] = release["native_organizer"]["plan_sha256"]
+        identities[native.arch] = identity
     launcher_manifest = build.get("launcher_manifest_sha256")
     publication_backup = build.get("publication_backup")
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],

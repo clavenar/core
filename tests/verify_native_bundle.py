@@ -19,11 +19,11 @@ from test_qemu_guest_only import (
     build_external_probe, host_bridge,
     mcp_search_fixture, ollama_plan_fixture, shell_instruction_clock,
 )
-from boot_bundle import verify_release_files
+from boot_bundle import read_build_metadata, verify_release_files
 from qemu_artifacts import newc_archive
 
 
-def verify_managed_goal(bundle, directory, manifest):
+def verify_managed_goal(bundle, directory, manifest, *, local_rank):
     host = ROOT / "platforms/qemu-riscv64-virt/host_bridge.py"
     record = directory / "managed-machine"
     pins = ["--bundle", bundle, "--bundle-sha256", manifest]
@@ -62,7 +62,7 @@ def verify_managed_goal(bundle, directory, manifest):
     cancelled = run([sys.executable, host, "--cancel-machine", consumer], check=True, capture_output=True)
     assert json.loads(cancelled.stdout)["artifact"]["state"] == "revoked"
     assert not (consumer / "candidate.bin").exists() and (record / "approved.bin").read_bytes() == b"approved"
-    if "local_rank_model" in json.loads((bundle / "build.json").read_bytes()):
+    if local_rank:
         local = directory / "managed-local-rank"
         result = [sys.executable, host, *pins, "--machine-dir", local, "--lease-ms", "15000",
                   "--run-goal", "local-rank", "--standalone"]
@@ -136,8 +136,8 @@ def verify_revoked_machine(pins, directory, host):
 
 
 def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None, *, manifest_sha256=None):
-    manifest, _ = verify_release_files(bundle, manifest_sha256)
-    metadata = json.loads((bundle / "build.json").read_text())
+    manifest, sums = verify_release_files(bundle, manifest_sha256)
+    metadata = read_build_metadata(bundle, sums.get("build.json"))
     if metadata["target"] != TARGET or (revision and metadata["git_revision"] != revision):
         raise SystemExit("The bundle target or Git revision differs from the requested build.")
     abi_manifest = ROOT / "crates/clv-abi/Cargo.toml"
@@ -183,7 +183,7 @@ def verify(bundle, revision, ollama_model=None, ollama_port=11434, mcp_port=None
                 result = guest.command("wait external").splitlines()
                 assert b"external exited 0x000000000000002a" in result, result
 
-        verify_managed_goal(bundle, Path(directory), manifest)
+        verify_managed_goal(bundle, Path(directory), manifest, local_rank="local_rank_model" in metadata)
         target_dir = Path(directory) / "cargo"
         template = bundle / metadata["ramfs_journal_template"]
         journal = Path(directory) / "ramfs-work.img"

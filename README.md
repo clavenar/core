@@ -9,9 +9,10 @@ The goal owner can grant file access, set a deadline and limit CPU time,
 RamFS reads, replies and native HTTPS traffic in each direction.
 At goal creation the owner can require a separate supervisor to review a
 staged rename. The owner decides whether to publish it.
-A durable goal can save one or two reviewed files to a dedicated VirtIO block
-journal in one commit. A tree journal keeps up to four committed files and
-their ancestor directories across goals and restores them at boot.
+A durable goal can commit one or two reviewed file changes to a dedicated
+VirtIO block journal. The standard tree journal restores up to four saved
+files and their ancestor directories at boot. The extended format holds up
+to eight files. [Extended tree journal](docs/qemu-walkthroughs.md#use-the-eight-file-native-journal)
 [Try a required supervisor review](docs/qemu-walkthroughs.md#require-a-supervisor-review-before-commit) · [Persist a two-file batch](docs/qemu-walkthroughs.md#persist-two-renames-in-one-commit) · [Persist files across goals](docs/qemu-walkthroughs.md#persist-four-files-across-rename-goals) · [Persist a workspace rename](docs/qemu-walkthroughs.md#persist-a-reviewed-workspace-rename)
 
 `goal create --egress guest-only` blocks native HTTPS, host-broker requests,
@@ -445,8 +446,8 @@ For the full Phase 15 gate, add `--qualify-standalone` and
 approved TLS profile. Run in the namespace that owns the TAP with the
 approved MCP peer returning `Hello from MCP`. The gate checks both
 native checkpoint handoffs, the organizer's approved archive and its
-two refused publications on each producer. Cargo uses cached build
-dependencies for the native recovery fixtures in this mode.
+two refused publications on each producer. Populate Cargo's dependency
+cache before running the gate. Its native recovery fixtures build offline.
 [Standalone organizer walkthrough](docs/qemu-walkthroughs.md#run-and-recover-a-native-organizer-publication)
 
 ### Run a supervised Hosted goal
