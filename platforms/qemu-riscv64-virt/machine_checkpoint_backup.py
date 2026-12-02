@@ -57,22 +57,27 @@ def verify_native_backup(path, pin):
 
 def backup_native_checkpoint(directory, digest, output):
     image, source = native_checkpoint_seed(directory, digest)
+    origin = source.get("restored_from", source)
     document = {
         "schema": 1,
         "kind": "native-mcp-checkpoint",
-        "source": {key: source[key] for key in SOURCE_FIELDS},
+        "source": {key: origin[key] for key in SOURCE_FIELDS},
         "checkpoint": native_checkpoint_receipt(image),
         "image_base64": b64encode(image).decode("ascii"),
     }
     encoded = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+    pin = sha256(encoded).hexdigest()
+    if "restored_from" in source and source["restored_from"]["backup_sha256"] != pin:
+        raise ValueError("the restored checkpoint differs from its original backup")
 
     def confirm(path):
         if read_limited(path, len(encoded)) != encoded:
             raise ValueError("existing file differs from the requested native checkpoint backup")
 
     install_verified(output, encoded, confirm, 0o600)
-    return {"source_machine_id": source["machine_id"], "checkpoint_sha256": digest,
-            "backup_sha256": sha256(encoded).hexdigest()}
+    return {"source_machine_id": origin["machine_id"], "checkpoint_sha256": digest,
+            "backup_sha256": pin}
 
 
 def restore_native_backup(path, pin, directory):
