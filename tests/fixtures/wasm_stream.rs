@@ -11,6 +11,8 @@ unsafe extern "C" {
     fn fd_read(fd: u32, iovecs: *const Iovec, count: usize, used: *mut usize) -> i32;
     fn fd_tell(fd: u32, offset: *mut u64) -> i32;
     fn fd_write(fd: u32, iovecs: *const Iovec, count: usize, used: *mut usize) -> i32;
+    fn fd_sync(fd: u32) -> i32;
+    fn fd_datasync(fd: u32) -> i32;
 }
 
 #[unsafe(no_mangle)]
@@ -37,7 +39,11 @@ pub extern "C" fn run() -> i32 {
             return 28;
         }
         IOVEC.length = USED;
-        fd_write(1, &raw const IOVEC, 1, &raw mut USED)
+        let status = fd_write(1, &raw const IOVEC, 1, &raw mut USED);
+        if status != 0 {
+            return status;
+        }
+        fd_sync(1) | fd_datasync(1)
     }
 }
 
