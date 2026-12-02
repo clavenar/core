@@ -50,9 +50,17 @@ jobs:
           pin=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)
           python3 -B tests/verify_native_bundle.py "$bundle" --revision "$GITHUB_SHA" --manifest-sha256 "$pin"
           python3 -B tests/verify_amd64_media.py "$bundle" --revision "$GITHUB_SHA" --manifest-sha256 "$pin" \
-            --require-reproducible --check-contents --usb --managed --json
+            --require-reproducible --check-contents --usb --managed --json > target/amd64-uefi-acceptance.json
+          cat target/amd64-uefi-acceptance.json
           echo "path=$bundle" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$bundle")" >> "$GITHUB_OUTPUT"
+      - name: Upload the measured AMD64 firmware acceptance
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: amd64-uefi-acceptance-attempt-${{ github.run_attempt }}
+          path: target/amd64-uefi-acceptance.json
+          if-no-files-found: error
       - name: Upload the tested AMD64 boot bundle
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
