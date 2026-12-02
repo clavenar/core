@@ -1777,7 +1777,25 @@ class SandboxTest(unittest.TestCase):
                                      **options, review_sha256=digest), result)
             wrong_origin = require(self.runtime, "goal-grant-input", "error", id=target, data_hex="00ff0a")
             self.assertEqual(wrong_origin["code"], "invalid-state")
+            claimed_goal = create(self.runtime)
+            require(self.runtime, "goal-grant-publication-input", "goal-input",
+                    id=claimed_goal, source_goal=producer, review_sha256=digest)
+            require(self.runtime, "goal-pause", "goal", id=claimed_goal)
+            checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=claimed_goal)["checkpoint"]
+            self.assertEqual(checkpoint["manifest"]["input"]["publication"], evidence)
+            pin = checkpoint["sha256"]
+            claimed = require(self.runtime, "checkpoint-claim", "checkpoint",
+                              id=claimed_goal, generation=1, checkpoint_sha256=pin)["checkpoint"]["claim"]
+
         with serve(self.runtime, *args):
+            require(self.runtime, "goal-resume", "goal", id=claimed_goal, generation=1,
+                    checkpoint_sha256=pin, claim_id=claimed["id"])
+            direct = require(self.runtime, "goal-grant-input", "error", id=claimed_goal, data_hex="00ff0a")
+            self.assertEqual(direct["code"], "forbidden")
+            require(self.runtime, "goal-grant-publication-input", "goal-input",
+                    id=claimed_goal, source_goal=producer, review_sha256=digest)
+            require(self.runtime, "goal-start", "goal", id=claimed_goal)
+            self.assertEqual(await_outcome(self.runtime, claimed_goal)["state"], "succeeded")
             refused = require(self.runtime, "goal-grant-input", "error", id=target, data_hex="00ff0a")
             self.assertEqual(refused["code"], "forbidden")
             reissued = require(self.runtime, "goal-grant-publication-input", "goal-input",
