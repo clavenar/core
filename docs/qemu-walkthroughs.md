@@ -1039,7 +1039,7 @@ when the caller bound that descriptor. A closed descriptor returns
 `BADF` on later use. Captured bytes remain available after closing stdout.
 `fd_fdstat_get` describes the rights of each bound stream in a 24-byte
 Preview 1 record and charges 24 fuel units. The sealed stdin supports
-read and tell. Captured stdout supports write, sync and datasync.
+read, seek and tell. Captured stdout supports write, sync and datasync.
 `fd_sync` and `fd_datasync` return success on open, bound stdout because
 writes reach the capture buffer synchronously. An unbound, closed or
 other descriptor returns `BADF`. The capture stays inside the evaluation
@@ -1076,9 +1076,12 @@ SDK callers can also bind descriptor 0 through `parse_with_wasi` and
 `run_i32_with_wasi`. An explicit input slice supplies up to 64 bytes.
 `fd_read` checks up to four iovecs before writing to linear memory,
 charges fuel for each byte delivered, and returns zero bytes at EOF.
-`fd_tell` reports the number of bytes consumed from that sealed input in
-an eight-byte little-endian word. It validates the full result range and
-charges eight fuel units before writing the offset.
+`fd_tell` reports the sealed input's current position in an eight-byte
+little-endian word. `fd_seek` uses a signed 64-bit offset relative to the
+start, current position or end. Both validate the full result range and
+charge eight fuel units before writing the position. Seeking beyond the
+end leaves the next read at EOF. Seeking changes only the evaluation's
+position within the sealed input.
 
 Use `--wasi-stdin <relative-path>` after `--wasm-file <module>` to bind
 stdin to a file under the same directory grant. The module and stdin

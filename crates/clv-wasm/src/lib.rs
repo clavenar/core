@@ -112,30 +112,34 @@ impl EntryKind {
 
     fn accepts(self, signature: Signature) -> bool {
         match self {
-            Self::Function => signature.result,
-            Self::Command => signature.parameters == 0 && !signature.result,
+            Self::Function => {
+                signature.result && signature.parameters().iter().all(|&ty| ty == I32)
+            }
+            Self::Command => signature.arity == 0 && !signature.result,
         }
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Signature {
-    parameters: u8,
+    parameters: [OperandType; MAX_PARAMETERS],
+    arity: u8,
     result: bool,
 }
 
 impl Signature {
+    fn parameters(&self) -> &[OperandType] {
+        &self.parameters[..usize::from(self.arity)]
+    }
+
     fn read(types: &mut Reader<'_>) -> Result<Self, Error> {
         if types.byte()? != 0x60 {
             return Err(Error::UnsupportedModule);
         }
-        let parameters = types.count(MAX_PARAMETERS)?;
-        if types
-            .take(parameters)?
-            .iter()
-            .any(|&value_type| value_type != 0x7f)
-        {
-            return Err(Error::UnsupportedModule);
+        let arity = types.count(MAX_PARAMETERS)?;
+        let mut parameters = [I32; MAX_PARAMETERS];
+        for parameter in &mut parameters[..arity] {
+            *parameter = OperandType::decode(types.byte()?)?;
         }
         let result = match types.leb32(false)? {
             0 => false,
@@ -143,7 +147,8 @@ impl Signature {
             _ => return Err(Error::UnsupportedModule),
         };
         Ok(Self {
-            parameters: parameters as u8,
+            parameters,
+            arity: arity as u8,
             result,
         })
     }
@@ -342,7 +347,7 @@ impl Module {
                 let signature = *signatures[..type_count]
                     .get(signature_index)
                     .ok_or(Error::InvalidModule)?;
-                if (signature.parameters, signature.result) != import.signature() {
+                if (signature.parameters(), signature.result) != import.signature() {
                     return Err(Error::InvalidModule);
                 }
                 requires_memory |= import.requires_memory();
@@ -407,14 +412,18 @@ impl Module {
         for index in imported..function_count {
             let mut body = Reader(code.vector()?);
             let signature = decoded.functions[index].signature;
-            let locals = usize::from(signature.parameters) + parse_locals(&mut body)?;
+            let mut locals = [I32; MAX_PARAMETERS + MAX_LOCALS];
+            let parameters = signature.parameters();
+            locals[..parameters.len()].copy_from_slice(parameters);
+            let count =
+                parameters.len() + parse_locals(&mut body, &mut locals[parameters.len()..])?;
             let start = decoded.length as u8;
             let mut labels = [Label::new(0, false); MAX_NESTING + 1];
             labels[0] = Label::new(0, signature.result);
             parse_sequence(
                 &mut body,
                 &mut decoded,
-                locals,
+                &locals[..count],
                 &mut labels,
                 0,
                 signature.result,
@@ -591,7 +600,7 @@ impl Module {
             return Err(Error::MissingStdin);
         }
         let function = self.functions[self.entry];
-        if arguments.len() != usize::from(function.signature.parameters) {
+        if arguments.len() != usize::from(function.signature.arity) {
             return Err(Error::ArgumentCount);
         }
         let mut execution = Execution {
@@ -761,19 +770,13 @@ impl Module {
                 }
                 Instruction::Call(index) => {
                     let callee = self.functions[usize::from(index)];
-                    let input = depth - usize::from(callee.signature.parameters);
+                    let input = depth - usize::from(callee.signature.arity);
                     let arguments = &operands[input..depth];
                     let outcome = match callee.kind {
                         FunctionKind::Defined => {
                             self.run_function(callee, arguments, execution, frames)
                         }
-                        FunctionKind::Wasi(import) => {
-                            let mut values = [0; MAX_PARAMETERS];
-                            for (slot, &argument) in values.iter_mut().zip(arguments) {
-                                *slot = argument as i32;
-                            }
-                            import.call(&values[..arguments.len()], execution)
-                        }
+                        FunctionKind::Wasi(import) => import.call(arguments, execution),
                     }?;
                     let FunctionOutcome::Returned(value) = outcome else {
                         return Ok(outcome);
@@ -817,7 +820,7 @@ impl Module {
     }
 }
 
-fn parse_locals(body: &mut Reader<'_>) -> Result<usize, Error> {
+fn parse_locals(body: &mut Reader<'_>, locals: &mut [OperandType]) -> Result<usize, Error> {
     let groups = body.leb32(false)? as usize;
     if groups > MAX_LOCALS {
         return Err(Error::LimitExceeded);
@@ -825,13 +828,13 @@ fn parse_locals(body: &mut Reader<'_>) -> Result<usize, Error> {
     let mut total = 0usize;
     for _ in 0..groups {
         let count = body.leb32(false)? as usize;
-        if body.byte()? != 0x7f {
-            return Err(Error::UnsupportedModule);
-        }
-        total = total
+        let kind = OperandType::decode(body.byte()?)?;
+        let end = total
             .checked_add(count)
             .filter(|&count| count <= MAX_LOCALS)
             .ok_or(Error::LimitExceeded)?;
+        locals[total..end].fill(kind);
+        total = end;
     }
     Ok(total)
 }
@@ -850,14 +853,25 @@ impl Terminator {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum OperandType {
+    #[default]
     I32,
     I64,
     Unknown,
 }
 
 use OperandType::{I32, I64, Unknown};
+
+impl OperandType {
+    fn decode(value: u8) -> Result<Self, Error> {
+        match value {
+            0x7f => Ok(I32),
+            0x7e => Ok(I64),
+            _ => Err(Error::UnsupportedModule),
+        }
+    }
+}
 
 struct Operands {
     types: [OperandType; MAX_OPERANDS],
@@ -961,7 +975,7 @@ impl Label {
 fn parse_sequence(
     body: &mut Reader<'_>,
     module: &mut Module,
-    locals: usize,
+    locals: &[OperandType],
     labels: &mut [Label; MAX_NESTING + 1],
     nesting: usize,
     result: bool,
@@ -1086,11 +1100,7 @@ fn parse_sequence(
                     if body.leb32(false)? != 1 {
                         return Err(Error::UnsupportedModule);
                     }
-                    match body.byte()? {
-                        0x7f => I32,
-                        0x7e => I64,
-                        _ => return Err(Error::UnsupportedModule),
-                    }
+                    OperandType::decode(body.byte()?)?
                 } else {
                     Unknown
                 };
@@ -1104,7 +1114,6 @@ fn parse_sequence(
             }
             _ => {}
         }
-        const CALL_PARAMETERS: [OperandType; MAX_PARAMETERS] = [I32; MAX_PARAMETERS];
         let (instruction, inputs, result): (_, &[OperandType], _) = match opcode {
             0x01 => (Instruction::Nop, &[], None),
             0x10 => {
@@ -1114,21 +1123,27 @@ fn parse_sequence(
                     .ok_or(Error::InvalidModule)?;
                 (
                     Instruction::Call(index as u8),
-                    &CALL_PARAMETERS[..usize::from(callee.signature.parameters)],
+                    callee.signature.parameters(),
                     callee.signature.result.then_some(I32),
                 )
             }
             0x1a => (Instruction::Drop, &[Unknown], None),
             0x20..=0x22 => {
                 let index = body.leb32(false)? as usize;
-                if index >= locals {
-                    return Err(Error::InvalidModule);
-                }
+                let kind = locals.get(index).ok_or(Error::InvalidModule)?;
                 let index = index as u8;
                 match opcode {
-                    0x20 => (Instruction::LocalGet(index), &[], Some(I32)),
-                    0x21 => (Instruction::LocalSet(index), &[I32], None),
-                    _ => (Instruction::LocalTee(index), &[I32], Some(I32)),
+                    0x20 => (Instruction::LocalGet(index), &[], Some(*kind)),
+                    0x21 => (
+                        Instruction::LocalSet(index),
+                        core::slice::from_ref(kind),
+                        None,
+                    ),
+                    _ => (
+                        Instruction::LocalTee(index),
+                        core::slice::from_ref(kind),
+                        Some(*kind),
+                    ),
                 }
             }
             0x23 | 0x24 => {
@@ -1718,8 +1733,10 @@ mod tests {
         assert_eq!(eval_i32(&absent), Err(Error::InvalidModule));
         let overflow = module_with_locals(&[1, (MAX_LOCALS + 1) as u8, 0x7f], &[0x20, 0, 0x0b]);
         assert_eq!(eval_i32(&overflow), Err(Error::LimitExceeded));
-        let wrong_type = module_with_locals(&[1, 1, 0x7e], &[0x20, 0, 0x0b]);
+        let wrong_type = module_with_locals(&[1, 1, 0x7d], &[0x20, 0, 0x0b]);
         assert_eq!(eval_i32(&wrong_type), Err(Error::UnsupportedModule));
+        let wide = module_with_locals(&[1, 1, 0x7e], &[0x42, 42, 0x22, 0, 0xa7, 0x0b]);
+        assert_eq!(eval_i32(&wide), Ok(42));
     }
 
     #[test]
@@ -1737,9 +1754,14 @@ mod tests {
         let local = module_with_locals(&[1, 1, 0x7f], &[0x20, 1, 0x0b]);
         let local = with_parameters(local, &[0x7f]);
         assert_eq!(eval_i32_with_args(&local, &[7]), Ok(0));
-        let wrong_type = with_parameters(module(&[0x20, 0, 0x0b]), &[0x7e]);
+        let wrong_type = with_parameters(module(&[0x20, 0, 0x0b]), &[0x7d]);
         assert_eq!(
             eval_i32_with_args(&wrong_type, &[7]),
+            Err(Error::UnsupportedModule)
+        );
+        let wide_entry = with_parameters(module(&[0x20, 0, 0xa7, 0x0b]), &[0x7e]);
+        assert_eq!(
+            eval_i32_with_args(&wide_entry, &[7]),
             Err(Error::UnsupportedModule)
         );
         let overflow = with_parameters(module(&[0x20, 0, 0x0b]), &[0x7f; MAX_PARAMETERS + 1]);
