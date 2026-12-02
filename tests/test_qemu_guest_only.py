@@ -654,10 +654,10 @@ class GuestOnlyShellTest(unittest.TestCase):
                 audit = self.shell.command("goal audit --wasm")
                 self.assertIn(b"source=file args=1", audit)
                 self.assertIn(f"verified_module_bytes={len(module)}".encode(), audit)
-                if result == b"no message":
-                    self.assertIn(b"reply=stdout reply_bytes=8 queued=no", audit)
-                elif visible:
-                    self.assertIn(b"reply=stdout reply_bytes=8 queued=yes", audit)
+                queue = (b"queued=no collected=no" if result == b"no message"
+                         else b"queued=yes collected=yes")
+                self.assertIn(b"reply=protected " + queue, audit)
+                self.assertNotIn(b"reply_bytes=", audit)
                 self.assertNotIn(digest.encode(), audit)
                 self.assertNotIn(b"expected_sha256", audit)
                 self.assertNotIn(b"result_sha256=", audit)
