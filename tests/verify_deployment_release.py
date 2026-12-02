@@ -179,6 +179,28 @@ def check_standalone_inputs(report):
         raise ValueError("standalone qualification requires the paired Hosted native file profiles")
 
 
+def check_standalone_results(report):
+    acceptance = report["acceptance"]
+    runs = acceptance["native_organizer"]
+    if len(runs) != 2 or {(row["producer"], row["consumer"]) for row in runs} != {("rv64", "amd64"), ("amd64", "rv64")}:
+        raise ValueError("standalone qualification requires both native organizer directions")
+    for run in runs:
+        origin = run["hosted_input_source"]
+        if (run["file_measurement"] != run["hosted_file_measurement"]
+                or run["file_word_measurement"] != run["hosted_word_measurement"]
+                or origin["backup_sha256"] != run["backup_sha256"]
+                or origin["tree_sha256"] != run["tree_sha256"]
+                or run["private_word_measurement"]["result_visibility"] != "guest-only"):
+            raise ValueError("the restored standalone organizer file differs from its paired measurements")
+        refusals = run["refusals"]
+        if (set(refusals) != {"transmit_limit", "local_miss"}
+                or refusals["transmit_limit"]["tx_limit"] != 1
+                or any((item["state"], item["storage"], item["artifact"]) != ("failed", "discarded", "unavailable")
+                       for item in refusals.values())
+                or len({item["machine_id"] for item in refusals.values()}) != len(refusals)):
+            raise ValueError("the standalone organizer did not confirm both publication refusals")
+
+
 def run_acceptance(report, options):
     from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
@@ -329,6 +351,8 @@ def main():
             check_standalone_inputs(report)
         if options.bubblewrap is not None:
             report["acceptance"] = run_acceptance(report, options)
+        if options.qualify_standalone:
+            check_standalone_results(report)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
