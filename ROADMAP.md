@@ -205,6 +205,23 @@ The published RV64 MCP job failed while linking the instrumented
 `claim-timeout` restart fixture at the 2 MiB boot limit. The RV64 guest
 suite and the paired native release check passed. [Published RV64 workflow](https://github.com/clavenar/core/actions/runs/46934970202)
 
+## Core 0.8.199 qualification
+
+The release check binds the reproducible RV64, AMD64 and Hosted
+packages to one source revision, ABI source digest and shared policy
+roster. It runs the standalone organizer over Linux TAP under both
+AMD64 accelerators and confirms protected journal recovery. The same
+pinned deployment checks the offline WASI stream and classifier,
+managed AMD64 optical and USB UEFI boot, Hosted KVM, and the systemd
+upgrade and rollback between ledger schemas 14 and 15.
+
+Two independent shards measure the same restored firmware archive twice
+per platform. The verifier checks the six result digests, the exact
+machine receipts and the Linux cgroup accounting. This qualification
+covers QEMU and Linux on one host. Physical boards, new accelerators
+and multi-host operations require separate evidence.
+[Deployment verifier](README.md#verify-one-deployment-revision) · [Measured file plans](docs/qemu-walkthroughs.md#measure-an-approved-file-across-native-machines)
+
 ## v0.8 hardening
 
 Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64
@@ -250,7 +267,7 @@ fixture where needed. [Native policy verifier](tests/verify_native_policy.py)
 | 16 · Information flow | Guest-only goals protect file names, output and completion details and refuse publication. Offline goals deny external calls and keep local checkpoint recovery and independently reviewed publication available. Hosted records the offline policy in the goal, checkpoint and audit. | [Guest-only goal](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Publication denial](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Egress audit](docs/native-syscall-abi.md#egress-denial-audit) |
 | 17 · AMD64 conformance | RV64 TCG, AMD64 TCG and AMD64 KVM run the same 152 policy cases. Paired releases transfer protected search checkpoints and reviewed file trees in both directions. The deployment verifier binds the case roster and ABI sources to the approved revision. | [Native release interoperability](docs/qemu-walkthroughs.md#exchange-journals-between-native-releases) |
 | 18 · Portable execution | Both native targets and Hosted run the shared integer Wasm interpreter. Paired packages execute the same pinned WASI stream with sealed stdin and bounded stdout, verify fuel rejection and compare results. The classifier and file counters run under measured virtual configurations. Physical boards and accelerators remain open. | [Portable worker](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf) · [Wasm audit](docs/native-syscall-abi.md#webassembly-launch-audit) |
-| 19 · Native experiments | Bounded rank trials compare score digests and resource usage across disposable RV64 TCG, AMD64 TCG and AMD64 KVM guests. Confirmed trials can be resumed and independently run shards can be merged offline. | [Native rank experiment](docs/qemu-walkthroughs.md#compare-standalone-rank-trials-across-native-machines) |
+| 19 · Native experiments | Measured file plans run the approved archive twice per platform across RV64 TCG, AMD64 TCG and AMD64 KVM. A merged report retains pinned shard and machine receipts, guest CPU, lease duration and cgroup measurements. A fresh approval of the same archive can resume confirmed trials. | [Native rank experiment](docs/qemu-walkthroughs.md#compare-standalone-rank-trials-across-native-machines) |
 
 Section 24 maps the file-organizer scenarios to their QEMU walkthroughs and
 records the scope of each demonstration. [MVP scenario status](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#241-demonstration-scenario)

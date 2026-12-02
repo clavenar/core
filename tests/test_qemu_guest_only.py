@@ -1643,7 +1643,11 @@ class GuestOnlyShellTest(unittest.TestCase):
             child = self.agent_child_handle(launched)
             output = launched + self.expect_protected_wait()
             self.assertNotIn(HELLO_GREETING, output, "Guest-only hello printed its UART greeting")
-            self.assertNotIn(b"AMD64 user exited status=", output, "PC diagnostics printed protected completion")
+            # The shell-owned finish monitor can also exit during this read.
+            self.assertNotRegex(
+                output, rb"(?m)^AMD64 user exited status=[0-9]+ task=1\r?$",
+                "PC diagnostics printed the protected hello task's completion",
+            )
             self.assertNotIn(b"task 1 user exit status=", output, "UART log printed the protected exit status")
             self.assertNotIn(b"task 1 user probe", output, "UART log printed the guest-only probe")
             self.assertNotRegex(
