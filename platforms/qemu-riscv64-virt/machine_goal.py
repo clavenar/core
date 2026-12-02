@@ -201,8 +201,36 @@ CANCEL_SEARCH = (
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES)
+NATIVE_GOALS = {"native-probe": "https-probe"}
+NETWORK_PEERS = {"primary": "https", "secondary": "https_secondary",
+                 "tertiary": "https_tertiary", "quaternary": "https_quaternary"}
+DEFINITIONS = ("publish-note", "rename-input", "replace-input", "delete-input", "inspect-tree", "local-rank", "reflex-revoke", *SEARCHES, *NATIVE_GOALS)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
+
+
+def native_steps(spec, release):
+    if set(spec) != {"schema", "definition", "peer", "reply"}:
+        raise ValueError("a native network goal requires a peer and the expected text")
+    peer, reply = spec["peer"], spec["reply"]
+    anchors = (release or {}).get("native_network", {}).get("trust_anchor_sha256", {})
+    if not isinstance(peer, str) or NETWORK_PEERS.get(peer) not in anchors:
+        raise ValueError("the measured native profile does not include that HTTPS peer")
+    if not isinstance(reply, str) or not re.fullmatch(r"[ -~]{1,63}", reply):
+        raise ValueError("expected 1 to 63 printable ASCII characters for the native response")
+    operation = NATIVE_GOALS[spec["definition"]]
+    wire_reply = reply.encode("ascii") + b"\n"
+    reply_pattern = rb"(?m)^" + re.escape(reply.encode("ascii")) + rb"\r?$"
+    steps = (
+        (None, b"Clavenar kernel booted"),
+        (f"goal create --reply-bytes {len(wire_reply)} --allow-{operation} --https-peer {peer} "
+         "--https-tx-bytes 32768 --https-rx-bytes 32768", CREATED),
+        (f"agent run hello --{operation}", LAUNCHED),
+        ("wait hello", b"hello exited 0x0000000000000000"),
+        ("recv hello", reply_pattern),
+        ("goal budget", rb"(?m)^available=0 reserved=0 spent=" + str(len(wire_reply)).encode("ascii") + rb"\r?$"),
+        ("goal close", b"goal closed"),
+    )
+    return steps, sha256(wire_reply).hexdigest()
 
 
 def inspect_tree(spec, tree):
@@ -323,6 +351,8 @@ def default_goal(name, provenance=None, release=None, rank_counts=(4, 1), tree=N
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"], text="updated")
     elif name == "delete-input" and provenance:
         spec.update(source=provenance["guest_path"], input_sha256=provenance["sha256"])
+    elif name == "native-probe":
+        spec.update(peer="primary", reply="Hello from native HTTPS")
     elif name == "local-rank":
         spec.update(greetings=rank_counts[0], farewells=rank_counts[1])
     return MachineGoal(spec, provenance=provenance, release=release, tree=tree)
@@ -366,6 +396,8 @@ class MachineGoal:
             self.steps = inspect_tree(spec, tree)
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
+        elif spec["definition"] in NATIVE_GOALS:
+            self.steps, response_digest = native_steps(spec, release)
         elif spec["definition"] == "reflex-revoke":
             self.steps = reflex_steps(spec)
         elif set(spec) == {"schema", "definition"}:
@@ -378,6 +410,10 @@ class MachineGoal:
             source = json.dumps(spec, sort_keys=True, separators=(",", ":")).encode("ascii")
         self.receipt = {"definition": spec["definition"], "spec_sha256": sha256(source).hexdigest(),
                         "state": "running", "steps_completed": 0}
+
+        if spec["definition"] in NATIVE_GOALS:
+            self.receipt.update(peer=spec["peer"], operation=NATIVE_GOALS[spec["definition"]],
+                                reply_sha256=response_digest)
 
         change = file_update(spec["definition"], provenance, self.output_path, self.output_sha256)
         if change:
@@ -421,6 +457,9 @@ class MachineGoal:
         # Devices may finish the accepted save on either side of the prompt.
         if (self.receipt["definition"] == "pause-search" and pattern == LAUNCHED
                 and b"agent checkpoint saved (paused)\r\n" not in self.buffer):
+            return
+        if (self.index == 0 and self.receipt["definition"] in NATIVE_GOALS
+                and b"netd ready\r\n" not in self.buffer):
             return
         fields = {key: value.decode("ascii") for key, value in match.groupdict().items()}
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
