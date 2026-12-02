@@ -912,8 +912,8 @@ def main() -> int:
         parser.error("this native bundle does not provide the extended tree format")
     if args.retain_tree and (goal is None or goal.output_path is None and goal.expected_tree_files is None):
         parser.error("--retain-tree requires a managed guest publication")
-    if args.retain_checkpoint and definition != "pause-search":
-        parser.error("--retain-checkpoint requires the pause-search goal")
+    if args.retain_checkpoint and definition not in ("pause-search", NATIVE_CHECKPOINT_GOAL):
+        parser.error("--retain-checkpoint requires pause-search or native-record-search")
     if (definition in RECOVERY_GOALS) != bool(args.checkpoint_from_machine):
         parser.error("checkpoint recovery goals require a pinned source checkpoint")
     managed_checkpoint = args.scratch_checkpoint or args.checkpoint_from_machine is not None

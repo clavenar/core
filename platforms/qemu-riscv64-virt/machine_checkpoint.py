@@ -191,7 +191,7 @@ def confirm_native_checkpoint(path, goal):
 
 def revoke_checkpoint(directory, machine):
     receipt = machine.get("checkpoint", {})
-    if receipt.get("state") not in ("retained", "claimed", "revoked"):
+    if receipt.get("state") not in ("retained", "retained-native", "claimed", "revoked"):
         return
     if receipt["state"] != "revoked":
         receipt["state"] = "revoked"
