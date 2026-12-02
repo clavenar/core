@@ -212,6 +212,12 @@ while retaining 4 KiB page permissions and the stack guard. The
 instrumented `claim-timeout` image now crosses the former size limit
 and passes the network restart smoke check. [RV64 boot mappings](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard)
 
+An offline goal blocks native HTTPS, broker calls and their external
+checkpoints. RV64 and AMD64 verify zero service dispatch, retained journal
+bytes for denied launches, and local checkpoint recovery with the policy
+intact. The same goal still permits independently reviewed local file
+publication. [Offline policy](docs/qemu-walkthroughs.md#keep-a-reviewed-goal-offline)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

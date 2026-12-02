@@ -15,6 +15,11 @@ files and their ancestor directories at boot. The extended format holds up
 to eight files. [Extended tree journal](docs/qemu-walkthroughs.md#use-the-eight-file-native-journal)
 [Try a required supervisor review](docs/qemu-walkthroughs.md#require-a-supervisor-review-before-commit) · [Persist a two-file batch](docs/qemu-walkthroughs.md#persist-two-renames-in-one-commit) · [Persist files across goals](docs/qemu-walkthroughs.md#persist-four-files-across-rename-goals) · [Persist a workspace rename](docs/qemu-walkthroughs.md#persist-a-reviewed-workspace-rename)
 
+`goal create --egress offline` blocks native HTTPS and host-broker requests.
+The shell can collect ordinary replies and approve local file changes.
+Local checkpoints retain the policy across reboot.
+[Offline goal walkthrough](docs/qemu-walkthroughs.md#keep-a-reviewed-goal-offline)
+
 `goal create --egress guest-only` blocks native HTTPS, host-broker requests,
 direct serial writes from goal members and publication of RamFS renames.
 `goal audit --egress` shows kernel-recorded denials of HTTPS, broker and

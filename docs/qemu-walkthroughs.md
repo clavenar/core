@@ -5188,6 +5188,27 @@ Repeat with `--read-bytes 17` to see a tool error. The audit reports
 `cannot read requested file`. The encoded error response still counts
 toward the reply budget.
 
+### Keep a reviewed goal offline
+
+In `clsh`, choose the policy when creating the goal. The same goal can run
+local programs and stage an output for an independent reviewer.
+
+```text
+goal create --egress offline --require-rename-review echo --publish-under /work
+goal stage-create report.txt "local output"
+goal run echo
+wait echo
+goal diff --via echo
+goal commit
+goal close
+```
+
+Create `/work` with `mkdir /work` before the goal. `goal status` shows
+`egress=offline` while it is open. An attempted native HTTPS or broker call
+returns a policy denial before dispatch. `goal audit --last-closed --egress`
+shows `denied=offline` and the authenticated caller. A local search can save
+and recover a checkpoint with the same policy.
+
 ### Use a guest-only goal
 
 Choose `--egress guest-only` at goal creation to block native HTTPS and
