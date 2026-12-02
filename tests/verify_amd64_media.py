@@ -10,7 +10,7 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from test_amd64 import boot_until, pci_disk
-from verify_native_pair import managed, release, review_tree
+from verify_native_pair import managed, owner_action, release, review_tree
 from machine_goal import public_rank_result
 from boot_bundle import boot_bundle, verify_release_files
 from boot_images import digest_argument, snapshot
@@ -99,19 +99,42 @@ def publish_managed_tree(bundle, scratch, firmware, variables):
     return published
 
 
-def recover_managed_tree(bundle, scratch, published, *boot_options, name):
+def archive_managed_tree(scratch, published):
     producer = scratch / "managed-tree"
     tree = published["tree"]
-    frozen = (producer / "tree.img").read_bytes()
-    options = ("--tree-from-machine", producer, "--tree-sha256", tree["sha256"])
+    archive = scratch / "managed-tree-backup.json"
+    backup = owner_action("--backup-tree", producer, "--tree-sha256", tree["sha256"], "--output", archive)
+    pin = backup["backup_sha256"]
+    verified = owner_action("--verify-tree-backup", archive, "--backup-sha256", pin)
+    if (verified["source_machine_id"] != published["machine_id"] or verified["tree"]["sha256"] != tree["sha256"]
+            or verified["tree"]["batch_sha256"] != tree["batch_sha256"]):
+        raise ValueError("the firmware publication backup differs from its producer")
+    revoked = owner_action("--cancel-machine", producer)
+    if revoked["tree"]["state"] != "revoked" or (producer / "tree.img").exists():
+        raise ValueError("the original firmware journal is still available")
+    restored = scratch / "restored-managed-tree"
+    receipt = owner_action("--restore-tree-backup", archive, "--backup-sha256", pin, "--machine-dir", restored)
+    if (receipt["tree"]["state"] != "pending" or receipt["tree"]["sha256"] != tree["sha256"]
+            or receipt["restored_from"]["source_machine_id"] != published["machine_id"]):
+        raise ValueError("the offline restore differs from the native publication")
+    review_tree(restored, tree["sha256"])
+    return restored, receipt
+
+
+def recover_managed_tree(bundle, scratch, source, approval, *boot_options, name):
+    tree = approval["tree"]
+    frozen = (source / "tree.img").read_bytes()
+    options = ("--tree-from-machine", source, "--tree-sha256", tree["sha256"])
     recovered = managed(bundle, scratch / f"managed-{name}-recovery", "inspect-tree",
                         *options, *boot_options)
     if (recovered["storage"]["state"] != "unchanged" or recovered["goal"]["tree_sha256"] != tree["sha256"]
-            or recovered["input_tree"]["machine_id"] != published["machine_id"]
-            or (producer / "tree.img").read_bytes() != frozen):
+            or recovered["input_tree"]["machine_id"] != approval["machine_id"]
+            or (source / "tree.img").read_bytes() != frozen):
         raise ValueError("managed UEFI recovery differs from the approved read-only journal")
     return {"tree_sha256": tree["sha256"], "batch_sha256": tree["batch_sha256"],
-            "producer": published["machine_id"], "consumer": recovered["machine_id"],
+            "producer": approval["restored_from"]["source_machine_id"],
+            "approved_source": approval["machine_id"], "consumer": recovered["machine_id"],
+            "backup_sha256": approval["restored_from"]["backup_sha256"],
             "architecture": recovered["architecture"], "kernel_sha256": recovered["kernel_sha256"],
             "medium": recovered.get("firmware", {}).get("medium", "direct")}
 
@@ -175,11 +198,12 @@ def verify_media(directory, code, initial_variables, revision=None, *,
             managed_result = verify_managed_rank(native, scratch, identity, firmware, variables, loader,
                                                  kernel_pin, initrd_pin, usb=usb)
             published = publish_managed_tree(native, scratch, firmware, variables)
+            restored, approval = archive_managed_tree(scratch, published)
             medium = "usb" if usb else "optical"
-            managed_tree = recover_managed_tree(native, scratch, published,
+            managed_tree = recover_managed_tree(native, scratch, restored, approval,
                                                *uefi_options(medium, firmware, variables), name="uefi")
             if rv64 is not None:
-                managed_tree["rv64"] = recover_managed_tree(rv64, scratch, published, name="rv64")
+                managed_tree["rv64"] = recover_managed_tree(rv64, scratch, restored, approval, name="rv64")
     return {"version": identity["version"], "revision": identity["revision"], "manifest_sha256": manifest,
             "image_sha256": boot_image.digest, "kernel_sha256": kernel_pin, "initrd_sha256": initrd_pin,
             "firmware_code_sha256": firmware.digest, "firmware_variables_sha256": variables.digest,
