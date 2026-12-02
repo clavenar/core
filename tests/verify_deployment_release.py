@@ -56,6 +56,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "core_abi_version": abi, "file_counter_sha256": counter,
             "launcher_manifest_sha256": launcher_manifest,
             "publication_input": build.get("publication_input"),
+            "native_tree_input": build.get("native_tree_input"),
             "publication_backup": publication_backup, "native": identities}
 
 
