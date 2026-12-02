@@ -39,6 +39,20 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "native": identities}
 
 
+def run_acceptance(report, options):
+    from verify_hosted_service import verify_direct
+    from verify_hosted_wasm import verify as verify_wasm
+    hosted = options.hosted_bundle.resolve()
+    portable = verify_wasm(options.bubblewrap.resolve(), amd64=options.amd64_bundle,
+                           rv64=options.rv64_bundle, kvm=options.kvm, hosted_bundle=hosted)
+    if portable["module_sha256"] != report["module_sha256"] or len(portable["native"]) != 2:
+        raise ValueError("portable result does not cover the approved deployment")
+    installed = verify_direct(hosted, options.manifest_sha256)
+    if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
+        raise ValueError("the installed daemon differs from the approved deployment")
+    return {"portable": portable, "installed": installed}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rv64-bundle", type=Path, required=True)
@@ -47,11 +61,17 @@ def main():
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--revision")
     parser.add_argument("--core-version")
+    parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
+    parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     options = parser.parse_args()
+    if options.kvm and options.bubblewrap is None:
+        parser.error("--kvm requires an execution check with --bubblewrap")
     try:
         report = check_identity(options.hosted_bundle.resolve(), options.manifest_sha256,
                                 options.rv64_bundle.resolve(), options.amd64_bundle.resolve(),
                                 options.revision, options.core_version)
+        if options.bubblewrap is not None:
+            report["acceptance"] = run_acceptance(report, options)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, TypeError) as error:
         parser.error(str(error))
