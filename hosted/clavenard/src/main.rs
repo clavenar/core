@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE | --sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
+       clavenard --ledger-schema
        clavenard backup STATE_DIRECTORY NEW_BACKUP_DIRECTORY [--publish-dir DIRECTORY | --preserve-archive HASH]
        clavenard extract-publication BACKUP GOAL_ID NEW_FILE --sha256 HASH --review-sha256 HASH
        clavenard verify-backup DIRECTORY --sha256 HASH
@@ -524,6 +525,10 @@ fn run() -> io::Result<ExitCode> {
             env!("CARGO_PKG_VERSION"),
             protocol::VERSION
         );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if command.as_deref() == Some("--ledger-schema".as_ref()) && args.next().is_none() {
+        println!("{}", store::SCHEMA_VERSION);
         return Ok(ExitCode::SUCCESS);
     }
     if command.as_deref() == Some("--help".as_ref()) && args.next().is_none() {
