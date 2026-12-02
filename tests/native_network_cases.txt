@@ -62,3 +62,4 @@ mcp mcp_initialization_cancelled
 mcp mcp_initialization_complete
 mcp mcp_initialization_duplicate_session
 mcp mcp_initialization_missing_grant
+mcp mcp_initialization_nonempty_accepted
