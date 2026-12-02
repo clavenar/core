@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from hashlib import sha256
+from fcntl import LOCK_EX, LOCK_NB, flock
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from subprocess import TimeoutExpired, run
 import re
 import stat
 import sys
+from tempfile import NamedTemporaryFile
 from time import monotonic_ns
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +22,7 @@ sys.path.insert(0, str(PLATFORM))
 from boot_bundle import boot_bundle
 from host_json import decode_json
 from machine_goal import public_rank_result
+from machine_record import sync_directory
 
 MAX_PLAN_BYTES = 8192
 MAX_TRIALS = 8
@@ -54,13 +57,18 @@ class Trial:
         return cls(name, arch, accel, tuple(counts), digest)
 
 
-def read_plan(path):
+def read_regular(path, limit):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise ValueError("expected a regular rank plan")
-        data = source.read(MAX_PLAN_BYTES + 1)
-    if len(data) > MAX_PLAN_BYTES:
-        raise ValueError("rank plan exceeds the byte limit")
+            raise ValueError("expected a regular rank record")
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("rank record exceeds its byte limit")
+    return data
+
+
+def read_plan(path):
+    data = read_regular(path, MAX_PLAN_BYTES)
     value = decode_json(data)
     if (not isinstance(value, dict) or set(value) != {"version", "trials"}
             or type(value["version"]) is not int or value["version"] != 1
@@ -108,7 +116,7 @@ def measure(trial, bundle, module, directory, resources):
     elapsed = monotonic_ns() - started
     if result.returncode:
         raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
-    receipt = decode_json((record / "machine.json").read_bytes())
+    receipt = decode_json(read_regular(record / "machine.json", 16384))
     output = public_rank_result(receipt)
     goal = receipt["goal"]
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
@@ -154,6 +162,35 @@ def execute(trials, bundles, module, directory, workers, resources):
             "trials": results, "comparisons": compare(results)}
 
 
+def write_record(directory, name, data):
+    output = directory / name
+    with NamedTemporaryFile(dir=directory, delete=False) as pending:
+        temporary = Path(pending.name)
+        try:
+            pending.write(data)
+            pending.flush()
+            os.fsync(pending.fileno())
+            os.replace(temporary, output)
+            sync_directory(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def run_experiment(options, report, trials, bundles, module):
+    directory = options.output.absolute()
+    directory.mkdir(mode=0o700)
+    sync_directory(directory.parent)
+    lock = directory / "experiment.lock"
+    with lock.open("xb") as owner:
+        flock(owner, LOCK_EX | LOCK_NB)
+        identity = {"version": 1, **report, "resources": options.resources}
+        write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
+        report.update(execute(trials, bundles, module, directory, options.workers, options.resources))
+        encoded = json.dumps(report, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+        write_record(directory, "report.json", encoded)
+        report["report_sha256"] = sha256(encoded).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
@@ -173,9 +210,7 @@ def main():
         if options.output is None:
             report["trials"] = [trial.name for trial in trials]
         else:
-            directory = options.output.resolve()
-            directory.mkdir(mode=0o700)
-            report.update(execute(trials, bundles, module, directory, options.workers, options.resources))
+            run_experiment(options, report, trials, bundles, module)
         print(json.dumps(report, sort_keys=True))
     except (OSError, ValueError, RecursionError, TimeoutExpired) as error:
         parser.error(str(error))
