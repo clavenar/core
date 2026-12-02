@@ -135,7 +135,9 @@ def verify_switch(bundle, pin, previous, previous_pin):
     if pin == previous_pin:
         raise ValueError("use two distinct Hosted release manifests")
     previous_schema = verify_bundle(previous, previous_pin)["build"].get("ledger_schema")
-    next_schema = verify_bundle(bundle, pin)["build"].get("ledger_schema")
+    candidate = verify_bundle(bundle, pin)["build"]
+    next_schema = candidate.get("ledger_schema")
+    offline_goal = candidate.get("offline_goal_policy") == 1
     if previous_schema is not None and next_schema is not None and next_schema < previous_schema:
         raise ValueError("the candidate Hosted release predates the previous ledger schema")
     migration = (previous_schema is not None and next_schema is not None
@@ -176,9 +178,17 @@ def verify_switch(bundle, pin, previous, previous_pin):
         try:
             upgraded = measured_service(unit, prefix, pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
-            later = create(runtime, "Commit a goal after the release upgrade")
+            options = {"egress": "offline"} if offline_goal else {}
+            later = create(runtime, "Commit a goal after the release upgrade", **options)
+            if offline_goal:
+                denied = require(runtime, "model-reserve", "error", id=later, request_id="1"*32, tokens=1)
+                assert denied["code"] == "forbidden" and "offline goal" in denied["message"]
             require(runtime, "goal-close", "goal", id=later)
             later_audit = require(runtime, "goal-audit", "goal-audit", id=later)["packet"]
+            if offline_goal:
+                record = later_audit["record"]
+                assert record["goal"]["egress"] == "offline"
+                assert not record["model_operations"] and not record["tool_operations"]
         finally:
             stop_service(unit)
         recorded_after = ledger_schema(state)
@@ -229,6 +239,8 @@ def verify_switch(bundle, pin, previous, previous_pin):
                 stop_service(unit)
             result.update(rollback_state="pre-upgrade-backup", pre_upgrade_backup_sha256=snapshot_pin,
                           preserved_upgrade_manifest_sha256=reactivated, post_upgrade_audit_sha256=later_audit["sha256"])
+        if offline_goal:
+            result["offline_goal_audit_sha256"] = later_audit["sha256"]
         return result
 
 
