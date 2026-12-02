@@ -35,26 +35,29 @@ class Trial:
     name: str
     arch: str
     accel: str
-    counts: tuple[int, int]
+    counts: tuple[int, int] | None
     bundle_sha256: str
 
     @classmethod
-    def from_json(cls, value):
-        if not isinstance(value, dict) or set(value) != {"name", "arch", "accel", "counts", "bundle_sha256"}:
+    def from_json(cls, value, *, file_input=False):
+        fields = {"name", "arch", "accel", "bundle_sha256"}
+        if not file_input:
+            fields.add("counts")
+        if not isinstance(value, dict) or set(value) != fields:
             raise ValueError("unexpected rank trial fields")
         name, arch, accel, counts, digest = (
-            value["name"], value["arch"], value["accel"], value["counts"], value["bundle_sha256"],
+            value["name"], value["arch"], value["accel"], value.get("counts"), value["bundle_sha256"],
         )
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError("invalid rank trial name")
         if (arch, accel) not in (("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")):
             raise ValueError("unsupported rank trial platform")
-        if (not isinstance(counts, list) or len(counts) != 2
-                or any(type(count) is not int or not 0 <= count <= 127 for count in counts)):
+        if not file_input and (not isinstance(counts, list) or len(counts) != 2
+                               or any(type(count) is not int or not 0 <= count <= 127 for count in counts)):
             raise ValueError("two integer counts from zero through 127 are required")
         if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
             raise ValueError("a lowercase native manifest SHA-256 is required")
-        return cls(name, arch, accel, tuple(counts), digest)
+        return cls(name, arch, accel, tuple(counts) if counts is not None else None, digest)
 
 
 def read_regular(path, limit):
@@ -70,17 +73,28 @@ def read_regular(path, limit):
 def read_plan(path):
     data = read_regular(path, MAX_PLAN_BYTES)
     value = decode_json(data)
-    if (not isinstance(value, dict) or set(value) - {"module_sha256"} != {"version", "trials"}
-            or type(value["version"]) is not int or value["version"] != 1
-            or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS):
-        raise ValueError("expected a version 1 plan with two to eight trials")
+    version = value.get("version") if isinstance(value, dict) else None
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("expected a version 1 or 2 rank experiment plan")
+    fields = {"version", "trials", "module_sha256", "input"} if version == 2 else {"version", "trials"}
+    keys = set(value) if version == 2 else set(value) - {"module_sha256"}
+    if keys != fields or not isinstance(value["trials"], list) or not 2 <= len(value["trials"]) <= MAX_TRIALS:
+        raise ValueError("expected a rank plan with two to eight trials")
+    selected = value.get("input") if version == 2 else None
+    if version == 2:
+        if (not isinstance(selected, dict) or set(selected) != {"guest_path", "tree_sha256", "sha256"}
+                or not isinstance(selected["guest_path"], str)
+                or not re.fullmatch(r"/work/[A-Za-z0-9][A-Za-z0-9_.-]{0,31}", selected["guest_path"])
+                or any(not isinstance(selected[key], str) or not DIGEST.fullmatch(selected[key])
+                       for key in ("tree_sha256", "sha256"))):
+            raise ValueError("the rank input requires a pinned native tree and a scoped file")
     declared = value.get("module_sha256")
     if "module_sha256" in value and (not isinstance(declared, str) or not DIGEST.fullmatch(declared)):
         raise ValueError("the rank plan module SHA-256 must be lowercase hexadecimal")
-    trials = [Trial.from_json(item) for item in value["trials"]]
+    trials = [Trial.from_json(item, file_input=version == 2) for item in value["trials"]]
     if len({trial.name for trial in trials}) != len(trials):
         raise ValueError("rank trial names must be distinct")
-    return sha256(data).hexdigest(), trials, declared
+    return sha256(data).hexdigest(), trials, declared, selected
 
 
 def approve(trials, bundles):
@@ -95,9 +109,10 @@ def approve(trials, bundles):
             arch, _, kernel, _, initrd, release = boot_bundle(bundle, pin)
             if arch != trial.arch:
                 raise ValueError("trial bundle architecture differs")
-            model = release.get("local_rank")
+            workload = "text_words" if trial.counts is None else "local_rank"
+            model = release.get(workload)
             if model is None:
-                raise ValueError(f"{arch} release lacks the measured ranker")
+                raise ValueError(f"{arch} release lacks the measured {workload} module")
             checked[arch] = release | {"kernel_sha256": kernel, "initrd_sha256": initrd}
             modules.add(model["sha256"])
         if trial.bundle_sha256 != checked[trial.arch]["manifest_sha256"]:
@@ -342,7 +357,9 @@ def main():
         ("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle),
     ) if path is not None}
     try:
-        plan_sha256, trials, declared = read_plan(options.plan)
+        plan_sha256, trials, declared, selected = read_plan(options.plan)
+        if selected is not None and (options.output or options.verify_report or options.merge_report):
+            raise ValueError("this launcher validates version 2 file plans before execution")
         if options.merge_report:
             if declared is None:
                 raise ValueError("merging shards requires the approved plan module SHA-256")
@@ -358,6 +375,8 @@ def main():
             print(json.dumps(merged, sort_keys=True))
             return
         report = {"plan_sha256": plan_sha256}
+        if selected is not None:
+            report["input"] = selected
         if options.shard:
             if declared is None:
                 raise ValueError("a distributed shard requires an explicit plan module SHA-256")
