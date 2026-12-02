@@ -37,6 +37,7 @@ import bridge_protocol as bridge
 import host_bridge
 from native_policy import CASES as NATIVE_POLICY_CASES, source_identity, write_report
 from network_fixture import check_ethernet_echo
+from qemu_monitor import block_stats, qmp_session
 from ollama_backend import read_decision
 from qemu_artifacts import build_cargo_example as compile_example, build_wasm_fixture, newc_archive
 
@@ -3329,9 +3330,8 @@ class GuestOnlyShellTest(unittest.TestCase):
     def boot_journal_with_network(self, journal, trace, *, broker=False, blkdebug=False):
         path = journal.with_suffix(".sock")
         peer, link = socket.socketpair(type=socket.SOCK_DGRAM)
-        with peer, link, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
+        with peer, link:
             peer.settimeout(1)
-            control.settimeout(2)
             fd = link.fileno()
             args = (
                 "-qmp", f"unix:{path},server=on,wait=off",
@@ -3351,20 +3351,7 @@ class GuestOnlyShellTest(unittest.TestCase):
                 session = self.boot_shell(drive, qemu_args=args, pass_fds=(fd,))
             with session as guest:
                 link.close()
-                control.connect(str(path))
-                with control.makefile("rb") as stream:
-                    self.assertIn("QMP", json.loads(stream.readline()))
-
-                    def qmp(command, **arguments):
-                        message = {"execute": command, "arguments": arguments}
-                        control.sendall(json.dumps(message).encode() + b"\n")
-                        while True:
-                            reply = json.loads(stream.readline())
-                            self.assertNotIn("error", reply, f"{command}: {reply}")
-                            if "return" in reply:
-                                return reply["return"]
-
-                    qmp("qmp_capabilities")
+                with qmp_session(path) as qmp:
                     yield peer, qmp, guest
 
     def stage_durable_pair(self, *, timeout_ms=None):
@@ -3394,7 +3381,7 @@ class GuestOnlyShellTest(unittest.TestCase):
             iops=0, iops_rd=0, iops_wr=rate)
 
     def journal_stats(self, qmp):
-        return next(node["stats"] for node in qmp("query-blockstats") if node.get("device") == "journal")
+        return block_stats(qmp, "journal")
 
     def start_slow_durable_commit(self, qmp, *, bytes_per_second=0):
         # Observe the first sector completion while the next write is throttled.
