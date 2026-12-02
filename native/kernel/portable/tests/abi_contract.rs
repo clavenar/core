@@ -325,3 +325,16 @@ fn external_reviewer_requires_review_flag() {
 fn v8_requires_nonempty_publication_literal() {
     assert!(decode_goal_fields(8, 26, &[(17, 0), (18, 0)]).is_none());
 }
+
+#[test]
+fn publication_literal_fills_64_bytes() {
+    let literal = [b'B'; 64];
+    let word = u64::from_le_bytes([b'B'; 8]);
+    let mut fields = vec![(17, 64)];
+    fields.extend((18..26).map(|offset| (offset, word)));
+    let request = decode_goal_fields(8, 26, &fields).unwrap();
+    assert_eq!(
+        request.files.rename.required_text.unwrap().as_bytes(),
+        literal
+    );
+}
