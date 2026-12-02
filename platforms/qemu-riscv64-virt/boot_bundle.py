@@ -181,8 +181,9 @@ def boot_bundle(directory, expected=None):
         if not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{64}", worker):
             raise ValueError("release is missing a measured portable worker")
         release["local_rank"] = {"name": name, "sha256": pin, "bytes": len(model), "worker_sha256": worker}
-    counter = portable_stdin_module(directory, metadata, sums, "text_bytes")
-    if counter is not None:
-        release["text_bytes"] = counter
+    for identifier in ("text_bytes", "text_words"):
+        module = portable_stdin_module(directory, metadata, sums, identifier)
+        if module is not None:
+            release[identifier] = module
     return (arch, directory / images[0], sums[images[0]], directory / "portable.cpio", sums["portable.cpio"],
             release)
