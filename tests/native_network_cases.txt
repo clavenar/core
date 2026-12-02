@@ -187,3 +187,4 @@ mcp-call mcp_invocation_stateless_not_found
 mcp-call mcp_invocation_token_in_result
 mcp-call mcp_invocation_tool_error
 mcp-call mcp_invocation_tool_error_bad_content
+mcp-call mcp_invocation_unicode_control
