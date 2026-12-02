@@ -1,7 +1,10 @@
 use core::ptr::{without_provenance, without_provenance_mut};
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use crate::memory::{frame::FRAME_SIZE, sv39};
+use crate::{
+    drivers::plic,
+    memory::{frame::FRAME_SIZE, sv39},
+};
 
 const QEMU_BASE: usize = 0x1000_0000;
 static BASE: AtomicUsize = AtomicUsize::new(QEMU_BASE);
@@ -17,7 +20,7 @@ const TX_READY: u8 = 1 << 5;
 /// The boot hart must supply an initialized UART from the platform firmware.
 /// Configure it before console access and before enabling interrupts.
 pub(crate) unsafe fn configure(base: u64, bytes: u64, shift: u32, interrupt: u32) -> Option<()> {
-    if shift > 3 || !(1..32).contains(&interrupt) {
+    if shift > 3 || !plic::supports_source(interrupt) {
         return None;
     }
     let base = usize::try_from(base).ok()?;

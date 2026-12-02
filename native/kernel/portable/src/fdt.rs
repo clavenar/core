@@ -39,6 +39,11 @@ pub struct MmioWindow {
     pub interrupt_parent: u32,
 }
 
+pub struct Plic {
+    pub handle: u32,
+    pub sources: u32,
+}
+
 enum Event<'a> {
     Begin(&'a [u8]),
     Property(&'a [u8], &'a [u8]),
@@ -63,6 +68,7 @@ struct MmioNode<'a> {
     interrupt_controller: Option<&'a [u8]>,
     interrupt_cells: Option<&'a [u8]>,
     phandle: Option<&'a [u8]>,
+    sources: Option<&'a [u8]>,
 }
 
 impl<'a> DeviceTree<'a> {
@@ -181,8 +187,8 @@ impl<'a> DeviceTree<'a> {
     }
 
     /// Identify the described interrupt controller at the platform PLIC address.
-    pub fn plic_handle(&self, base: u64, minimum_bytes: u64) -> Option<u32> {
-        let mut handle = None;
+    pub fn plic(&self, base: u64, minimum_bytes: u64) -> Option<Plic> {
+        let mut controller = None;
         self.direct_nodes(|parent, node| {
             if enabled(node.status)
                 && (compatible(node.compatible, b"riscv,plic0")
@@ -190,10 +196,13 @@ impl<'a> DeviceTree<'a> {
             {
                 let (address, bytes) = mmio_range(node.reg?, self.direct_bus_cells(parent)?)?;
                 if address == base {
+                    let handle = phandle(node.phandle?)?;
+                    let sources = u32::from_be_bytes(node.sources?.try_into().ok()?);
                     if bytes < minimum_bytes
                         || node.interrupt_controller != Some(b"")
                         || node.interrupt_cells != Some(&1_u32.to_be_bytes())
-                        || handle.replace(phandle(node.phandle?)?).is_some()
+                        || !(1..1024).contains(&sources)
+                        || controller.replace(Plic { handle, sources }).is_some()
                     {
                         return None;
                     }
@@ -201,17 +210,17 @@ impl<'a> DeviceTree<'a> {
             }
             Some(())
         })?;
-        let handle = handle?;
+        let controller = controller?;
         let mut uses = 0;
         self.walk(|_, event| {
             if let Event::Property(b"phandle", value) = event
-                && phandle(value) == Some(handle)
+                && phandle(value) == Some(controller.handle)
             {
                 uses += 1;
             }
             Some(())
         })?;
-        (uses == 1).then_some(handle)
+        (uses == 1).then_some(controller)
     }
 
     fn interrupt_parent(&self, mut path: &[u8]) -> Option<u32> {
@@ -254,6 +263,7 @@ impl<'a> DeviceTree<'a> {
                         b"interrupt-controller" => &mut node.interrupt_controller,
                         b"#interrupt-cells" => &mut node.interrupt_cells,
                         b"phandle" => &mut node.phandle,
+                        b"riscv,ndev" => &mut node.sources,
                         _ => return Some(()),
                     };
                     if field.replace(value).is_some() {

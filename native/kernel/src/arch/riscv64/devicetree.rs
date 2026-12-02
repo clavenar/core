@@ -24,15 +24,24 @@ pub(crate) unsafe fn contains_ram(blob: *const u8, range: Range<usize>) -> bool 
 }
 
 /// # Safety
+/// The boot hart supplies a readable DTB before configuring devices.
+pub(crate) unsafe fn select_plic(blob: *const u8) {
+    // SAFETY: Firmware provides the readable DTB.
+    if let Some(controller) = unsafe { firmware_tree(blob) }
+        .and_then(|tree| tree.plic(plic::BASE as u64, plic::REGISTER_BYTES as u64))
+    {
+        plic::configure(controller.handle, controller.sources);
+    }
+}
+
+/// # Safety
 /// The firmware owns a readable DTB and initialized its console. Call once
 /// on the boot hart before touching UART registers or enabling paging.
 pub(crate) unsafe fn select_console(blob: *const u8) -> Option<()> {
     // SAFETY: The caller supplies the complete firmware DTB.
     let tree = unsafe { firmware_tree(blob) }?;
     let console = tree.console_uart()?;
-    if console.interrupt_parent
-        != tree.plic_handle(plic::BASE as u64, plic::REGISTER_BYTES as u64)?
-    {
+    if console.interrupt_parent != plic::firmware_handle()? {
         return None;
     }
     // SAFETY: The firmware provided the initialized byte-wide UART.
@@ -51,7 +60,7 @@ pub(crate) unsafe fn select_console(blob: *const u8) -> Option<()> {
 pub(crate) unsafe fn select_virtio(blob: *const u8) -> Option<()> {
     // SAFETY: Firmware provides the DTB and its accessible MMIO windows.
     let tree = unsafe { firmware_tree(blob) }?;
-    let controller = tree.plic_handle(plic::BASE as u64, plic::REGISTER_BYTES as u64)?;
+    let controller = plic::firmware_handle()?;
     // SAFETY: The chosen windows use the platform PLIC.
     unsafe { configure_mmio(&tree, controller) }
 }

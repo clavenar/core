@@ -1,5 +1,6 @@
 use crate::arch::riscv64::{
-    boot_payload, contains_ram, idle, initialize_timer, select_console, select_virtio, trap,
+    boot_payload, contains_ram, idle, initialize_timer, select_console, select_plic, select_virtio,
+    trap,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::write_hex;
@@ -22,6 +23,8 @@ const _: &str = include_str!("../../linker/riscv64.ld");
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
 extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
+    // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
+    unsafe { select_plic(dtb) };
     // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
     let firmware_console = unsafe { select_console(dtb) }.is_some();
     uart::write(crate::BOOT_BANNER.as_bytes());

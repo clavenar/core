@@ -735,7 +735,8 @@ firmware console description is unavailable.
 RV64 probes enabled `virtio,mmio` windows routed to the platform's PLIC.
 The kernel checks the interrupt controller's firmware identity and uses
 the selected devices' advertised register spans and interrupt numbers.
-[VirtIO MMIO binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/virtio/mmio.yaml)
+The PLIC enables each interrupt in its 32-bit bank using the firmware's
+source count. [VirtIO MMIO binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/virtio/mmio.yaml) · [PLIC enable registers](https://docs.riscv.org/reference/plic/v1.0.0/plic-enables.html)
 
 For an unoptimized build with debug symbols, replace `--release` in
 the Cargo command with `--profile dev`. Pass

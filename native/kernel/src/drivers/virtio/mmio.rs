@@ -83,7 +83,7 @@ pub(crate) unsafe fn configure_mmio(tree: &DeviceTree<'_>, controller: u32) -> O
             || !sv39::supports_mmio_page(base)
             || base == uart::mmio_page()
             || !(CONFIG..=FRAME_SIZE).contains(&bytes)
-            || !(1..32).contains(&window.interrupt)
+            || !plic::supports_source(window.interrupt)
             || window.interrupt == uart::interrupt_source()
             || windows[..count]
                 .iter()

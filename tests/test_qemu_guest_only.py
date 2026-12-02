@@ -1303,6 +1303,24 @@ class GuestOnlyShellTest(unittest.TestCase):
                     self.assertEqual(b"Console UART selected from firmware" in boot.splitlines(), admitted)
                     self.expect_line("cat /hello.txt", HELLO_TEXT)
 
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 PLIC")
+    def test_plic_uses_the_enable_bank_for_a_high_uart_interrupt(self):
+        with TemporaryDirectory(prefix="clavenar-plic-banks-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            blob = bytearray(dump_virt_dtb(dtb))
+            structure, strings = unpack_from(">II", blob, 8)
+            key = blob.index(b"interrupts\0", strings) - strings
+            offset = blob.index(pack(">IIII", 3, 4, key, 10), structure, strings)
+            pack_into(">I", blob, offset + 12, 44)
+            dtb.write_bytes(blob)
+            monitor = Path(directory) / "qmp.sock"
+            args = ("-dtb", str(dtb), "-qmp", f"unix:{monitor},server=on,wait=off")
+            with self.boot_shell(qemu_args=args) as boot:
+                self.assertIn(b"Console UART selected from firmware", boot.splitlines())
+                with qmp_session(monitor) as qmp:
+                    result = qmp("human-monitor-command", **{"command-line": "xp /1wx 0x0c002084"})
+                self.assertEqual(int(result.split()[-1], 16), 1 << (44 - 32))
+
     @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
     def test_virtio_block_requires_an_advertised_transport(self):
         with TemporaryDirectory(prefix="clavenar-virtio-firmware-") as directory:
