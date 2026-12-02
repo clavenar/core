@@ -122,9 +122,13 @@ def verify_bundle(directory, expected=None):
                                                or metadata["publication_input"] != 1
                                                or metadata.get("publication_backup") not in (2, 3)):
         raise ValueError("unrecognized Hosted publication input capability")
-    launcher_pin = metadata.get("launcher_manifest_sha256")
-    if launcher_pin is not None:
+    if "launcher_manifest_sha256" in metadata:
+        launcher_pin = metadata["launcher_manifest_sha256"]
+        if not isinstance(launcher_pin, str) or not re.fullmatch(r"[a-f0-9]{64}", launcher_pin):
+            raise ValueError("invalid Hosted launcher manifest SHA-256")
         entry = files.get(LAUNCHER_MANIFEST)
+        if entry is not None and not 1 <= entry.stat().st_size <= 16384:
+            raise ValueError("invalid Hosted launcher manifest size")
         if (entry is None or admitted[LAUNCHER_MANIFEST] != launcher_pin
                 or f"{LAUNCHER_DIRECTORY}/host_bridge.py" not in admitted
                 or read_limited(entry, 16384) != launcher_measurements(admitted)):
