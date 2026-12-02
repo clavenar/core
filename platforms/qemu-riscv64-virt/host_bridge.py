@@ -24,7 +24,7 @@ from bridge_protocol import (
     OUTCOME_UNKNOWN, REQUEST_SIZES, Reply, SEARCH_GREETING, SERVICE_UNAVAILABLE, SKIP, TOOL_OK,
     TOOL_RESULT_BYTES, decode_request, encode_reply, valid_tool_text,
 )
-from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint
+from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_seed, claim_checkpoint, reconcile_checkpoint
 from machine_artifact import (
     added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, export_artifact, export_tree, load_base, owner_status, renamed_files, select_tree_file, tree_inventory,
 )
@@ -615,6 +615,8 @@ def main() -> int:
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
     actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
+    actions.add_argument("--reconcile-checkpoint", type=Path, help="record the outcome of an existing checkpoint claim")
+    parser.add_argument("--consumer-machine", type=Path, help="machine that owns the checkpoint claim")
     actions.add_argument("--cancel-machine", type=Path, help="revoke an existing machine lease by its directory")
     actions.add_argument("--machine-status", type=Path, help="print a recorded machine lifecycle as JSON")
     parser.add_argument("--standalone", action="store_true", help="omit both the host service device and the NIC")
@@ -723,6 +725,17 @@ def main() -> int:
         return 0
     if args.artifact_sha256 is not None:
         parser.error("--artifact-sha256 requires an artifact decision")
+    if args.reconcile_checkpoint is not None:
+        if args.consumer_machine is None or args.checkpoint_sha256 is None:
+            parser.error("checkpoint reconciliation requires --consumer-machine and --checkpoint-sha256")
+        try:
+            print(json.dumps(reconcile_checkpoint(args.reconcile_checkpoint, args.checkpoint_sha256,
+                                                  args.consumer_machine), sort_keys=True))
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
+    if args.consumer_machine is not None:
+        parser.error("--consumer-machine requires --reconcile-checkpoint")
     if args.cancel_machine is not None:
         print(json.dumps(cancel_and_revoke(args.cancel_machine), sort_keys=True))
         return 0
