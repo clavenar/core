@@ -218,8 +218,20 @@ def native_checkpoint_seed(directory, expected):
         anchor = machine.get("network", {}).get("trust_anchor_sha256", {}).get(section)
         if not isinstance(anchor, str) or not re.fullmatch(r"[a-f0-9]{64}", anchor):
             raise ValueError("the retained checkpoint has no measured trust anchor")
-        return data, {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
-                      "trust_anchor_sha256": anchor, **receipt}
+        source = {"machine_id": machine["machine_id"], "architecture": machine["architecture"],
+                  "trust_anchor_sha256": anchor, **receipt}
+        if machine.get("transport") == "offline-native-checkpoint-restore":
+            restored = machine.get("restored_from")
+            if (not isinstance(restored, dict) or set(restored) != {"machine_id", "architecture",
+                                                                    "trust_anchor_sha256", "backup_sha256"}
+                    or not isinstance(restored["machine_id"], str)
+                    or not re.fullmatch(r"[a-f0-9]{32}", restored["machine_id"])
+                    or not isinstance(restored["backup_sha256"], str)
+                    or not re.fullmatch(r"[a-f0-9]{64}", restored["backup_sha256"])
+                    or restored["architecture"] != source["architecture"] or restored["trust_anchor_sha256"] != anchor):
+                raise ValueError("native checkpoint restore provenance differs from its receipt")
+            source["restored_from"] = restored
+        return data, source
 
 
 def revoke_checkpoint(directory, machine):
