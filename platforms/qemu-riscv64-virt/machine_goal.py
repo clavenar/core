@@ -152,8 +152,21 @@ SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
 
 
 def reflex_steps(spec):
-    if set(spec) != {"schema", "definition"}:
+    if set(spec) - {"threshold", "preview"} != {"schema", "definition"}:
         raise ValueError("unexpected fields for the reflex goal")
+    threshold = spec.get("threshold", 4)
+    if type(threshold) is not int or not 1 <= threshold <= 16:
+        raise ValueError("reflex threshold must be between 1 and 16")
+    preview = spec.get("preview", False)
+    if type(preview) is not bool:
+        raise ValueError("reflex preview must be a boolean")
+    arm = f"goal observe --on-file-stage-denial echo --revoke-file --after-denials {threshold}"
+    alert = rb"suppressed=%d action=revoke-file" % (threshold - 1)
+    if preview:
+        arm += " --dry-run"
+        alert += rb" mode=dry-run would_revoke_descriptors=1 would_discard_rename=no"
+    completion = b"hello exited 0x%016x" % (0 if preview else 1)
+    diff = b'replace /work/source.txt with "proposed"' if preview else b"no staged changes"
     return (
         (None, b"host bridge ready"),
         ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
@@ -162,14 +175,14 @@ def reflex_steps(spec):
         ("goal create --publish-under /work --require-rename-review echo", CREATED),
         ("goal grant-file --stage-write proposed /work/source.txt", b"file granted"),
         ("agent run --suspended hello --stage-write", LAUNCHED),
-        ("goal observe --on-file-stage-denial echo --revoke-file --after-denials 4", b"goal monitor=0x"),
+        (arm, b"goal monitor=0x"),
         ("goal observe --metrics", b"watch wakeups=0 samples=0"),
-        *((("goal stage-write /outside.txt denied", b"cannot stage replacement"),) * 4),
+        *((("goal stage-write /outside.txt denied", b"cannot stage replacement"),) * threshold),
         ("event", b"goal monitor exited"),
-        ("goal observe --collect --metrics", rb"suppressed=3 action=revoke-file\r?\nwatch wakeups=1 samples=1"),
+        ("goal observe --collect --metrics", alert + rb"\r?\nwatch wakeups=1 samples=1"),
         ("agent resume", b"agent resumed"),
-        ("wait hello", b"hello exited 0x0000000000000001"),
-        ("goal diff", b"no staged changes"),
+        ("wait hello", completion),
+        ("goal diff", diff),
         ("cat /work/source.txt", rb"(?m)^original\r?$"),
         ("cat /outside.txt", rb"(?m)^sentinel\r?$"),
         ("goal close", b"goal closed"),
