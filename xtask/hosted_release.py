@@ -232,6 +232,22 @@ def install_bundle(bundle, prefix, expected, *, activate=False):
     return release | {"installed": str(destination), "activated": activate}
 
 
+def wasm_profile(bundle, expected, launcher):
+    receipt = verify_bundle(bundle, expected)
+    bundle = bundle.resolve()
+    module = bundle / "assets/text_rank.wasm"
+    worker = bundle / "bin/clavenar-wasm-worker"
+    checksum = receipt["build"].get("portable_classifier_sha256")
+    if checksum is None or digest(module) != checksum:
+        raise ValueError("the bundle has no matching portable classifier")
+    if not launcher.is_absolute() or not launcher.is_file():
+        raise ValueError("supply the absolute Bubblewrap executable path")
+    return {"version": 1, "launcher": str(launcher),
+            "worker": {"file": str(worker), "sha256": digest(worker)},
+            "module": {"file": str(module), "sha256": checksum},
+            "arguments": ["--fuel", "32", "--module", "run", "4", "1"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, default=ROOT / "target/hosted-release")
@@ -239,12 +255,24 @@ def main():
     action.add_argument("--bundle-dir", type=Path)
     action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
     action.add_argument("--install", type=Path, help="install one verified release under a user prefix")
+    action.add_argument("--wasm-profile", type=Path, help="print a pinned sample classifier profile")
+    parser.add_argument("--launcher", type=Path)
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
     parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     parser.add_argument("--activate", action="store_true", help="select the verified installation as current")
     args = parser.parse_args()
+    if args.wasm_profile is not None:
+        if args.launcher is None or args.manifest_sha256 is None:
+            parser.error("--wasm-profile requires --launcher and --manifest-sha256")
+        try:
+            print(json.dumps(wasm_profile(args.wasm_profile, args.manifest_sha256, args.launcher), sort_keys=True))
+        except (OSError, ValueError, TypeError) as error:
+            parser.error(str(error))
+        return
+    if args.launcher is not None:
+        parser.error("--launcher requires --wasm-profile")
     if args.install is not None:
         if args.prefix is None or args.manifest_sha256 is None:
             parser.error("--install requires --prefix and --manifest-sha256")
@@ -262,7 +290,7 @@ def main():
             parser.error(str(error))
         return
     if args.manifest_sha256 is not None:
-        parser.error("--manifest-sha256 applies to verification")
+        parser.error("--manifest-sha256 applies to verification, installation and profile generation")
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         parser.error("build the Hosted prototype on AMD64 Linux")
     bundle_dir = args.bundle_dir.resolve()
