@@ -258,6 +258,36 @@ impl PublicationRoot {
             })
     }
 
+    pub fn copy_snapshot(&self, target: &str, contents: &[u8]) -> io::Result<()> {
+        let (file, _) = self.prepare(contents)?;
+        if let Err(error) = self.install(&file, target) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+            let existing = self.target_handle(target)?.ok_or(error)?;
+            let info = existing.metadata()?;
+            if !info.is_file() || info.len() != contents.len() as u64 {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "different file occupies the extraction path",
+                ));
+            }
+            let file = File::open(format!("/proc/self/fd/{}", existing.as_raw_fd()))?;
+            let mut observed = Vec::new();
+            (&file)
+                .take(contents.len() as u64 + 1)
+                .read_to_end(&mut observed)?;
+            if observed != contents {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "different file occupies the extraction path",
+                ));
+            }
+            file.sync_all()?;
+        }
+        self.sync()
+    }
+
     fn target_handle(&self, target: &str) -> io::Result<Option<File>> {
         let name = CString::new(target).map_err(io::Error::other)?;
         // SAFETY: The basename is terminated and the opened directory pins the lookup.

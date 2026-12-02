@@ -1700,6 +1700,10 @@ class SandboxTest(unittest.TestCase):
         saved = run([*extract, digest], capture_output=True, timeout=4, check=True)
         self.assertEqual(json.loads(saved.stdout)["publication"], measured["backup"]["publications"][0])
         self.assertEqual(copied.read_bytes(), b"\0\xff\n")
+        identity = copied.stat().st_ino
+        repeated = run([*extract, digest], capture_output=True, timeout=4, check=True)
+        self.assertEqual(json.loads(repeated.stdout), json.loads(saved.stdout))
+        self.assertEqual(copied.stat().st_ino, identity)
         copied.write_bytes(b"existing")
         refused = run([*extract, digest], capture_output=True, timeout=4)
         self.assertNotEqual(refused.returncode, 0)

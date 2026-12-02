@@ -201,9 +201,7 @@ pub fn extract(
         .ok_or_else(|| invalid("expected a safe publication basename"))?;
     verify_runtime(directory)?;
     let root = PublicationRoot::open(directory)?;
-    let (file, _) = root.prepare(&payload.contents)?;
-    root.install(&file, target)?;
-    root.sync()?;
+    root.copy_snapshot(target, &payload.contents)?;
     Ok(ExtractedPublication {
         manifest_sha256: checked.receipt.manifest_sha256,
         publication: metadata,
