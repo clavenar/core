@@ -603,7 +603,8 @@ the Bubblewrap sandbox. The verifier builds the same small classifier
 that ships in the native release, checks the four-byte score, exercises
 WASI arguments and sealed stdin, and verifies a reviewed publication.
 The pinned `run-stdio` worker profile uses its admitted module as `/module`
-and the read-only goal input as descriptor 0. Its result starts with the
+and the read-only goal input as descriptor 0. It requires the `--module` worker
+argument and a separate sealed goal input. Its result starts with the
 four-byte little-endian function value, followed by up to 60 captured
 stdout bytes. The paired deployment check runs the same package fixture
 under offline goals on Hosted, RV64 and AMD64 and compares result digests.
