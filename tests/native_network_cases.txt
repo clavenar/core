@@ -143,3 +143,4 @@ mcp-modern mcp_modern_mcp_list_paginated
 mcp-modern mcp_modern_mcp_list_unexpected_session
 mcp-modern mcp_secondary_rejects_primary_address
 mcp-modern mcp_secondary_rejects_primary_ca
+mcp-modern mcp_secondary_requires_grant
