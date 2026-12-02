@@ -26,4 +26,5 @@ syscall_numbers! {
     SYS_RMDIR = 14,
     SYS_SPAWN = 15,
     SYS_WAIT = 16,
+    SYS_OPEN_AT = 17,
 }
