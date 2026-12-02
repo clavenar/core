@@ -31,6 +31,20 @@ def boot_options(directory, pin, accel, receipt):
     return arch, release, options
 
 
+def verify_tiny_allowance(options, directory, request, tap, peer, reply):
+    denied = directory / "budget-denied.json"
+    denied.write_text(json.dumps({"schema": 1, "definition": "native-record-search",
+                                  "peer": peer, "reply": reply, "tx_bytes": 1}))
+    arguments = [*options[:-1], request]
+    completed = run([sys.executable, "-B", PLATFORM / "host_bridge.py", *arguments,
+                     "--native-tap", tap, "--goal-spec", denied, "--scratch-checkpoint", "--retain-checkpoint"],
+                    cwd=ROOT, capture_output=True, timeout=25)
+    assert completed.returncode == 1, completed.stderr
+    record = status("--machine-status", request)
+    assert record["state"] == "failed" and record["goal"]["tx_limit"] == 1
+    assert "reply_sha256" not in record["goal"] and not (request / "checkpoint.img").exists()
+
+
 def verify_pair(first, second, *, tap, reply, peer, accel, revision):
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
@@ -70,6 +84,7 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision):
             assert (producer / "checkpoint.img").read_bytes() == saved
             assert status("--cancel-machine", producer)["checkpoint"]["state"] == "revoked"
             assert not (producer / "checkpoint.img").exists()
+            verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}", tap, peer, reply)
             print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
 
 
