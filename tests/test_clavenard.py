@@ -1064,6 +1064,18 @@ class BrokerTest(unittest.TestCase):
                                      request_id=self.request_id), cancelled)
         self.assertEqual(len(self.fixture.chat_calls), 1)
 
+    def test_graceful_shutdown_persists_the_unsettled_model_before_restart(self):
+        with serve(self.runtime, *self.arguments) as daemon:
+            goal = self.begin()
+            self.assertTrue(self.fixture.called.wait(timeout=4))
+            worker, = Path(f"/proc/{daemon.pid}/task/{daemon.pid}/children").read_text().split()
+        self.assertEqual(daemon.returncode, 0)
+        self.assertFalse(Path(f"/proc/{worker}").exists())
+        with sqlite3.connect(self.runtime / "state" / "goals.sqlite3") as database:
+            value = database.execute("SELECT state,charged_tokens FROM model_operations WHERE goal_id=?", (goal,)).fetchone()
+            self.assertEqual(value, ("unknown", None))
+        self.assertEqual(len(self.fixture.chat_calls), 1)
+
     def test_provider_is_reaped_on_daemon_loss_without_replaying_http(self):
         with serve(self.runtime, *self.arguments) as daemon:
             goal = self.begin()

@@ -163,7 +163,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
             },
         }
     }
-    goals.shutdown_workers()
+    goals.shutdown()
 }
 
 fn accept_client(stream: UnixStream, clients: &mut Vec<Client>) -> io::Result<()> {

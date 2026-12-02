@@ -258,7 +258,29 @@ impl Goals {
             .chain(self.active_effect.as_ref().map(ActiveEffect::wait_targets))
     }
 
-    pub fn shutdown_workers(&mut self) -> io::Result<()> {
+    pub fn shutdown(&mut self) -> io::Result<()> {
+        let workers = self.shutdown_workers();
+        self.reap_effect();
+        let Some(active) = self.active_effect.take() else {
+            return workers;
+        };
+        let store = self
+            .store
+            .as_mut()
+            .expect("provider runs require durable state");
+        let saved = match active.kind {
+            EffectKind::Model => store
+                .cancel_model(&active.goal, &active.request_id)
+                .map(drop),
+            EffectKind::Tool => store
+                .cancel_tool(&active.goal, &active.request_id)
+                .map(drop),
+        };
+        drop(active);
+        workers.and(saved)
+    }
+
+    fn shutdown_workers(&mut self) -> io::Result<()> {
         self.reap();
         let mut outcome = Ok(());
         for goal in self.goals.values_mut() {
