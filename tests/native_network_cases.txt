@@ -1,3 +1,4 @@
 tls-smoke tls_authenticated_get_and_wrong_name
 tls dns_failure_nxdomain
 tls dns_failure_outside_grant
+tls dns_failure_silent
