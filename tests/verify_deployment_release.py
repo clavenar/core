@@ -305,6 +305,13 @@ def verify_native_upgrade(report, options):
             raise ValueError("native upgrade evidence has a different accelerator")
         required = {"tree", "checkpoint-resume", "checkpoint-cancel", "managed-publication", "tree-backup",
                     "managed-checkpoint", "interrupted-checkpoint"}
+        compact = observed["compact_tree"]
+        local_checkpoints = observed["local_checkpoints"]
+        if (compact["original_generation"] != 1 or compact["updated_generation"] != 2
+                or compact["original_sha256"] == compact["updated_sha256"]
+                or [receipt["phase"] for receipt in local_checkpoints] != ["completed", "cancelled"]
+                or any(receipt["paused_sha256"] == receipt["terminal_sha256"] for receipt in local_checkpoints)):
+            raise ValueError("the native upgrade did not retain the compact journal and checkpoint transitions")
         if previous["native"][source]["extended_tree"]:
             required.update(("extended-tree", "extended-conversion", "pruned-tree", "reviewed-updates"))
             extended = observed["extended_tree"]
