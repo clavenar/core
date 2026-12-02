@@ -178,7 +178,9 @@ class Journal:
             )
             if boot_identity is not None:
                 self.db.execute(
-                    "INSERT INTO machine_boots VALUES (?, ?, ?, ?, ?)", (session, *boot_identity)
+                    "INSERT INTO machine_boots VALUES (?, ?, ?, ?, ?)",
+                    (session, boot_identity.architecture, boot_identity.accelerator,
+                     boot_identity.kernel_sha256, boot_identity.initrd_sha256),
                 )
             machine_id = os.environ.get("CLV_MACHINE_OWNER_ID") if os.getenv("CLV_LEASED_WORKER") == "1" else None
             if machine_id is not None:
