@@ -891,6 +891,8 @@ def main() -> int:
         parser.error("--tree-file requires a rename-input, replace-input or delete-input goal")
     if definition in ("replace-input", "delete-input") and not args.tree_file:
         parser.error(f"{definition} requires --tree-file")
+    if args.native_tap and any((tree_source, args.input_from_machine, args.checkpoint_from_machine, args.rank_result)):
+        parser.error("tree and checkpoint transfers and public rank export require an offline standalone machine")
     if args.rank_result and (definition != "local-rank" or goal.receipt["private"]
                              or any((args.scratch_tree, args.scratch_checkpoint, args.checkpoint_disk,
                                      args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):
@@ -967,7 +969,10 @@ def main() -> int:
             worker_args.extend(["--mode", args.mode])
         record = MachineRecord(args.machine_dir, args.arch, args.accel, args.lease_ms) if args.machine_dir else None
         if record:
-            record.update("starting", transport="standalone" if args.standalone else "mediated")
+            transport = "native-network" if args.native_tap else "standalone" if args.standalone else "mediated"
+            record.update("starting", transport=transport)
+            if args.native_tap:
+                record.update("starting", network={"interface": args.native_tap, **release["native_network"]})
         if checkpoint_source:
             record.update("starting", checkpoint_source=checkpoint_source)
             if definition == "inspect-search":

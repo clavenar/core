@@ -146,7 +146,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                                 previous = goal.index
                                 goal.advance(worker, min(remaining, 0.05))
                                 if record and previous != goal.index:
-                                    if previous == 0 and record.data.get("transport") == "standalone":
+                                    if previous == 0 and record.data.get("transport") in ("standalone", "native-network"):
                                         record_readiness(owner_events, record)
                                         record.update("running", readiness="guest-shell", goal=goal.receipt)
                                     else:
@@ -188,7 +188,7 @@ def supervise(command, milliseconds, record=None, *, scratch=False, artifact_pat
                 if result == "finished" and cpu_exhausted(domain.path, limits.cpu_ms):
                     code, result = 124, "cpu-exhausted"
             if record and goal and result == "finished":
-                expected = "guest-shell" if record.data.get("transport") == "standalone" else "service-handshake"
+                expected = ("service-handshake" if record.data.get("transport") == "mediated" else "guest-shell")
                 if not record.data.get("kernel_sha256") or record.data.get("readiness") != expected:
                     code, result = 1, "failed"
             if record and journal and record.data.get("broker_session"):
