@@ -21,7 +21,7 @@ sys.path.insert(0, str(PLATFORM))
 
 from boot_bundle import boot_bundle, verify_release_files
 from host_json import decode_json
-from machine_artifact import approved_tree, tree_base
+from machine_artifact import approved_tree_seed
 from machine_goal import public_rank_result
 from machine_record import read_status, sync_directory
 
@@ -127,12 +127,12 @@ def approve(trials, bundles):
 def admit_file(directory, selected):
     if directory is None:
         raise ValueError("executing a file experiment requires --tree-from-machine")
-    image, machine = approved_tree(directory, selected["tree_sha256"])
-    data = tree_base(image).files.get(selected["guest_path"].encode("ascii"))
+    base, approval = approved_tree_seed(directory, selected["tree_sha256"])
+    data = base.files.get(selected["guest_path"].encode("ascii"))
     if data is None or len(data) > 40 or sha256(data).hexdigest() != selected["sha256"]:
         raise ValueError("the approved rank input differs from its file pin or 40-byte limit")
     return {"directory": directory, "input": selected, "bytes": len(data),
-            "words": len(re.findall(rb"[\x21-\xff]+", data)), "machine_id": machine["machine_id"]}
+            "words": len(re.findall(rb"[\x21-\xff]+", data)), "approval": approval}
 
 
 def measure(trial, bundle, module, directory, resources, boot, source):
@@ -178,14 +178,16 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
                 or goal["metric"] != "words" or goal["private"] is not False
                 or goal["tree_sha256"] != selected["tree_sha256"] or goal["input_sha256"] != selected["sha256"]
                 or receipt["input_artifact"]["guest_path"] != selected["guest_path"]
-                or receipt["input_tree"]["sha256"] != selected["tree_sha256"]
-                or receipt["input_tree"]["machine_id"] != source["machine_id"]
+                or receipt["input_tree"] != source["approval"]
                 or goal["input_bytes"] != source["bytes"] or goal["measured_words"] != words
                 or goal["read_bytes"] != goal["module_bytes"] + source["bytes"]
                 or goal["result_sha256"] != sha256(words.to_bytes(4, "little")).hexdigest()):
             raise ValueError(f"rank trial {trial.name} differs from the approved word measurement")
+        approval = source["approval"]
         workload = {"input": selected, "word_count": words, "input_bytes": source["bytes"],
-                    "approved_machine_id": source["machine_id"]}
+                    "approved_machine_id": approval["machine_id"], "source_machine_id": approval["source_machine_id"]}
+        if "backup_sha256" in approval:
+            workload["backup_sha256"] = approval["backup_sha256"]
 
     if (receipt["architecture"] != trial.arch or receipt["accelerator"] != trial.accel
             or receipt["release"]["manifest_sha256"] != trial.bundle_sha256
