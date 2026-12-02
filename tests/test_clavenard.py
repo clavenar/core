@@ -1699,6 +1699,10 @@ class SandboxTest(unittest.TestCase):
         result = run([DAEMON, "verify-backup", backup, "--sha256", pin], capture_output=True, timeout=4, check=True)
         self.assertEqual(json.loads(result.stdout), measured)
         run([DAEMON, "restore", backup, restored, "--sha256", pin], capture_output=True, timeout=4, check=True)
+        authority = restored / "publication-recovery.json"
+        self.assertEqual(authority.read_bytes(), (backup / "backup.json").read_bytes())
+        self.assertEqual(sha256(authority.read_bytes()).hexdigest(), pin)
+        self.assertEqual(stat.S_IMODE(authority.stat().st_mode), 0o600)
         self.assertEqual((restored / name).read_bytes(), (exports / "note.bin").read_bytes())
         copied = self.runtime / "recovered.bin"
         extract = [DAEMON, "extract-publication", backup, goal, copied, "--sha256", pin, "--review-sha256"]

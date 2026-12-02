@@ -18,6 +18,7 @@ use std::path::Path;
 
 const DATABASE: &str = "goals.sqlite3";
 const MANIFEST: &str = "backup.json";
+const RECOVERY_MANIFEST: &str = "publication-recovery.json";
 const MAX_MANIFEST_BYTES: u64 = 32768;
 const MAX_DATABASE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -73,6 +74,7 @@ pub struct ExtractedPublication {
 
 struct VerifiedBackup {
     receipt: Receipt,
+    manifest: Vec<u8>,
     database: Vec<u8>,
     publications: Vec<Payload>,
 }
@@ -177,6 +179,9 @@ pub fn verify(source: &Path, expected: &str) -> io::Result<Receipt> {
 pub fn restore(source: &Path, destination: &Path, expected: &str) -> io::Result<Receipt> {
     let checked = read_verified(source, expected)?;
     let mut files = vec![(DATABASE, checked.database.as_slice())];
+    if !checked.publications.is_empty() {
+        files.push((RECOVERY_MANIFEST, checked.manifest.as_slice()));
+    }
     files.extend(
         checked
             .publications
@@ -283,6 +288,7 @@ fn read_verified(source: &Path, expected: &str) -> io::Result<VerifiedBackup> {
             manifest_sha256,
             backup,
         },
+        manifest,
         database: bytes,
         publications,
     })
