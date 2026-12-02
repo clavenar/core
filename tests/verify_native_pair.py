@@ -452,6 +452,7 @@ def verify_pair(first, second, revision=None):
         raise ValueError("the native worker measurements unexpectedly match across architectures")
     if revision is not None and first.metadata["git_revision"] != revision:
         raise ValueError("release pair differs from the requested revision")
+    directions = []
     for source, target in ((first, second), (second, first)):
         with source.boot() as guest:
             banner = f"Clavenar kernel booted (v{source.metadata['kernel_version']})".encode()
@@ -459,9 +460,9 @@ def verify_pair(first, second, revision=None):
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
             verify_managed_tree(source, target, Path(directory))
-            verify_managed_tree_backup(source, target, Path(directory))
-            verify_managed_checkpoint(source, target, Path(directory))
-            verify_interrupted_checkpoint(source, target, Path(directory))
+            backup = verify_managed_tree_backup(source, target, Path(directory))
+            checkpoint = verify_managed_checkpoint(source, target, Path(directory))
+            interrupted = verify_interrupted_checkpoint(source, target, Path(directory))
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
             verify_checkpoint(source, target, Path(directory))
@@ -470,7 +471,11 @@ def verify_pair(first, second, revision=None):
             verify_upgraded_tree(source, target, Path(directory))
             verify_extended_tree(source, target, Path(directory))
             verify_tree(source, target, Path(directory))
-    print("Verified both native releases at", first.metadata["git_revision"])
+            directions.append({"source": source.arch, "target": target.arch, "backup": backup,
+                               "checkpoint": checkpoint, "interrupted": interrupted})
+    return {"revision": first.metadata["git_revision"], "core_version": first.metadata["kernel_version"],
+            "amd64_accelerator": os.getenv("CLV_AMD64_ACCEL", "tcg"), "directions": directions,
+            "manifests": {bundle.arch: bundle.manifest_sha256 for bundle in (first, second)}}
 
 
 if __name__ == "__main__":
@@ -480,6 +485,11 @@ if __name__ == "__main__":
     parser.add_argument("--first-sha256", help="pin the first release checksum manifest")
     parser.add_argument("--second-sha256", help="pin the second release checksum manifest")
     parser.add_argument("--revision", help="expected full source revision for both releases")
+    parser.add_argument("--json", action="store_true", help="print the measured native recovery evidence")
     args = parser.parse_args()
-    verify_pair(release(args.first.resolve(), args.first_sha256),
-                release(args.second.resolve(), args.second_sha256), args.revision)
+    report = verify_pair(release(args.first.resolve(), args.first_sha256),
+                         release(args.second.resolve(), args.second_sha256), args.revision)
+    if args.json:
+        print(json.dumps(report, sort_keys=True))
+    else:
+        print("Verified both native releases at", report["revision"])
