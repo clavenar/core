@@ -77,6 +77,11 @@ def verify_firmware(report, result_sha256, options):
     if options.managed_uefi:
         command.extend(["--managed", "--rv64-bundle", options.rv64_bundle,
                         "--rv64-sha256", report["native"]["rv64"]["manifest_sha256"]])
+    hosted_input = (options.managed_uefi and report["native_tree_input"] == 1
+                    and report["file_counter_sha256"] is not None)
+    if hosted_input:
+        command.extend(["--hosted-bundle", options.hosted_bundle, "--hosted-sha256",
+                        report["hosted_manifest_sha256"], "--bubblewrap", options.bubblewrap])
     environment = os.environ | {"CLV_AMD64_ACCEL": "kvm" if options.kvm else "tcg"}
     executed = run(command, capture_output=True, timeout=160, env=environment)
     if executed.returncode:
@@ -97,6 +102,14 @@ def verify_firmware(report, result_sha256, options):
                 or recovered["kernel_sha256"] != report["native"]["rv64"]["kernel_sha256"]
                 or recovered["tree_sha256"] != tree["tree_sha256"]):
             raise ValueError("managed UEFI goal or journal recovery differs from the paired deployment")
+    if hosted_input:
+        origin = tree["hosted_input_source"]
+        if (tree["hosted_file_measurements"] != tree["file_measurements"]
+                or origin["backup_sha256"] != tree["backup_sha256"]
+                or origin["tree_sha256"] != tree["tree_sha256"]
+                or origin["approved_machine_id"] != tree["approved_source"]
+                or origin["source_machine_id"] != tree["producer"]):
+            raise ValueError("the Hosted measurement does not bind the recovered firmware file")
     return observed
 
 
