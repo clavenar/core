@@ -766,6 +766,24 @@ class ControlPlaneTest(unittest.TestCase):
                               generation=1, checkpoint_sha256=snapshot["sha256"])
             self.assertEqual(resumed["goal"]["state"], "ready")
 
+    def test_offline_egress_survives_hosted_checkpoint_claim(self):
+        state = self.runtime / "state"
+        args = ("--state", state)
+        with serve(self.runtime, *args):
+            goal = create(self.runtime, egress="offline")
+            require(self.runtime, "goal-pause", "goal", id=goal)
+            checkpoint = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            self.assertEqual(checkpoint["manifest"]["goal"]["egress"], "offline")
+            pin = checkpoint["sha256"]
+            claimed = require(self.runtime, "checkpoint-claim", "checkpoint", id=goal,
+                              generation=1, checkpoint_sha256=pin)["checkpoint"]["claim"]["id"]
+        with serve(self.runtime, *args):
+            resumed = require(self.runtime, "goal-resume", "goal", id=goal, generation=1,
+                              checkpoint_sha256=pin, claim_id=claimed)["goal"]
+            self.assertEqual((resumed["state"], resumed["egress"]), ("ready", "offline"))
+            blocked = require(self.runtime, "model-reserve", "error", id=goal, request_id="1"*32, tokens=1)
+            self.assertEqual(blocked["code"], "forbidden")
+
     def test_resume_consumes_the_exact_checkpoint_claim_across_restart(self):
         state = self.runtime / "state"
         with serve(self.runtime, "--state", state):

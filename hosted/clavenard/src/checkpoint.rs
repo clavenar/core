@@ -106,6 +106,8 @@ impl Checkpoint {
                 .as_ref()
                 .is_none_or(|input| input.valid_for(id))
             && manifest.event_sequence >= 0
+            && (manifest.goal.egress.permits_providers()
+                || (manifest.model_operations.is_empty() && manifest.tool_operations.is_empty()))
             && manifest
                 .model_operations
                 .iter()

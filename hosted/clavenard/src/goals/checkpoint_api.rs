@@ -121,6 +121,12 @@ impl Goals {
         {
             return Reply::error(ErrorCode::Conflict, "the current checkpoint digest differs");
         }
+        if checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.manifest.goal.egress != goal.summary.egress)
+        {
+            return Reply::error(ErrorCode::Conflict, "the checkpoint egress policy differs");
+        }
         let saved_claim = checkpoint
             .as_ref()
             .and_then(|checkpoint| checkpoint.claim.as_ref())
