@@ -14,6 +14,7 @@ continues the previous one. Goal handles and ordinary RamFS changes live for one
 - [Hand a paused search to another native machine](#hand-a-paused-search-to-another-native-machine)
 - [Exchange journals between native releases](#exchange-journals-between-native-releases)
 - [Run a disposable goal from a release](#run-a-disposable-goal-from-a-release)
+- [Verify an offline VM snapshot](#verify-an-offline-vm-snapshot)
   - [Pass the approved file to another machine](#pass-the-approved-file-to-another-machine)
 - [Limit the host resources of a Goal Machine](#limit-the-host-resources-of-a-goal-machine)
 - [Review one artifact from a disposable Goal Machine](#review-one-artifact-from-a-disposable-goal-machine)
@@ -577,6 +578,30 @@ A committed RamFS tree can be read, extended and returned. A built-in search
 can resume with its protected reply and remaining budget, or be cancelled.
 A checkpoint pinned to an independent native ELF retains its exact digest.
 Use `CLV_AMD64_ACCEL=kvm` on a Linux host with access to `/dev/kvm`.
+
+## Verify an offline VM snapshot
+
+Run the full-machine checkpoint experiment from `core` with QEMU
+support for QMP file migration. It starts a single-vCPU guest with 128 MiB
+of RAM and a serial console. The guest has no NIC, block journal, or host
+service transport.
+
+```sh
+python3 -B tests/verify_native_snapshot.py
+CLV_TEST_ARCH=amd64 python3 -B tests/verify_native_snapshot.py
+CLV_TEST_ARCH=amd64 CLV_AMD64_ACCEL=kvm python3 -B tests/verify_native_snapshot.py
+```
+
+The verifier writes a RamFS marker and suspends the child of an offline
+goal. It pauses the source VM, saves its state through a local QMP
+socket, and terminates the source. A second VM with the same kernel and
+machine settings loads the snapshot while paused. After the verifier
+resumes it, the shell reads the original marker and confirms the same
+suspended child and egress policy. The child then resumes and exits.
+The report includes the kernel and snapshot digests, snapshot size and
+host elapsed time for each transfer. The temporary snapshot is deleted
+when the experiment ends.
+[QEMU file migration](https://www.qemu.org/docs/master/devel/migration/main.html#transports)
 
 ## Run a disposable goal from a release
 
