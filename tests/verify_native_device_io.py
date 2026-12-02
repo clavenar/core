@@ -1,0 +1,103 @@
+"""Measure QEMU journal I/O for a checksum-pinned native package."""
+
+import argparse
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+from subprocess import check_output
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
+
+from test_qemu_guest_only import QemuShell
+from boot_images import digest_argument
+from qemu_monitor import block_stats, qmp_session
+from qemu_native import machine
+from verify_native_pair import release, require
+
+COUNTERS = (
+    "rd_bytes", "wr_bytes", "rd_operations", "wr_operations", "flush_operations",
+    "rd_total_time_ns", "wr_total_time_ns", "flush_total_time_ns",
+)
+
+
+@contextmanager
+def measured_boot(package, disk, accelerator, *, read_only=False):
+    control = disk.with_suffix(".sock")
+    args = ("-initrd", package.initrd, "-qmp", f"unix:{control},server=on,wait=off")
+    with closing(QemuShell(disk, arch=package.arch, accel=accelerator, kernel=package.kernel,
+                           qemu_args=args, read_only=read_only)) as guest:
+        boot = guest.read_prompt("measured journal boot")
+        version = package.metadata["kernel_version"]
+        if f"Clavenar kernel booted (v{version})".encode() not in boot.splitlines():
+            raise ValueError("the measured boot did not identify the pinned kernel version")
+        with qmp_session(control) as qmp:
+            yield guest, qmp, boot
+
+
+def measure(qmp, activity):
+    before = block_stats(qmp, "journal")
+    start = monotonic_ns()
+    result = activity()
+    elapsed = monotonic_ns() - start
+    after = block_stats(qmp, "journal")
+    delta = {key: after[key] - before[key] for key in COUNTERS}
+    if elapsed <= 0 or any(value < 0 for value in delta.values()):
+        raise ValueError("the native block statistics moved backwards")
+    return result, {"host_elapsed_ns": elapsed, **delta}
+
+
+def require_persisted(metrics, activity):
+    if (metrics["wr_operations"] < 1 or metrics["flush_operations"] < 1
+            or metrics["wr_bytes"] < 512 or metrics["wr_bytes"] % 512):
+        raise ValueError(f"{activity} did not confirm aligned journal writes and a flush")
+
+
+def require_passive(metrics, activity):
+    if metrics["wr_operations"] or metrics["wr_bytes"] or metrics["flush_operations"]:
+        raise ValueError(f"{activity} changed the journal or requested a flush")
+
+
+def measure_publication(package, disk, accelerator):
+    disk.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+    with measured_boot(package, disk, accelerator) as (guest, qmp, _):
+        guest.command("mkdir /work")
+        require(guest, "goal create --durable --publish-under /work", b"goal created")
+        require(guest, "goal stage-create sample.txt device-io", b"creation staged")
+        require(guest, "goal run hello", b"child=0x")
+        require(guest, "wait hello", b"hello exited 0x0000000000000000")
+        require(guest, "goal diff --via echo", b"ready to commit")
+        _, commit = measure(qmp, lambda: require(guest, "goal commit", b"creation committed"))
+        require_persisted(commit, "reviewed publication")
+        require(guest, "goal close", b"goal closed")
+        require(guest, "goal status --durable", b"generation=0x0000000000000001")
+    return {"commit": commit, "journal_sha256": sha256(disk.read_bytes()).hexdigest()}
+
+
+def verify(directory, approved, accelerator):
+    package = release(directory, approved)
+    qemu = machine(package.arch, accelerator)[0]
+    with TemporaryDirectory(prefix="clv-device-io-") as directory:
+        root = Path(directory)
+        publication = measure_publication(package, root / "publication.img", accelerator)
+    return {
+        "schema": 1, "revision": package.metadata["git_revision"],
+        "core_version": package.metadata["kernel_version"], "architecture": package.arch,
+        "accelerator": accelerator, "bundle_sha256": package.manifest_sha256,
+        "kernel_sha256": package.kernel_sha256, "initrd_sha256": package.initrd_sha256,
+        "qemu_version": check_output([qemu, "--version"], text=True).splitlines()[0],
+        "clock": "host_monotonic_ns", "block_cache": "writeback", "publication": publication,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--manifest-sha256", type=digest_argument, required=True)
+    parser.add_argument("--accelerator", choices=("tcg", "kvm"), default="tcg")
+    args = parser.parse_args()
+    print(json.dumps(verify(args.bundle, args.manifest_sha256, args.accelerator), sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
