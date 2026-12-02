@@ -46,7 +46,25 @@ def verify_tiny_allowance(options, directory, request, tap, peer, reply):
     assert "reply_sha256" not in record["goal"] and not (request / "checkpoint.img").exists()
 
 
-def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None):
+def archive_and_restore(root, producer, machine, saved):
+    archive = root / (producer.name + "-backup.json")
+    captured = status("--backup-native-checkpoint", producer, "--checkpoint-sha256", saved["sha256"],
+                      "--output", archive)
+    pin = captured["backup_sha256"]
+    assert pin == sha256(archive.read_bytes()).hexdigest()
+    measured = status("--verify-native-checkpoint-backup", archive, "--backup-sha256", pin)
+    assert measured["source"]["machine_id"] == machine["machine_id"]
+    assert measured["checkpoint"] == {key: value for key, value in saved.items() if key != "state"}
+    assert status("--cancel-machine", producer)["checkpoint"]["state"] == "revoked"
+    assert not (producer / "checkpoint.img").exists()
+    restored = root / (producer.name + "-restored")
+    recovery = status("--restore-native-checkpoint-backup", archive, "--backup-sha256", pin, "--machine-dir", restored)
+    assert recovery["checkpoint"] == saved and recovery["machine_id"] != machine["machine_id"]
+    assert recovery["restored_from"]["backup_sha256"] == pin
+    return restored, recovery
+
+
+def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=None, recover_backup=False):
     first_arch, _, _, _, _, left = boot_bundle(*first)
     second_arch, _, _, _, _, right = boot_bundle(*second)
     if {first_arch, second_arch} != {"rv64", "amd64"} or left["revision"] != right["revision"]:
@@ -84,19 +102,24 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
             assert checkpoint["network_tx"] > 0 and checkpoint["network_rx"] > 0
             saved = (producer / "checkpoint.img").read_bytes()
             assert sha256(saved).hexdigest() == checkpoint["sha256"]
+            source_directory, source_record = producer, machine
+            if recover_backup:
+                source_directory, source_record = archive_and_restore(root, producer, machine, checkpoint)
             run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args,
-                 "--run-goal", "inspect-native-search", "--checkpoint-from-machine", producer,
+                 "--run-goal", "inspect-native-search", "--checkpoint-from-machine", source_directory,
                  "--checkpoint-sha256", checkpoint["sha256"]], cwd=ROOT, check=True, timeout=25)
             inspected = status("--machine-status", consumer)
             assert inspected["state"] == "finished" and inspected["transport"] == "standalone", inspected
             assert inspected["broker_session"] is None and not (consumer / "checkpoint.img").exists()
-            assert inspected["checkpoint_source"]["machine_id"] == machine["machine_id"]
+            assert inspected["checkpoint_source"]["machine_id"] == source_record["machine_id"]
+            if recover_backup:
+                assert inspected["checkpoint_source"]["restored_from"] == source_record["restored_from"]
             assert inspected["goal"].get("reply_sha256") == checkpoint.get("reply_sha256")
             assert inspected["goal"].get("terminal_status") == checkpoint.get("terminal_status")
             assert inspected["goal"]["checkpoint_policy"] == checkpoint["peer_policy_sha256"]
-            assert (producer / "checkpoint.img").read_bytes() == saved
-            assert status("--cancel-machine", producer)["checkpoint"]["state"] == "revoked"
-            assert not (producer / "checkpoint.img").exists()
+            assert (source_directory / "checkpoint.img").read_bytes() == saved
+            assert status("--cancel-machine", source_directory)["checkpoint"]["state"] == "revoked"
+            assert not (source_directory / "checkpoint.img").exists()
             verify_tiny_allowance(source_args, root, root / f"denied-budget-{index}", tap, peer, reply)
             print(f"Verified one native MCP call on {arch} and offline recovery on {target_arch}", flush=True)
 
@@ -113,8 +136,9 @@ if __name__ == "__main__":
     outcome = parser.add_mutually_exclusive_group()
     outcome.add_argument("--reply", default="Hello from MCP")
     outcome.add_argument("--expected-failure", choices=NATIVE_FAILURE_REPLIES)
+    parser.add_argument("--recover-backup", action="store_true", help="restore and inspect an exact backup after revoking its producer")
     parser.add_argument("--revision")
     args = parser.parse_args()
     verify_pair((args.rv64, args.rv64_sha256), (args.amd64, args.amd64_sha256),
                 tap=args.tap, reply=args.reply, peer=args.peer, accel=args.accel, revision=args.revision,
-                failure=args.expected_failure)
+                failure=args.expected_failure, recover_backup=args.recover_backup)
