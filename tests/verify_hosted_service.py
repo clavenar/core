@@ -1,8 +1,10 @@
 """Start an installed Hosted release as a systemd user service and restart it."""
 
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 from subprocess import check_output, run
 import sys
 from tempfile import TemporaryDirectory
@@ -122,6 +124,13 @@ def measured_service(unit, prefix, expected):
     return executable.parent.parent.name
 
 
+def ledger_schema(state):
+    database = (state / "goals.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(database, uri=True)) as ledger:
+        version, = ledger.execute("PRAGMA user_version").fetchone()
+        return version
+
+
 def verify_switch(bundle, pin, previous, previous_pin):
     if pin == previous_pin:
         raise ValueError("use two distinct Hosted release manifests")
@@ -144,6 +153,9 @@ def verify_switch(bundle, pin, previous, previous_pin):
             audit = require(runtime, "goal-audit", "goal-audit", id=goal)["packet"]
         finally:
             stop_service(unit)
+        recorded_before = ledger_schema(state)
+        if previous_schema is not None and recorded_before != previous_schema:
+            raise ValueError("the previous Hosted ledger differs from its declared schema")
         snapshot_pin = None
         if migration:
             snapshot = root / "pre-upgrade-backup"
@@ -169,6 +181,9 @@ def verify_switch(bundle, pin, previous, previous_pin):
             later_audit = require(runtime, "goal-audit", "goal-audit", id=later)["packet"]
         finally:
             stop_service(unit)
+        recorded_after = ledger_schema(state)
+        if next_schema is not None and recorded_after != next_schema:
+            raise ValueError("the upgraded Hosted ledger differs from its declared schema")
         rollback = ("--rollback", "--prefix", prefix,
                     "--manifest-sha256", previous_pin, "--current-sha256", pin)
         if migration:
@@ -198,7 +213,8 @@ def verify_switch(bundle, pin, previous, previous_pin):
         finally:
             stop_service(unit)
         result = {"upgraded_manifest_sha256": upgraded, "restored_manifest_sha256": restored,
-                  "audit_sha256": audit["sha256"], "rollback_state": "in-place"}
+                  "audit_sha256": audit["sha256"], "rollback_state": "in-place",
+                  "previous_ledger_schema": recorded_before, "upgraded_ledger_schema": recorded_after}
         if migration:
             selected = installation_command("--select-installed", "--prefix", prefix,
                                             "--manifest-sha256", pin, "--current-sha256", previous_pin,
