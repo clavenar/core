@@ -160,6 +160,14 @@ def measure(trial, bundle, module, directory, resources, boot, source):
     return observed
 
 
+def valid_host_usage(usage):
+    required = {"cpu_usec", "throttled_usec", "memory_limit_events", "oom_kills", "task_limit_events"}
+    optional = {"peak_memory_bytes", "peak_tasks"}
+    return (isinstance(usage, dict) and required <= usage.keys() <= required | optional
+            and all(type(value) is int and value >= 0 for value in usage.values())
+            and usage["cpu_usec"] > 0)
+
+
 def confirm_input_approval(observed, expected):
     if observed == expected:
         return observed
@@ -208,8 +216,7 @@ def confirm(trial, receipt, module, resources, elapsed, boot, source, stdout=Non
             or stdout is not None and stdout != output):
         raise ValueError(f"rank trial {trial.name} differs from the admitted plan")
     host_usage = receipt.get("resource_usage") if resources else None
-    if resources and (not host_usage or host_usage["cpu_usec"] <= 0
-                      or receipt["cgroup"]["state"] != "released"):
+    if resources and (not valid_host_usage(host_usage) or receipt["cgroup"]["state"] != "released"):
         raise ValueError(f"rank trial {trial.name} did not finish its delegated accounting")
     return {"name": trial.name, "architecture": trial.arch, "accelerator": trial.accel,
             **workload, "machine_id": receipt["machine_id"],
@@ -354,6 +361,11 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
                     workload_matches &= (receipt["source_machine_id"] == approval["source_machine_id"]
                                          and receipt.get("backup_sha256") == approval.get("backup_sha256"))
         machine = receipt["machine_id"]
+        host_usage = receipt.get("host_usage")
+        elapsed = receipt.get("elapsed_ns")
+        if ((host_usage is not None and not valid_host_usage(host_usage))
+                or (elapsed is not None and (type(elapsed) is not int or elapsed <= 0))):
+            raise ValueError("the rank trial has invalid resource measurements")
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
         if (("initrd_sha256" in receipt and (not isinstance(initrd, str) or not DIGEST.fullmatch(initrd)))
