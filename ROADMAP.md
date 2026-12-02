@@ -90,6 +90,13 @@ release for the systemd user service. Acceptance verifies readiness and
 durable state across service restart.
 [Hosted installation](README.md#install-the-hosted-linux-bundle)
 
+The Hosted daemon supports up to four configured workers with separate
+delegated domains. The acceptance checks independent CPU exhaustion,
+grant revocation and recorded usage after abrupt or graceful shutdown.
+The deployment verifier checks a shared source revision and portable
+result across the RV64, AMD64 and Hosted packages.
+[Deployment acceptance](README.md#verify-one-deployment-revision)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |

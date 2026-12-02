@@ -237,6 +237,26 @@ separate test instance with `--state` to inspect it. Publication
 approvals keep their original directory identity. The exported files
 and native machine directories have separate storage.
 
+### Verify one deployment revision
+
+Build the RV64 and AMD64 native bundles and the Hosted bundle from the
+same clean Core revision. Set `rv64_bundle`, `amd64_bundle` and
+`bundle` to their paths. The verifier checks the kernel version, source
+revision and classifier digest across the three packages. With
+Bubblewrap and QEMU it also installs the Hosted daemon in a private
+directory, restarts it, and compares the portable result on all three
+deployment paths.
+
+```sh
+python3 -B tests/verify_deployment_release.py \
+  --rv64-bundle "$rv64_bundle" --amd64-bundle "$amd64_bundle" \
+  --hosted-bundle "$bundle" --manifest-sha256 "$manifest_digest" \
+  --core-version 0.5.199 --bubblewrap "$(command -v bwrap)"
+```
+
+Add `--kvm` when testing AMD64 with access to `/dev/kvm`. Omit
+`--bubblewrap` for the bundle identity check alone.
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.
@@ -297,6 +317,12 @@ Expect `Hosted worker ready`, followed by the final cgroup usage in JSON.
 The profile sets the upper limit on CPU time. A goal can narrow it with
 `--cpu-ms`. The process can run for up to three seconds by default, and
 `--timeout-ms` can set a shorter deadline.
+
+The version 1 service configuration defaults to one active worker.
+Set `"worker_slots": 2` alongside the approved sandbox profile to run
+two workers concurrently. The daemon accepts up to four slots with
+delegated resource limits. Each slot runs in its goal's cgroup.
+`clavenard features RUNTIME` reports configured and active slots.
 
 Run the local control tests with the built-in Python unittest runner. On
 the same AMD64 Linux host, the second command also starts real sandboxes.
