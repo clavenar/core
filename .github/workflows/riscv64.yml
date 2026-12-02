@@ -154,3 +154,12 @@ jobs:
           name: native-recovery-attempt-${{ github.run_attempt }}
           path: target/native-recovery.json
           if-no-files-found: error
+      - name: Retain the shared native policy receipts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-policy-attempt-${{ github.run_attempt }}
+          path: |
+            target/policy-rv64.json
+            target/policy-amd64.json
+            target/native-policy.json
+          if-no-files-found: error
