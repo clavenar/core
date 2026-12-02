@@ -241,6 +241,10 @@ def native_steps(spec, release):
         (None, b"Clavenar kernel booted"),
         (f"goal create --reply-bytes {len(wire_reply)} --allow-{operation} --https-peer {peer} "
          f"--https-tx-bytes {tx_limit} --https-rx-bytes {rx_limit} --timeout-ms {timeout}", CREATED),
+        ("goal status --https",
+         rb"(?m)^https_peer=" + peer.encode("ascii") + b" grants=" + operation.encode("ascii")
+         + rb"\r?\nhttps_timeout_ms=(?P<peer_timeout>[0-9]+)\r?\n"
+           rb"https_peer_policy_sha256=(?P<peer_policy_sha256>[0-9a-f]{64})\r?$"),
         (f"agent run hello --{operation}", LAUNCHED),
         ("wait hello", b"hello exited 0x0000000000000000"),
         ("recv hello", reply_pattern),
@@ -499,7 +503,7 @@ class MachineGoal:
                                           or not 0 < int(fields["network_rx"]) <= self.receipt["rx_limit"]):
             raise ValueError("native HTTPS audit differs from the admitted launch or traffic budget")
         for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
-                     "samples", "network_tx", "network_rx", "network_elapsed"):
+                     "samples", "network_tx", "network_rx", "network_elapsed", "peer_timeout"):
             if name in fields:
                 fields[name] = int(fields[name])
         if ("base_revision" in fields and self.expected_base_revision is not None
