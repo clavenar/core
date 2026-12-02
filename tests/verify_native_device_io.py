@@ -15,6 +15,12 @@ from qemu_monitor import block_stats, qmp_session
 from qemu_native import machine
 from verify_native_pair import pause_search, release, require
 
+FAILED_IO_COUNTERS = tuple(
+    f"{kind}_{operation}_operations"
+    for kind in ("failed", "invalid")
+    for operation in ("rd", "wr", "flush")
+)
+
 COUNTERS = (
     "rd_bytes", "wr_bytes", "rd_operations", "wr_operations", "flush_operations",
     "rd_total_time_ns", "wr_total_time_ns", "flush_total_time_ns",
@@ -41,6 +47,8 @@ def measure(qmp, activity):
     result = activity()
     elapsed = monotonic_ns() - start
     after = block_stats(qmp, "journal")
+    if any(after.get(key, 0) != before.get(key, 0) for key in FAILED_IO_COUNTERS):
+        raise ValueError("a native journal operation caused failed or invalid block requests")
     delta = {key: after[key] - before[key] for key in COUNTERS}
     if elapsed <= 0 or any(value < 0 for value in delta.values()):
         raise ValueError("the native block statistics moved backwards")
@@ -82,6 +90,8 @@ def measure_publication(package, disk, accelerator, *, extended=False):
     frozen = disk.read_bytes()
     with measured_boot(package, disk, accelerator, read_only=True) as (guest, qmp, _):
         counters = block_stats(qmp, "journal")
+        if any(counters.get(key, 0) for key in FAILED_IO_COUNTERS):
+            raise ValueError("read-only journal recovery caused failed or invalid block requests")
         recovery = {key: counters[key] for key in COUNTERS}
         if not recovery["rd_operations"] or recovery["rd_bytes"] < 512:
             raise ValueError("the read-only boot did not read the publication journal")
