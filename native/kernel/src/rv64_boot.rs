@@ -22,14 +22,19 @@ use sha2::{Digest, Sha256};
 const _: &str = include_str!("../../linker/riscv64.ld");
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
-extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
+extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
     // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
-    unsafe { select_plic(dtb) };
+    let plic_context = unsafe { select_plic(dtb, hart) };
     // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
     let firmware_console = unsafe { select_console(dtb) }.is_some();
     uart::write(crate::BOOT_BANNER.as_bytes());
     if firmware_console {
         uart::write(b"Console UART selected from firmware\r\n");
+    }
+    if let Some(context) = plic_context {
+        uart::write(b"firmware PLIC supervisor context=");
+        write_hex(context);
+        uart::write(b"\r\n");
     }
     // SAFETY: The boot stub preserves the OpenSBI arguments and paging is disabled.
     let hz = unsafe { initialize_timer(dtb) };
@@ -98,7 +103,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
     ];
     let windows = [uart::mmio_page()]
         .into_iter()
-        .chain(plic::MMIO_PAGES)
+        .chain(plic::mmio_pages())
         .chain(transports.into_iter().flatten())
         .chain(journals.bases());
     let mappings = sv39::BootMappings::new(&mut frames, pages, windows)

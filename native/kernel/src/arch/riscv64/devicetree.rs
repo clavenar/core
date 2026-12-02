@@ -25,13 +25,13 @@ pub(crate) unsafe fn contains_ram(blob: *const u8, range: Range<usize>) -> bool 
 
 /// # Safety
 /// The boot hart supplies a readable DTB before configuring devices.
-pub(crate) unsafe fn select_plic(blob: *const u8) {
+pub(crate) unsafe fn select_plic(blob: *const u8, hart: usize) -> Option<usize> {
     // SAFETY: Firmware provides the readable DTB.
-    if let Some(controller) = unsafe { firmware_tree(blob) }
-        .and_then(|tree| tree.plic(plic::BASE as u64, plic::REGISTER_BYTES as u64))
-    {
-        plic::configure(controller.handle, controller.sources);
-    }
+    let tree = unsafe { firmware_tree(blob) }?;
+    let preferred = tree.console_uart().map(|console| console.interrupt_parent);
+    let controller = tree.plic(hart as u64, preferred)?;
+    // SAFETY: The reported PLIC belongs to the boot hart and is accessible before paging.
+    unsafe { plic::configure(controller) }
 }
 
 /// # Safety

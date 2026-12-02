@@ -40,8 +40,11 @@ pub struct MmioWindow {
 }
 
 pub struct Plic {
+    pub base: u64,
+    pub bytes: u64,
     pub handle: u32,
     pub sources: u32,
+    pub context: usize,
 }
 
 enum Event<'a> {
@@ -64,6 +67,7 @@ struct MmioNode<'a> {
     status: Option<&'a [u8]>,
     reg: Option<&'a [u8]>,
     interrupts: Option<&'a [u8]>,
+    interrupts_extended: Option<&'a [u8]>,
     interrupt_parent: Option<&'a [u8]>,
     interrupt_controller: Option<&'a [u8]>,
     interrupt_cells: Option<&'a [u8]>,
@@ -186,26 +190,36 @@ impl<'a> DeviceTree<'a> {
         })
     }
 
-    /// Identify the described interrupt controller at the platform PLIC address.
-    pub fn plic(&self, base: u64, minimum_bytes: u64) -> Option<Plic> {
+    /// Identify the PLIC and its supervisor context for the boot hart.
+    pub fn plic(&self, hart: u64, preferred: Option<u32>) -> Option<Plic> {
+        let cpu = self.cpu_interrupt_controller(hart)?;
         let mut controller = None;
         self.direct_nodes(|parent, node| {
             if enabled(node.status)
                 && (compatible(node.compatible, b"riscv,plic0")
                     || compatible(node.compatible, b"sifive,plic-1.0.0"))
             {
-                let (address, bytes) = mmio_range(node.reg?, self.direct_bus_cells(parent)?)?;
-                if address == base {
-                    let handle = phandle(node.phandle?)?;
-                    let sources = u32::from_be_bytes(node.sources?.try_into().ok()?);
-                    if bytes < minimum_bytes
-                        || node.interrupt_controller != Some(b"")
-                        || node.interrupt_cells != Some(&1_u32.to_be_bytes())
-                        || !(1..1024).contains(&sources)
-                        || controller.replace(Plic { handle, sources }).is_some()
-                    {
-                        return None;
-                    }
+                let handle = phandle(node.phandle?)?;
+                if preferred.is_some_and(|preferred| preferred != handle) {
+                    return Some(());
+                }
+                let (base, bytes) = mmio_range(node.reg?, self.direct_bus_cells(parent)?)?;
+                let sources = u32::from_be_bytes(node.sources?.try_into().ok()?);
+                let context = supervisor_context(node.interrupts_extended?, cpu)?;
+                if node.interrupt_controller != Some(b"")
+                    || node.interrupt_cells != Some(&1_u32.to_be_bytes())
+                    || !(1..1024).contains(&sources)
+                    || controller
+                        .replace(Plic {
+                            base,
+                            bytes,
+                            handle,
+                            sources,
+                            context,
+                        })
+                        .is_some()
+                {
+                    return None;
                 }
             }
             Some(())
@@ -221,6 +235,48 @@ impl<'a> DeviceTree<'a> {
             Some(())
         })?;
         (uses == 1).then_some(controller)
+    }
+
+    fn cpu_interrupt_controller(&self, hart: u64) -> Option<u32> {
+        let address_cells = self.cells(b"cpus", b"#address-cells", None)?;
+        let mut in_cpus = false;
+        let mut handle = None;
+        self.walk(|depth, event| {
+            match (depth, event) {
+                (2, Event::Begin(name)) => in_cpus = name == b"cpus",
+                (3, Event::Begin(name)) if in_cpus && name.starts_with(b"cpu@") => {
+                    const PREFIX: &[u8] = b"/cpus/";
+                    const SUFFIX: &[u8] = b"/interrupt-controller";
+                    let mut path = [0; 128];
+                    let end = PREFIX.len() + name.len();
+                    path[..PREFIX.len()].copy_from_slice(PREFIX);
+                    path.get_mut(PREFIX.len()..end)?.copy_from_slice(name);
+                    let mut reg = self.property(&path[..end], b"reg")?;
+                    let id = take_cells(&mut reg, address_cells)?;
+                    if id != hart || !enabled(self.find_property(&path[..end], b"status")?) {
+                        return Some(());
+                    }
+                    if !reg.is_empty() || self.property(&path[..end], b"device_type")? != b"cpu\0" {
+                        return None;
+                    }
+                    let controller_end = end + SUFFIX.len();
+                    path.get_mut(end..controller_end)?.copy_from_slice(SUFFIX);
+                    let controller = &path[..controller_end];
+                    if !compatible(self.property(controller, b"compatible"), b"riscv,cpu-intc")
+                        || self.property(controller, b"interrupt-controller")? != b""
+                        || self.word_property(controller, b"#interrupt-cells", None)? != 1
+                        || handle
+                            .replace(phandle(self.property(controller, b"phandle")?)?)
+                            .is_some()
+                    {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+            Some(())
+        })?;
+        handle
     }
 
     fn interrupt_parent(&self, mut path: &[u8]) -> Option<u32> {
@@ -259,6 +315,7 @@ impl<'a> DeviceTree<'a> {
                         b"status" => &mut node.status,
                         b"reg" => &mut node.reg,
                         b"interrupts" => &mut node.interrupts,
+                        b"interrupts-extended" => &mut node.interrupts_extended,
                         b"interrupt-parent" => &mut node.interrupt_parent,
                         b"interrupt-controller" => &mut node.interrupt_controller,
                         b"#interrupt-cells" => &mut node.interrupt_cells,
@@ -490,6 +547,18 @@ impl<'a> DeviceTree<'a> {
 
 fn enabled(status: Option<&[u8]>) -> bool {
     status.is_none_or(|status| status == b"okay\0")
+}
+
+fn supervisor_context(entries: &[u8], cpu: u32) -> Option<usize> {
+    const SUPERVISOR_EXTERNAL: u32 = 9;
+    let (entries, []) = entries.as_chunks::<8>() else {
+        return None;
+    };
+    let mut contexts = entries.iter().enumerate().filter(|(_, entry)| {
+        phandle(&entry[..4]) == Some(cpu) && word_at(*entry, 4) == Some(SUPERVISOR_EXTERNAL)
+    });
+    let (context, _) = contexts.next()?;
+    contexts.next().is_none().then_some(context)
 }
 
 fn phandle(bytes: &[u8]) -> Option<u32> {
