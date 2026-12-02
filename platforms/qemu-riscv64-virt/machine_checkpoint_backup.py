@@ -1,15 +1,55 @@
 """Transfer a settled native MCP checkpoint for offline inspection."""
 
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from hashlib import sha256
 import json
 
+import re
+
 from boot_bundle import read_limited
+from host_json import decode_json
 from machine_artifact import install_verified
-from machine_checkpoint import native_checkpoint_receipt, native_checkpoint_seed
+from machine_checkpoint import MIN_BYTES, native_checkpoint_receipt, native_checkpoint_seed
 
 
+MAX_BACKUP_BYTES = 8192
 SOURCE_FIELDS = ("machine_id", "architecture", "trust_anchor_sha256")
+
+
+def load_native_backup(path, pin):
+    encoded = read_limited(path, MAX_BACKUP_BYTES)
+    if sha256(encoded).hexdigest() != pin:
+        raise ValueError("native checkpoint backup SHA-256 mismatch")
+    document = decode_json(encoded)
+    if (not isinstance(document, dict)
+            or set(document) != {"schema", "kind", "source", "checkpoint", "image_base64"}
+            or type(document["schema"]) is not int or document["schema"] != 1
+            or document["kind"] != "native-mcp-checkpoint"):
+        raise ValueError("unrecognized native checkpoint backup")
+    source = document["source"]
+    if (not isinstance(source, dict) or set(source) != set(SOURCE_FIELDS)
+            or source["architecture"] not in ("rv64", "amd64")
+            or any(not isinstance(source[key], str) for key in SOURCE_FIELDS)
+            or not re.fullmatch(r"[a-f0-9]{32}", source["machine_id"])
+            or not re.fullmatch(r"[a-f0-9]{64}", source["trust_anchor_sha256"])):
+        raise ValueError("invalid native checkpoint source proof")
+    body = document["image_base64"]
+    if not isinstance(body, str) or len(body) != 4 * ((MIN_BYTES + 2) // 3):
+        raise ValueError("invalid native checkpoint backup image")
+    image = b64decode(body, validate=True)
+    if body != b64encode(image).decode("ascii"):
+        raise ValueError("noncanonical native checkpoint backup image")
+    saved = document["checkpoint"]
+    measured = native_checkpoint_receipt(image)
+    if (not isinstance(saved, dict) or set(saved) != set(measured)
+            or any(type(saved[key]) is not type(value) or saved[key] != value for key, value in measured.items())):
+        raise ValueError("native checkpoint backup receipt differs from the journal")
+    return image, source, measured
+
+
+def verify_native_backup(path, pin):
+    _, source, checkpoint = load_native_backup(path, pin)
+    return {"backup_sha256": pin, "source": source, "checkpoint": checkpoint}
 
 
 def backup_native_checkpoint(directory, digest, output):

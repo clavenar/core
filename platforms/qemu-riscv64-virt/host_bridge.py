@@ -28,7 +28,7 @@ from machine_checkpoint import EMPTY_CHECKPOINT, checkpoint_image, checkpoint_se
 from machine_artifact import (
     EMPTY_EXTENDED_TREE, EXTENDED_TREE, added_file, approved_seed, approved_tree_seed, artifact_path, cancel_and_revoke, decide_artifact, decide_tree, deleted_file, export_artifact, export_tree, load_base, owner_status, renamed_files, replaced_file, select_tree_file, tree_base, tree_inventory,
 )
-from machine_checkpoint_backup import backup_native_checkpoint
+from machine_checkpoint_backup import backup_native_checkpoint, verify_native_backup
 from machine_tree_backup import backup_tree, prune_tree_history, restore_tree_backup, upgrade_tree, verify_tree_backup
 from native_tap import tap_descriptor, tap_name, validate_tap
 from machine_record import MachineRecord
@@ -626,12 +626,13 @@ def main() -> int:
     actions.add_argument("--upgrade-tree", type=Path, help="copy an approved legacy tree into the extended format")
     actions.add_argument("--restore-tree-backup", type=Path, help="restore a pinned tree into a new owner review")
     actions.add_argument("--verify-tree-backup", type=Path, help="verify a pinned native tree backup offline")
-    parser.add_argument("--backup-sha256", type=digest_argument, help="pin the exact native tree backup bytes")
+    parser.add_argument("--backup-sha256", type=digest_argument, help="pin the exact native backup bytes")
     actions.add_argument("--backup-tree", type=Path, help="save an approved tree and commit receipt as one backup")
     actions.add_argument("--export-tree", type=Path, help="copy an approved RamFS journal")
     actions.add_argument("--approve-tree", type=Path, help="approve a retained RamFS journal with its SHA-256")
     actions.add_argument("--reject-tree", type=Path, help="discard a retained RamFS journal with its SHA-256")
     parser.add_argument("--artifact-sha256", type=digest_argument, help="digest authorized for artifact review")
+    actions.add_argument("--verify-native-checkpoint-backup", type=Path, help="verify a pinned native MCP backup offline")
     actions.add_argument("--backup-native-checkpoint", type=Path, help="archive a settled native MCP checkpoint")
     actions.add_argument("--reconcile-checkpoint", type=Path, help="record the outcome of an existing checkpoint claim")
     parser.add_argument("--consumer-machine", type=Path, help="machine that owns the checkpoint claim")
@@ -709,8 +710,17 @@ def main() -> int:
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         return 0
+    if args.verify_native_checkpoint_backup is not None:
+        if args.backup_sha256 is None or args.lease_ms is not None:
+            parser.error("native checkpoint backup verification requires --backup-sha256")
+        try:
+            print(json.dumps(verify_native_backup(args.verify_native_checkpoint_backup, args.backup_sha256),
+                             sort_keys=True))
+        except (OSError, ValueError, RecursionError) as error:
+            parser.error(str(error))
+        return 0
     if args.backup_sha256 is not None:
-        parser.error("--backup-sha256 requires --verify-tree-backup or --restore-tree-backup")
+        parser.error("--backup-sha256 requires backup verification or restore")
     if args.tree_inventory is not None:
         if args.tree_sha256 is None:
             parser.error("tree inventory requires --tree-sha256")
