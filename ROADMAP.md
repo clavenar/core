@@ -218,6 +218,12 @@ bytes for denied launches, and local checkpoint recovery with the policy
 intact. The same goal still permits independently reviewed local file
 publication. [Offline policy](docs/qemu-walkthroughs.md#keep-a-reviewed-goal-offline)
 
+Managed local goals use the offline policy when the pinned release
+advertises it. The machine receipt comes from the guest's policy status.
+Paired publication checks, UEFI boots and protected checkpoint resume
+exercise the same policy admission on both native architectures.
+[Deployment verification](README.md#verify-one-deployment-revision)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

@@ -421,6 +421,11 @@ python3 -B tests/verify_deployment_release.py \
   --bubblewrap "$(command -v bwrap)"
 ```
 
+Native bundles advertise offline goal support in their measured metadata.
+The launcher confirms `egress=offline` for managed local goals before launch
+and records the confirmed policy in the machine receipt. The protected local
+search confirms `egress=guest-only` at launch and again after resume.
+
 The report binds the shared Core revision and ABI, the exact executable
 images, and the portable result from all three packages. It also checks
 the recovered Hosted Wasm input and the original publication approval.
