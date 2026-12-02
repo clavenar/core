@@ -219,3 +219,8 @@ fn helper_program_selector_is_exact() {
     assert!(request.policy.options.allowed_helper == Some(clv_abi::Program::Echo));
     assert!(decode_goal_fields(1, 11, &[(2, 1 << 1), (4, u64::MAX)]).is_none());
 }
+
+#[test]
+fn helper_and_tool_selectors_are_exclusive() {
+    assert!(decode_goal_fields(3, 13, &[(2, 0x12), (4, 1)]).is_none());
+}
