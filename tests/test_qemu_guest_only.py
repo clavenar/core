@@ -212,8 +212,9 @@ def ollama_plan_fixture(actions):
 
 class QemuShell:
     def __init__(self, journal=None, *, read_only=False, broker_args=(), kernel=None,
-                 qemu_args=(), pass_fds=(), env=None, arch=ARCH):
-        accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
+                 qemu_args=(), pass_fds=(), env=None, arch=ARCH, accel=None):
+        if accel is None:
+            accel = os.getenv("CLV_AMD64_ACCEL", "tcg") if arch == "amd64" else "tcg"
         kernel = kernel or TARGET_DIR / TARGETS[arch] / "release" / "clavenar-kernel"
         self.pending = bytearray()
         self.broker_pending = bytearray()

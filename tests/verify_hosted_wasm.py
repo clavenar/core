@@ -1,6 +1,7 @@
 """Run the native release's bounded Wasm module in a real Hosted sandbox."""
 
 import argparse
+from contextlib import closing
 from hashlib import sha256
 import json
 import sys
@@ -12,6 +13,9 @@ from tempfile import TemporaryDirectory
 from test_clavenard import BUILD, DAEMON, ROOT, await_outcome, build_daemon, create, require, serve
 from hosted_package import add_package_arguments, checked_package
 from qemu_artifacts import build_wasm_fixture, build_wasm_module
+from boot_bundle import boot_bundle
+from boot_images import snapshot
+from test_qemu_guest_only import QemuShell
 
 
 def build_runner():
@@ -270,6 +274,49 @@ def compare_native(runtime, architecture, accelerator, bundle, module, score, *,
             "result_sha256": goal["result_sha256"], "cpu_ns": goal["cpu_ns"]}
 
 
+def compare_native_stream(runtime, bundle, architecture, accelerator, manifest, expected):
+    release = boot_bundle(bundle, manifest, verify_files=True)
+    stream = release.identity["wasi_stream"]
+    stdin = stream["input"]
+    assert release.arch == architecture and release.identity["offline_goal_policy"] == 1
+    assert stream["sha256"] == expected["module_sha256"] and stdin["sha256"] == expected["input_sha256"]
+    worker = release.metadata["portable_worker_sha256"]
+    kernel = snapshot(release.kernel, runtime / f"stream-{architecture}.elf", release.kernel_sha256,
+                      maximum=64 * 1024 * 1024)
+    initrd = snapshot(release.initrd, runtime / f"stream-{architecture}.cpio", release.initrd_sha256,
+                     maximum=64 * 1024 * 1024)
+    read_bytes = stream["bytes"] + stdin["bytes"]
+    reply_bytes = 4 + stdin["bytes"]
+    launch = (
+        f"agent run external --wasm-file {stream['name']} --module-sha256 {stream['sha256']} "
+        f"--wasi-stdin {stdin['name']} --stdin-sha256 {stdin['sha256']} --wasi-stdout --fuel 96"
+    )
+    with closing(QemuShell(kernel=kernel.path, qemu_args=("-initrd", str(initrd.path)),
+                           arch=architecture, accel=accelerator)) as guest:
+        guest.read_prompt("packaged WASI stream boot")
+        assert b"goal created 0x" in guest.command(
+            f"goal create --egress offline --agent-sha256 {worker} --read-under /initrd "
+            f"--read-bytes {read_bytes} --reply-bytes {reply_bytes}")
+        assert b"egress=offline" in guest.command("goal status").splitlines()
+        assert b"file granted" in guest.command("goal grant-file --directory /initrd").splitlines()
+        assert b"agent=0x" in guest.command(launch)
+        assert b"external exited 0x0000000000000000" in guest.command("wait external").splitlines()
+        reply = guest.command("recv external").splitlines()
+        assert b"Wasm result 0" in reply and b'Wasm stdout "AB\\n"' in reply, reply
+        assert b"goal closed" in guest.command("goal close").splitlines()
+        audit = guest.command("goal audit --last-closed --wasm")
+        assert b"queued=yes collected=yes completion=exited" in audit, audit
+        assert f"result_sha256={expected['result_sha256']}".encode() in audit, audit
+        assert f"verified_stdin_bytes={stdin['bytes']}".encode() in audit, audit
+        cpu = guest.command("goal budget --last-closed --cpu-ns")
+        measured = re.search(rb"(?m)^cpu_ns=([1-9][0-9]*) ", cpu)
+        assert measured, cpu
+    return {"architecture": architecture, "accelerator": accelerator,
+            "manifest_sha256": release.identity["manifest_sha256"], "kernel_sha256": kernel.digest,
+            "initrd_sha256": initrd.digest, "result_sha256": expected["result_sha256"],
+            "read_bytes": read_bytes, "reply_bytes": reply_bytes, "guest_cpu_ns": int(measured[1])}
+
+
 def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
            native_pins=None, hosted_pin=None):
     archive = handoff_supported = preserve_archive = hosted_bundle is None
@@ -342,6 +389,13 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None,
                 ("rv64", "tcg", rv64), ("amd64", "kvm" if kvm else "tcg", amd64),
             ) if bundle
         ]
+        if hosted_bundle and "wasi_stream" in hosted:
+            stream = hosted["wasi_stream"]
+            stream["native"] = [
+                compare_native_stream(runtime, bundle, arch, accel, (native_pins or {}).get(arch), stream)
+                for arch, accel, bundle in (("rv64", "tcg", rv64), ("amd64", "kvm" if kvm else "tcg", amd64))
+                if bundle
+            ]
         return hosted
 
 
