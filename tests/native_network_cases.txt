@@ -100,3 +100,4 @@ mcp-packaged checkpoint_hello_tool_error
 mcp-packaged checkpoint_interrupted_recovery_and_cancel
 mcp-packaged checkpoint_mcp_goal_deadline
 mcp-packaged checkpoint_requires_original_trust_anchor
+mcp-packaged checkpoint_write_failure_withholds_reply
