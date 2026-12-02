@@ -114,3 +114,4 @@ mcp-peers mcp_catalog_page_limit_blocks_invocation
 mcp-peers mcp_fourth_peer_rejects_primary_address_and_ca
 mcp-peers mcp_secondary_rejects_primary_address
 mcp-peers mcp_secondary_rejects_primary_ca
+mcp-peers mcp_secondary_requires_grant
