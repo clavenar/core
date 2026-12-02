@@ -1,12 +1,16 @@
 # Roadmap
 
-RV64 on single-hart QEMU `virt` is the reference platform. The table links working
-parts of the prototype to commands that exercise them. Section 23 of the
-architecture document defines the full exit criteria for each phase and the
-cumulative release gates. Kernel package versions identify individual builds.
-The AMD64 PC boots under QEMU TCG and KVM, with preemptible ring-three ELF
-tasks, the native shell, RamFS and the shared goal scheduler. VirtIO PCI supplies network, entropy, console and block devices. A leased KVM
-guest can execute a declared goal and stage one file for host review. [Development roadmap](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#23-development-roadmap)
+Section 23 of the architecture document defines the cumulative release
+gates. The checks below report the behavior exercised by the prototype.
+Kernel package versions identify individual builds. [Development roadmap](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#23-development-roadmap)
+
+## Native and Virtual
+
+RV64 on single-hart QEMU `virt` is the reference platform. The AMD64 PC
+boots under QEMU TCG and KVM with preemptible ring-three ELF tasks,
+RamFS and the shared goal scheduler. VirtIO PCI supplies network,
+entropy, console and block devices. A leased KVM guest can execute a
+declared goal and stage a file for host review.
 
 Kernel 0.3.99 verifies the standalone organizer from a reproducible TLS
 bundle. The pinned worker collects an approved native MCP result. An
@@ -54,48 +58,15 @@ GRUB Multiboot2. The release verifier checks reproducibility, runs the
 measured classifier from optical and USB media, and recovers a reviewed
 file tree from a read-only VirtIO disk. [AMD64 UEFI quickstart](README.md#boot-the-amd64-uefi-image)
 
-The Hosted Linux prototype creates owned goals over a local Unix socket.
-An approved static worker runs in Bubblewrap namespaces, with optional
-delegated cgroup CPU, memory and task limits. The daemon captures a bounded
-reply, reaps cancelled processes and retains their outcome and usage.
-[Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)
+## Hosted
 
-The Hosted organizer verifies a real loopback Ollama decision, a
-definition-pinned MCP search, a sealed worker input and an owner-reviewed
-file. Its durable ledger accounts for confirmed use and holds the
-reservation for an interrupted provider call. The reviewed file and
-receipts survive daemon restart. [Hosted organizer](README.md#verify-the-hosted-organizer)
+- An approved static AMD64 worker runs in Bubblewrap with syscall filtering. A delegated profile gives each active goal its own CPU, memory and task limits. The daemon supports up to four configured worker slots and can recover interrupted usage when the original cgroup is available. [Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)
+- The organizer uses a real loopback Ollama decision and a pinned MCP search. It resumes a checkpoint after daemon restart, reissues the sealed input from the settled receipt, and verifies the reviewed file and offline audit. Interrupted provider calls retain their reservations. [Hosted organizer](README.md#verify-the-hosted-organizer)
+- The denial watch binds revocation to the armed grant. Preview and apply record one snapshot for a 32-denial burst. Apply drains the worker holding the grant. [Hosted reflex](README.md#verify-a-hosted-denial-reflex)
+- The same classifier runs as a Hosted Wasm worker or inside an offline AMD64 KVM Goal Machine. The Wasm approval binds the module and output. The audit records KVM guest CPU time separately from host cgroup usage. [Hosted Wasm](README.md#verify-the-hosted-wasm-worker) · [Hosted Goal Machine](README.md#verify-the-hosted-kvm-goal-machine)
+- The AMD64 Linux bundle supports a manifest-pinned install and systemd user service. Acceptance verifies readiness, restart, backup and restore, and a shared source revision and portable result across RV64, AMD64 and Hosted. [Hosted installation](README.md#install-the-hosted-linux-bundle) · [Deployment acceptance](README.md#verify-one-deployment-revision)
 
-Hosted also verifies an owner-bound denial watch on a real Linux worker.
-Both preview and apply record one snapshot for a 32-denial burst. Apply
-drains the worker holding the exact armed input grant, and restart
-reconciles an unfinished action from the recorded grant state.
-[Hosted reflex](README.md#verify-a-hosted-denial-reflex)
-
-Hosted checkpoints bind the definition, worker policy, input and effect
-receipts. The organizer verifies an exact claim across restart and
-checks the closed-goal audit offline. The portable worker runs the
-native classifier and bounded WASI inside the Linux sandbox, with
-separate module and data pins for reviewed output.
-[Hosted Wasm](README.md#verify-the-hosted-wasm-worker)
-
-The Hosted KVM profile runs the pinned AMD64 classifier in the native
-kernel with no NIC or host service device. It records the machine
-and guest result separately from the cgroup's host usage.
-[Hosted Goal Machine](README.md#verify-the-hosted-kvm-goal-machine)
-
-An AMD64 Linux Hosted bundle packages the versioned daemon, static Wasm
-worker and approved Python adapters. A manifest-pinned install selects a
-release for the systemd user service. Acceptance verifies readiness and
-durable state across service restart.
-[Hosted installation](README.md#install-the-hosted-linux-bundle)
-
-The Hosted daemon supports up to four configured workers with separate
-delegated domains. The acceptance checks independent CPU exhaustion,
-grant revocation and recorded usage after abrupt or graceful shutdown.
-The deployment verifier checks a shared source revision and portable
-result across the RV64, AMD64 and Hosted packages.
-[Deployment acceptance](README.md#verify-one-deployment-revision)
+## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
@@ -111,12 +82,7 @@ result across the RV64, AMD64 and Hosted packages.
 | 16 · Information flow | Guest-only goals restrict native and brokered egress, serial output and rename publication. The boot shell controls access to protected file contents, replies and completion details. | [Guest-only goal](docs/qemu-walkthroughs.md#use-a-guest-only-goal) · [Publication denial](docs/qemu-walkthroughs.md#block-guest-only-rename-publication) · [Egress audit](docs/native-syscall-abi.md#egress-denial-audit) |
 | 17 · AMD64 conformance | The QEMU PC runs the shared native policy suite under TCG and boots under KVM. Paired releases transfer protected search checkpoints and reviewed file trees in both directions. | [Native release interoperability](docs/qemu-walkthroughs.md#exchange-journals-between-native-releases) |
 | 18 · Portable execution | Both native targets run integer Wasm, scoped WASI commands and a small trained classifier. QEMU records per-goal user-mode CPU charges. Physical device measurements and larger models remain open. | [Portable worker](docs/qemu-walkthroughs.md#evaluate-a-webassembly-function-in-an-external-elf) · [Wasm audit](docs/native-syscall-abi.md#webassembly-launch-audit) |
-
-The Phase 19 research experiment distributes bounded rank trials across
-disposable native machines on one host. It checks matching score digests
-under RV64 TCG, AMD64 TCG and AMD64 KVM, records per-machine resource
-usage and supports resuming from confirmed results.
-[Native rank experiment](docs/qemu-walkthroughs.md#compare-standalone-rank-trials-across-native-machines)
+| 19 · Native experiments | Bounded rank trials compare score digests and resource usage across disposable RV64 TCG, AMD64 TCG and AMD64 KVM guests. Confirmed trials can be resumed and independently run shards can be merged offline. | [Native rank experiment](docs/qemu-walkthroughs.md#compare-standalone-rank-trials-across-native-machines) |
 
 Section 24 maps the file-organizer scenarios to their QEMU walkthroughs and
 records the scope of each demonstration. [MVP scenario status](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#241-demonstration-scenario)

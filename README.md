@@ -123,9 +123,8 @@ python3 -B tests/verify_amd64_media.py "$bundle" --require-reproducible --usb
 
 ## Run the Hosted control daemon
 
-The Hosted daemon runs directly on Linux. The initial local protocol
-reports the Linux backend through a same-user Unix socket. It uses the
-repository Rust toolchain and a Linux linker.
+The Hosted daemon exposes a same-user Unix socket on Linux. Build it
+with the repository Rust toolchain and a Linux linker.
 
 ```sh
 cargo build --locked -p clavenard
@@ -157,9 +156,10 @@ bundle=$(python3 -B xtask/hosted_release.py --bundle-dir "$out" \
 python3 -B xtask/hosted_release.py --verify "$bundle"
 ```
 
-Set `manifest_digest` to the approved SHA-256 of that bundle's
-`SHA256SUMS`. For a bundle you just built, get it with
-`sha256sum "$bundle/SHA256SUMS"`. Run as the user who will own the service.
+Set `manifest_digest` to the approved SHA-256 of the bundle's
+`SHA256SUMS`. For a bundle you just built, run
+`manifest_digest=$(sha256sum "$bundle/SHA256SUMS" | cut -d ' ' -f 1)`.
+Run the installation as the user who will own the service.
 
 ```sh
 prefix="$HOME/.local/lib/clavenar-hosted"
@@ -176,11 +176,12 @@ systemctl --user start clavenard.service
 "$prefix/current/bin/clavenard" features "$XDG_RUNTIME_DIR/clavenar-hosted"
 ```
 
-The sample starts the persistent control daemon. Its configuration can
-select an approved `sandbox` or `machine` profile by absolute path. A
-static Linux or Wasm worker uses Bubblewrap. The KVM profile uses the
-separately built AMD64 native release. After selecting a release with
-`--activate`, restart the service to load it.
+The sample starts the persistent control daemon. To enable execution,
+set `sandbox` or `machine` in `service.json` to the absolute path of an
+approved profile. Static Linux and Wasm workers use Bubblewrap. The KVM
+profile uses a separately built AMD64 native release. Restart the
+service after updating its configuration or selecting a release with
+`--activate`.
 
 ```sh
 python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest_digest"
@@ -188,14 +189,16 @@ python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest
 
 #### Run the packaged Wasm classifier
 
-Generate a measured worker profile using the approved bundle and your
-Bubblewrap executable. Start a test daemon in a private runtime directory.
+Generate a measured worker profile from the active installation and
+your Bubblewrap executable. Start a test daemon in a private runtime
+directory.
 
 ```sh
 wasm_run=$(mktemp -d)
-python3 -B xtask/hosted_release.py --wasm-profile "$bundle" \
+python3 -B xtask/hosted_release.py --wasm-profile "$prefix/current" \
   --manifest-sha256 "$manifest_digest" --launcher "$(command -v bwrap)" \
   > "$wasm_run/worker.json"
+printf 'Runtime directory %s\n' "$wasm_run"
 "$prefix/current/bin/clavenard" serve "$wasm_run" --sandbox "$wasm_run/worker.json"
 ```
 
@@ -241,17 +244,17 @@ and native machine directories have separate storage.
 
 Build the RV64 and AMD64 native bundles and the Hosted bundle from the
 same clean Core revision. Set `rv64_bundle`, `amd64_bundle` and
-`bundle` to their paths. The verifier checks the kernel version, source
-revision and classifier digest across the three packages. With
-Bubblewrap and QEMU it also installs the Hosted daemon in a private
-directory, restarts it, and compares the portable result on all three
-deployment paths.
+`bundle` to their paths. Run the verifier from that revision. It checks
+the kernel version, source revision and classifier digest across the
+three packages. With Bubblewrap and QEMU it also installs the Hosted
+daemon in a private directory, restarts it, and compares the portable
+result on all three deployment paths.
 
 ```sh
 python3 -B tests/verify_deployment_release.py \
   --rv64-bundle "$rv64_bundle" --amd64-bundle "$amd64_bundle" \
   --hosted-bundle "$bundle" --manifest-sha256 "$manifest_digest" \
-  --core-version 0.5.199 --bubblewrap "$(command -v bwrap)"
+  --revision "$(git rev-parse HEAD)" --bubblewrap "$(command -v bwrap)"
 ```
 
 Add `--kvm` when testing AMD64 with access to `/dev/kvm`. Omit
@@ -288,12 +291,8 @@ profile = {
 (runtime / "profile.json").write_text(json.dumps(profile))
 PY
 systemd-run --user --unit="$unit" --collect \
-  -p Delegate=yes -p DelegateSubgroup=manager \
+  -p Type=notify -p Delegate=yes -p DelegateSubgroup=manager \
   "$daemon_bin" serve "$runtime" --sandbox "$runtime/profile.json"
-for attempt in $(seq 1 30); do
-  [ -S "$runtime/clavenard.sock" ] && break
-  sleep 0.1
-done
 
 goal=$("$daemon_bin" goal "$runtime" create "Static worker" --timeout-ms 1000 |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["goal"]["id"])')
@@ -764,9 +763,9 @@ after recovery of a durable rename and a local agent checkpoint.
 The broker starts QEMU with `-nic none` and connects a dedicated VirtIO
 console port. Agents submit bounded requests and sleep while the host handles
 them. A complete reply wakes the agent through a console receive interrupt.
-The broker journals requests in SQLite and can call Ollama and MCP over host
-loopback. The agents run in the guest. The planned Clavenar Hosted runtime
-will run agents directly on Linux. [Verify a blocking host-bridge wait](docs/qemu-walkthroughs.md#verify-a-blocking-host-bridge-wait) · [Deployment modes](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#311-three-deployment-modes-one-programming-model)
+The broker journals requests in SQLite and calls Ollama and MCP over
+host loopback while agents run in the guest. Clavenar Hosted also
+supports executing workers directly on Linux. [Verify a blocking host-bridge wait](docs/qemu-walkthroughs.md#verify-a-blocking-host-bridge-wait) · [Hosted control daemon](#run-the-hosted-control-daemon) · [Deployment modes](https://github.com/clavenar/specifications/blob/main/architecture/architecture-and-vision.md#311-three-deployment-modes-one-programming-model)
 
 A standalone Goal Machine boots with a serial terminal and omits the host
 service device and NIC. It can evaluate the bundled local classifier, retain
@@ -860,7 +859,7 @@ tries to read it, `hello` exits with status 1 and `recv hello` prints
 - [QEMU walkthroughs](docs/qemu-walkthroughs.md) give commands and expected results for guest networking, host-backed plans, goal supervision, reviewed renames and recovery after reboot.
 - [Native syscall ABI](docs/native-syscall-abi.md) documents registers, wire formats and error handling.
 - [Roadmap](ROADMAP.md) links the current prototype to the native release criteria and the file-organizer demonstration.
-- [Repository layout](https://github.com/clavenar/specifications/blob/main/engineering/repository-layout.md) maps the native source and the planned Hosted and Virtual components.
+- The repository layout locates the native, Hosted and Virtual implementation and describes planned components. [Repository layout](https://github.com/clavenar/specifications/blob/main/engineering/repository-layout.md)
 
 Kernel sources live in [native/kernel](native/kernel/) and the linker script
 in [native/linker](native/linker/). The kernel and [user programs](userspace/)

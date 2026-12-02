@@ -3,7 +3,7 @@
 import argparse
 from fcntl import LOCK_EX, LOCK_NB, flock
 from gzip import GzipFile
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 
 from native_release import ROOT, package_version, portable_module, source_revision
+from boot_bundle import read_limited
 from machine_record import sync_directory
 
 
@@ -62,14 +63,14 @@ def package_files(directory):
 def verify_bundle(directory, expected=None):
     files = package_files(directory)
     manifest_path = files.pop("SHA256SUMS", None)
-    if manifest_path is None or manifest_path.stat().st_size > 16384:
-        raise ValueError("missing or oversized Hosted checksum manifest")
-    manifest = manifest_path.read_text(encoding="ascii")
-    manifest_sha256 = digest(manifest_path)
+    if manifest_path is None:
+        raise ValueError("missing Hosted checksum manifest")
+    manifest = read_limited(manifest_path, 16384)
+    manifest_sha256 = sha256(manifest).hexdigest()
     if expected is not None and manifest_sha256 != expected:
         raise ValueError("Hosted checksum manifest SHA-256 differs")
     admitted = {}
-    for line in manifest.splitlines():
+    for line in manifest.decode("ascii").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_./-]+)", line)
         if not match:
             raise ValueError("invalid Hosted checksum manifest entry")
@@ -79,17 +80,19 @@ def verify_bundle(directory, expected=None):
         admitted[name] = checksum
     if set(admitted) != set(files):
         raise ValueError("Hosted package entries differ from the manifest")
-    for name, path in files.items():
-        if digest(path) != admitted[name]:
-            raise ValueError(f"Hosted checksum differs for {name}")
-    if ("build.json" not in files or files["build.json"].stat().st_size > 4096
-            or any(f"bin/{name}" not in admitted for name in BINARIES)):
+    metadata_path = files.get("build.json")
+    if metadata_path is None or any(f"bin/{name}" not in admitted for name in BINARIES):
         raise ValueError("Hosted package lacks release metadata or a required binary")
+    raw_metadata = read_limited(metadata_path, 4096)
+    for name, path in files.items():
+        actual = sha256(raw_metadata).hexdigest() if name == "build.json" else digest(path)
+        if actual != admitted[name]:
+            raise ValueError(f"Hosted checksum differs for {name}")
     for binary in BINARIES:
         mode = files[f"bin/{binary}"].stat().st_mode
         if mode & 0o7000 or not mode & stat.S_IXUSR:
             raise ValueError(f"invalid execution mode for {binary}")
-    metadata = json.loads(files["build.json"].read_bytes())
+    metadata = json.loads(raw_metadata)
     if (not isinstance(metadata, dict) or type(metadata.get("schema")) is not int
             or metadata["schema"] != 1 or metadata.get("target") != TARGET
             or not re.fullmatch(r"[a-f0-9]{40}", metadata.get("git_revision", ""))
@@ -139,7 +142,9 @@ def check_rebuild(binaries):
 def write_manifest(directory):
     paths = sorted(path for path in directory.rglob("*") if path.is_file())
     data = "".join(f"{digest(path)}  {path.relative_to(directory).as_posix()}\n" for path in paths)
-    (directory / "SHA256SUMS").write_text(data, encoding="ascii")
+    manifest = directory / "SHA256SUMS"
+    manifest.write_text(data, encoding="ascii")
+    manifest.chmod(0o644)
 
 
 def package_archive(directory, archive):
@@ -148,9 +153,10 @@ def package_archive(directory, archive):
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
                 for name, path in sorted(package_files(directory).items()):
                     entry = tarfile.TarInfo(f"{directory.name}/{name}")
-                    entry.size = path.stat().st_size
-                    entry.mode = stat.S_IMODE(path.stat().st_mode)
                     with path.open("rb") as source:
+                        info = os.fstat(source.fileno())
+                        entry.size = info.st_size
+                        entry.mode = stat.S_IMODE(info.st_mode)
                         tar.addfile(entry, source)
 
 
@@ -192,7 +198,9 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 if digest(repeated) != digest(module):
                     raise ValueError("independent build differs for the portable classifier")
         metadata["portable_classifier_sha256"] = digest(module)
-        (directory / "build.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+        build_info = directory / "build.json"
+        build_info.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+        build_info.chmod(0o644)
         write_manifest(directory)
         if archive:
             packed = Path(staging) / archive_path.name
@@ -245,8 +253,8 @@ def install_bundle(bundle, prefix, expected, *, activate=False):
 
 
 def wasm_profile(bundle, expected, launcher):
-    receipt = verify_bundle(bundle, expected)
     bundle = bundle.resolve()
+    receipt = verify_bundle(bundle, expected)
     module = bundle / "assets/text_rank.wasm"
     worker = bundle / "bin/clavenar-wasm-worker"
     checksum = receipt["build"].get("portable_classifier_sha256")

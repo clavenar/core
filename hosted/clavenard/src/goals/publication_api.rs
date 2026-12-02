@@ -1,0 +1,352 @@
+//! Owner review and publication of captured goal output.
+
+use super::{Goal, GoalId, GoalState, Goals};
+use crate::protocol::{ErrorCode, Reply};
+use crate::publication::{
+    Publication, PublicationRoot, PublicationState, ReviewOrigin, valid_target,
+};
+use crate::sandbox::InputState;
+use std::io;
+
+impl Goals {
+    pub(super) fn stage_publication(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        target: String,
+        tool_request: Option<&str>,
+    ) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if !valid_target(&target) {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "expected a single publication filename",
+            );
+        }
+        let (Some(root), Some(store)) = (&self.publication, &self.store) else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "this daemon has no private publication directory",
+            );
+        };
+        if !root.available() {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the current publication directory is unavailable",
+            );
+        }
+        let Some(output) = goal
+            .output
+            .as_deref()
+            .filter(|_| goal.summary.state == GoalState::Succeeded)
+        else {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal must have a successful captured result",
+            );
+        };
+        let tool = match tool_request
+            .map(|request| self.approved_tool_text(goal, request))
+            .transpose()
+        {
+            Ok(tool) => tool.map(|(evidence, _)| evidence),
+            Err(reply) => return reply,
+        };
+        let input_sha256 = goal
+            .input_receipt()
+            .filter(|input| input.state == InputState::Dispatched)
+            .map(|input| input.sha256.clone());
+        let origin = ReviewOrigin {
+            tool,
+            worker_sha256: goal.summary.worker_sha256.clone(),
+            input_sha256,
+            sandbox_sha256: goal.summary.sandbox_sha256.clone(),
+            module_sha256: goal.summary.module_sha256.clone(),
+        };
+        let receipt = match root.review(id, target, output, origin) {
+            Ok(receipt) => receipt,
+            Err(error) => return publication_error(error),
+        };
+        match store.publication(&receipt.scope.id) {
+            Ok(Some(previous)) if previous.scope == receipt.scope => {
+                return Reply::Publication { receipt: previous };
+            }
+            Ok(Some(_)) => {
+                return Reply::error(
+                    ErrorCode::Conflict,
+                    "the goal already has a staged publication",
+                );
+            }
+            Ok(None) => {}
+            Err(error) => return publication_error(error),
+        }
+        match root.exists(&receipt.scope.target) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Reply::error(ErrorCode::Conflict, "the publication filename exists");
+            }
+            Err(error) => return publication_error(error),
+        }
+        match store.stage_publication(&receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
+        }
+    }
+
+    fn verify_tool_evidence(&self, goal: &Goal, review: &Publication) -> Result<(), Reply> {
+        if let Some(expected) = &review.scope.tool {
+            let (current, _) = self.approved_tool_text(goal, &expected.request_id)?;
+            if &current != expected {
+                return Err(Reply::error(
+                    ErrorCode::Conflict,
+                    "the tool evidence changed since staging",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn owned_publication(
+        &self,
+        owner: libc::uid_t,
+        id: &GoalId,
+    ) -> Result<(&Goal, Publication), Reply> {
+        let goal = self
+            .goals
+            .get(id)
+            .filter(|goal| goal.owner == owner)
+            .ok_or_else(|| Reply::error(ErrorCode::NotFound, "goal does not exist"))?;
+        let store = self.store.as_ref().ok_or_else(|| {
+            Reply::error(ErrorCode::Unavailable, "publication needs durable state")
+        })?;
+        let receipt = store
+            .publication(id)
+            .map_err(publication_error)?
+            .ok_or_else(|| {
+                Reply::error(ErrorCode::NotFound, "the goal has no staged publication")
+            })?;
+        Ok((goal, receipt))
+    }
+
+    pub(super) fn publication_status(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        match self.owned_publication(owner, &id) {
+            Ok((_, receipt)) => Reply::Publication { receipt },
+            Err(reply) => reply,
+        }
+    }
+
+    fn reviewed_root(&self, review: &Publication) -> Result<&PublicationRoot, Reply> {
+        self.publication
+            .as_ref()
+            .filter(|root| root.matches(&review.scope))
+            .ok_or_else(|| {
+                Reply::error(
+                    ErrorCode::Unavailable,
+                    "the reviewed publication directory is unavailable",
+                )
+            })
+    }
+
+    pub(super) fn approve_publication(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        digest: &str,
+    ) -> Reply {
+        let (goal, prior) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
+        };
+        if prior.review_sha256 != digest {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "approval requires the demonstrated review digest",
+            );
+        }
+        if let Err(reply) = self.verify_tool_evidence(goal, &prior) {
+            return reply;
+        }
+        let root = match self.reviewed_root(&prior) {
+            Ok(root) => root,
+            Err(reply) => return reply,
+        };
+        if goal.summary.state != GoalState::Succeeded {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal no longer accepts new publication approvals",
+            );
+        }
+        if matches!(
+            prior.state,
+            PublicationState::Approved | PublicationState::Published
+        ) {
+            return Reply::Publication { receipt: prior };
+        }
+        if prior.state != PublicationState::Staged {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the publication is no longer staged",
+            );
+        }
+        if !goal
+            .output
+            .as_deref()
+            .is_some_and(|output| prior.scope.matches_output(output))
+        {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the captured output differs from the review",
+            );
+        }
+        match root.exists(&prior.scope.target) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Reply::error(ErrorCode::Conflict, "the publication filename exists");
+            }
+            Err(error) => return publication_error(error),
+        }
+        let mut receipt = prior.clone();
+        receipt.state = PublicationState::Approved;
+        let store = self.store.as_ref().expect("loaded review has a store");
+        match store.update_publication(&prior, &receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
+        }
+    }
+
+    pub(super) fn commit_publication(&self, owner: libc::uid_t, id: GoalId, digest: &str) -> Reply {
+        let (goal, prior) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
+        };
+        if prior.review_sha256 != digest {
+            return Reply::error(
+                ErrorCode::Forbidden,
+                "publication requires the approved review digest",
+            );
+        }
+        if prior.state == PublicationState::Published {
+            return Reply::Publication { receipt: prior };
+        }
+        if let Err(reply) = self.verify_tool_evidence(goal, &prior) {
+            return reply;
+        }
+        let root = match self.reviewed_root(&prior) {
+            Ok(root) => root,
+            Err(reply) => return reply,
+        };
+        if prior.state == PublicationState::Publishing {
+            let store = self.store.as_ref().expect("loaded review has a store");
+            return match store.reconcile_publication(root, &prior) {
+                Ok(receipt) => Reply::Publication { receipt },
+                Err(error) => publication_error(error),
+            };
+        }
+        if prior.state != PublicationState::Approved || goal.summary.state != GoalState::Succeeded {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the current review has no usable publication approval",
+            );
+        }
+        let Some(output) = goal
+            .output
+            .as_deref()
+            .filter(|output| prior.scope.matches_output(output))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the captured output differs from the review",
+            );
+        };
+        let (file, identity) = match root.prepare(output) {
+            Ok(prepared) => prepared,
+            Err(error) => return publication_error(error),
+        };
+        let mut pending = prior.clone();
+        pending.state = PublicationState::Publishing;
+        pending.file = Some(identity);
+        let store = self.store.as_ref().expect("loaded review has a store");
+        if let Err(error) = store.update_publication(&prior, &pending) {
+            return publication_error(error);
+        }
+
+        if let Err(error) = root.install(&file, &prior.scope.target) {
+            let conflict = error.kind() == io::ErrorKind::AlreadyExists;
+            let mut receipt = prior;
+            if conflict {
+                receipt.state = PublicationState::Conflict;
+            }
+            if let Err(update_error) = store.update_publication(&pending, &receipt) {
+                return publication_error(update_error);
+            }
+            return if conflict {
+                Reply::error(ErrorCode::Conflict, "the publication filename exists")
+            } else {
+                publication_error(error)
+            };
+        }
+        if let Err(error) = root.sync() {
+            return publication_error(error);
+        }
+        let mut receipt = pending.clone();
+        receipt.state = PublicationState::Published;
+        match store.update_publication(&pending, &receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
+        }
+    }
+
+    pub(super) fn discard_publication(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let (_, prior) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
+        };
+        if prior.state == PublicationState::Discarded {
+            return Reply::Publication { receipt: prior };
+        }
+        if !matches!(
+            prior.state,
+            PublicationState::Staged | PublicationState::Approved
+        ) {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the publication cannot be discarded",
+            );
+        }
+        let mut receipt = prior.clone();
+        receipt.state = PublicationState::Discarded;
+        let store = self.store.as_ref().expect("loaded review has a store");
+        match store.update_publication(&prior, &receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
+        }
+    }
+
+    pub(super) fn publication_diff(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        let (goal, receipt) = match self.owned_publication(owner, &id) {
+            Ok(entry) => entry,
+            Err(reply) => return reply,
+        };
+        let Some(output) = goal
+            .output
+            .as_deref()
+            .filter(|output| receipt.scope.matches_output(output))
+        else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "the captured output differs from the review",
+            );
+        };
+        Reply::PublicationDiff {
+            receipt,
+            created_hex: crate::protocol::encode_hex(output),
+        }
+    }
+}
+
+fn publication_error(error: io::Error) -> Reply {
+    eprintln!("clavenard publication: {error}");
+    Reply::error(ErrorCode::Unavailable, "could not record the publication")
+}

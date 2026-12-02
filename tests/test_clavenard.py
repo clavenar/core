@@ -939,10 +939,12 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertLess(monotonic() - before, 1.5)
 
     def test_second_listener_cannot_replace_the_socket(self):
+        state = self.runtime / "unused-state"
         with serve(self.runtime):
-            other = run([DAEMON, "serve", self.runtime], capture_output=True, timeout=3)
+            other = run([DAEMON, "serve", self.runtime, "--state", state], capture_output=True, timeout=3)
             self.assertNotEqual(other.returncode, 0)
             self.assertIn(b"already in use", other.stderr)
+            self.assertFalse(state.exists())
             require(self.runtime, "features", "features")
         self.assertFalse((self.runtime / "clavenard.sock").exists())
 

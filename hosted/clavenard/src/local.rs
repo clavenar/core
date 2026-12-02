@@ -59,6 +59,10 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
     let (agents, broker) = (settings.agents.as_deref(), settings.broker.as_deref());
     let publish_dir = settings.publish_dir.as_deref();
     ensure_private_directory(runtime)?;
+    // Claim the runtime before recovering state. Bind the socket once recovery succeeds.
+    let lock = lock_directory(runtime, "clavenard.lock")?;
+    let socket = runtime.join(SOCKET_NAME);
+    remove_stale_socket(&socket)?;
     let shutdown = Shutdown::register()?;
     let store = state.map(Store::open).transpose()?;
     let sandbox = match (profile, machine) {
@@ -117,7 +121,7 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
         worker_slots,
         effective_uid(),
     )?;
-    let endpoint = Endpoint::bind(runtime)?;
+    let endpoint = Endpoint::bind(socket, lock)?;
     crate::notify::ready()?;
     let mut clients: Vec<Client> = Vec::new();
 
@@ -198,10 +202,7 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    fn bind(runtime: &Path) -> io::Result<Self> {
-        let lock = lock_directory(runtime, "clavenard.lock")?;
-        let socket = runtime.join(SOCKET_NAME);
-        remove_stale_socket(&socket)?;
+    fn bind(socket: PathBuf, lock: File) -> io::Result<Self> {
         let listener = UnixListener::bind(&socket)?;
         let info = fs::symlink_metadata(&socket)?;
         let endpoint = Self {
