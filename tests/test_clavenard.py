@@ -1171,6 +1171,8 @@ class SandboxTest(unittest.TestCase):
             goal = create(self.runtime, timeout_ms=3000)
             require(self.runtime, "goal-start", "goal", id=goal)
             domain = parent / f"clv-goal-{goal}"
+            live = require(self.runtime, "goal-usage", "goal-usage", id=goal)
+            self.assertFalse(live["complete"])
             self.assertIn("populated 1", (domain / "cgroup.events").read_text())
             daemon.kill()
             daemon.wait(timeout=3)
@@ -1178,7 +1180,13 @@ class SandboxTest(unittest.TestCase):
         with serve(self.runtime, *args):
             recovered = require(self.runtime, "goal-status", "goal", id=goal)["goal"]
             self.assertEqual(recovered["state"], "interrupted")
+            final = require(self.runtime, "goal-usage", "goal-usage", id=goal)
+            self.assertTrue(final["complete"])
+            self.assertGreater(final["usage"]["cpu_usec"], 0)
+            self.assertGreaterEqual(final["usage"]["cpu_usec"], live["usage"]["cpu_usec"])
             self.assertFalse(domain.exists())
+        with serve(self.runtime, "--state", state):
+            self.assertEqual(require(self.runtime, "goal-usage", "goal-usage", id=goal), final)
         with sqlite3.connect(state / "goals.sqlite3") as database:
             self.assertEqual(database.execute("SELECT count(*) FROM worker_domains").fetchone()[0], 0)
 

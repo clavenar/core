@@ -166,29 +166,46 @@ impl Goals {
             for stored in store.load(owner)? {
                 let mut summary = stored.summary;
                 let mut input = stored.input;
-                let mut changed = false;
-                if summary.state == GoalState::Running {
-                    if let (Some(sandbox), Some(identity)) =
-                        (&sandbox, store.worker_domain(&summary.id)?)
-                        && let Some(domain) =
+                let mut usage = stored.usage;
+                let interrupted = summary.state == GoalState::Running;
+                let recovered_domain = if interrupted {
+                    match (&sandbox, store.worker_domain(&summary.id)?) {
+                        (Some(sandbox), Some(identity)) => {
                             sandbox.recover_domain(summary.id.as_str(), &identity)?
-                    {
-                        domain.drain()?;
+                        }
+                        _ => None,
                     }
+                } else {
+                    None
+                };
+                if let Some(domain) = &recovered_domain {
+                    domain.drain()?;
+                    usage = match domain.usage() {
+                        Ok(measured) => Some(measured),
+                        Err(error) => {
+                            eprintln!("clavenard interrupted worker resource accounting: {error}");
+                            None
+                        }
+                    };
+                }
+                if interrupted {
                     summary.state = GoalState::Interrupted;
                     summary.outcome = Some(GoalState::Interrupted);
                     summary.exit_code = None;
-                    changed = true;
                 }
+                let mut changed = false;
                 if let Some(receipt) = &mut input
                     && receipt.state == InputState::Issued
                 {
                     receipt.state = InputState::Discarded;
                     changed = true;
                 }
-                if changed {
+                if interrupted {
+                    store.finish(owner, &summary, None, usage, input.as_ref())?;
+                } else if changed {
                     store.update(owner, &summary, input.as_ref())?;
                 }
+                drop(recovered_domain);
                 store.recover_reflex(&summary.id, input.as_ref())?;
                 if summary.state == GoalState::Paused && store.checkpoint(&summary.id)?.is_none() {
                     store.checkpoint_pause(owner, &summary, input.as_ref(), None)?;
@@ -201,7 +218,7 @@ impl Goals {
                         run: None,
                         output: stored.output,
                         input: input.map(InputGrant::restored),
-                        usage: stored.usage,
+                        usage,
                     },
                 );
             }
