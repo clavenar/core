@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+pub const OLLAMA_PROMPT_TOKENS: u32 = 2048;
+pub const OLLAMA_GENERATION_TOKENS: u32 = 32;
+
 const MAX_FILE_BYTES: u64 = 8192;
 const MAX_DEFINITIONS: usize = 8;
 const MAX_NAME: usize = 32;
@@ -23,6 +26,14 @@ pub struct DefinitionPin {
 pub enum Workflow {
     #[serde(rename = "find-greeting@2")]
     FindGreetingV2,
+}
+
+impl Workflow {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FindGreetingV2 => "find-greeting@2",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -55,20 +66,36 @@ pub enum Provider {
         prompt_tokens: u32,
         generation_tokens: u32,
     },
+    OllamaLocal {
+        model: String,
+        port: u16,
+    },
 }
 
 impl Provider {
-    pub fn mock_result(&self) -> ModelResult {
+    pub fn mock_result(&self) -> Option<ModelResult> {
         match *self {
             Self::Mock {
                 action,
                 prompt_tokens,
                 generation_tokens,
-            } => ModelResult {
+            } => Some(ModelResult {
                 action: Some(action),
                 prompt_tokens,
                 generation_tokens,
-            },
+            }),
+            Self::OllamaLocal { .. } => None,
+        }
+    }
+
+    pub fn required_tokens(&self) -> Option<u32> {
+        match self {
+            Self::Mock { .. } => self.mock_result()?.tokens(),
+            Self::OllamaLocal { model, port }
+                if *port > 0 && !model.is_empty() && model.len() <= 128
+                    && model.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b':' | b'-')) =>
+                Some(OLLAMA_PROMPT_TOKENS + OLLAMA_GENERATION_TOKENS),
+            Self::OllamaLocal { .. } => None,
         }
     }
 }
@@ -125,8 +152,7 @@ impl Definitions {
                 || !(1..=MAX_MODEL_TOKENS).contains(&agent.model_tokens)
                 || agent.provider.as_ref().is_some_and(|provider| {
                     provider
-                        .mock_result()
-                        .tokens()
+                        .required_tokens()
                         .is_none_or(|tokens| !(1..=agent.model_tokens).contains(&tokens))
                 })
             {

@@ -1,5 +1,6 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
+use crate::broker::Broker;
 use crate::definitions::Definitions;
 use crate::goals::Goals;
 use crate::protocol::{self, ErrorCode, Operation, Reply, Request, Response, VERSION};
@@ -23,6 +24,7 @@ pub fn serve(
     profile: Option<&Path>,
     state: Option<&Path>,
     agents: Option<&Path>,
+    broker: Option<&Path>,
 ) -> io::Result<()> {
     ensure_private_directory(runtime)?;
     let shutdown = Shutdown::register()?;
@@ -32,14 +34,15 @@ pub fn serve(
         .map(Definitions::load)
         .transpose()?
         .unwrap_or_default();
-    let mut goals = Goals::new(sandbox, store, definitions, effective_uid())?;
+    let broker = broker.map(Broker::load).transpose()?;
+    let mut goals = Goals::new(sandbox, store, definitions, broker, effective_uid())?;
     let endpoint = Endpoint::bind(runtime)?;
     let mut clients: Vec<Client> = Vec::new();
 
     loop {
         goals.reap();
         let watchers: Vec<_> = clients.iter().map(Client::wait_target).collect();
-        match shutdown.wait(&endpoint.listener, goals.wait_targets(), &watchers)? {
+        match shutdown.wait(&endpoint.listener, &goals.wait_targets(), &watchers)? {
             Wake::Shutdown => break,
             Wake::WorkerChanged => {}
             Wake::Connection => {

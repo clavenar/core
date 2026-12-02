@@ -49,24 +49,17 @@ impl Shutdown {
     pub fn wait(
         &self,
         listener: &UnixListener,
-        worker: Option<WorkerWait<'_>>,
+        workers: &[Option<WorkerWait<'_>>],
         clients: &[ClientWait<'_>],
     ) -> io::Result<Wake> {
-        let mut descriptors = vec![
-            readable(self.0.as_raw_fd()),
-            readable(listener.as_raw_fd()),
-            readable(
-                worker
-                    .as_ref()
-                    .map_or(-1, |watch| watch.process.as_raw_fd()),
-            ),
-            readable(
-                worker
-                    .as_ref()
-                    .and_then(|watch| watch.stdout)
-                    .map_or(-1, |fd| fd.as_raw_fd()),
-            ),
-        ];
+        let mut descriptors = vec![readable(self.0.as_raw_fd()), readable(listener.as_raw_fd())];
+        for watch in workers.iter().flatten() {
+            descriptors.push(readable(watch.process.as_raw_fd()));
+            if let Some(stdout) = watch.stdout {
+                descriptors.push(readable(stdout.as_raw_fd()));
+            }
+        }
+        let client_start = descriptors.len();
         descriptors.extend(
             clients
                 .iter()
@@ -75,7 +68,7 @@ impl Shutdown {
         let earliest = clients
             .iter()
             .map(|client| client.deadline)
-            .chain(worker.as_ref().map(|watch| watch.deadline))
+            .chain(workers.iter().flatten().map(|watch| watch.deadline))
             .min();
         loop {
             let timeout = earliest.map_or(-1, |deadline| {
@@ -105,12 +98,16 @@ impl Shutdown {
                 return Ok(Wake::Shutdown);
             }
             let now = Instant::now();
-            let worker_ready = descriptors[2..4].iter().any(|fd| fd.revents != 0)
-                || worker.as_ref().is_some_and(|watch| now >= watch.deadline);
+            let worker_ready = descriptors[2..client_start]
+                .iter()
+                .any(|fd| fd.revents != 0)
+                || workers.iter().flatten().any(|watch| now >= watch.deadline);
             if worker_ready {
                 return Ok(Wake::WorkerChanged);
             }
-            for (index, (client, fd)) in clients.iter().zip(&descriptors[4..]).enumerate() {
+            for (index, (client, fd)) in
+                clients.iter().zip(&descriptors[client_start..]).enumerate()
+            {
                 if fd.revents != 0 || now >= client.deadline {
                     return Ok(Wake::Client(index));
                 }

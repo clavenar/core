@@ -1,8 +1,9 @@
 //! Owned goal records for the Linux control plane.
 
+use crate::broker::{ActiveModel, Broker, ProviderOutcome};
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
-use crate::definitions::{DefinitionPin, Definitions};
-use crate::ledger::{self, Dispatch, ReserveError};
+use crate::definitions::{DefinitionPin, Definitions, Provider};
+use crate::ledger::{self, Dispatch, ModelState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
@@ -134,6 +135,8 @@ pub struct Goals {
     sandbox: Option<Sandbox>,
     store: Option<Store>,
     definitions: Definitions,
+    broker: Option<Broker>,
+    active_model: Option<ActiveModel>,
 }
 
 impl Goals {
@@ -141,6 +144,7 @@ impl Goals {
         sandbox: Option<Sandbox>,
         store: Option<Store>,
         definitions: Definitions,
+        broker: Option<Broker>,
         owner: libc::uid_t,
     ) -> io::Result<Self> {
         let mut goals = BTreeMap::new();
@@ -182,10 +186,19 @@ impl Goals {
             sandbox,
             store,
             definitions,
+            broker,
+            active_model: None,
         })
     }
 
-    pub fn wait_targets(&self) -> Option<WorkerWait<'_>> {
+    pub fn wait_targets(&self) -> [Option<WorkerWait<'_>>; 2] {
+        [
+            self.worker_wait(),
+            self.active_model.as_ref().map(ActiveModel::wait_targets),
+        ]
+    }
+
+    fn worker_wait(&self) -> Option<WorkerWait<'_>> {
         self.goals
             .values()
             .find_map(|goal| goal.run.as_ref().map(Run::wait_targets))
@@ -219,6 +232,46 @@ impl Goals {
             if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
                 let _ = persistence_error(error);
             }
+        }
+        self.reap_model();
+    }
+
+    fn reap_model(&mut self) {
+        let Some(active) = self.active_model.as_mut() else {
+            return;
+        };
+        let outcome = match active.poll() {
+            Ok(None) => return,
+            Ok(Some(outcome)) => outcome,
+            Err(error) => {
+                eprintln!("clavenard model provider: {error}");
+                ProviderOutcome::Unknown {}
+            }
+        };
+        let active = self
+            .active_model
+            .take()
+            .expect("active model was polled above");
+        let store = self
+            .store
+            .as_mut()
+            .expect("provider runs require durable state");
+        let settled = match outcome {
+            ProviderOutcome::Measured { result } => store
+                .complete_model(&active.goal, &active.request_id, result)
+                .map(Some),
+            ProviderOutcome::Unknown {} => store.cancel_model(&active.goal, &active.request_id),
+        };
+        if let Err(error) = settled {
+            let _ = persistence_error(error);
+        }
+    }
+
+    fn stop_model(&mut self, goal: &GoalId, request: Option<&str>) {
+        if self.active_model.as_ref().is_some_and(|active| {
+            &active.goal == goal && request.is_none_or(|request| request == active.request_id)
+        }) {
+            self.active_model = None;
         }
     }
 
@@ -347,15 +400,71 @@ impl Goals {
         let Some(store) = self.store.as_mut() else {
             return Reply::error(ErrorCode::Unavailable, "model dispatch needs durable state");
         };
-        let result = provider.mock_result();
-        let tokens = result
-            .tokens()
+        let tokens = provider
+            .required_tokens()
             .expect("registered model usage fits the budget");
+        if let Provider::OllamaLocal { .. } = provider
+            && let Some(prior) = match store.model_operation(&id, request_id) {
+                Ok(prior) => prior,
+                Err(error) => return persistence_error(error),
+            }
+        {
+            if prior.state != ModelState::Reserved {
+                return Reply::ModelOperation {
+                    id,
+                    operation: prior,
+                };
+            }
+            if self.broker.is_none() {
+                return Reply::error(ErrorCode::Unavailable, "this daemon has no provider worker");
+            }
+            if goal.summary.state != GoalState::Ready || self.active_model.is_some() {
+                return Reply::error(
+                    ErrorCode::Limit,
+                    "no provider worker is available for this goal",
+                );
+            }
+        }
         match store.dispatch_model(&id, request_id, &definition.pin.sha256, tokens) {
             Ok(Dispatch::Previous(operation)) => Reply::ModelOperation { id, operation },
             Ok(Dispatch::Started(started)) => {
-                match store.complete_model(&id, &started.request_id, result) {
-                    Ok(operation) => Reply::ModelOperation { id, operation },
+                let settled = match provider {
+                    Provider::Mock { .. } => store
+                        .complete_model(
+                            &id,
+                            &started.request_id,
+                            provider.mock_result().expect("validated mock model result"),
+                        )
+                        .map(Some),
+                    Provider::OllamaLocal { model, port } => {
+                        let broker = self
+                            .broker
+                            .as_ref()
+                            .expect("provider availability was checked");
+                        match broker.plan(
+                            id.clone(),
+                            started.request_id.clone(),
+                            definition.workflow,
+                            model,
+                            *port,
+                        ) {
+                            Ok(worker) => {
+                                self.active_model = Some(worker);
+                                return Reply::ModelOperation {
+                                    id,
+                                    operation: started,
+                                };
+                            }
+                            Err(error) => {
+                                eprintln!("clavenard model provider launch: {error}");
+                                store.cancel_model(&id, &started.request_id)
+                            }
+                        }
+                    }
+                };
+                match settled {
+                    Ok(Some(operation)) => Reply::ModelOperation { id, operation },
+                    Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
                     Err(error) => persistence_error(error),
                 }
             }
@@ -377,7 +486,10 @@ impl Goals {
             );
         };
         match store.cancel_model(&id, request_id) {
-            Ok(Some(operation)) => Reply::ModelOperation { id, operation },
+            Ok(Some(operation)) => {
+                self.stop_model(&id, Some(request_id));
+                Reply::ModelOperation { id, operation }
+            }
             Ok(None) => Reply::error(ErrorCode::NotFound, "model operation does not exist"),
             Err(error) => persistence_error(error),
         }
@@ -623,7 +735,17 @@ impl Goals {
     }
 
     fn start(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
-        let already_running = self.wait_targets().is_some();
+        if self
+            .active_model
+            .as_ref()
+            .is_some_and(|active| &active.goal == id)
+        {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal has an in-flight model operation",
+            );
+        }
+        let already_running = self.worker_wait().is_some();
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };
@@ -728,9 +850,11 @@ impl Goals {
         if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
             return persistence_error(error);
         }
-        Reply::Goal {
+        let reply = Reply::Goal {
             goal: goal.summary.clone(),
-        }
+        };
+        self.stop_model(id, None);
+        reply
     }
 
     fn close(&mut self, owner: libc::uid_t, id: &GoalId) -> Reply {
@@ -754,9 +878,11 @@ impl Goals {
                 }
                 goal.discard_unstarted_input();
                 goal.summary = summary;
-                Reply::Goal {
+                let reply = Reply::Goal {
                     goal: goal.summary.clone(),
-                }
+                };
+                self.stop_model(id, None);
+                reply
             }
             None => Reply::error(ErrorCode::NotFound, "goal does not exist"),
         }

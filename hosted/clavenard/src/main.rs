@@ -1,3 +1,4 @@
+mod broker;
 mod cgroup;
 mod definitions;
 mod goals;
@@ -20,7 +21,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE]
+const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
@@ -160,6 +161,7 @@ fn run() -> io::Result<ExitCode> {
             let mut profile = None;
             let mut state = None;
             let mut agents = None;
+            let mut broker = None;
             while let Some(flag) = args.next() {
                 let Some(path) = args.next().map(PathBuf::from) else {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
@@ -168,6 +170,7 @@ fn run() -> io::Result<ExitCode> {
                     Some("--sandbox") if profile.is_none() => profile = Some(path),
                     Some("--state") if state.is_none() => state = Some(path),
                     Some("--agents") if agents.is_none() => agents = Some(path),
+                    Some("--broker") if broker.is_none() => broker = Some(path),
                     _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
                 }
             }
@@ -176,6 +179,7 @@ fn run() -> io::Result<ExitCode> {
                 profile.as_deref(),
                 state.as_deref(),
                 agents.as_deref(),
+                broker.as_deref(),
             )?;
             return Ok(ExitCode::SUCCESS);
         }
