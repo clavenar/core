@@ -56,3 +56,4 @@ rng tcp_entropy_fallback
 rtc rtc_2026_progression
 rtc rtc_2031_progression
 netd-restart-smoke restart_smoke_fault_expiry_and_timeout
+netd-restart-budget restart_budget_terminal_fourth_failure
