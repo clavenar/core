@@ -645,6 +645,7 @@ class MachineGoal:
         if (not isinstance(spec, dict) or type(spec.get("schema")) is not int or spec["schema"] != 1
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
+        self.offline_policy_supported = (release or {}).get("offline_goal_policy") == 1
         self.output_path = self.output_sha256 = None
         self.expected_base_revision = None
         self.expected_tree_files = self.output_data = None
@@ -724,6 +725,21 @@ class MachineGoal:
             raise ValueError("the selected goal requires a service transport")
         if self.steps[0][1] == b"host bridge ready":
             self.steps = ((None, b"Clavenar kernel booted"), *self.steps[1:])
+        if self.offline_policy_supported and self.receipt["definition"] not in NATIVE_GOALS:
+            self.enforce_local_egress()
+
+    def enforce_local_egress(self):
+        for index, (command, result) in enumerate(self.steps):
+            if command is None or not command.startswith("goal create "):
+                continue
+            policy = "guest-only" if " --egress guest-only" in command else "offline"
+            if policy == "offline":
+                command = command.replace("goal create ", "goal create --egress offline ", 1)
+            if len(command) > 511:
+                raise ValueError("the offline goal exceeds the shell command limit")
+            confirmed = rb"(?m)^egress=(?P<egress_policy>" + policy.encode("ascii") + rb")\r?$"
+            self.steps = (*self.steps[:index], (command, result), ("goal status", confirmed), *self.steps[index + 1:])
+            break
 
     def advance(self, worker, timeout):
         if self.receipt["state"] != "running" or not select([worker.stdout], [], [], timeout)[0]:
