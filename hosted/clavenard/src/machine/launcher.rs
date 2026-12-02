@@ -1,0 +1,93 @@
+//! Copy the admitted Python launcher into the private daemon runtime.
+
+use super::{invalid, manifest_entries, sha256};
+use crate::sandbox::read_regular;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+const MANIFEST: &str = "LAUNCHER-SHA256SUMS";
+const ENTRY: &str = "host_bridge.py";
+const MAX_FILE_BYTES: u64 = 128 * 1024;
+const MAX_LAUNCHER_BYTES: usize = 512 * 1024;
+const MAX_FILES: usize = 32;
+
+pub(super) struct LauncherFiles(Vec<(String, Vec<u8>)>);
+
+impl LauncherFiles {
+    pub(super) fn read(bridge: &Path, manifest_pin: &str, bridge_pin: &str) -> io::Result<Self> {
+        if !bridge.is_absolute() || bridge.file_name().and_then(|name| name.to_str()) != Some(ENTRY)
+        {
+            return Err(invalid(
+                "expected an absolute packaged Goal Machine launcher",
+            ));
+        }
+        let directory = bridge
+            .parent()
+            .ok_or_else(|| invalid("missing launcher directory"))?;
+        let manifest = read_regular(&directory.join(MANIFEST), super::MAX_MANIFEST_BYTES)?;
+        if sha256(&manifest) != manifest_pin {
+            return Err(invalid("native launcher manifest SHA-256 differs"));
+        }
+        let entries = manifest_entries(&manifest)?;
+        if entries.len() > MAX_FILES || entries.get(ENTRY) != Some(&bridge_pin) {
+            return Err(invalid("invalid native launcher manifest entries"));
+        }
+        let mut total = 0;
+        let mut files = Vec::new();
+        for (name, pin) in entries {
+            if !name.strip_suffix(".py").is_some_and(|stem| {
+                !stem.is_empty()
+                    && stem
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            }) {
+                return Err(invalid("invalid native launcher module name"));
+            }
+            let bytes = read_regular(&directory.join(name), MAX_FILE_BYTES)?;
+            total += bytes.len();
+            if total > MAX_LAUNCHER_BYTES || sha256(&bytes) != pin {
+                return Err(invalid(
+                    "native launcher file differs from its manifest or size limit",
+                ));
+            }
+            files.push((name.to_owned(), bytes));
+        }
+        Ok(Self(files))
+    }
+
+    pub(super) fn copy_to(self, runtime: &Path) -> io::Result<LauncherSnapshot> {
+        let path = runtime.join(format!(
+            ".machine-launcher-{}",
+            crate::protocol::random_id()?
+        ));
+        DirBuilder::new().mode(0o700).create(&path)?;
+        let snapshot = LauncherSnapshot(path);
+        for (name, bytes) in self.0 {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o400)
+                .open(snapshot.0.join(name))?;
+            file.write_all(&bytes)?;
+        }
+        Ok(snapshot)
+    }
+}
+
+pub(super) struct LauncherSnapshot(PathBuf);
+
+impl LauncherSnapshot {
+    pub(super) fn entry(&self) -> PathBuf {
+        self.0.join(ENTRY)
+    }
+}
+
+impl Drop for LauncherSnapshot {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("clavenard native launcher cleanup: {error}");
+        }
+    }
+}

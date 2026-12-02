@@ -74,7 +74,9 @@ pub fn serve(runtime: &Path, state: Option<&Path>, settings: &ServeSettings) -> 
                     "a Goal Machine requires durable state",
                 )
             })?;
-            Some(Backend::Kvm(crate::machine::Machine::load(path, state)?))
+            Some(Backend::Kvm(crate::machine::Machine::load(
+                path, state, runtime,
+            )?))
         }
         (None, None) => None,
         _ => {

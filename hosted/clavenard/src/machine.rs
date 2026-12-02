@@ -1,5 +1,8 @@
 //! Operator admission for the offline native Goal Machine profile.
 
+mod launcher;
+
+use self::launcher::{LauncherFiles, LauncherSnapshot};
 use crate::cgroup::{Delegation, Domain, ResourceLimits};
 use crate::sandbox::{Run, read_regular};
 use serde::{Deserialize, Serialize};
@@ -31,6 +34,7 @@ pub struct MachinePlan {
     version: u16,
     bridge: PathBuf,
     bridge_sha256: String,
+    launcher_manifest_sha256: Option<String>,
     bundle: PathBuf,
     bundle_sha256: String,
     limits: ResourceLimits,
@@ -45,6 +49,8 @@ pub struct MachineInfo {
     pub accelerator: String,
     pub counts: [u8; 2],
     pub bridge_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_manifest_sha256: Option<String>,
     pub bundle_sha256: String,
     pub policy_sha256: String,
     pub limits: ResourceLimits,
@@ -119,29 +125,44 @@ impl MeasuredBoot {
     }
 }
 
+struct Admission {
+    info: MachineInfo,
+    boot: MeasuredBoot,
+    launcher: Option<LauncherFiles>,
+}
+
 impl MachinePlan {
     pub fn inspect(path: &Path) -> io::Result<MachineInfo> {
-        Self::read(path)?.check().map(|(info, _)| info)
+        Self::read(path)?.check().map(|admission| admission.info)
     }
 
     fn read(path: &Path) -> io::Result<Self> {
         serde_json::from_slice(&read_regular(path, MAX_PROFILE_BYTES)?).map_err(io::Error::other)
     }
 
-    fn check(&self) -> io::Result<(MachineInfo, MeasuredBoot)> {
-        if self.version != 1 || !self.bundle.is_absolute() {
-            return Err(invalid(
-                "expected a version 1 absolute native machine profile",
-            ));
+    fn check(&self) -> io::Result<Admission> {
+        if !self.bundle.is_absolute() {
+            return Err(invalid("expected an absolute native machine bundle"));
         }
         if self.counts.iter().any(|&count| count > 127) {
             return Err(invalid("rank counts must be between zero and 127"));
         }
         self.limits.validate()?;
-        let bridge = read_regular(&self.bridge, 128 * 1024)?;
-        if sha256(&bridge) != self.bridge_sha256 {
-            return Err(invalid("native machine bridge SHA-256 differs"));
-        }
+        let launcher = match (self.version, self.launcher_manifest_sha256.as_deref()) {
+            (1, None) => {
+                let bridge = read_regular(&self.bridge, 128 * 1024)?;
+                if sha256(&bridge) != self.bridge_sha256 {
+                    return Err(invalid("native machine bridge SHA-256 differs"));
+                }
+                None
+            }
+            (2, Some(pin)) => Some(LauncherFiles::read(&self.bridge, pin, &self.bridge_sha256)?),
+            _ => {
+                return Err(invalid(
+                    "unsupported native machine profile version or launcher manifest",
+                ));
+            }
+        };
         let manifest = read_regular(&self.bundle.join("SHA256SUMS"), MAX_MANIFEST_BYTES)?;
         if sha256(&manifest) != self.bundle_sha256 {
             return Err(invalid("native release manifest SHA-256 differs"));
@@ -165,7 +186,12 @@ impl MachinePlan {
         }
         let boot = MeasuredBoot::from_release(&sums, &build)?;
         let mut policy = Sha256::new();
-        policy.update(b"clavenar-hosted-kvm-rank-v1\0");
+        if let Some(pin) = &self.launcher_manifest_sha256 {
+            policy.update(b"clavenar-hosted-kvm-rank-v2\0");
+            policy.update(pin.as_bytes());
+        } else {
+            policy.update(b"clavenar-hosted-kvm-rank-v1\0");
+        }
         policy.update(serde_json::to_vec(&(
             &self.bridge_sha256,
             &self.bundle_sha256,
@@ -175,12 +201,13 @@ impl MachinePlan {
             policy.update(b"\0counts\0");
             policy.update(self.counts);
         }
-        Ok((
-            MachineInfo {
-                profile: "amd64-kvm-rank-v1".into(),
+        Ok(Admission {
+            info: MachineInfo {
+                profile: format!("amd64-kvm-rank-v{}", self.version),
                 accelerator: "kvm".into(),
                 counts: self.counts,
                 bridge_sha256: self.bridge_sha256.clone(),
+                launcher_manifest_sha256: self.launcher_manifest_sha256.clone(),
                 bundle_sha256: self.bundle_sha256.clone(),
                 policy_sha256: format!("{:x}", policy.finalize()),
                 limits: self.limits,
@@ -188,7 +215,8 @@ impl MachinePlan {
                 module_sha256: build.local_rank_model_sha256,
             },
             boot,
-        ))
+            launcher,
+        })
     }
 }
 
@@ -266,6 +294,7 @@ struct NativeGoal {
 
 pub struct Machine {
     plan: MachinePlan,
+    launcher: Option<LauncherSnapshot>,
     boot: MeasuredBoot,
     pub info: MachineInfo,
     pub delegation: Delegation,
@@ -273,14 +302,18 @@ pub struct Machine {
 }
 
 impl Machine {
-    pub fn load(path: &Path, state: &Path) -> io::Result<Self> {
+    pub fn load(path: &Path, state: &Path, runtime: &Path) -> io::Result<Self> {
         if cfg!(not(target_arch = "x86_64")) {
             return Err(invalid(
                 "the Goal Machine profile requires an AMD64 Linux host",
             ));
         }
         let plan = MachinePlan::read(path)?;
-        let (info, boot) = plan.check()?;
+        let Admission {
+            info,
+            boot,
+            launcher,
+        } = plan.check()?;
         check_kvm()?;
         let delegation = Delegation::discover(info.limits)?;
         let records = state.join("machines");
@@ -290,6 +323,7 @@ impl Machine {
             info,
             delegation,
             boot,
+            launcher: launcher.map(|files| files.copy_to(runtime)).transpose()?,
             records,
         })
     }
@@ -358,12 +392,14 @@ impl Machine {
         let procs_fd = procs.as_raw_fd();
         // SAFETY: getpid has no arguments.
         let parent = unsafe { libc::getpid() };
+        let snapshotted = self.launcher.as_ref().map(LauncherSnapshot::entry);
+        let bridge = snapshotted.as_deref().unwrap_or(&self.plan.bridge);
         let mut command = Command::new("/usr/bin/python3");
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .args(["-E", "-B"])
-            .arg(&self.plan.bridge)
+            .arg(bridge)
             .args([
                 "--arch",
                 "amd64",
