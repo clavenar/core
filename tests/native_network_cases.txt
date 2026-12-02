@@ -130,3 +130,4 @@ mcp-modern mcp_modern_mcp_call_forbidden_call
 mcp-modern mcp_modern_mcp_call_input_required
 mcp-modern mcp_modern_mcp_call_input_required_incomplete
 mcp-modern mcp_modern_mcp_call_input_required_malformed
+mcp-modern mcp_modern_mcp_call_invalid_pattern_header
