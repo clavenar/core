@@ -65,12 +65,16 @@ def measure_publication(package, disk, accelerator, *, extended=False):
     else:
         disk.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
     with measured_boot(package, disk, accelerator) as (guest, qmp, _):
-        guest.command("mkdir /work")
-        require(guest, "goal create --durable --publish-under /work", b"goal created")
-        require(guest, "goal stage-create sample.txt device-io", b"creation staged")
-        require(guest, "goal run hello", b"child=0x")
-        require(guest, "wait hello", b"hello exited 0x0000000000000000")
-        require(guest, "goal diff --via echo", b"ready to commit")
+        def stage():
+            guest.command("mkdir /work")
+            require(guest, "goal create --durable --publish-under /work", b"goal created")
+            require(guest, "goal stage-create sample.txt device-io", b"creation staged")
+            require(guest, "goal run hello", b"child=0x")
+            require(guest, "wait hello", b"hello exited 0x0000000000000000")
+            require(guest, "goal diff --via echo", b"ready to commit")
+
+        _, staged = measure(qmp, stage)
+        require_passive(staged, "staging and review")
         _, commit = measure(qmp, lambda: require(guest, "goal commit", b"creation committed"))
         require_persisted(commit, "reviewed publication")
         require(guest, "goal close", b"goal closed")
@@ -87,7 +91,7 @@ def measure_publication(package, disk, accelerator, *, extended=False):
         require_passive(lookup, "recovered publication lookup")
     if disk.read_bytes() != frozen:
         raise ValueError("read-only publication recovery changed the recorded journal")
-    return {"commit": commit, "readonly_boot_io": recovery, "lookup": lookup,
+    return {"stage_review": staged, "commit": commit, "readonly_boot_io": recovery, "lookup": lookup,
             "journal_sha256": sha256(frozen).hexdigest()}
 
 
