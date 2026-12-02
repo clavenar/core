@@ -29,7 +29,8 @@ pub(crate) const NETD_TASK_INDEX: usize = GOAL_MONITOR_TASK_INDEX + 1;
 const EXTERNAL_TASK_INDEX: usize = NETD_TASK_INDEX + 1;
 pub(crate) const TASK_COUNT: usize = EXTERNAL_TASK_INDEX + EXTERNAL_IMAGE_COUNT;
 const SHELL_STACK_PAGES: usize = 2;
-const AGENT_STACK_PAGES: usize = 2;
+// Includes Wasm validation, bounded call frames and WASI stream buffers.
+const AGENT_STACK_PAGES: usize = 3;
 // TLS certificate verification uses the most stack when both probes are built.
 const NETD_STACK_PAGES: usize = if cfg!(feature = "tls-probe") {
     24

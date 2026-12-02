@@ -176,7 +176,7 @@ impl Import {
             Self::Env => SUCCESS, // An empty environment has no pointers or strings to copy.
             Self::Exit => return Ok(FunctionOutcome::Exited(arguments[0] as u32)),
         };
-        Ok(FunctionOutcome::Returned(result))
+        Ok(FunctionOutcome::Returned(i64::from(result)))
     }
 }
 

@@ -165,7 +165,7 @@ enum FunctionKind {
 }
 
 enum FunctionOutcome {
-    Returned(i32),
+    Returned(i64),
     Exited(u32),
 }
 
@@ -255,13 +255,14 @@ enum Instruction {
         offset: u32,
         width: u8,
         signed: bool,
+        value_type: OperandType,
     },
     Store {
         offset: u32,
         width: u8,
     },
     Call(u8),
-    Const(i32),
+    Const(i64),
     Unary(u8),
     Binary(u8),
 }
@@ -540,7 +541,7 @@ impl Module {
         let FunctionOutcome::Returned(value) = outcome else {
             unreachable!("only a WASI command can call proc_exit");
         };
-        Ok((value, length))
+        Ok((value as i32, length))
     }
 
     /// Runs `_start` with its bound descriptors and returns the exit status and output length.
@@ -607,7 +608,16 @@ impl Module {
                 .transpose()?,
             command_arguments,
         };
-        let value = self.run_function(function, arguments, &mut execution, MAX_CALL_FRAMES)?;
+        let mut operands = [0; MAX_PARAMETERS];
+        for (slot, &argument) in operands.iter_mut().zip(arguments) {
+            *slot = i64::from(argument);
+        }
+        let value = self.run_function(
+            function,
+            &operands[..arguments.len()],
+            &mut execution,
+            MAX_CALL_FRAMES,
+        )?;
         let written = match (stdout, execution.stdout) {
             (Some(output), Some(capture)) => {
                 let bytes = capture.captured();
@@ -622,16 +632,16 @@ impl Module {
     fn run_function(
         &self,
         function: Function,
-        arguments: &[i32],
+        arguments: &[i64],
         execution: &mut Execution<'_>,
         frames: usize,
     ) -> Result<FunctionOutcome, Error> {
         let frames = frames.checked_sub(1).ok_or(Error::Trap)?;
-        let mut operands = [0i32; MAX_OPERANDS];
-        let mut locals = [0i32; MAX_PARAMETERS + MAX_LOCALS];
+        let mut operands = [0; MAX_OPERANDS];
+        let mut locals = [0; MAX_PARAMETERS + MAX_LOCALS];
         locals[..arguments.len()].copy_from_slice(arguments);
         let mut depth = 0usize;
-        // Parsing checked the stack height at every instruction.
+        // Parsing checked the height and type of every operand.
         let mut pc = usize::from(function.start);
         while pc < usize::from(function.end) {
             execution.fuel.charge(1)?;
@@ -692,20 +702,20 @@ impl Module {
                     locals[usize::from(index)] = operands[depth - 1];
                 }
                 Instruction::GlobalGet(index) => {
-                    operands[depth] = execution.globals[usize::from(index)];
+                    operands[depth] = i64::from(execution.globals[usize::from(index)]);
                     depth += 1;
                 }
                 Instruction::GlobalSet(index) => {
                     depth -= 1;
-                    execution.globals[usize::from(index)] = operands[depth];
+                    execution.globals[usize::from(index)] = operands[depth] as i32;
                 }
                 Instruction::MemorySize => {
-                    operands[depth] = execution.memory.pages() as i32;
+                    operands[depth] = i64::from(execution.memory.pages());
                     depth += 1;
                 }
                 Instruction::MemoryGrow => {
                     let top = &mut operands[depth - 1];
-                    *top = execution.memory.grow(*top as u32);
+                    *top = i64::from(execution.memory.grow(*top as u32));
                 }
                 Instruction::MemoryCopy | Instruction::MemoryFill => {
                     depth -= 3;
@@ -723,17 +733,23 @@ impl Module {
                     offset,
                     width,
                     signed,
+                    value_type,
                 } => {
                     let top = &mut operands[depth - 1];
-                    let mut bytes = [0; 4];
+                    let mut bytes = [0; 8];
                     execution
                         .memory
                         .read(*top as u32, offset, &mut bytes[..usize::from(width)])?;
-                    *top = i32::from_le_bytes(bytes);
+                    let mut value = i64::from_le_bytes(bytes);
                     if signed {
-                        let shift = 32 - 8 * u32::from(width);
-                        *top = (*top << shift) >> shift;
+                        let shift = 64 - 8 * u32::from(width);
+                        value = (value << shift) >> shift;
                     }
+                    *top = if value_type == OperandType::I32 {
+                        i64::from(value as i32)
+                    } else {
+                        value
+                    };
                 }
                 Instruction::Store { offset, width } => {
                     depth -= 2;
@@ -751,7 +767,13 @@ impl Module {
                         FunctionKind::Defined => {
                             self.run_function(callee, arguments, execution, frames)
                         }
-                        FunctionKind::Wasi(import) => import.call(arguments, execution),
+                        FunctionKind::Wasi(import) => {
+                            let mut values = [0; MAX_PARAMETERS];
+                            for (slot, &argument) in values.iter_mut().zip(arguments) {
+                                *slot = argument as i32;
+                            }
+                            import.call(&values[..arguments.len()], execution)
+                        }
                     }?;
                     let FunctionOutcome::Returned(value) = outcome else {
                         return Ok(outcome);
@@ -768,11 +790,25 @@ impl Module {
                 }
                 Instruction::Unary(opcode) => {
                     let top = depth - 1;
-                    operands[top] = unary(opcode, operands[top]);
+                    operands[top] = match opcode {
+                        0x50 | 0x79..=0x7b | 0xa7 | 0xac..=0xad | 0xc2..=0xc4 => {
+                            unary_wide(opcode, operands[top])
+                        }
+                        _ => i64::from(unary(opcode, operands[top] as i32)),
+                    };
                 }
                 Instruction::Binary(opcode) => {
                     let left = depth - 2;
-                    operands[left] = binary(opcode, operands[left], operands[left + 1])?;
+                    operands[left] = match opcode {
+                        0x51..=0x5a | 0x7c..=0x8a => {
+                            binary_wide(opcode, operands[left], operands[left + 1])?
+                        }
+                        _ => i64::from(binary(
+                            opcode,
+                            operands[left] as i32,
+                            operands[left + 1] as i32,
+                        )?),
+                    };
                     depth -= 1;
                 }
             }
@@ -814,7 +850,17 @@ impl Terminator {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperandType {
+    I32,
+    I64,
+    Unknown,
+}
+
+use OperandType::{I32, I64, Unknown};
+
 struct Operands {
+    types: [OperandType; MAX_OPERANDS],
     base: usize,
     depth: usize,
     unreachable: bool,
@@ -823,26 +869,31 @@ struct Operands {
 impl Operands {
     fn new(base: usize) -> Self {
         Self {
+            types: [Unknown; MAX_OPERANDS],
             base,
             depth: base,
             unreachable: false,
         }
     }
 
-    fn pop(&mut self, count: usize) -> Result<(), Error> {
-        let available = self.depth - self.base;
-        if count > available && !self.unreachable {
+    fn pop(&mut self, expected: OperandType) -> Result<OperandType, Error> {
+        if self.depth == self.base {
+            return self
+                .unreachable
+                .then_some(Unknown)
+                .ok_or(Error::InvalidModule);
+        }
+        self.depth -= 1;
+        let actual = self.types[self.depth];
+        if actual != expected && actual != Unknown && expected != Unknown {
             return Err(Error::InvalidModule);
         }
-        self.depth = self.base + available.saturating_sub(count);
-        Ok(())
+        Ok(actual)
     }
 
-    fn push(&mut self, count: usize) -> Result<(), Error> {
-        self.depth += count;
-        if self.depth > MAX_OPERANDS {
-            return Err(Error::LimitExceeded);
-        }
+    fn push(&mut self, kind: OperandType) -> Result<(), Error> {
+        *self.types.get_mut(self.depth).ok_or(Error::LimitExceeded)? = kind;
+        self.depth += 1;
         Ok(())
     }
 
@@ -852,7 +903,9 @@ impl Operands {
     }
 
     fn finish(mut self, result: bool) -> Result<(), Error> {
-        self.pop(usize::from(result))?;
+        if result {
+            self.pop(I32)?;
+        }
         (self.depth == self.base)
             .then_some(())
             .ok_or(Error::InvalidModule)
@@ -938,11 +991,17 @@ fn parse_sequence(
                     nesting.checked_sub(relative).ok_or(Error::InvalidModule)?
                 };
                 let label = &mut labels[label];
-                let carried = usize::from(label.result);
                 let conditional = opcode == 0x0d;
-                stack.pop(usize::from(conditional) + carried)?;
                 if conditional {
-                    stack.push(carried)?;
+                    stack.pop(I32)?;
+                }
+                if label.result {
+                    stack.pop(I32)?;
+                }
+                if conditional {
+                    if label.result {
+                        stack.push(I32)?;
+                    }
                 } else {
                     stack.mark_unreachable();
                 }
@@ -954,7 +1013,7 @@ fn parse_sequence(
                 if count >= MAX_INSTRUCTIONS {
                     return Err(Error::LimitExceeded);
                 }
-                stack.pop(1)?;
+                stack.pop(I32)?;
                 module.push_instruction(Instruction::BranchTable(count as u8))?;
                 let mut carried = None;
                 // The selected entry is followed by a branch. The final
@@ -969,7 +1028,9 @@ fn parse_sequence(
                     carried = Some(label.result);
                     label.branch(module, false)?;
                 }
-                stack.pop(usize::from(carried.unwrap_or(false)))?;
+                if carried == Some(true) {
+                    stack.pop(I32)?;
+                }
                 stack.mark_unreachable();
                 continue;
             }
@@ -991,11 +1052,13 @@ fn parse_sequence(
                         labels[inner].continue_at = Some(module.length as u8);
                     }
                     parse_sequence(body, module, locals, labels, inner, results)?.expect_end()?;
-                    stack.push(usize::from(results))?;
+                    if results {
+                        stack.push(I32)?;
+                    }
                     labels[inner].resolve(module);
                     continue;
                 }
-                stack.pop(1)?;
+                stack.pop(I32)?;
                 let condition = module.push_instruction(Instruction::If(0))?;
                 labels[inner] = Label::new(stack.depth, results);
                 let terminator = parse_sequence(body, module, locals, labels, inner, results)?;
@@ -1013,13 +1076,37 @@ fn parse_sequence(
                     Terminator::End => return Err(Error::InvalidModule),
                 }
                 labels[inner].resolve(module);
-                stack.push(usize::from(results))?;
+                if results {
+                    stack.push(I32)?;
+                }
+                continue;
+            }
+            0x1b | 0x1c => {
+                let expected = if opcode == 0x1c {
+                    if body.leb32(false)? != 1 {
+                        return Err(Error::UnsupportedModule);
+                    }
+                    match body.byte()? {
+                        0x7f => I32,
+                        0x7e => I64,
+                        _ => return Err(Error::UnsupportedModule),
+                    }
+                } else {
+                    Unknown
+                };
+                stack.pop(I32)?;
+                let right = stack.pop(expected)?;
+                let expected = if right == Unknown { expected } else { right };
+                let left = stack.pop(expected)?;
+                stack.push(if left == Unknown { expected } else { left })?;
+                module.push_instruction(Instruction::Select)?;
                 continue;
             }
             _ => {}
         }
-        let (instruction, inputs, outputs) = match opcode {
-            0x01 => (Instruction::Nop, 0, 0),
+        const CALL_PARAMETERS: [OperandType; MAX_PARAMETERS] = [I32; MAX_PARAMETERS];
+        let (instruction, inputs, result): (_, &[OperandType], _) = match opcode {
+            0x01 => (Instruction::Nop, &[], None),
             0x10 => {
                 let index = body.leb32(false)? as usize;
                 let callee = module.functions[..module.function_count]
@@ -1027,17 +1114,11 @@ fn parse_sequence(
                     .ok_or(Error::InvalidModule)?;
                 (
                     Instruction::Call(index as u8),
-                    usize::from(callee.signature.parameters),
-                    usize::from(callee.signature.result),
+                    &CALL_PARAMETERS[..usize::from(callee.signature.parameters)],
+                    callee.signature.result.then_some(I32),
                 )
             }
-            0x1a => (Instruction::Drop, 1, 0),
-            0x1b | 0x1c => {
-                if opcode == 0x1c && (body.leb32(false)? != 1 || body.byte()? != 0x7f) {
-                    return Err(Error::UnsupportedModule);
-                }
-                (Instruction::Select, 3, 1)
-            }
+            0x1a => (Instruction::Drop, &[Unknown], None),
             0x20..=0x22 => {
                 let index = body.leb32(false)? as usize;
                 if index >= locals {
@@ -1045,9 +1126,9 @@ fn parse_sequence(
                 }
                 let index = index as u8;
                 match opcode {
-                    0x20 => (Instruction::LocalGet(index), 0, 1),
-                    0x21 => (Instruction::LocalSet(index), 1, 0),
-                    _ => (Instruction::LocalTee(index), 1, 1),
+                    0x20 => (Instruction::LocalGet(index), &[], Some(I32)),
+                    0x21 => (Instruction::LocalSet(index), &[I32], None),
+                    _ => (Instruction::LocalTee(index), &[I32], Some(I32)),
                 }
             }
             0x23 | 0x24 => {
@@ -1056,54 +1137,77 @@ fn parse_sequence(
                     .get(index)
                     .ok_or(Error::InvalidModule)?;
                 if opcode == 0x23 {
-                    (Instruction::GlobalGet(index as u8), 0, 1)
+                    (Instruction::GlobalGet(index as u8), &[], Some(I32))
                 } else {
                     if !global.mutable {
                         return Err(Error::InvalidModule);
                     }
-                    (Instruction::GlobalSet(index as u8), 1, 0)
+                    (Instruction::GlobalSet(index as u8), &[I32], None)
                 }
             }
-            0x28 | 0x2c..=0x2f => {
+            0x28 | 0x29 | 0x2c..=0x35 => {
                 let width = match opcode {
-                    0x2c | 0x2d => 1,
-                    0x2e | 0x2f => 2,
+                    0x2c | 0x2d | 0x30 | 0x31 => 1,
+                    0x2e | 0x2f | 0x32 | 0x33 => 2,
+                    0x29 => 8,
                     _ => 4,
                 };
                 let offset = memory_offset(body, module, width)?;
-                let signed = matches!(opcode, 0x2c | 0x2e);
+                let signed = matches!(opcode, 0x2c | 0x2e | 0x30 | 0x32 | 0x34);
+                let value_type = if matches!(opcode, 0x29 | 0x30..=0x35) {
+                    I64
+                } else {
+                    I32
+                };
                 (
                     Instruction::Load {
                         offset,
                         width,
                         signed,
+                        value_type,
                     },
-                    1,
-                    1,
+                    &[I32],
+                    Some(value_type),
                 )
             }
-            0x36 | 0x3a | 0x3b => {
+            0x36 | 0x37 | 0x3a..=0x3e => {
                 let width = match opcode {
-                    0x3a => 1,
-                    0x3b => 2,
+                    0x3a | 0x3c => 1,
+                    0x3b | 0x3d => 2,
+                    0x37 => 8,
                     _ => 4,
                 };
                 let offset = memory_offset(body, module, width)?;
-                (Instruction::Store { offset, width }, 2, 0)
+                let inputs = if matches!(opcode, 0x37 | 0x3c..=0x3e) {
+                    &[I32, I64]
+                } else {
+                    &[I32, I32]
+                };
+                (Instruction::Store { offset, width }, inputs, None)
             }
             0x3f | 0x40 => {
                 if body.leb32(false)? != 0 || module.memory.is_none() {
                     return Err(Error::InvalidModule);
                 }
                 if opcode == 0x3f {
-                    (Instruction::MemorySize, 0, 1)
+                    (Instruction::MemorySize, &[], Some(I32))
                 } else {
-                    (Instruction::MemoryGrow, 1, 1)
+                    (Instruction::MemoryGrow, &[I32], Some(I32))
                 }
             }
-            0x41 => (Instruction::Const(body.leb32(true)? as i32), 0, 1),
-            0x45 | 0x67..=0x69 | 0xc0..=0xc1 => (Instruction::Unary(opcode), 1, 1),
-            0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), 2, 1),
+            0x41 => (
+                Instruction::Const(i64::from(body.leb32(true)? as i32)),
+                &[],
+                Some(I32),
+            ),
+            0x42 => (Instruction::Const(body.signed_i64()?), &[], Some(I64)),
+            0x45 | 0x67..=0x69 | 0xc0..=0xc1 => (Instruction::Unary(opcode), &[I32], Some(I32)),
+            0x46..=0x4f | 0x6a..=0x78 => (Instruction::Binary(opcode), &[I32, I32], Some(I32)),
+            0x50 | 0xa7 => (Instruction::Unary(opcode), &[I64], Some(I32)),
+            0x51..=0x5a => (Instruction::Binary(opcode), &[I64, I64], Some(I32)),
+            0x79..=0x7b | 0xc2..=0xc4 => (Instruction::Unary(opcode), &[I64], Some(I64)),
+            0x7c..=0x8a => (Instruction::Binary(opcode), &[I64, I64], Some(I64)),
+            0xac..=0xad => (Instruction::Unary(opcode), &[I32], Some(I64)),
             0xfc => {
                 let instruction = match body.leb32(false)? {
                     10 => Instruction::MemoryCopy,
@@ -1116,12 +1220,16 @@ fn parse_sequence(
                 {
                     return Err(Error::InvalidModule);
                 }
-                (instruction, 3, 0)
+                (instruction, &[I32, I32, I32], None)
             }
             _ => return Err(Error::UnsupportedModule),
         };
-        stack.pop(inputs)?;
-        stack.push(outputs)?;
+        for &input in inputs.iter().rev() {
+            stack.pop(input)?;
+        }
+        if let Some(result) = result {
+            stack.push(result)?;
+        }
         module.push_instruction(instruction)?;
     }
 }
@@ -1178,6 +1286,53 @@ fn binary(opcode: u8, lhs: i32, rhs: i32) -> Result<i32, Error> {
     Ok(result)
 }
 
+fn unary_wide(opcode: u8, value: i64) -> i64 {
+    match opcode {
+        0x50 => i64::from(value == 0),
+        0x79 => i64::from(value.leading_zeros()),
+        0x7a => i64::from(value.trailing_zeros()),
+        0x7b => i64::from(value.count_ones()),
+        0xa7 | 0xac | 0xc4 => i64::from(value as i32),
+        0xad => i64::from(value as u32),
+        0xc2 => i64::from(value as i8),
+        0xc3 => i64::from(value as i16),
+        _ => unreachable!("decoded wide unary instruction"),
+    }
+}
+
+fn binary_wide(opcode: u8, lhs: i64, rhs: i64) -> Result<i64, Error> {
+    let result = match opcode {
+        0x51 => i64::from(lhs == rhs),
+        0x52 => i64::from(lhs != rhs),
+        0x53 => i64::from(lhs < rhs),
+        0x54 => i64::from((lhs as u64) < (rhs as u64)),
+        0x55 => i64::from(lhs > rhs),
+        0x56 => i64::from((lhs as u64) > (rhs as u64)),
+        0x57 => i64::from(lhs <= rhs),
+        0x58 => i64::from((lhs as u64) <= (rhs as u64)),
+        0x59 => i64::from(lhs >= rhs),
+        0x5a => i64::from((lhs as u64) >= (rhs as u64)),
+        0x7c => lhs.wrapping_add(rhs),
+        0x7d => lhs.wrapping_sub(rhs),
+        0x7e => lhs.wrapping_mul(rhs),
+        0x7f => lhs.checked_div(rhs).ok_or(Error::Trap)?,
+        0x80 => (lhs as u64).checked_div(rhs as u64).ok_or(Error::Trap)? as i64,
+        0x81 if rhs == -1 => 0,
+        0x81 => lhs.checked_rem(rhs).ok_or(Error::Trap)?,
+        0x82 => (lhs as u64).checked_rem(rhs as u64).ok_or(Error::Trap)? as i64,
+        0x83 => lhs & rhs,
+        0x84 => lhs | rhs,
+        0x85 => lhs ^ rhs,
+        0x86 => lhs.wrapping_shl(rhs as u32),
+        0x87 => lhs.wrapping_shr(rhs as u32),
+        0x88 => (lhs as u64).wrapping_shr(rhs as u32) as i64,
+        0x89 => lhs.rotate_left(rhs as u32),
+        0x8a => lhs.rotate_right(rhs as u32),
+        _ => unreachable!("decoded wide binary instruction"),
+    };
+    Ok(result)
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -1216,6 +1371,24 @@ impl<'a> Reader<'a> {
                     value |= u32::MAX << (shift + 7);
                 }
                 return Ok(value);
+            }
+        }
+        Err(Error::InvalidModule)
+    }
+
+    fn signed_i64(&mut self) -> Result<i64, Error> {
+        let mut value = 0;
+        for shift in (0..64).step_by(7) {
+            let byte = self.byte()?;
+            if shift == 63 && !matches!(byte, 0x00 | 0x7f) {
+                return Err(Error::InvalidModule);
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                if shift < 63 && byte & 0x40 != 0 {
+                    value |= u64::MAX << (shift + 7);
+                }
+                return Ok(value as i64);
             }
         }
         Err(Error::InvalidModule)
@@ -1446,9 +1619,49 @@ mod tests {
         assert_eq!(eval_i32(&module(&[0x1a, 0x0b])), Err(Error::InvalidModule));
         assert_eq!(eval_i32(&module(&[0x1b, 0x0b])), Err(Error::InvalidModule));
         assert_eq!(
-            eval_i32(&module(&[0x1c, 1, 0x7e, 0x0b])),
+            eval_i32(&module(&[0x1c, 1, 0x7d, 0x0b])),
             Err(Error::UnsupportedModule)
         );
+    }
+
+    #[test]
+    fn preserves_wide_intermediates_through_memory_and_arithmetic() {
+        let instructions = [
+            0x41, 0, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, // i64 value at bit 32
+            0x37, 3, 0, 0x41, 0, 0x29, 3, 0, // store and load 8 bytes
+            0x42, 32, 0x88, 0xa7, 0x0b, // shift and return the low word
+        ];
+        assert_eq!(eval_i32(&with_memory(&instructions)), Ok(1));
+        let extended = module(&[0x41, 0x7f, 0xad, 0x42, 0x7f, 0x53, 0x0b]);
+        assert_eq!(eval_i32(&extended), Ok(0));
+        let division = module(&[0x42, 1, 0x42, 0, 0x7f, 0xa7, 0x0b]);
+        assert_eq!(eval_i32(&division), Err(Error::Trap));
+    }
+
+    #[test]
+    fn validates_signed_64_bit_immediates_and_operand_types() {
+        for last in [0x00, 0x01, 0x7e, 0x7f, 0x80] {
+            let mut instructions = [0x80; 13];
+            instructions[0] = 0x42;
+            instructions[10..].copy_from_slice(&[last, 0xa7, 0x0b]);
+            let result = if matches!(last, 0x00 | 0x7f) {
+                Ok(0)
+            } else {
+                Err(Error::InvalidModule)
+            };
+            assert_eq!(eval_i32(&module(&instructions)), result);
+        }
+        for instructions in [
+            &[0x42, 1, 0x0b][..],
+            &[0x42, 1, 0x41, 1, 0x6a, 0x0b],
+            &[0x42, 1, 0x41, 2, 0x41, 1, 0x1b, 0x0b],
+            &[0x00, 0x1c, 1, 0x7e, 0x45, 0x0b],
+            &[0x02, 0x7f, 0x42, 1, 0x0c, 0, 0x0b, 0x0b],
+        ] {
+            assert_eq!(eval_i32(&module(instructions)), Err(Error::InvalidModule));
+        }
+        let select = module(&[0x42, 1, 0x42, 2, 0x41, 0, 0x1c, 1, 0x7e, 0xa7, 0x0b]);
+        assert_eq!(eval_i32(&select), Ok(2));
     }
 
     #[test]
