@@ -1575,6 +1575,13 @@ class SandboxTest(unittest.TestCase):
             with sqlite3.connect(state / "goals.sqlite3") as database:
                 database.execute("UPDATE publications SET receipt=? WHERE goal_id=?", (json.dumps(record, separators=(",", ":")), goal_id))
 
+            snapshot = self.runtime / "unconfirmed-backup"
+            archived = run([DAEMON, "backup", state, snapshot, "--publish-dir", exports],
+                           capture_output=True, timeout=4)
+            self.assertNotEqual(archived.returncode, 0)
+            self.assertIn(b"recover the Hosted publication", archived.stderr)
+            self.assertFalse(snapshot.exists())
+
             with serve(self.runtime, *arguments, "--publish-dir", other):
                 pending = require(self.runtime, "publication-status", "publication", id=goal_id)["receipt"]
                 self.assertEqual(pending["state"], "publishing")

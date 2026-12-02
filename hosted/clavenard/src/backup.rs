@@ -100,7 +100,16 @@ pub fn capture(
             let Some(receipt) = publication::get(&database, &id)? else {
                 continue;
             };
-            if receipt.state == PublicationState::Published && root.matches(&receipt.scope) {
+            if !root.matches(&receipt.scope) {
+                continue;
+            }
+            if receipt.state == PublicationState::Publishing {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "recover the Hosted publication before archiving its directory",
+                ));
+            }
+            if receipt.state == PublicationState::Published {
                 let metadata = ArchivedPublication::from_record(&receipt);
                 payloads.push(Payload {
                     filename: metadata.filename(),
