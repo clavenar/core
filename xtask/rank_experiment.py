@@ -282,14 +282,17 @@ def main():
     ) if path is not None}
     try:
         plan_sha256, trials, declared = read_plan(options.plan)
-        module = approve(trials, bundles)
-        if declared is not None and declared != module:
-            raise ValueError("native release module SHA-256 differs from the rank plan")
-        report = {"plan_sha256": plan_sha256, "module_sha256": module}
+        report = {"plan_sha256": plan_sha256}
         if options.shard:
+            if declared is None:
+                raise ValueError("a distributed shard requires an explicit plan module SHA-256")
             index, total = options.shard
             trials = shard_trials(trials, index, total)
             report["shard"] = {"index": index, "total": total}
+        module = approve(trials, bundles)
+        if declared is not None and declared != module:
+            raise ValueError("native release module SHA-256 differs from the rank plan")
+        report["module_sha256"] = module
         if options.verify_report is not None:
             report = verify_report(options.verify_report, options.report_sha256, report, trials)
         elif options.output is None:
