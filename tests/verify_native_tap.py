@@ -110,6 +110,12 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert goal["timeout_ms"] == workload["timeout_ms"] and goal["deadline_ns"] > 0
     plan = ROOT / "userspace/hello/definitions/organize-file-v5.toml"
     assert goal["definition_sha256"] == sha256(plan.read_bytes()).hexdigest()
+    packaged = machine["release"].get("native_organizer", {})
+    if packaged:
+        assert goal["definition_sha256"] == packaged["plan_sha256"]
+    if "worker_sha256" in packaged:
+        assert goal["agent_program"] == "external2"
+        assert goal["worker_sha256"] == packaged["worker_sha256"]
     assert artifact["state"] == "pending" and artifact["guest_path"] == guest_path, artifact
     artifact_pin = artifact["sha256"]
     assert artifact_pin == sha256(expected).hexdigest() and (producer / "candidate.bin").read_bytes() == expected
@@ -153,6 +159,10 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
         raise ValueError("native TLS bundles differ from the requested commit")
     if not left.get("native_network") or left["native_network"] != right.get("native_network"):
         raise ValueError("both native bundles must contain the same measured network profile")
+    if organizer:
+        plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
+        if plans[0] != plans[1]:
+            raise ValueError("native organizer bundles must measure the same plan")
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
         for index, (source, target) in enumerate(((first, second), (second, first))):
