@@ -673,6 +673,7 @@ class MachineGoal:
         if "network_reply_sha256" in fields and (
                 fields["network_reply_sha256"] != self.receipt["expected_reply_sha256"]
                 or int(fields["network_reply_bytes"]) != self.receipt["reply_bytes"]):
+            self.receipt["failure"] = "native-reply-mismatch"
             raise ValueError("native HTTPS result metadata differs from the admitted reply")
         for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups",
                      "samples", "network_tx", "network_rx", "network_elapsed", "peer_timeout",
