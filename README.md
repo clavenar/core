@@ -144,6 +144,48 @@ rm -r -- "$runtime"
 
 The response contains protocol version 1 and backend `linux`.
 
+### Install the Hosted Linux bundle
+
+Build from a clean AMD64 Linux checkout with Rust, a C compiler and
+Python 3.11 or later. This emits an extracted bundle and a compressed
+archive. The Hosted daemon has its own version and wire protocol.
+
+```sh
+out=$(mktemp -d)
+bundle=$(python3 -B xtask/hosted_release.py --bundle-dir "$out" \
+  --archive --verify-reproducible)
+python3 -B xtask/hosted_release.py --verify "$bundle"
+```
+
+Set `manifest_digest` to the approved SHA-256 of that bundle's
+`SHA256SUMS`. For a bundle you just built, get it with
+`sha256sum "$bundle/SHA256SUMS"`. Run as the user who will own the service.
+
+```sh
+prefix="$HOME/.local/lib/clavenar-hosted"
+python3 -B xtask/hosted_release.py --install "$bundle" --prefix "$prefix" \
+  --manifest-sha256 "$manifest_digest" --activate
+install -d -m 700 "${XDG_CONFIG_HOME:-$HOME/.config}/clavenar-hosted"
+install -d "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+cp -n "$prefix/current/hosted/systemd/service.json" \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/clavenar-hosted/service.json"
+install -m 644 "$prefix/current/hosted/systemd/clavenard.service" \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/clavenard.service"
+systemctl --user daemon-reload
+systemctl --user start clavenard.service
+"$prefix/current/bin/clavenard" features "$XDG_RUNTIME_DIR/clavenar-hosted"
+```
+
+The sample starts the persistent control daemon. Its configuration can
+select an approved `sandbox` or `machine` profile by absolute path. A
+static Linux or Wasm worker uses Bubblewrap. The KVM profile uses the
+separately built AMD64 native release. After selecting a release with
+`--activate`, restart the service to load it.
+
+```sh
+python3 -B tests/verify_hosted_service.py "$bundle" --manifest-sha256 "$manifest_digest"
+```
+
 ### Run a supervised Hosted goal
 
 On AMD64 Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.

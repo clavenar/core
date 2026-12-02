@@ -84,6 +84,12 @@ kernel with no NIC or host service device. It records the machine
 and guest result separately from the cgroup's host usage.
 [Hosted Goal Machine](README.md#verify-the-hosted-kvm-goal-machine)
 
+An AMD64 Linux Hosted bundle packages the versioned daemon, static Wasm
+worker and approved Python adapters. A manifest-pinned install selects a
+release for the systemd user service. Acceptance verifies readiness and
+durable state across service restart.
+[Hosted installation](README.md#install-the-hosted-linux-bundle)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
