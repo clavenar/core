@@ -160,9 +160,14 @@ def measure(trial, bundle, module, directory, resources, boot, source):
     elapsed = monotonic_ns() - started
     if result.returncode:
         raise ValueError(f"rank trial {trial.name} ended with status {result.returncode}")
-    receipt = decode_json(read_regular(record / "machine.json", 16384))
-    observed = confirm(trial, receipt, module, resources, elapsed, boot, source, result.stdout)
-    return observed
+    return confirm_record(trial, record, module, resources, elapsed, boot, source, result.stdout)
+
+
+def confirm_record(trial, directory, module, resources, elapsed, boot, source, stdout=None):
+    data = read_regular(directory / "machine.json", 16384)
+    receipt = decode_json(data)
+    observed = confirm(trial, receipt, module, resources, elapsed, boot, source, stdout)
+    return observed | {"machine_record_sha256": sha256(data).hexdigest()}
 
 
 def valid_host_usage(usage):
@@ -255,8 +260,8 @@ def compare(results):
 def complete_trial(trial, bundles, module, directory, resources, boots, source):
     record = directory / trial.name
     if record.exists():
-        receipt = read_status(record)
-        return confirm(trial, receipt, module, resources, None, boots[trial.arch], source)
+        read_status(record)
+        return confirm_record(trial, record, module, resources, None, boots[trial.arch], source)
     return measure(trial, bundles[trial.arch], module, directory, resources, boots[trial.arch], source)
 
 
@@ -390,6 +395,9 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
                 or (elapsed is not None and (type(elapsed) is not int or elapsed <= 0))
                 or (lease is not None and (type(lease) is not int or lease <= 0))):
             raise ValueError("the rank trial has invalid resource measurements")
+        record_pin = receipt.get("machine_record_sha256")
+        if "machine_record_sha256" in receipt and (not isinstance(record_pin, str) or not DIGEST.fullmatch(record_pin)):
+            raise ValueError("invalid machine receipt measurement")
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
         if (("initrd_sha256" in receipt and (not isinstance(initrd, str) or not DIGEST.fullmatch(initrd)))
