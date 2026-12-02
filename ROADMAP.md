@@ -95,6 +95,13 @@ Hosted offline backups can include verified published files alongside
 the ledger. The owner can recover a selected file by its archived review
 digest into a fresh private destination. [Hosted state and publication recovery](README.md#back-up-hosted-state)
 
+At kernel 0.6.98 the same published revision recovers a packaged
+Hosted Wasm publication after the original file is removed. Its
+recovered result digest matches the classifier output from RV64 TCG
+and AMD64 KVM. The installed Hosted service and the live Ollama and
+MCP organizer also pass restart, restored checkpoint and audit
+checks. [Paired deployment acceptance](tests/verify_deployment_release.py)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |
