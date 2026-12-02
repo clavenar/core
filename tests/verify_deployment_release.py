@@ -110,6 +110,17 @@ def run_acceptance(report, options):
     if installed["manifest_sha256"] != report["hosted_manifest_sha256"]:
         raise ValueError("the installed daemon differs from the approved deployment")
     acceptance = {"portable": portable, "installed": installed}
+    if options.native_tap is not None:
+        from verify_native_tap import verify_pair
+
+        rv64 = options.rv64_bundle, report["native"]["rv64"]["manifest_sha256"]
+        amd64 = options.amd64_bundle, report["native"]["amd64"]["manifest_sha256"]
+        acceptance["native_organizer"] = verify_pair(
+            rv64, amd64, tap=options.native_tap, reply="Hello from MCP", peer="primary",
+            accel="kvm" if options.kvm else "tcg", revision=report["revision"], recover_backup=True,
+            organizer=True, hosted=(hosted, options.manifest_sha256, options.bubblewrap.resolve()),
+            progress=False,
+        )
     if options.hosted_kvm:
         from verify_hosted_machine import verify as verify_machine
         machine = verify_machine(options.amd64_bundle.resolve(), hosted)
@@ -146,6 +157,9 @@ def main():
     parser.add_argument("--revision")
     parser.add_argument("--core-version")
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
+    from native_tap import tap_name
+
+    parser.add_argument("--native-tap", type=tap_name, help="qualify the standalone organizer with TLS release bundles")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
     parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
@@ -161,6 +175,8 @@ def main():
         parser.error("--uefi-code and --uefi-vars are used together")
     if options.uefi_code is not None and options.bubblewrap is None:
         parser.error("UEFI acceptance requires deployment execution with --bubblewrap")
+    if options.native_tap is not None and options.bubblewrap is None:
+        parser.error("native organizer acceptance requires deployment execution with --bubblewrap")
     if options.hosted_kvm and options.bubblewrap is None:
         parser.error("--hosted-kvm requires deployment execution with --bubblewrap")
     if options.kvm and options.bubblewrap is None:
