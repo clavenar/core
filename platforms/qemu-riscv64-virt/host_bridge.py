@@ -40,7 +40,8 @@ from ollama_backend import (
     COMBINED_MESSAGES, GREETING_MESSAGES, MAX_TOKENS, ORGANIZER_MCP_MESSAGES, ORGANIZER_MESSAGES,
     TokenUsage, choose_action,
 )
-from qemu_native import TARGETS, kernel_path, machine, virtio, worker_console
+from qemu_native import TARGETS, kernel_path, machine, uefi_arguments, virtio, worker_console
+from uefi_media import verify_payloads
 from replay_backend import ReplayJournal, journal_files, load_goal_replay
 
 KERNEL = kernel_path("rv64")
@@ -468,10 +469,13 @@ def run_qemu(
     on_ready=None,
     session=None,
     initrd: Path | None = None,
+    uefi=None,
 ) -> int:
-    boot_files = ["-kernel", str(kernel)]
-    if initrd is not None:
-        boot_files.extend(["-initrd", str(initrd)])
+    boot_files = uefi
+    if boot_files is None:
+        boot_files = ["-kernel", str(kernel)]
+        if initrd is not None:
+            boot_files.extend(["-initrd", str(initrd)])
     drives = []
     for drive_id, image, read_only in (("rename", durable_disk, durable_read_only),
                                        ("checkpoint", checkpoint_disk, checkpoint_read_only)):
@@ -643,6 +647,11 @@ def main() -> int:
     parser.add_argument("--native-tap", type=tap_name, help="attach an existing TAP to a pinned standalone TLS bundle")
     parser.add_argument("--arch", choices=TARGETS, help="native guest architecture")
     parser.add_argument("--accel", choices=("tcg", "kvm"), default="tcg", help="QEMU accelerator")
+    parser.add_argument("--uefi-boot", choices=("optical", "usb"), help="boot measured AMD64 UEFI media offline")
+    parser.add_argument("--uefi-code", type=Path, help="OVMF read-only code image")
+    parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the OVMF code image")
+    parser.add_argument("--uefi-vars", type=Path, help="OVMF variables template")
+    parser.add_argument("--uefi-vars-sha256", type=digest_argument, help="pin the OVMF variables template")
     parser.add_argument("--kernel", type=Path, help="native kernel ELF (defaults to the selected target)")
     parser.add_argument("--initrd", type=Path, help="external ELF or newc boot archive")
     parser.add_argument("--kernel-sha256", type=digest_argument, help="required digest of the boot ELF")
@@ -669,6 +678,14 @@ def main() -> int:
         help="host response to exercise (interactive default: search)",
     )
     args = parser.parse_args()
+    firmware_inputs = (args.uefi_code, args.uefi_vars, args.uefi_code_sha256, args.uefi_vars_sha256)
+    if args.uefi_boot:
+        if not (args.bundle and args.bundle_sha256 and args.standalone and not args.native_tap):
+            parser.error("--uefi-boot requires an offline standalone machine and a pinned AMD64 bundle")
+        if any(value is None for value in firmware_inputs):
+            parser.error("--uefi-boot requires the OVMF code and variables files and both SHA-256 pins")
+    elif any(value is not None for value in firmware_inputs):
+        parser.error("OVMF options require --uefi-boot")
     if args.rank_counts and args.run_goal != "local-rank":
         parser.error("--rank-counts requires --run-goal local-rank")
     if args.rank_result and (not args.standalone or not args.bundle_sha256
@@ -826,6 +843,8 @@ def main() -> int:
             parser.error(str(error))
         if args.arch is not None and args.arch != arch:
             parser.error("release target differs from the requested architecture")
+        if args.uefi_boot and (arch != "amd64" or "boot_media" not in release):
+            parser.error("--uefi-boot requires packaged AMD64 UEFI media")
         args.arch = arch
     if args.native_tap is not None:
         if not (args.standalone and args.bundle_sha256 and release and release.get("native_network")):
@@ -1016,7 +1035,7 @@ def main() -> int:
             goal.expect_native_inspection(checkpoint_source,
                                           require_failure_status=release.get("native_checkpoint_status") == 1)
         _, worker_args = lease_options.parse_known_args()
-        if args.native_tap is not None:
+        if args.native_tap is not None or args.uefi_boot:
             worker_args.extend(["--bundle", str(args.bundle), "--bundle-sha256", args.bundle_sha256])
         elif release:
             worker_args.extend(["--arch", args.arch, "--kernel", str(args.kernel), "--kernel-sha256", args.kernel_sha256,
@@ -1101,9 +1120,21 @@ def main() -> int:
     # Resolve release inputs before creating a journal session or checkpoint disk.
     with TemporaryDirectory(prefix="clavenar-boot-inputs-") as directory:
         root = Path(directory)
+        uefi = None
         try:
             kernel = snapshot(args.kernel, root / "kernel.elf", args.kernel_sha256)
             initrd = snapshot(args.initrd, root / "initrd", args.initrd_sha256) if args.initrd else None
+            if args.uefi_boot:
+                media = release["boot_media"]
+                image = snapshot(args.bundle / media["file"], root / media["file"],
+                                 media["sha256"], maximum=64 * 1024 * 1024)
+                code = snapshot(args.uefi_code, root / "code.fd", args.uefi_code_sha256,
+                                maximum=8 * 1024 * 1024)
+                variables = snapshot(args.uefi_vars, root / "variables.fd", args.uefi_vars_sha256,
+                                     maximum=8 * 1024 * 1024)
+                variables.path.chmod(0o600)
+                verify_payloads(image.path, root, kernel.digest, initrd.digest)
+                uefi = uefi_arguments(image.path, code.path, variables.path, args.uefi_boot)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         identity = BootIdentity(args.arch, args.accel, kernel.digest, initrd.digest if initrd else None)
@@ -1111,7 +1142,7 @@ def main() -> int:
                        initrd=initrd.path if initrd else None, arch=args.arch, accel=args.accel,
                        restricted=os.getenv("CLV_LEASED_WORKER") == "1", standalone=args.standalone,
                        checkpoint_read_only=args.checkpoint_read_only, durable_read_only=args.durable_read_only,
-                       native_tap=args.native_tap,
+                       native_tap=args.native_tap, uefi=uefi,
                        on_ready=partial(notify_ready, identity, journal=path))
         if args.standalone:
             return boot(b"", checkpoint_disk=checkpoint_disk)
