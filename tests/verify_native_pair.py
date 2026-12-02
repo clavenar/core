@@ -508,6 +508,8 @@ def verify_upgrade(previous, candidate, revision=None):
         if previous.metadata.get("extended_tree_template"):
             verify_extended_tree(previous, candidate, directory)
             checks.append("extended-tree")
+            verify_upgraded_tree(previous, candidate, directory)
+            checks.append("extended-conversion")
             verify_pruned_tree(previous, candidate, directory)
             checks.append("pruned-tree")
             verify_reviewed_tree_updates(previous, candidate, directory)
