@@ -179,12 +179,15 @@ def managed(release, directory, definition, *options, succeeds=True):
     return record
 
 
-def review_tree(directory, digest, *, approve=True):
+def owner_tree(*options):
     launcher = Path(__file__).resolve().parents[1] / "platforms/qemu-riscv64-virt/host_bridge.py"
+    result = run([sys.executable, "-B", launcher, *options], check=True, capture_output=True, timeout=5)
+    return json.loads(result.stdout)
+
+
+def review_tree(directory, digest, *, approve=True):
     action = "--approve-tree" if approve else "--reject-tree"
-    result = run([sys.executable, "-B", launcher, action, directory, "--tree-sha256", digest],
-                 check=True, capture_output=True, timeout=5)
-    return json.loads(result.stdout)["tree"]
+    return owner_tree(action, directory, "--tree-sha256", digest)["tree"]
 
 
 def verify_managed_tree(source, target, root):
@@ -217,6 +220,34 @@ def verify_managed_tree(source, target, root):
     returned = managed(source, root / "successor-inspected", "inspect-tree", *back)
     assert returned["storage"]["revision"] == tree["revision"]
     assert (producer / "tree.img").read_bytes() == frozen
+
+
+def verify_managed_tree_backup(source, target, root):
+    producer = root / "backup-producer"
+    initial = managed(source, producer, "publish-note", "--retain-tree")
+    pin = initial["tree"]["sha256"]
+    assert review_tree(producer, pin)["state"] == "approved"
+    archive = root / "tree-backup.json"
+    backup = owner_tree("--backup-tree", producer, "--tree-sha256", pin, "--output", archive)
+    backup_pin = backup["backup_sha256"]
+    checked = owner_tree("--verify-tree-backup", archive, "--backup-sha256", backup_pin)
+    assert checked["tree"]["batch_sha256"] == initial["goal"]["batch_sha256"]
+    assert checked["files"] == [{"path_hex": b"/work/note.txt".hex(), "bytes": 8,
+                                 "sha256": sha256(b"approved").hexdigest()}]
+    assert owner_tree("--cancel-machine", producer)["tree"]["state"] == "revoked"
+    assert not (producer / "tree.img").exists()
+
+    restored = root / "backup-restored"
+    receipt = owner_tree("--restore-tree-backup", archive, "--backup-sha256", backup_pin, "--machine-dir", restored)
+    assert receipt["tree"]["state"] == "pending" and receipt["tree"]["sha256"] == pin
+    assert receipt["restored_from"]["source_machine_id"] == initial["machine_id"]
+    assert receipt["architecture"] is None
+    options = ("--tree-from-machine", restored, "--tree-sha256", pin)
+    managed(target, root / "backup-unapproved", "inspect-tree", *options, succeeds=False)
+    assert review_tree(restored, pin)["state"] == "approved"
+    result = managed(target, root / "backup-inspected", "inspect-tree", *options)
+    assert result["storage"]["state"] == "unchanged" and result["input_tree"]["sha256"] == pin
+    assert result["input_tree"]["machine_id"] == receipt["machine_id"]
 
 
 def verify_managed_checkpoint(source, target, root):
@@ -266,6 +297,7 @@ def verify_pair(first, second, revision=None):
             require(guest, "cat /hello.txt", b"Hello from RamFS")
         with TemporaryDirectory(prefix="clavenar-paired-") as directory:
             verify_managed_tree(source, target, Path(directory))
+            verify_managed_tree_backup(source, target, Path(directory))
             verify_managed_checkpoint(source, target, Path(directory))
             verify_executable_pin(source, target, Path(directory))
             verify_checkpoint_cancel(source, target, Path(directory))
