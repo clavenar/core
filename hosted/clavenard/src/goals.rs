@@ -258,6 +258,31 @@ impl Goals {
             .chain(self.active_effect.as_ref().map(ActiveEffect::wait_targets))
     }
 
+    pub fn shutdown_workers(&mut self) -> io::Result<()> {
+        self.reap();
+        let mut outcome = Ok(());
+        for goal in self.goals.values_mut() {
+            let Some(run) = goal.run.as_mut() else {
+                continue;
+            };
+            let stopped = match self.sandbox {
+                Some(Backend::Kvm(_)) => run.stop_supervisor(),
+                _ => run.terminate(),
+            };
+            let saved = stopped.and_then(|()| {
+                goal.finish(GoalState::Interrupted, None, None);
+                persist_outcome(self.store.as_ref(), goal)
+            });
+            if let Err(error) = saved {
+                eprintln!("clavenard worker shutdown: {error}");
+                if outcome.is_ok() {
+                    outcome = Err(error);
+                }
+            }
+        }
+        outcome
+    }
+
     pub fn reap(&mut self) {
         for goal in self.goals.values_mut() {
             let Some(run) = goal.run.as_mut() else {

@@ -1408,6 +1408,23 @@ class SandboxTest(unittest.TestCase):
                 self.assertFalse(group.exists())
             self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 0)
 
+    @unittest.skipUnless(os.environ.get("CLV_HOSTED_DELEGATED"), "requires a delegated service")
+    def test_graceful_stop_persists_all_active_worker_usage_before_restart(self):
+        config, parent = self.delegated_profile("burn")
+        state = self.runtime / "state"
+        with serve(self.runtime, "--config", config, "--state", state) as daemon:
+            goals = [create(self.runtime, f"Live worker {index}") for index in range(2)]
+            for goal in goals:
+                require(self.runtime, "goal-start", "goal", id=goal)
+            self.assertEqual(require(self.runtime, "features", "features")["active_workers"], 2)
+        self.assertEqual(daemon.returncode, 0)
+        with sqlite3.connect(state / "goals.sqlite3") as database:
+            for goal in goals:
+                self.assertFalse((parent / f"clv-goal-{goal}").exists())
+                summary, usage = database.execute("SELECT summary,usage FROM goals WHERE id=?", (goal,)).fetchone()
+                self.assertEqual(json.loads(summary)["state"], "interrupted")
+                self.assertGreater(json.loads(usage)["cpu_usec"], 0)
+
     def test_staged_publication_binds_output_and_keeps_the_destination_empty(self):
         exports = self.runtime / "exports"
         self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
