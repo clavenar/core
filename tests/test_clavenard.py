@@ -106,6 +106,15 @@ def await_outcome(runtime, goal_id):
         sleep(0.02)
 
 
+def backup_and_restore(runtime, state, restored):
+    snapshot = runtime / "backup"
+    saved = run([DAEMON, "backup", state, snapshot], capture_output=True, check=True, timeout=3)
+    receipt = json.loads(saved.stdout)
+    run([DAEMON, "restore", snapshot, restored, "--sha256", receipt["manifest_sha256"]],
+        capture_output=True, check=True, timeout=3)
+    return receipt
+
+
 class ControlPlaneTest(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="clv-control-"))
@@ -1062,6 +1071,15 @@ class BrokerTest(unittest.TestCase):
             self.assertEqual(recovered["operation"]["state"], "unknown")
             self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal,
                                      request_id=self.request_id), recovered)
+        state = self.runtime / "state"
+        restored = self.runtime / "restored"
+        backup_and_restore(self.runtime, state, restored)
+        arguments = tuple(restored if value == state else value for value in self.arguments)
+        with serve(self.runtime, *arguments):
+            self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal,
+                                     request_id=self.request_id), recovered)
+            budget = require(self.runtime, "model-budget", "model-budget", id=goal)["budget"]
+            self.assertEqual((budget["charged_tokens"], budget["held_tokens"]), (0, 2080))
         self.assertEqual(len(self.fixture.chat_calls), 1)
 
     def test_decline_generation_when_the_local_provider_has_cloud_enabled(self):
