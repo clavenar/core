@@ -1955,11 +1955,25 @@ class SandboxTest(unittest.TestCase):
             checkpoint_sha = frozen["sha256"]
             claim = require(self.runtime, "checkpoint-claim", "checkpoint", id=target, generation=1,
                             checkpoint_sha256=checkpoint_sha)["checkpoint"]["claim"]["id"]
+        carried, second = self.runtime / "carried-archive", self.runtime / "second-restore"
+        captured_again = run([DAEMON, "backup", restored, carried, "--preserve-archive", pin],
+                             capture_output=True, timeout=4, check=True)
+        repacked = json.loads(captured_again.stdout)
+        second_pin = repacked["manifest_sha256"]
+        self.assertNotEqual(second_pin, pin)
+        run([DAEMON, "restore", carried, second, "--sha256", second_pin],
+            capture_output=True, timeout=4, check=True)
+        self.assertEqual((second / "publication-recovery.json").read_bytes(),
+                         (backup / "backup.json").read_bytes())
+        args = tuple(second if value == restored else value for value in args)
         with serve(self.runtime, *args):
             require(self.runtime, "goal-resume", "goal", id=target, generation=1,
                     checkpoint_sha256=checkpoint_sha, claim_id=claim)
             direct = require(self.runtime, "goal-grant-input", "error", id=target, data_hex="00ff0a")
             self.assertEqual(direct["code"], "forbidden")
+            wrong_scope = require(self.runtime, "goal-grant-publication-input", "error",
+                                  **operation, archive_manifest_sha256=second_pin)
+            self.assertEqual(wrong_scope["code"], "conflict")
             reacquired = require(self.runtime, "goal-grant-publication-input", "goal-input",
                                  **operation, archive_manifest_sha256=pin)
             self.assertEqual(reacquired["input"]["publication"], evidence)
