@@ -37,4 +37,5 @@ syscall_numbers! {
     SYS_REQUEST_RECV = 25,
     SYS_REPLY_SEND = 26,
     SYS_REPLY_RECV = 27,
+    SYS_SPAWN_WITH_FILE_PIPE = 28,
 }
