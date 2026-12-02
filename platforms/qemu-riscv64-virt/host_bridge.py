@@ -692,6 +692,8 @@ def main() -> int:
         except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
         definition = goal.receipt["definition"]
+        if definition == "reflex-revoke" and release is not None and release.get("reflex_recipe") != 1:
+            parser.error("this native bundle does not provide the managed reflex recipe")
         if definition == "pause-search" and not args.scratch_checkpoint:
             parser.error("pause-search requires --scratch-checkpoint")
         if args.standalone:

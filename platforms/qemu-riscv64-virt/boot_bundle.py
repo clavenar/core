@@ -54,6 +54,10 @@ def boot_bundle(directory, expected=None):
         if (metadata.get("local_checkpoint_template") != name or sums.get(name) != sha256(EMPTY_CHECKPOINT).hexdigest()
                 or read_limited(directory / name, len(EMPTY_CHECKPOINT)) != EMPTY_CHECKPOINT):
             raise ValueError("the packaged local checkpoint template must be an empty native journal")
+    if "reflex_recipe" in metadata:
+        if type(metadata["reflex_recipe"]) is not int or metadata["reflex_recipe"] != 1:
+            raise ValueError("unrecognized native reflex recipe version")
+        release["reflex_recipe"] = metadata["reflex_recipe"]
     if "local_rank_model" in metadata:
         name = metadata["local_rank_model"]
         if name != "text_rank.wasm" or name not in sums:

@@ -111,6 +111,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch):
         "wasi_stream_input": "stdin.bin",
         "portable_initrd": "portable.cpio",
         "ramfs_journal_template": "ramfs-tree.img",
+        "reflex_recipe": 1,
         "local_checkpoint_template": "local-checkpoint.img",
     }
     if network is not None:
