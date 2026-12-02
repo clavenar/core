@@ -147,8 +147,33 @@ CANCEL_SEARCH = (
 
 RECOVERY_GOALS = {"inspect-search": INSPECT_SEARCH, "resume-search": RESUME_SEARCH, "cancel-search": CANCEL_SEARCH}
 SEARCHES = {"private-search": PRIVATE_SEARCH, "pause-search": PAUSE_SEARCH, **RECOVERY_GOALS, "host-search": HOST_SEARCH, "model-search": MODEL_SEARCH}
-DEFINITIONS = ("publish-note", "rename-input", "local-rank", *SEARCHES)
+DEFINITIONS = ("publish-note", "rename-input", "local-rank", "reflex-revoke", *SEARCHES)
 SERVICE_MODES = {"host-search": "mcp", "model-search": "ollama"}
+
+
+def reflex_steps(spec):
+    if set(spec) != {"schema", "definition"}:
+        raise ValueError("unexpected fields for the reflex goal")
+    return (
+        (None, b"host bridge ready"),
+        ("mkdir /work", rb"(?m)^mkdir /work\r?$"),
+        ("write /work/source.txt original", rb"(?m)^write /work/source.txt original\r?$"),
+        ("write /outside.txt sentinel", rb"(?m)^write /outside.txt sentinel\r?$"),
+        ("goal create --publish-under /work --require-rename-review echo", CREATED),
+        ("goal grant-file --stage-write proposed /work/source.txt", b"file granted"),
+        ("agent run --suspended hello --stage-write", LAUNCHED),
+        ("goal observe --on-file-stage-denial echo --revoke-file --after-denials 4", b"goal monitor=0x"),
+        ("goal observe --metrics", b"watch wakeups=0 samples=0"),
+        *((("goal stage-write /outside.txt denied", b"cannot stage replacement"),) * 4),
+        ("event", b"goal monitor exited"),
+        ("goal observe --collect --metrics", rb"suppressed=3 action=revoke-file\r?\nwatch wakeups=1 samples=1"),
+        ("agent resume", b"agent resumed"),
+        ("wait hello", b"hello exited 0x0000000000000001"),
+        ("goal diff", b"no staged changes"),
+        ("cat /work/source.txt", rb"(?m)^original\r?$"),
+        ("cat /outside.txt", rb"(?m)^sentinel\r?$"),
+        ("goal close", b"goal closed"),
+    )
 
 
 def rank_steps(spec, release):
@@ -213,6 +238,8 @@ class MachineGoal:
             self.steps, self.output_path, self.output_sha256 = rename_input(spec, provenance)
         elif spec["definition"] == "local-rank":
             self.steps = rank_steps(spec, release)
+        elif spec["definition"] == "reflex-revoke":
+            self.steps = reflex_steps(spec)
         elif set(spec) == {"schema", "definition"}:
             self.steps = SEARCHES[spec["definition"]]
         else:
