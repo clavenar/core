@@ -36,7 +36,9 @@ jobs:
           CLV_TEST_ARCH=amd64 python3 platforms/qemu-riscv64-virt/network_fixture.py ethernet
           CLV_TEST_ARCH=amd64 python3 platforms/qemu-riscv64-virt/network_fixture.py rng
       - name: Check native peer certificate validation
-        run: CLV_TEST_ARCH=amd64 python3 platforms/qemu-riscv64-virt/network_fixture.py tls-smoke
+        run: |
+          CLV_TEST_ARCH=amd64 python3 platforms/qemu-riscv64-virt/network_fixture.py tls-smoke
+          CLV_TEST_ARCH=amd64 python3 -B platforms/qemu-riscv64-virt/network_fixture.py netd-restart-budget
       - name: Build and verify the AMD64 boot bundle
         if: github.event_name != 'pull_request'
         id: bundle

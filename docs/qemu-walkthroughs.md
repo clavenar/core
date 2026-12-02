@@ -1404,6 +1404,21 @@ response. The MCP fixture stops at the challenge during discovery or
 invocation and observes the original request once.
 [HTTP 401](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2)
 
+## Verify the native network restart budget
+
+Run the following from the Core root with Python, OpenSSL and the RV64
+emulator installed. For AMD64 set `CLV_TEST_ARCH=amd64`.
+
+```sh
+python3 -B platforms/qemu-riscv64-virt/network_fixture.py netd-restart-budget
+```
+
+The check uses an isolated virtual link. After an interrupted HTTPS goal,
+a new goal confirms that the restarted service can establish a fresh TLS
+connection. Each further restart requires two seconds of acknowledged
+readiness. After three successful recoveries, a fourth failure leaves
+networking offline. The interrupted requests stay closed throughout.
+
 ### Restart netd after a fault
 
 With the HTTPS fixture prerequisites, run this at the Linux prompt in `core`.
