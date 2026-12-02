@@ -17,6 +17,7 @@ const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ARGUMENTS: usize = 16;
 const MAX_ARG_BYTES: usize = 256;
 const OUTPUT_LIMIT: usize = 4096;
+const CPU_SAMPLE_INTERVAL: Duration = Duration::from_millis(10);
 const WALL_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
@@ -168,11 +169,21 @@ impl Sandbox {
                 return Err(error);
             }
         };
+        let started = Instant::now();
+        let cpu = self
+            .info
+            .limits
+            .and_then(|limits| limits.cpu_ms)
+            .map(|budget| CpuBudget {
+                usec: u64::from(budget) * 1000,
+                next_sample: started,
+            });
         let mut run = Run {
             child,
             pidfd,
             domain,
-            deadline: Instant::now() + WALL_LIMIT,
+            deadline: started + WALL_LIMIT,
+            cpu,
             stdout: None,
             output: Vec::new(),
         };
@@ -258,7 +269,13 @@ pub struct WorkerWait<'a> {
 pub enum Completion {
     Exit { code: Option<i32>, stdout: Vec<u8> },
     Deadline,
+    CpuLimit,
     OutputLimit,
+}
+
+struct CpuBudget {
+    usec: u64,
+    next_sample: Instant,
 }
 
 pub struct Run {
@@ -266,6 +283,7 @@ pub struct Run {
     pidfd: OwnedFd,
     domain: Option<Domain>,
     deadline: Instant,
+    cpu: Option<CpuBudget>,
     stdout: Option<ChildStdout>,
     output: Vec<u8>,
 }
@@ -279,7 +297,10 @@ impl Run {
         WorkerWait {
             process: self.pidfd.as_fd(),
             stdout: self.stdout.as_ref().map(AsFd::as_fd),
-            deadline: self.deadline,
+            deadline: self
+                .cpu
+                .as_ref()
+                .map_or(self.deadline, |cpu| self.deadline.min(cpu.next_sample)),
         }
     }
 
@@ -303,8 +324,17 @@ impl Run {
             self.terminate()?;
             return Ok(Some(Completion::OutputLimit));
         }
-        if let Some(status) = self.child.try_wait()? {
+        let status = self.child.try_wait()?;
+        let now = Instant::now();
+        if status.is_none() && now >= self.deadline {
             self.terminate()?;
+            return Ok(Some(Completion::Deadline));
+        }
+        if let Some(status) = status {
+            self.terminate()?;
+            if self.cpu_exhausted(now, true)? {
+                return Ok(Some(Completion::CpuLimit));
+            }
             if self.read_output()? {
                 return Ok(Some(Completion::OutputLimit));
             }
@@ -313,11 +343,26 @@ impl Run {
                 stdout: std::mem::take(&mut self.output),
             }));
         }
-        if Instant::now() >= self.deadline {
+        if self.cpu_exhausted(now, false)? {
             self.terminate()?;
-            return Ok(Some(Completion::Deadline));
+            return Ok(Some(Completion::CpuLimit));
         }
         Ok(None)
+    }
+
+    fn cpu_exhausted(&mut self, now: Instant, final_sample: bool) -> io::Result<bool> {
+        let Some(cpu) = self.cpu.as_mut() else {
+            return Ok(false);
+        };
+        if !final_sample && now < cpu.next_sample {
+            return Ok(false);
+        }
+        cpu.next_sample = now + CPU_SAMPLE_INTERVAL;
+        let domain = self
+            .domain
+            .as_ref()
+            .expect("CPU accounting uses a delegated domain");
+        Ok(domain.cpu_usec()? >= cpu.usec)
     }
 
     fn read_output(&mut self) -> io::Result<bool> {

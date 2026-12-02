@@ -65,6 +65,7 @@ pub enum GoalState {
     Succeeded,
     Failed,
     TimedOut,
+    CpuLimit,
     OutputLimit,
     Cancelled,
     Closed,
@@ -131,6 +132,7 @@ impl Goals {
                     Some(stdout),
                 ),
                 Ok(Some(Completion::Deadline)) => (GoalState::TimedOut, None, None),
+                Ok(Some(Completion::CpuLimit)) => (GoalState::CpuLimit, None, None),
                 Ok(Some(Completion::OutputLimit)) => (GoalState::OutputLimit, None, None),
                 Err(error) => {
                     eprintln!("clavenard worker supervision: {error}");

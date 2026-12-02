@@ -19,6 +19,8 @@ pub struct ResourceLimits {
     pub tasks: u16,
     pub memory_mib: u16,
     pub cpu_percent: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_ms: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -45,6 +47,9 @@ impl Delegation {
         if !(8..=64).contains(&limits.tasks)
             || !(16..=1024).contains(&limits.memory_mib)
             || !(1..=100).contains(&limits.cpu_percent)
+            || limits
+                .cpu_ms
+                .is_some_and(|budget| !(1..=3000).contains(&budget))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -132,6 +137,13 @@ impl Domain {
         OpenOptions::new()
             .write(true)
             .open(self.path.join("cgroup.procs"))
+    }
+
+    pub fn cpu_usec(&self) -> io::Result<u64> {
+        counter(
+            &fs::read_to_string(self.path.join("cpu.stat"))?,
+            "usage_usec",
+        )
     }
 
     pub fn usage(&self) -> io::Result<ResourceUsage> {
