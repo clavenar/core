@@ -799,6 +799,57 @@ class SandboxTest(unittest.TestCase):
             status = require(self.runtime, "publication-status", "publication", id=goal_id)
             self.assertEqual(status["receipt"]["state"], "conflict" if collision else "published")
 
+    def test_recover_publication_between_sqlite_and_filesystem_steps(self):
+        exports = self.runtime / "exports"
+        other = self.runtime / "other"
+        state = self.runtime / "state"
+        profile = self.runtime / "profile.json"
+        profile.write_text(json.dumps({
+            "version": 1, "launcher": LAUNCHER, "arguments": ["binary"],
+            "worker": {"file": str(self.worker), "sha256": self.worker_pin},
+        }))
+        arguments = ("--sandbox", profile, "--state", state)
+        for expected in ("published", "approved", "conflict"):
+            target = expected + ".bin"
+            path = exports / target
+            with serve(self.runtime, *arguments, "--publish-dir", exports):
+                goal_id = create(self.runtime)
+                require(self.runtime, "goal-start", "goal", id=goal_id)
+                self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+                staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target=target)
+                digest = staged["receipt"]["review_sha256"]
+                approval = require(self.runtime, "publication-approve", "publication", id=goal_id,
+                                   review_sha256=digest)["receipt"]
+            # Recreate an on-disk intent with the destination present, absent, or occupied by another inode.
+            if expected == "published":
+                path.write_bytes(b"\0\xff\n")
+                identity = path.stat()
+            else:
+                descriptor = os.open(exports, os.O_TMPFILE | os.O_RDWR, mode=0o600)
+                try:
+                    identity = os.fstat(descriptor)
+                    if expected == "conflict":
+                        path.write_bytes(b"original")
+                finally:
+                    os.close(descriptor)
+            record = approval | {"state": "publishing", "file": {"device": identity.st_dev, "inode": identity.st_ino}}
+            with sqlite3.connect(state / "goals.sqlite3") as database:
+                database.execute("UPDATE publications SET receipt=? WHERE goal_id=?", (json.dumps(record, separators=(",", ":")), goal_id))
+
+            with serve(self.runtime, *arguments, "--publish-dir", other):
+                pending = require(self.runtime, "publication-status", "publication", id=goal_id)["receipt"]
+                self.assertEqual(pending["state"], "publishing")
+                denied = require(self.runtime, "publication-commit", "error", id=goal_id, review_sha256=digest)
+                self.assertEqual(denied["code"], "unavailable")
+                self.assertFalse((other / target).exists())
+            with serve(self.runtime, *arguments, "--publish-dir", exports):
+                recovered = require(self.runtime, "publication-status", "publication", id=goal_id)["receipt"]
+                self.assertEqual(recovered["state"], expected)
+                if expected == "approved":
+                    self.assertFalse(path.exists())
+                    require(self.runtime, "publication-commit", "publication", id=goal_id, review_sha256=digest)
+                self.assertEqual(path.read_bytes(), b"original" if expected == "conflict" else b"\0\xff\n")
+
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")
         goal_id = create(self.runtime)

@@ -44,6 +44,9 @@ pub fn serve(
         ));
     }
     let publication = publish_dir.map(PublicationRoot::open).transpose()?;
+    if let (Some(store), Some(root)) = (&store, &publication) {
+        store.recover_publications(root)?;
+    }
     let mut goals = Goals::new(
         sandbox,
         store,

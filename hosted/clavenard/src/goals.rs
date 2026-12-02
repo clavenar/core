@@ -517,12 +517,6 @@ impl Goals {
         if prior.state == PublicationState::Published {
             return Reply::Publication { receipt: prior };
         }
-        if prior.state != PublicationState::Approved || goal.summary.state != GoalState::Succeeded {
-            return Reply::error(
-                ErrorCode::InvalidState,
-                "the current review has no usable publication approval",
-            );
-        }
         let Some(root) = self
             .publication
             .as_ref()
@@ -533,6 +527,19 @@ impl Goals {
                 "the reviewed publication directory is unavailable",
             );
         };
+        if prior.state == PublicationState::Publishing {
+            let store = self.store.as_ref().expect("loaded review has a store");
+            return match store.reconcile_publication(root, &prior) {
+                Ok(receipt) => Reply::Publication { receipt },
+                Err(error) => publication_error(error),
+            };
+        }
+        if prior.state != PublicationState::Approved || goal.summary.state != GoalState::Succeeded {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the current review has no usable publication approval",
+            );
+        }
         let Some(output) = goal
             .output
             .as_deref()

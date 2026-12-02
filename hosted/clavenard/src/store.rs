@@ -5,7 +5,7 @@ use crate::definitions::ModelResult;
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
-use crate::publication::{self, Publication};
+use crate::publication::{self, Publication, PublicationRoot, PublicationState};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
@@ -281,6 +281,46 @@ impl Store {
 
     pub fn publication(&self, id: &GoalId) -> io::Result<Option<Publication>> {
         publication::get(&self.connection, id)
+    }
+
+    pub fn reconcile_publication(
+        &self,
+        root: &PublicationRoot,
+        prior: &Publication,
+    ) -> io::Result<Publication> {
+        let next = root.reconcile(prior)?;
+        self.update_publication(prior, &next)?;
+        Ok(next)
+    }
+
+    pub fn recover_publications(&self, root: &PublicationRoot) -> io::Result<()> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT goal_id FROM publications ORDER BY goal_id LIMIT ?1")
+            .map_err(io::Error::other)?;
+        let ids = statement
+            .query_map([(MAX_GOALS + 1) as i64], |row| row.get::<_, String>(0))
+            .map_err(io::Error::other)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)?;
+        if ids.len() > MAX_GOALS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many stored publications",
+            ));
+        }
+        drop(statement);
+        for id in ids {
+            let id = GoalId::try_from(id)
+                .map_err(|detail| io::Error::new(io::ErrorKind::InvalidData, detail))?;
+            if let Some(prior) = self.publication(&id)?
+                && prior.state == PublicationState::Publishing
+                && root.matches(&prior.scope)
+            {
+                self.reconcile_publication(root, &prior)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {

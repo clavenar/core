@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -171,6 +171,61 @@ impl PublicationRoot {
 
     pub fn sync(&self) -> io::Result<()> {
         self.directory.sync_all()
+    }
+
+    pub fn reconcile(&self, pending: &Publication) -> io::Result<Publication> {
+        if pending.state != PublicationState::Publishing || !self.matches(&pending.scope) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "publication directory differs from the review",
+            ));
+        }
+        let name = CString::new(pending.scope.target.as_str()).map_err(io::Error::other)?;
+        // SAFETY: An O_PATH descriptor lets recovery inspect the actual destination without opening it for I/O.
+        let fd = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        let mut receipt = pending.clone();
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::NotFound {
+                receipt.state = PublicationState::Approved;
+                receipt.file = None;
+                return Ok(receipt);
+            }
+            return Err(error);
+        }
+
+        // SAFETY: openat returned a new descriptor owned by recovery.
+        let path = unsafe { File::from_raw_fd(fd) };
+        let info = path.metadata()?;
+        let identity = FileIdentity {
+            device: info.dev(),
+            inode: info.ino(),
+        };
+        if info.is_file()
+            && pending.file.as_ref() == Some(&identity)
+            && info.len() == u64::from(pending.scope.bytes)
+        {
+            let file = File::open(format!("/proc/self/fd/{}", path.as_raw_fd()))?;
+            let mut output = Vec::new();
+            (&file)
+                .take(u64::from(pending.scope.bytes) + 1)
+                .read_to_end(&mut output)?;
+            if pending.scope.matches_output(&output) {
+                file.sync_all()?;
+                self.sync()?;
+                receipt.state = PublicationState::Published;
+                return Ok(receipt);
+            }
+        }
+        receipt.state = PublicationState::Conflict;
+        receipt.file = None;
+        Ok(receipt)
     }
 
     pub fn exists(&self, target: &str) -> io::Result<bool> {
