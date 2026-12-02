@@ -757,6 +757,10 @@ def main() -> int:
             parser.error("artifact path differs from the declared goal output")
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
+    if tree_source and (not args.standalone or args.machine_dir is None):
+        parser.error("tree handoff requires a standalone machine record")
+    if tree_source and goal and goal.output_path:
+        parser.error("approved tree handoff is read-only")
     if args.rank_result and (definition != "local-rank" or goal.receipt["private"]
                              or any((args.scratch_tree, args.scratch_checkpoint, args.checkpoint_disk,
                                      args.durable_disk, args.checkpoint_from_machine, args.input_from_machine))):
@@ -832,6 +836,7 @@ def main() -> int:
             record.update("starting", input_artifact=provenance)
         if record and tree_source:
             record.update("starting", input_tree=tree_source)
+            worker_args.append("--durable-read-only")
         if record and release:
             record.update("starting", release=release)
         journal = None
@@ -852,7 +857,7 @@ def main() -> int:
             code = supervise([sys.executable, "-B", __file__, *worker_args], args.lease_ms, record,
                              scratch=args.scratch_tree, artifact_path=args.artifact_path, review_ms=args.review_ms,
                              goal=goal, journal=journal, retain_checkpoint=args.retain_checkpoint,
-                             checkpoint=checkpoint, keep_tree=args.retain_tree,
+                             checkpoint=checkpoint, keep_tree=args.retain_tree, tree_read_only=tree_source is not None,
                              cgroup_parent=args.cgroup_parent, limits=Limits(args.max_tasks or 64, args.memory_mib or 512,
                                                                          args.cpu_percent or 100, args.cpu_ms), base=base)
             if args.rank_result and code == 0:
