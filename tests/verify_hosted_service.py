@@ -63,6 +63,27 @@ def verify_direct(bundle, pin):
         return {"manifest_sha256": pin, "goal": goal, "audit_sha256": packet["sha256"]}
 
 
+def verify_state_guard(bundle, pin):
+    with TemporaryDirectory(prefix="clv-hosted-state-guard-") as directory:
+        root = Path(directory)
+        prefix, runtime, state = root / "prefix", root / "run", root / "state"
+        installed = installation_command("--install", bundle, "--prefix", prefix, "--manifest-sha256", pin)
+        installed.check_returncode()
+        staged = Path(json.loads(installed.stdout)["installed"])
+        daemon = staged / "bin/clavenard"
+        selection = ("--select-installed", "--prefix", prefix, "--manifest-sha256", pin, "--state", state)
+        with serve(runtime, "--state", state, daemon=daemon):
+            goal = create(runtime, "Keep the stopped ledger across activation")
+            refused = installation_command(*selection)
+            assert refused.returncode != 0 and not (prefix / "current").exists()
+        selected = installation_command(*selection)
+        selected.check_returncode()
+        assert json.loads(selected.stdout)["current"]["manifest_sha256"] == pin
+        with serve(runtime, "--state", state, daemon=prefix / "current/bin/clavenard"):
+            assert require(runtime, "goal-status", "goal", id=goal)["goal"]["state"] == "ready"
+        return {"manifest_sha256": pin, "goal": goal}
+
+
 def start_service(prefix, runtime, state):
     release = prefix / "current"
     content = (release / "hosted/systemd/clavenard.service").read_text()
@@ -170,12 +191,17 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--direct", action="store_true", help="run the packaged daemon without a service manager")
+    parser.add_argument("--check-state-selection", action="store_true", help="exercise the stopped ledger activation guard")
     parser.add_argument("--previous-bundle", type=Path, help="qualify an upgrade and rollback")
     parser.add_argument("--previous-sha256", help="pin the previous Hosted checksum manifest")
     args = parser.parse_args()
     if bool(args.previous_bundle) != bool(args.previous_sha256):
         parser.error("--previous-bundle and --previous-sha256 are used together")
-    if args.previous_bundle:
+    if args.check_state_selection:
+        if args.previous_bundle or args.direct:
+            parser.error("--check-state-selection is one independent package check")
+        print(json.dumps(verify_state_guard(args.bundle, args.manifest_sha256), sort_keys=True))
+    elif args.previous_bundle:
         if args.direct:
             parser.error("upgrade and rollback verification requires systemd")
         print(json.dumps(verify_switch(args.bundle, args.manifest_sha256,
