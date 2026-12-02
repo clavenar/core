@@ -119,6 +119,14 @@ def package_sources(directory, paths):
         destination.chmod(0o644)
 
 
+def check_rebuild(binaries):
+    with TemporaryDirectory(prefix="clavenar-hosted-rebuild-") as directory:
+        second = build(Path(directory))
+        for name, path in binaries.items():
+            if digest(path) != digest(second[name]):
+                raise ValueError(f"independent Hosted build differs for {name}")
+
+
 def write_manifest(directory):
     paths = sorted(path for path in directory.rglob("*") if path.is_file())
     data = "".join(f"{digest(path)}  {path.relative_to(directory).as_posix()}\n" for path in paths)
@@ -137,7 +145,7 @@ def package_archive(directory, archive):
                         tar.addfile(entry, source)
 
 
-def assemble(parent, revision, binaries, *, archive=False):
+def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=False):
     hosted_version = package_version("hosted/clavenard/Cargo.toml")
     kernel_version = package_version("native/kernel/Cargo.toml")
     name = f"clavenar-hosted-{hosted_version}-core-{kernel_version}-linux-amd64"
@@ -153,6 +161,8 @@ def assemble(parent, revision, binaries, *, archive=False):
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version}
+    if rebuild_verified:
+        metadata["rebuild_verified"] = True
     parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".clavenar-hosted-", dir=parent) as staging:
         directory = Path(staging) / name
@@ -180,6 +190,7 @@ def main():
     action.add_argument("--verify", type=Path, help="verify an extracted Hosted bundle")
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--archive", action="store_true", help="also emit a deterministic tar.gz")
+    parser.add_argument("--verify-reproducible", action="store_true", help="compare two independent binary builds")
     args = parser.parse_args()
     if args.verify is not None:
         try:
@@ -194,7 +205,11 @@ def main():
     bundle_dir = args.bundle_dir.resolve()
     try:
         revision = source_revision(bundle_dir)
-        print(assemble(bundle_dir, revision, build(args.target_dir.resolve()), archive=args.archive))
+        binaries = build(args.target_dir.resolve())
+        if args.verify_reproducible:
+            check_rebuild(binaries)
+        print(assemble(bundle_dir, revision, binaries, archive=args.archive,
+                       rebuild_verified=args.verify_reproducible))
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
