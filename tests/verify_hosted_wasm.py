@@ -77,9 +77,12 @@ def verify_file_counter(bundle, pin, launcher, data, *, native_tree=None, metric
     module_pin = profile["module"]["sha256"]
     input_pin = sha256(data).hexdigest()
     def measure(runtime, goal):
+        sandbox = require(runtime, "features", "features")["sandbox"]
+        assert sandbox.get("input_max_bytes") == profile.get("input_max_bytes"), sandbox
         require(runtime, "goal-start", "goal", id=goal)
         summary = await_outcome(runtime, goal)
         assert summary["state"] == "succeeded" and summary["exit_code"] == 0, summary
+        assert summary["sandbox_sha256"] == sandbox["policy_sha256"], summary
         assert summary["module_sha256"] == module_pin, summary
         assert summary["worker_sha256"] == profile["worker"]["sha256"], summary
         observed = require(runtime, "goal-result", "goal-result", id=goal)
