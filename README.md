@@ -144,6 +144,67 @@ rm -r -- "$runtime"
 
 The response contains protocol version 1 and backend `linux`.
 
+### Run a supervised Hosted goal
+
+On Debian 13, install `bubblewrap`, `gcc`, `libc6-dev` and `python3`.
+Use an ordinary Linux user with a running systemd user manager. The example
+uses an operator-approved, statically linked worker and a delegated cgroup v2
+service. Run the block from the Core root.
+
+```sh
+cargo build --locked -p clavenard
+daemon_bin="$PWD/target/debug/clavenard"
+runtime=$(mktemp -d)
+unit="clavenar-example-$$"
+rustc --edition=2024 -C target-feature=+crt-static -C strip=symbols -O \
+  tests/fixtures/hosted_worker.rs -o "$runtime/worker"
+python3 - "$runtime" "$(command -v bwrap)" <<'PY'
+import hashlib
+import json
+import pathlib
+import sys
+
+runtime = pathlib.Path(sys.argv[1])
+worker = runtime / "worker"
+profile = {
+    "version": 1,
+    "launcher": sys.argv[2],
+    "worker": {"file": str(worker), "sha256": hashlib.sha256(worker.read_bytes()).hexdigest()},
+    "limits": {"tasks": 16, "memory_mib": 64, "cpu_percent": 50, "cpu_ms": 150},
+}
+(runtime / "profile.json").write_text(json.dumps(profile))
+PY
+systemd-run --user --unit="$unit" --collect \
+  -p Delegate=yes -p DelegateSubgroup=manager \
+  "$daemon_bin" serve "$runtime" --sandbox "$runtime/profile.json"
+for attempt in $(seq 1 30); do
+  [ -S "$runtime/clavenard.sock" ] && break
+  sleep 0.1
+done
+
+goal=$("$daemon_bin" goal "$runtime" create "Static worker" --timeout-ms 1000 |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["goal"]["id"])')
+"$daemon_bin" goal "$runtime" start "$goal"
+for attempt in $(seq 1 20); do
+  state=$("$daemon_bin" goal "$runtime" status "$goal" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["goal"]["state"])')
+  [ "$state" = running ] || break
+  sleep 0.1
+done
+"$daemon_bin" goal "$runtime" result "$goal" |
+  python3 -c 'import json,sys; sys.stdout.buffer.write(bytes.fromhex(json.load(sys.stdin)["result"]["stdout_hex"]))'
+"$daemon_bin" goal "$runtime" usage "$goal"
+"$daemon_bin" goal "$runtime" close "$goal"
+"$daemon_bin" goal "$runtime" forget "$goal"
+systemctl --user stop "$unit"
+rm -r -- "$runtime"
+```
+
+Expect `Hosted worker ready`, followed by the final cgroup usage in JSON.
+The profile sets the upper limit on CPU time. A goal can narrow it with
+`--cpu-ms`. The process can run for up to three seconds by default, and
+`--timeout-ms` can set a shorter deadline.
+
 ## Build and run the RV64 kernel
 
 Install `rustup` to build Core. The repository selects Rust 1.100.1,

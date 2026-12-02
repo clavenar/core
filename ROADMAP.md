@@ -54,6 +54,12 @@ GRUB Multiboot2. The release verifier checks reproducibility, runs the
 measured classifier from optical and USB media, and recovers a reviewed
 file tree from a read-only VirtIO disk. [AMD64 UEFI quickstart](README.md#boot-the-amd64-uefi-image)
 
+The Hosted Linux prototype creates owned goals over a local Unix socket.
+An approved static worker runs in Bubblewrap namespaces, with optional
+delegated cgroup CPU, memory and task limits. The daemon captures a bounded
+reply, reaps cancelled processes and retains their outcome and usage.
+[Supervised Hosted goal](README.md#run-a-supervised-hosted-goal)
+
 | Phase | What runs in QEMU | How to verify it |
 | --- | --- | --- |
 | 0–1 · Boot and memory | OpenSBI boots the kernel to `clsh>`. Boot activates Sv39 before constructing the scheduler. An unmapped page guards the 160 KiB supervisor stack. | [Build and boot](README.md#build-and-run-the-rv64-kernel) · [Supervisor stack guard](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard) |
