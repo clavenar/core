@@ -109,6 +109,7 @@ impl Packet {
         let publication_valid = match &record.publication {
             Some(publication) => {
                 publication.validates(&record.goal.id)?
+                    && publication.scope.module_sha256 == record.goal.module_sha256
                     && record.output.as_ref().is_some_and(|output| {
                         publication.scope.output_sha256 == output.sha256
                             && usize::from(publication.scope.bytes) == output.bytes

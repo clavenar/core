@@ -556,6 +556,7 @@ impl Goals {
             worker_sha256: goal.summary.worker_sha256.clone(),
             input_sha256,
             sandbox_sha256: goal.summary.sandbox_sha256.clone(),
+            module_sha256: goal.summary.module_sha256.clone(),
         };
         let receipt = match root.review(id, target, output, origin) {
             Ok(receipt) => receipt,

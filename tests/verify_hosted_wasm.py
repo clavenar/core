@@ -31,7 +31,8 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         path.write_bytes(module)
         config["module"] = {"file": str(path), "sha256": module_sha256}
     profile.write_text(json.dumps(config))
-    with serve(runtime, "--sandbox", profile, "--state", runtime / "state"):
+    exports = runtime / "published"
+    with serve(runtime, "--sandbox", profile, "--state", runtime / "state", "--publish-dir", exports):
         if pinned:
             sandbox = require(runtime, "features", "features")["sandbox"]
             assert sandbox["module_sha256"] == module_sha256, sandbox
@@ -49,8 +50,21 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         assert summary.get("module_sha256") == (module_sha256 if pinned else None), summary
         observed = require(runtime, "goal-result", "goal-result", id=goal)
         assert bytes.fromhex(observed["stdout_hex"]) == output, observed
+        if pinned and state == "succeeded":
+            confirm_portable_publication(runtime, goal, module_sha256, output)
         if pinned:
             confirm_portable_audit(runtime, goal, summary)
+
+
+def confirm_portable_publication(runtime, goal, module_sha256, output):
+    target = goal + ".bin"
+    stage = require(runtime, "publication-stage", "publication", id=goal, target=target)["receipt"]
+    assert stage["scope"]["module_sha256"] == module_sha256, stage
+    assert stage["scope"]["output_sha256"] == sha256(output).hexdigest(), stage
+    approval = stage["review_sha256"]
+    require(runtime, "publication-approve", "publication", id=goal, review_sha256=approval)
+    require(runtime, "publication-commit", "publication", id=goal, review_sha256=approval)
+    assert (runtime / "published" / target).read_bytes() == output
 
 
 def confirm_portable_audit(runtime, goal, summary):

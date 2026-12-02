@@ -42,6 +42,8 @@ pub struct ReviewScope {
     pub input_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_sha256: Option<String>,
 }
 
 pub struct ReviewOrigin {
@@ -49,6 +51,7 @@ pub struct ReviewOrigin {
     pub worker_sha256: Option<String>,
     pub input_sha256: Option<String>,
     pub sandbox_sha256: Option<String>,
+    pub module_sha256: Option<String>,
 }
 
 impl ReviewScope {
@@ -137,6 +140,7 @@ impl PublicationRoot {
             worker_sha256: origin.worker_sha256,
             input_sha256: origin.input_sha256,
             sandbox_sha256: origin.sandbox_sha256,
+            module_sha256: origin.module_sha256,
         };
         Ok(Publication {
             review_sha256: review_sha256(&scope)?,
