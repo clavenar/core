@@ -493,6 +493,9 @@ def measure_input_steps(spec, provenance, tree, release, bundle, input_data):
         ("goal close", b"goal closed"),
         ("goal audit --last-closed --wasm", audit),
     )
+    if private:
+        steps += (("recv external", rb"(?m)^protected reply pending"),)
+        measurement["result_visibility"] = "guest-only"
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
                    "module_bytes": len(module), "agent_program": "external", "expected_worker_sha256": worker,
                    "metric": metric, "private": private, "fuel_limit": 1024, **measurement}
