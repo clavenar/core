@@ -711,8 +711,9 @@ command reference. Press `Ctrl+a`, then `x`, to quit QEMU.
 
 The timer uses `/cpus/timebase-frequency` from the device tree passed by
 OpenSBI when the structure is complete and the property is unique.
-It falls back to the QEMU `virt` default of 10 MHz for a missing,
-invalid or ambiguous value.
+If the value is missing, invalid or ambiguous, the kernel uses 10 MHz
+on firmware identifying itself as QEMU `virt` and stops on other
+platforms.
 [RISC-V CPU binding](https://raw.githubusercontent.com/torvalds/linux/master/Documentation/devicetree/bindings/riscv/cpus.yaml)
 
 The kernel also checks the chosen initramfs against the device tree's
@@ -733,6 +734,11 @@ one level of bus addresses through firmware `ranges`. Each register
 span must fit in one unambiguous mapping. QEMU `virt` also boots with its
 default port when the firmware console description is unavailable.
 [Chosen console path](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#chosen-node) · [Devicetree ranges](https://devicetree-specification.readthedocs.io/en/stable/devicetree-basics.html#ranges) · [16550 binding](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/serial/8250.yaml)
+
+On other platforms, boot requires both a supported console and the
+supervisor PLIC context before touching their MMIO. The kernel reports
+the missing device through the SBI console when firmware provides it.
+[SBI Debug Console](https://docs.riscv.org/reference/sbi/_attachments/riscv-sbi.pdf#page=51)
 
 RV64 probes enabled `virtio,mmio` windows routed to the platform's PLIC.
 The kernel checks the interrupt controller's firmware identity and uses

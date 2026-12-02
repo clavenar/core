@@ -1273,6 +1273,26 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.assertNotIn(b"Sv39 paging enabled", output)
 
     @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
+    def test_fixed_boot_console_is_limited_to_qemu_virt(self):
+        with TemporaryDirectory(prefix="clavenar-boot-platform-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            original = dump_virt_dtb(dtb)
+            compatible = b"riscv-virtio\0"
+            self.assertEqual(original.count(compatible), 1)
+            alternate = original.replace(compatible, b"board,riscv0\0")
+            dtb.write_bytes(alternate)
+            args = ("-dtb", str(dtb))
+            with self.boot_shell(qemu_args=args) as boot:
+                self.assertIn(b"Console UART selected from firmware", boot.splitlines())
+                self.expect_line("cat /hello.txt", HELLO_TEXT)
+
+            dtb.write_bytes(alternate.replace(b"stdout-path\0", b"output-path\0"))
+            with closing(QemuShell(qemu_args=args)) as shell:
+                output = shell.read_until(b"No supported RV64 firmware console\r\n",
+                                          "missing firmware console rejection")
+                self.assertNotIn(b"Clavenar kernel booted", output)
+
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
     def test_console_resolves_a_firmware_alias(self):
         with TemporaryDirectory(prefix="clavenar-console-") as directory:
             dtb = Path(directory) / "virt.dtb"

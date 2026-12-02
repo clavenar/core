@@ -1,6 +1,7 @@
 mod devicetree;
 pub(crate) use devicetree::{
-    boot_payload, contains_ram, select_console, select_plic, select_virtio, unix_time_offset,
+    boot_payload, contains_ram, is_qemu_virt, select_console, select_plic, select_virtio,
+    unix_time_offset,
 };
 mod interrupt;
 pub(super) mod timer;
@@ -22,10 +23,48 @@ global_asm!(
 
 /// # Safety
 /// Called once on the boot hart with the DTB address passed in by OpenSBI.
-pub(crate) unsafe fn initialize_timer(dtb: *const u8) -> u32 {
+pub(crate) unsafe fn initialize_timer(dtb: *const u8, qemu_virt: bool) -> Option<u32> {
     // SAFETY: The caller supplies the firmware-owned DTB before paging.
-    let timebase = unsafe { devicetree::timebase_hz(dtb) };
-    timer::initialize(timebase)
+    let timebase = unsafe { devicetree::timebase_hz(dtb) }
+        .map(core::num::NonZeroU32::get)
+        .or_else(|| qemu_virt.then_some(timer::QEMU_TIMEBASE_HZ))?;
+    timer::initialize(timebase);
+    Some(timebase)
+}
+
+pub(crate) fn stop_before_console(message: &[u8]) -> ! {
+    const SBI_DBCN: usize = 0x4442_434e;
+    const SBI_WRITE_BYTE: usize = 2;
+    const SBI_LEGACY_PUTCHAR: usize = 1;
+    const SBI_ERR_NOT_SUPPORTED: isize = -2;
+    let mut legacy = false;
+    for &byte in message {
+        if !legacy {
+            let error: isize;
+            // SAFETY: SBI DBCN writes the byte in a0 and returns its status in a0 and a1.
+            unsafe {
+                asm!(
+                    "ecall", inlateout("a0") usize::from(byte) => error, lateout("a1") _,
+                    in("a6") SBI_WRITE_BYTE, in("a7") SBI_DBCN, options(nostack),
+                );
+            }
+            if error == 0 {
+                continue;
+            }
+            if error != SBI_ERR_NOT_SUPPORTED {
+                break;
+            }
+            legacy = true;
+        }
+        // SAFETY: The legacy SBI call takes the byte in a0.
+        unsafe {
+            asm!(
+                "ecall", inlateout("a0") usize::from(byte) => _, in("a7") SBI_LEGACY_PUTCHAR,
+                options(nostack),
+            );
+        }
+    }
+    idle();
 }
 
 pub(crate) fn order_device_accesses() {

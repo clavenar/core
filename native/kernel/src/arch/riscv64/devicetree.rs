@@ -6,6 +6,13 @@ use core::{ptr, slice};
 use crate::drivers::{plic, rtc, uart, virtio::configure_mmio};
 
 /// # Safety
+/// The pointer must be null or refer to the firmware's complete readable DTB.
+pub(crate) unsafe fn is_qemu_virt(blob: *const u8) -> bool {
+    // SAFETY: Firmware provides the readable DTB.
+    unsafe { firmware_tree(blob) }.is_some_and(|tree| tree.is_qemu_virt())
+}
+
+/// # Safety
 /// The pointer must be null or refer to the firmware's readable DTB in physical
 /// memory. The firmware supplies the backing bytes named by the header.
 pub(super) unsafe fn timebase_hz(blob: *const u8) -> Option<NonZeroU32> {

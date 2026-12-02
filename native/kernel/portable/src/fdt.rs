@@ -102,6 +102,10 @@ impl<'a> DeviceTree<'a> {
         self.find_property(path, key)?
     }
 
+    pub fn is_qemu_virt(&self) -> bool {
+        compatible(self.property(b"", b"compatible"), b"riscv-virtio")
+    }
+
     fn find_property(&self, path: &[u8], key: &[u8]) -> Option<Option<&'a [u8]>> {
         let path = path.strip_prefix(b"/").unwrap_or(path);
         let components = path.split(|&byte| byte == b'/');

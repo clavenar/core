@@ -1,6 +1,6 @@
 use crate::arch::riscv64::{
-    boot_payload, contains_ram, idle, initialize_timer, select_console, select_plic, select_virtio,
-    trap, unix_time_offset,
+    boot_payload, contains_ram, idle, initialize_timer, is_qemu_virt, select_console, select_plic,
+    select_virtio, stop_before_console, trap, unix_time_offset,
 };
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::write_hex;
@@ -23,10 +23,18 @@ const _: &str = include_str!("../../linker/riscv64.ld");
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
 extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
+    // SAFETY: The boot stub preserves the OpenSBI DTB.
+    let qemu_virt = unsafe { is_qemu_virt(dtb) };
     // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
     let plic_context = unsafe { select_plic(dtb, hart) };
+    if plic_context.is_none() && !qemu_virt {
+        stop_before_console(b"No supported RV64 firmware interrupt controller\n");
+    }
     // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
     let firmware_console = unsafe { select_console(dtb) }.is_some();
+    if !firmware_console && !qemu_virt {
+        stop_before_console(b"No supported RV64 firmware console\n");
+    }
     uart::write(crate::BOOT_BANNER.as_bytes());
     if firmware_console {
         uart::write(b"Console UART selected from firmware\r\n");
@@ -37,7 +45,10 @@ extern "C" fn kernel_main(hart: usize, dtb: *const u8) -> ! {
         uart::write(b"\r\n");
     }
     // SAFETY: The boot stub preserves the OpenSBI arguments and paging is disabled.
-    let hz = unsafe { initialize_timer(dtb) };
+    let Some(hz) = (unsafe { initialize_timer(dtb, qemu_virt) }) else {
+        uart::write(b"No valid RV64 firmware timer frequency\r\n");
+        idle();
+    };
     uart::write(b"timer timebase=");
     write_hex(hz as usize);
     uart::write(b" Hz\r\n");

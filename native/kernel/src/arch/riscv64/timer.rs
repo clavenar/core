@@ -1,5 +1,4 @@
 use core::arch::asm;
-use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::interrupt;
@@ -8,14 +7,12 @@ use crate::drivers::uart;
 const SBI_TIME: usize = 0x5449_4d45;
 const SBI_SET_TIMER: usize = 0;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
-const DEFAULT_TIMEBASE_HZ: u32 = 10_000_000;
-static TIMEBASE_HZ: AtomicU32 = AtomicU32::new(DEFAULT_TIMEBASE_HZ);
+pub(super) const QEMU_TIMEBASE_HZ: u32 = 10_000_000;
+static TIMEBASE_HZ: AtomicU32 = AtomicU32::new(QEMU_TIMEBASE_HZ);
 static ARMED_DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
 
-pub(super) fn initialize(timebase: Option<NonZeroU32>) -> u32 {
-    let hz = timebase.map_or(DEFAULT_TIMEBASE_HZ, NonZeroU32::get);
+pub(super) fn initialize(hz: u32) {
     TIMEBASE_HZ.store(hz, Ordering::Relaxed);
-    hz
 }
 
 pub(super) fn ticks_to_nanos(ticks: u64) -> u64 {
