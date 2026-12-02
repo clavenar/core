@@ -1138,6 +1138,57 @@ const GOAL_CREATE_V11_WORDS: usize = GOAL_CREATE_V10_WORDS + SHA256_BYTES / 8;
 /// Maximum request storage. Version 11 adds the direct agent's ELF digest.
 pub type EncodedGoalCreate = [[u8; 8]; GOAL_CREATE_V11_WORDS];
 
+/// Request and result marker for the goal creation capability query on call 0.
+pub const PROBE_GOAL_CREATE_SUPPORT: usize = 0x434c_5647;
+
+/// Wire layouts and egress policies accepted by a native goal creation decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoalCreateSupport {
+    versions: usize,
+    egress_policies: usize,
+    pub maximum_bytes: usize,
+}
+
+impl GoalCreateSupport {
+    pub const CURRENT: Self = Self {
+        versions: (1 << GoalCreateRequest::LATEST_VERSION) - 1,
+        egress_policies: (1 << EgressPolicy::Scoped as usize)
+            | (1 << EgressPolicy::GuestOnly as usize)
+            | (1 << EgressPolicy::Offline as usize),
+        maximum_bytes: size_of::<EncodedGoalCreate>(),
+    };
+
+    pub const fn registers(self) -> [usize; 4] {
+        [
+            PROBE_GOAL_CREATE_SUPPORT,
+            self.versions,
+            self.egress_policies,
+            self.maximum_bytes,
+        ]
+    }
+
+    pub fn from_registers(
+        [marker, versions, egress_policies, maximum_bytes]: [usize; 4],
+    ) -> Option<Self> {
+        if marker != PROBE_GOAL_CREATE_SUPPORT {
+            return None;
+        }
+        Some(Self {
+            versions,
+            egress_policies,
+            maximum_bytes,
+        })
+    }
+
+    pub fn supports_version(self, version: u32) -> bool {
+        (1..=usize::BITS).contains(&version) && self.versions & (1 << (version - 1)) != 0
+    }
+
+    pub const fn supports_egress(self, policy: EgressPolicy) -> bool {
+        self.egress_policies & (1 << policy as usize) != 0
+    }
+}
+
 pub struct GoalCreateRequest {
     pub policy: CreatePolicy,
     pub files: FileOptions,
@@ -1145,6 +1196,7 @@ pub struct GoalCreateRequest {
 }
 
 impl GoalCreateRequest {
+    const LATEST_VERSION: u64 = 11;
     const MAX_CPU_MS: u64 = u64::MAX / 1_000_000;
     const REPLACEMENT_LIMIT: u64 = 1 << 18;
     const V11_REVIEWER_DIGEST: u64 = 1 << 19;
@@ -1155,7 +1207,7 @@ impl GoalCreateRequest {
             8 => GOAL_CREATE_V8_WORDS,
             9 => GOAL_CREATE_V9_WORDS,
             10 => GOAL_CREATE_V10_WORDS,
-            11 => GOAL_CREATE_V11_WORDS,
+            Self::LATEST_VERSION => GOAL_CREATE_V11_WORDS,
             _ => return None,
         })
     }
@@ -1189,7 +1241,7 @@ impl GoalCreateRequest {
             return None;
         }
         let version: u64 = if agent_digest.is_some() {
-            11
+            Self::LATEST_VERSION
         } else if reviewer_digest.is_some() {
             10
         } else if replacement_limit.is_some() {

@@ -29,19 +29,20 @@ use clv_abi::goal::{
     GOAL_STATUS_DURABLE_DIGEST, GOAL_STATUS_EGRESS, GOAL_STATUS_GUEST_ONLY, GOAL_STATUS_HTTPS,
     GOAL_STATUS_HTTPS_FINGERPRINT, GRANT_FILE_CREATION, GRANT_FILE_DELETION,
     GRANT_FILE_REPLACEMENT, GRANT_FILE_REPLACEMENT_LIMIT, GoalCreateRequest, PREVIEW_GRANTED_BATCH,
-    READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH, RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH,
-    RESTART_FINISH_MONITOR, STAGE_FILE_CREATION, STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT,
-    TAKE_DENIAL_WATCH_SUPPRESSED, WAIT_DENIAL_WATCH_UPDATE, decode_file_changes,
-    decode_rename_batch,
+    PROBE_GOAL_CREATE_SUPPORT, READ_GRANTED_ORIGINAL, REJECT_GRANTED_BATCH,
+    RENAME_DELEGATION_MAX_BYTES, RESTART_DENIAL_WATCH, RESTART_FINISH_MONITOR, STAGE_FILE_CREATION,
+    STAGE_FILE_DELETION, STAGE_FILE_REPLACEMENT, TAKE_DENIAL_WATCH_SUPPRESSED,
+    WAIT_DENIAL_WATCH_UPDATE, decode_file_changes, decode_rename_batch,
 };
 pub use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CommitOutcome, CommitReceipt,
     CommitResult, CreateOptions, CreatePolicy, DenialAction, DenialOutcome, DenialWatchMetrics,
     DenialWatchPhase, DenialWatchStatus, DiscardResult, EgressPolicy, EncodedGoalObservation,
-    FileChange, FileChangeBatch, FileOptions, FileRecipient, GoalCancelReason, GoalDeadline,
-    GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus, PublicationError, ReadLimits,
-    RenameBatchDiff, RenameDelegation, RenameJournalFormat, RenameJournalStatus, RenameOptions,
-    RenameReviewReceipt, RenameText, ReviewToken, TimedRenameReview, TimedReviewToken,
+    FileChange, FileChangeBatch, FileOptions, FileRecipient, GoalCancelReason, GoalCreateSupport,
+    GoalDeadline, GoalMonitorKind, GoalMonitorOptions, GoalObservation, GoalStatus,
+    PublicationError, ReadLimits, RenameBatchDiff, RenameDelegation, RenameJournalFormat,
+    RenameJournalStatus, RenameOptions, RenameReviewReceipt, RenameText, ReviewToken,
+    TimedRenameReview, TimedReviewToken,
 };
 use clv_abi::net::{
     EncodedHttpsAuditRecord, EncodedHttpsAuditWithCollection, EncodedHttpsAuditWithResult,
@@ -57,10 +58,17 @@ use clv_abi::{
     SYS_GOAL_PUBLICATION_DECISIONS_WITH_REVIEWER, SYS_GOAL_READ_AUDIT, SYS_GOAL_RENAME_AUDIT,
     SYS_GOAL_RENAME_DIFF, SYS_GOAL_REPLY_AUDIT, SYS_GOAL_REVIEW_BATCH_GRANTED,
     SYS_GOAL_REVOKE_FILE, SYS_GOAL_RUN, SYS_GOAL_RUN_WITH_REPLY_BUDGET, SYS_GOAL_STAGE_RENAME,
-    SYS_GOAL_STATUS,
+    SYS_GOAL_STATUS, SYS_PROBE,
 };
 
 use super::{ecall, ecall6, syscall, syscall_result, with_stack_bytes};
+
+/// Queries the native kernel for the request layouts and policies it decodes.
+pub fn running_create_support() -> Option<GoalCreateSupport> {
+    let (marker, versions, egress, maximum_bytes) =
+        ecall(SYS_PROBE, PROBE_GOAL_CREATE_SUPPORT, 0, 0, 0, 0);
+    GoalCreateSupport::from_registers([marker, versions, egress, maximum_bytes])
+}
 
 pub fn create() -> Option<usize> {
     create_with_options(1, None)

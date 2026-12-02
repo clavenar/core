@@ -64,6 +64,13 @@ This query produces no console output. `clv::running_abi_version()` checks
 the marker and returns the version when the kernel supports the query.
 Programs can compare the result with their build's `clv_abi::ABI_VERSION`.
 
+Call 0 with `a0 = 0x434c5647` returns the same marker in `a0`, a bitmap
+of goal creation request layouts in `a1`, a bitmap of accepted egress policies
+in `a2` and the largest request size in bytes in `a3`. Layout version
+`n` occupies bit `n - 1`. Each egress policy occupies the bit at its
+numeric value. The current kernel returns `0x7ff`, `0x7` and `280`.
+This query is silent. The SDK exposes it as `clv::goal::running_create_support()`.
+
 For other input values, call 0 returns 42 in `a0`. It prints
 `task N user probe` for ordinary callers and returns silently for guest-only
 members. Call 3 returns 1 in `a0` once the calling task has received a timer
