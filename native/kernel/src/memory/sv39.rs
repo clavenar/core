@@ -15,8 +15,8 @@ const USER_LEAF_END: usize = (USER_TEXT_BASE / LEAF_VIRTUAL_BYTES + 1) * LEAF_VI
 const PTE_PPN_SHIFT: usize = 10;
 const SATP_SV39: usize = 8 << 60;
 const KERNEL_LEAF_COUNT: usize = 4;
-// QEMU virt places the UART and VirtIO transports in one region and the PLIC registers in two.
-const MMIO_TABLE_COUNT: usize = 3;
+// The PLIC uses two regions. The UART can lie in a separate region from VirtIO.
+const MMIO_TABLE_COUNT: usize = 4;
 pub(super) const SHARED_TABLE_COUNT: usize = 1 + KERNEL_LEAF_COUNT + MMIO_TABLE_COUNT;
 pub(super) const TASK_TABLE_COUNT: usize = 3;
 
@@ -44,6 +44,12 @@ unsafe extern "C" {
 
 pub(crate) fn supervisor_stack_guard_address() -> usize {
     (&raw const __stack_guard).addr()
+}
+
+pub(crate) fn supports_mmio_page(address: usize) -> bool {
+    address < (1 << 30)
+        && address.is_multiple_of(FRAME_SIZE)
+        && vpn_index(address, 1) != vpn_index(USER_TEXT_BASE, 1)
 }
 
 pub(crate) struct BootMappings<const PROGRAMS: usize> {
@@ -99,10 +105,7 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         for window in windows {
             let region = vpn_index(window, 1);
             // MMIO shares the low root entry with user memory and uses separate leaf tables.
-            if !window.is_multiple_of(FRAME_SIZE)
-                || vpn_index(window, 2) != vpn_index(USER_TEXT_BASE, 2)
-                || region == vpn_index(USER_TEXT_BASE, 1)
-            {
+            if !supports_mmio_page(window) {
                 return None;
             }
             let entry = mmio_tables

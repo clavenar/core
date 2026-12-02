@@ -1,4 +1,6 @@
-use crate::arch::riscv64::{boot_payload, contains_ram, idle, initialize_timer, trap};
+use crate::arch::riscv64::{
+    boot_payload, contains_ram, idle, initialize_timer, select_console, trap,
+};
 use crate::boot_files::{self, MAX_BOOT_PAYLOAD_BYTES, MAX_EXTERNAL_ELF_BYTES};
 use crate::console::write_hex;
 use crate::drivers::virtio::console::{Console, probe_bridge};
@@ -20,7 +22,12 @@ const _: &str = include_str!("../../linker/riscv64.ld");
 // SAFETY: The boot stub calls this symbol with a RISC-V ABI-aligned stack.
 #[unsafe(no_mangle)]
 extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
+    // SAFETY: The boot stub preserves the OpenSBI DTB and interrupts are disabled.
+    let firmware_console = unsafe { select_console(dtb) }.is_some();
     uart::write(crate::BOOT_BANNER.as_bytes());
+    if firmware_console {
+        uart::write(b"Console UART selected from firmware\r\n");
+    }
     // SAFETY: The boot stub preserves the OpenSBI arguments and paging is disabled.
     let hz = unsafe { initialize_timer(dtb) };
     uart::write(b"timer timebase=");
@@ -82,7 +89,7 @@ extern "C" fn kernel_main(_hart: usize, dtb: *const u8) -> ! {
         nic.as_ref().map(net::Nic::base),
         entropy.as_ref().map(rng::Rng::base),
     ];
-    let windows = [uart::BASE]
+    let windows = [uart::mmio_page()]
         .into_iter()
         .chain(plic::MMIO_PAGES)
         .chain(transports.into_iter().flatten())

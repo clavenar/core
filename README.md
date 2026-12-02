@@ -725,6 +725,13 @@ The boot hart also checks the supervisor frame pool against those ranges.
 It prints `Boot frame pool is outside usable firmware RAM` and stops
 before it initializes devices or the allocator if the check fails.
 
+The RV64 console follows `/chosen/stdout-path` to a supported byte-wide
+16550 UART, including a path given through `/aliases`. The selected port
+needs a directly mapped register range and the `virt` UART interrupt line.
+QEMU `virt` also boots with its default port when the firmware console
+description is unavailable.
+[Chosen console path](https://devicetree-specification.readthedocs.io/en/stable/devicenodes.html#chosen-node) · [16550 binding](https://github.com/torvalds/linux/blob/master/Documentation/devicetree/bindings/serial/8250.yaml)
+
 For an unoptimized build with debug symbols, replace `--release` in
 the Cargo command with `--profile dev`. Pass
 `target/riscv64gc-unknown-none-elf/debug/clavenar-kernel` to QEMU's

@@ -1280,6 +1280,29 @@ class GuestOnlyShellTest(unittest.TestCase):
                                           "reserved frame pool rejection")
                 self.assertNotIn(b"Sv39 paging enabled", output)
 
+    @unittest.skipUnless(ARCH == "rv64", "requires the RV64 firmware devicetree")
+    def test_console_resolves_a_firmware_alias(self):
+        with TemporaryDirectory(prefix="clavenar-console-") as directory:
+            dtb = Path(directory) / "virt.dtb"
+            original = dump_virt_dtb(dtb)
+            total, structure, strings = unpack_from(">III", original, 4)
+            length, = unpack_from(">I", original, 36)
+            key = original.index(b"stdout-path\0", strings) - strings
+            previous = b"/soc/serial@10000000\0"
+            start = original.index(pack(">III", 3, len(previous), key) + previous, structure, strings)
+            end = start + 12 + ((len(previous) + 3) & ~3)
+            for name, admitted in ((b"serial0:115200n8\0", True), (b"missing:115200n8\0", False)):
+                blob = bytearray(original)
+                replacement = pack(">III", 3, len(name), key) + name.ljust((len(name) + 3) & ~3, b"\0")
+                blob[start:end] = replacement
+                delta = len(replacement) - (end - start)
+                for position, offset in ((4, total), (12, strings), (36, length)):
+                    pack_into(">I", blob, position, offset + delta)
+                dtb.write_bytes(blob)
+                with self.boot_shell(qemu_args=("-dtb", str(dtb))) as boot:
+                    self.assertEqual(b"Console UART selected from firmware" in boot.splitlines(), admitted)
+                    self.expect_line("cat /hello.txt", HELLO_TEXT)
+
     def expect_egress_audit(self, expected_rows, *, overwritten, last_closed=False):
         command = "goal audit --last-closed --egress" if last_closed else "goal audit --egress"
         output = self.shell.command(command)

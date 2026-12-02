@@ -23,6 +23,13 @@ pub struct DeviceTree<'a> {
     reservations: &'a [u8],
 }
 
+pub struct ConsoleUart {
+    pub base: u64,
+    pub bytes: u64,
+    pub register_shift: u32,
+    pub interrupt: u32,
+}
+
 enum Event<'a> {
     Begin(&'a [u8]),
     Property(&'a [u8], &'a [u8]),
@@ -59,35 +66,105 @@ impl<'a> DeviceTree<'a> {
         })
     }
 
-    pub fn property(&self, node: &[u8], key: &[u8]) -> Option<&'a [u8]> {
-        self.find_property(node, key)?
+    pub fn property(&self, path: &[u8], key: &[u8]) -> Option<&'a [u8]> {
+        self.find_property(path, key)?
     }
 
-    fn find_property(&self, node: &[u8], key: &[u8]) -> Option<Option<&'a [u8]>> {
-        let target_depth = if node.is_empty() { 1 } else { 2 };
-        let mut selected = false;
+    fn find_property(&self, path: &[u8], key: &[u8]) -> Option<Option<&'a [u8]>> {
+        let path = path.strip_prefix(b"/").unwrap_or(path);
+        let components = path.split(|&byte| byte == b'/');
+        let target_depth = if path.is_empty() {
+            1
+        } else {
+            components.clone().count() + 1
+        };
+        let mut matched_depth = 0;
         let mut seen = false;
         let mut value = None;
         self.walk(|depth, event| {
-            if depth == target_depth {
-                match event {
-                    Event::Begin(name) => {
-                        selected = name == node;
-                        if selected && core::mem::replace(&mut seen, true) {
+            match event {
+                Event::Begin(name) => {
+                    if depth == 1
+                        || (matched_depth + 1 == depth
+                            && depth <= target_depth
+                            && !name.is_empty()
+                            && components.clone().nth(depth - 2) == Some(name))
+                    {
+                        matched_depth = depth;
+                        if depth == target_depth && core::mem::replace(&mut seen, true) {
                             return None;
                         }
                     }
-                    Event::Property(name, data) if selected && name == key => {
-                        if value.replace(data).is_some() {
-                            return None;
-                        }
-                    }
-                    _ => {}
                 }
+                Event::Property(name, data)
+                    if depth == target_depth && matched_depth == depth && name == key =>
+                {
+                    if value.replace(data).is_some() {
+                        return None;
+                    }
+                }
+                Event::End if matched_depth == depth => matched_depth -= 1,
+                _ => {}
             }
             Some(())
         })?;
         Some(value)
+    }
+
+    /// Resolve a byte-wide 16550 console on a directly mapped bus.
+    pub fn console_uart(&self) -> Option<ConsoleUart> {
+        let path = self.resolve_path(self.property(b"chosen", b"stdout-path")?)?;
+        if let Some(input) = self.find_property(b"chosen", b"stdin-path")?
+            && self.resolve_path(input)? != path
+        {
+            return None;
+        }
+        if !enabled(self.find_property(path, b"status")?)
+            || !self
+                .property(path, b"compatible")?
+                .split(|&byte| byte == 0)
+                .any(|kind| kind == b"ns16550a")
+            || self.word_property(path, b"reg-io-width", Some(1))? != 1
+        {
+            return None;
+        }
+        let parent = &path[..path.iter().rposition(|&byte| byte == b'/')?];
+        let [address_cells, size_cells] = if parent.is_empty() {
+            self.root_reg_cells()?
+        } else {
+            if parent[1..].contains(&b'/')
+                || !enabled(self.find_property(parent, b"status")?)
+                || !self.property(parent, b"ranges")?.is_empty()
+            {
+                return None;
+            }
+            [
+                self.cells(parent, b"#address-cells", None)?,
+                self.cells(parent, b"#size-cells", None)?,
+            ]
+        };
+        let mut reg = self.property(path, b"reg")?;
+        let base = take_cells(&mut reg, address_cells)?;
+        let bytes = take_cells(&mut reg, size_cells)?;
+        if !reg.is_empty() || bytes == 0 {
+            return None;
+        }
+        base.checked_add(bytes)?;
+        Some(ConsoleUart {
+            base,
+            bytes,
+            register_shift: self.word_property(path, b"reg-shift", Some(0))?,
+            interrupt: self.word_property(path, b"interrupts", None)?,
+        })
+    }
+
+    fn resolve_path(&self, property: &'a [u8]) -> Option<&'a [u8]> {
+        let path = string_value(property)?.split(|&byte| byte == b':').next()?;
+        if path.starts_with(b"/") {
+            return Some(path);
+        }
+        let alias = string_value(self.property(b"aliases", path)?)?;
+        alias.starts_with(b"/").then_some(alias)
     }
 
     fn walk(&self, mut visit: impl FnMut(usize, Event<'a>) -> Option<()>) -> Option<()> {
@@ -140,11 +217,15 @@ impl<'a> DeviceTree<'a> {
             && self.reserved_memory_overlaps(start, end, cells) == Some(false)
     }
 
+    fn word_property(&self, node: &[u8], property: &[u8], default: Option<u32>) -> Option<u32> {
+        match self.find_property(node, property)? {
+            Some(value) => Some(u32::from_be_bytes(value.try_into().ok()?)),
+            None => default,
+        }
+    }
+
     fn cells(&self, node: &[u8], property: &[u8], default: Option<u32>) -> Option<u32> {
-        let cells = match self.find_property(node, property)? {
-            Some(value) => u32::from_be_bytes(value.try_into().ok()?),
-            None => default?,
-        };
+        let cells = self.word_property(node, property, default)?;
         matches!(cells, 1 | 2).then_some(cells)
     }
 
@@ -289,6 +370,11 @@ fn any_reg_range(
 fn string_at(bytes: &[u8], offset: usize) -> Option<&[u8]> {
     let string = bytes.get(offset..)?;
     string.get(..string.iter().position(|&byte| byte == 0)?)
+}
+
+fn string_value(bytes: &[u8]) -> Option<&[u8]> {
+    let value = bytes.strip_suffix(b"\0")?;
+    (!value.contains(&0)).then_some(value)
 }
 
 fn word_at(bytes: &[u8], offset: usize) -> Option<u32> {

@@ -3,6 +3,8 @@ use core::num::NonZeroU32;
 use core::ops::Range;
 use core::{ptr, slice};
 
+use crate::drivers::{plic, uart};
+
 /// # Safety
 /// The pointer must be null or refer to the firmware's readable DTB in physical
 /// memory. The firmware supplies the backing bytes named by the header.
@@ -19,6 +21,19 @@ pub(crate) unsafe fn contains_ram(blob: *const u8, range: Range<usize>) -> bool 
     // SAFETY: The caller supplies the complete firmware DTB.
     unsafe { firmware_tree(blob) }
         .is_some_and(|tree| tree.contains_ram(range.start as u64, range.end as u64))
+}
+
+/// # Safety
+/// The firmware owns a readable DTB and initialized its console. Call once
+/// on the boot hart before touching UART registers or enabling paging.
+pub(crate) unsafe fn select_console(blob: *const u8) -> Option<()> {
+    // SAFETY: The caller supplies the complete firmware DTB.
+    let console = unsafe { firmware_tree(blob) }?.console_uart()?;
+    if console.interrupt != plic::UART_SOURCE {
+        return None;
+    }
+    // SAFETY: The firmware provided the initialized byte-wide UART.
+    unsafe { uart::configure(console.base, console.bytes, console.register_shift) }
 }
 
 /// # Safety

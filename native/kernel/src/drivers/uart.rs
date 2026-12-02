@@ -1,11 +1,45 @@
 use core::ptr::{without_provenance, without_provenance_mut};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-pub(crate) const BASE: usize = 0x1000_0000;
+use crate::memory::{frame::FRAME_SIZE, sv39};
+
+const QEMU_BASE: usize = 0x1000_0000;
+static BASE: AtomicUsize = AtomicUsize::new(QEMU_BASE);
+static SHIFT: AtomicU32 = AtomicU32::new(0);
 const INTERRUPT_ENABLE: usize = 1;
 const LINE_STATUS: usize = 5;
 const RX_INTERRUPT: u8 = 1 << 0;
 const RX_READY: u8 = 1 << 0;
 const TX_READY: u8 = 1 << 5;
+
+/// # Safety
+/// The boot hart must supply an initialized UART from the platform firmware.
+/// Configure it before console access and before enabling interrupts.
+pub(crate) unsafe fn configure(base: u64, bytes: u64, shift: u32) -> Option<()> {
+    if shift > 3 {
+        return None;
+    }
+    let base = usize::try_from(base).ok()?;
+    let page = base & !(FRAME_SIZE - 1);
+    let last = LINE_STATUS << shift;
+    if last as u64 >= bytes
+        || base.checked_add(last)? & !(FRAME_SIZE - 1) != page
+        || !sv39::supports_mmio_page(page)
+    {
+        return None;
+    }
+    BASE.store(base, Ordering::Relaxed);
+    SHIFT.store(shift, Ordering::Relaxed);
+    Some(())
+}
+
+pub(crate) fn mmio_page() -> usize {
+    BASE.load(Ordering::Relaxed) & !(FRAME_SIZE - 1)
+}
+
+fn register(index: usize) -> usize {
+    BASE.load(Ordering::Relaxed) + (index << SHIFT.load(Ordering::Relaxed))
+}
 
 pub(crate) fn write(bytes: &[u8]) {
     for &byte in bytes {
@@ -14,10 +48,10 @@ pub(crate) fn write(bytes: &[u8]) {
 }
 
 pub(crate) fn write_byte(byte: u8) {
-    let line_status = without_provenance::<u8>(BASE + LINE_STATUS);
-    let transmit = without_provenance_mut::<u8>(BASE);
+    let line_status = without_provenance::<u8>(register(LINE_STATUS));
+    let transmit = without_provenance_mut::<u8>(register(0));
 
-    // SAFETY: QEMU virt maps these byte-wide UART registers. OpenSBI has
+    // SAFETY: The platform maps these byte-wide UART registers. OpenSBI has
     // configured the UART for console output before handing off to us.
     unsafe {
         while line_status.read_volatile() & TX_READY == 0 {
@@ -31,22 +65,22 @@ pub(crate) fn read_byte() -> Option<u8> {
     if !input_ready() {
         return None;
     }
-    let receive = without_provenance::<u8>(BASE);
+    let receive = without_provenance::<u8>(register(0));
 
-    // SAFETY: QEMU virt maps this byte-wide register. A byte is ready to read.
+    // SAFETY: The selected UART has a byte ready in its receive register.
     Some(unsafe { receive.read_volatile() })
 }
 
 pub(crate) fn set_receive_interrupt(enabled: bool) {
-    let interrupt_enable = without_provenance_mut::<u8>(BASE + INTERRUPT_ENABLE);
+    let interrupt_enable = without_provenance_mut::<u8>(register(INTERRUPT_ENABLE));
     // SAFETY: The UART is mapped in supervisor mode and its divisor latch is closed.
     // Only received data uses interrupts. Output still polls the line status.
     unsafe { interrupt_enable.write_volatile(if enabled { RX_INTERRUPT } else { 0 }) };
 }
 
 fn input_ready() -> bool {
-    let line_status = without_provenance::<u8>(BASE + LINE_STATUS);
-    // SAFETY: QEMU virt maps this byte-wide status register separately from receive data.
+    let line_status = without_provenance::<u8>(register(LINE_STATUS));
+    // SAFETY: The selected UART exposes a byte-wide status register.
     unsafe { line_status.read_volatile() & RX_READY != 0 }
 }
 
