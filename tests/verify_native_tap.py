@@ -103,16 +103,17 @@ def restore_organizer_tree(producer, machine, tree, guest_path, expected, public
     return restored, recovery
 
 
-def measure_recovered_file(source, consumer, target_args, tree, artifact, module):
-    machine = consumer.with_name(consumer.name + "-wasm")
+def measure_recovered_file(source, consumer, target_args, tree, artifact, module, metric, value):
+    machine = consumer.with_name(f"{consumer.name}-wasm-{metric}")
     run([sys.executable, "-B", PLATFORM / "host_bridge.py", *target_args[:-1], machine,
          "--run-goal", "measure-input", "--tree-from-machine", source, "--tree-sha256", tree,
-         "--tree-file", artifact["guest_path"]], cwd=ROOT, check=True, timeout=25)
+         "--tree-file", artifact["guest_path"], "--input-metric", metric], cwd=ROOT, check=True, timeout=25)
     record = status("--machine-status", machine)
     result = record["goal"]
     assert record["state"] == "finished" and record["transport"] == "standalone", record
     assert record["storage"]["state"] == "unchanged" and record["broker_session"] is None, record
-    assert result["input_sha256"] == artifact["sha256"] and result["measured_bytes"] == artifact["bytes"]
+    assert result["input_sha256"] == artifact["sha256"] and result[f"measured_{metric}"] == value
+    assert result["result_sha256"] == sha256(value.to_bytes(4, "little")).hexdigest()
     assert result["module_sha256"] == module["sha256"] and result["module_bytes"] == module["bytes"]
     return {key: result[key] for key in ("input_sha256", "input_bytes", "module_sha256", "result_sha256")}
 
@@ -168,10 +169,17 @@ def recover_organizer(producer, machine, consumer, target_args, recover_backup, 
     assert observed["input_tree"]["publication"] == publication
     result = None
     if "text_bytes" in target_release:
-        result = measure_recovered_file(source, consumer, target_args, pin, artifact, target_release["text_bytes"])
+        result = measure_recovered_file(source, consumer, target_args, pin, artifact,
+                                        target_release["text_bytes"], "bytes", len(expected))
+    words = None
+    if "text_words" in target_release:
+        words = measure_recovered_file(source, consumer, target_args, pin, artifact,
+                                       target_release["text_words"], "words", len(expected.split()))
     assert (source / "tree.img").read_bytes() == saved
     report = {"publication": publication, "tree_sha256": pin, "file_measurement": result,
               "approved_source_machine_id": source_id}
+    if words is not None:
+        report["file_word_measurement"] = words
     if recover_backup:
         report["backup_sha256"] = source_record["restored_from"]["backup_sha256"]
     if hosted is not None:
@@ -229,8 +237,9 @@ def verify_pair(first, second, *, tap, reply, peer, accel, revision, failure=Non
         plans = [release.get("native_organizer", {}).get("plan_sha256") for release in (left, right)]
         if plans[0] != plans[1]:
             raise ValueError("native organizer bundles must measure the same plan")
-        if left.get("text_bytes") != right.get("text_bytes"):
-            raise ValueError("native organizer bundles must measure the same portable file counter")
+        for name in ("text_bytes", "text_words"):
+            if left.get(name) != right.get(name):
+                raise ValueError(f"native organizer bundles must measure the same {name} module")
     reports = []
     with TemporaryDirectory(prefix="clavenar-native-tap-") as temp:
         root = Path(temp)
