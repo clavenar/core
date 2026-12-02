@@ -1,5 +1,6 @@
 //! Authenticate local control traffic with Linux Unix socket credentials.
 
+use crate::goals::Goals;
 use crate::protocol::{self, Operation, Reply, Request, Response, VERSION};
 use crate::signals::Shutdown;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
@@ -29,9 +30,10 @@ pub fn serve(runtime: &Path) -> io::Result<()> {
     let shutdown = Shutdown::register()?;
     let endpoint = Endpoint::bind(runtime)?;
 
+    let mut goals = Goals::default();
     while shutdown.wait_for_connection(&endpoint.listener)? {
         let (connection, _) = endpoint.listener.accept()?;
-        if let Err(error) = serve_connection(connection) {
+        if let Err(error) = serve_connection(connection, &mut goals) {
             eprintln!("clavenard control connection: {error}");
         }
     }
@@ -143,26 +145,21 @@ pub fn call(runtime: &Path, operation: Operation) -> io::Result<Response> {
     Ok(response)
 }
 
-fn serve_connection(mut stream: UnixStream) -> io::Result<()> {
+fn serve_connection(mut stream: UnixStream, goals: &mut Goals) -> io::Result<()> {
     use protocol::ErrorCode;
 
-    verify_peer(&stream)?;
+    let owner = verify_peer(&stream)?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let result = match protocol::read_request(&mut frame_reader(&stream)) {
-        Err(_) => Reply::Error {
-            code: ErrorCode::InvalidRequest,
-            message: "expected a supported request within the frame limit".into(),
-        },
-        Ok(request) if request.version != VERSION => Reply::Error {
-            code: ErrorCode::UnsupportedVersion,
-            message: "expected control protocol version 1".into(),
-        },
-        Ok(Request {
-            request: Operation::Features {},
-            ..
-        }) => Reply::Features {
-            backend: "linux".into(),
-        },
+        Err(_) => Reply::error(
+            ErrorCode::InvalidRequest,
+            "expected a supported request within the frame limit",
+        ),
+        Ok(request) if request.version != VERSION => Reply::error(
+            ErrorCode::UnsupportedVersion,
+            "expected control protocol version 1",
+        ),
+        Ok(request) => goals.handle(owner, request.request),
     };
     protocol::write_response(&mut stream, &result.into())
 }
@@ -213,7 +210,7 @@ fn effective_uid() -> libc::uid_t {
     unsafe { libc::geteuid() }
 }
 
-fn verify_peer(stream: &UnixStream) -> io::Result<()> {
+fn verify_peer(stream: &UnixStream) -> io::Result<libc::uid_t> {
     let mut peer = libc::ucred {
         pid: 0,
         uid: 0,
@@ -239,5 +236,5 @@ fn verify_peer(stream: &UnixStream) -> io::Result<()> {
             "peer UID differs from the control owner",
         ));
     }
-    Ok(())
+    Ok(peer.uid)
 }

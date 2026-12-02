@@ -1,5 +1,6 @@
 //! Versioned requests and replies on the local control socket.
 
+use crate::goals::{GoalId, GoalSummary};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Read, Write};
 
@@ -18,6 +19,8 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Operation {
     Features {},
+    GoalCreate { name: String },
+    GoalStatus { id: GoalId },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -31,6 +34,7 @@ pub struct Response {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Reply {
     Features { backend: String },
+    Goal { goal: GoalSummary },
     Error { code: ErrorCode, message: String },
 }
 
@@ -39,6 +43,18 @@ pub enum Reply {
 pub enum ErrorCode {
     InvalidRequest,
     UnsupportedVersion,
+    NotFound,
+    Limit,
+    Unavailable,
+}
+
+impl Reply {
+    pub fn error(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::Error {
+            code,
+            message: message.into(),
+        }
+    }
 }
 
 impl From<Reply> for Response {
