@@ -181,6 +181,16 @@ def verify_offline_rollback(previous, candidate, directory):
             require(guest, "recv --checkpoint hello", b"no completed checkpoint reply")
             mode = "unsupported"
     assert disk.read_bytes() == saved
+    with candidate.boot(disk) as guest:
+        guest.read_prompt("offline checkpoint after rollback inspection")
+        require(guest, "agent resume", b"agent checkpoint resumed")
+        require(guest, "goal status", b"egress=offline")
+        require(guest, "wait hello", b"hello exited 0x0000000000000000")
+        require(guest, "recv hello", b"Hello from RamFS")
+        require(guest, "goal close", b"goal closed")
+    with candidate.boot(disk, read_only=True) as guest:
+        guest.read_prompt("offline completed checkpoint after reboot")
+        require(guest, "agent status", b"checkpoint=completed egress=offline")
     return mode
 
 
