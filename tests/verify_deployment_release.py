@@ -123,6 +123,15 @@ def verify_policy_receipts(report, options):
     return measured
 
 
+def verify_network_receipts(report, options):
+    from verify_native_network import qualify
+
+    identity = {"revision": report["revision"], "core_version": report["core_version"],
+                "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"]}
+    return qualify(((Path(path), pin) for path, pin in options.native_network_receipt),
+                   identity, require_kvm=options.require_network_kvm)
+
+
 def verify_firmware(report, result_sha256, options):
     amd64 = report["native"]["amd64"]
     command = [sys.executable, "-B", ROOT / "tests/verify_amd64_media.py", options.amd64_bundle,
@@ -436,7 +445,12 @@ def main():
     parser.add_argument("--managed-uefi", action="store_true", help="qualify the managed UEFI goals and RV64 journal recovery")
     parser.add_argument("--file-experiment", action="store_true", help="compare native word-count trials from the approved firmware archive")
     parser.add_argument("--experiment-resources", action="store_true", help="include delegated cgroup usage in the file trials")
+    parser.add_argument("--native-network-receipt", action="append", nargs=2, metavar=("FILE", "SHA256"),
+                        help="verify a pinned native network fixture receipt")
+    parser.add_argument("--require-network-kvm", action="store_true", help="require AMD64 KVM network receipts")
     options = parser.parse_args()
+    if options.require_network_kvm and not options.native_network_receipt:
+        parser.error("--require-network-kvm requires --native-network-receipt")
     if options.require_policy_kvm and not options.policy_receipt:
         parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
@@ -483,6 +497,8 @@ def main():
                 if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
                         or host.get("core_abi_version") != previous["abi_version"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
+        if options.native_network_receipt:
+            report["native_network"] = verify_network_receipts(report, options)
         if options.policy_receipt:
             report["native_policy"] = verify_policy_receipts(report, options)
         if options.qualify_standalone:
