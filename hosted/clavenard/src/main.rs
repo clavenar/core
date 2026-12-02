@@ -1,5 +1,6 @@
 mod audit;
 mod backend;
+mod backup;
 mod broker;
 mod cgroup;
 mod checkpoint;
@@ -33,6 +34,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE | --sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
+       clavenard backup STATE_DIRECTORY NEW_BACKUP_DIRECTORY
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
@@ -456,6 +458,16 @@ fn run() -> io::Result<ExitCode> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
     };
     let operation = match command.as_deref().and_then(|value| value.to_str()) {
+        Some("backup") => {
+            let output = args
+                .next()
+                .filter(|_| args.next().is_none())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?;
+            let current = std::env::current_dir()?;
+            let receipt = backup::capture(&current.join(runtime), &current.join(output))?;
+            println!("{}", serde_json::to_string(&receipt)?);
+            return Ok(ExitCode::SUCCESS);
+        }
         Some("inspect-machine") if args.next().is_none() => {
             let path = std::env::current_dir()?.join(runtime);
             let info = machine::MachinePlan::inspect(&path)?;

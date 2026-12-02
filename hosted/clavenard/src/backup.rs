@@ -1,0 +1,107 @@
+//! A private offline snapshot of the Hosted goal ledger.
+
+use crate::local::{lock_directory, verify_runtime};
+use crate::sandbox::read_regular;
+use crate::store::{APPLICATION_ID, SCHEMA_VERSION};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+
+const DATABASE: &str = "goals.sqlite3";
+const MANIFEST: &str = "backup.json";
+const MAX_DATABASE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    pub version: u16,
+    pub schema: u32,
+    pub bytes: usize,
+    pub database_sha256: String,
+}
+
+#[derive(Serialize)]
+pub struct Receipt {
+    manifest_sha256: String,
+    backup: Backup,
+}
+
+pub fn capture(state: &Path, destination: &Path) -> io::Result<Receipt> {
+    verify_runtime(state)?;
+    let _lock = lock_directory(state, "state.lock")?;
+    let database = state.join(DATABASE);
+    let bytes = read_regular(&database, MAX_DATABASE_BYTES)?;
+    let backup = describe(&database, &bytes)?;
+    let manifest = serde_json::to_vec(&backup)?;
+    write_directory(destination, &[(DATABASE, &bytes), (MANIFEST, &manifest)])?;
+    Ok(Receipt {
+        manifest_sha256: digest(&manifest),
+        backup,
+    })
+}
+
+fn describe(path: &Path, bytes: &[u8]) -> io::Result<Backup> {
+    if ["-journal", "-wal", "-shm"].into_iter().any(|suffix| {
+        path.with_file_name(format!("{DATABASE}{suffix}"))
+            .symlink_metadata()
+            .is_ok()
+    }) {
+        return Err(invalid(
+            "recover the Hosted state before taking an offline backup",
+        ));
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let database = Connection::open_with_flags(path, flags).map_err(io::Error::other)?;
+    let application: u32 = database
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(io::Error::other)?;
+    let schema: u32 = database
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(io::Error::other)?;
+    let integrity: String = database
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(io::Error::other)?;
+    if application != APPLICATION_ID || !(1..=SCHEMA_VERSION).contains(&schema) || integrity != "ok"
+    {
+        return Err(invalid("invalid or unsupported Hosted ledger"));
+    }
+    Ok(Backup {
+        version: 1,
+        schema,
+        bytes: bytes.len(),
+        database_sha256: digest(bytes),
+    })
+}
+
+fn write_directory(directory: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(directory)?;
+    let written = (|| {
+        for (name, bytes) in files {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(directory.join(name))?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        File::open(directory)?.sync_all()?;
+        File::open(directory.parent().expect("absolute backup destination"))?.sync_all()
+    })();
+    if written.is_err() {
+        let _ = fs::remove_dir_all(directory);
+    }
+    written
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}

@@ -19,8 +19,8 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 13;
+pub const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
+pub const SCHEMA_VERSION: u32 = 13;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,

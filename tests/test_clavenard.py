@@ -812,6 +812,23 @@ class ControlPlaneTest(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"absolute paths", refused.stderr)
 
+    def test_offline_backup_requires_the_store_lock_and_keeps_private_bytes(self):
+        state = self.runtime / "state"
+        snapshot = self.runtime / "backup"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-close", "goal", id=goal)
+            denied = run([DAEMON, "backup", state, snapshot], capture_output=True, timeout=3)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertIn(b"already in use", denied.stderr)
+        saved = run([DAEMON, "backup", state, snapshot], capture_output=True, timeout=3, check=True)
+        data = (snapshot / "goals.sqlite3").read_bytes()
+        record = json.loads(saved.stdout)
+        self.assertEqual(data, (state / "goals.sqlite3").read_bytes())
+        self.assertEqual(sha256(data).hexdigest(), record["backup"]["database_sha256"])
+        self.assertEqual(snapshot.stat().st_mode & 0o077, 0)
+        self.assertEqual((snapshot / "goals.sqlite3").stat().st_mode & 0o077, 0)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

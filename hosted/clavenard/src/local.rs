@@ -391,7 +391,7 @@ pub fn lock_directory(directory: &Path, name: &str) -> io::Result<File> {
     Ok(lock)
 }
 
-fn verify_runtime(runtime: &Path) -> io::Result<()> {
+pub fn verify_runtime(runtime: &Path) -> io::Result<()> {
     let info = fs::symlink_metadata(runtime)?;
     if !runtime.is_absolute()
         || !info.is_dir()
