@@ -13,7 +13,7 @@ from test_amd64 import boot_until, pci_disk
 from verify_native_pair import managed, release, review_tree
 from machine_goal import public_rank_result
 from boot_bundle import boot_bundle, verify_release_files
-from boot_images import snapshot
+from boot_images import digest_argument, snapshot
 from uefi_media import verify_payloads
 from qemu_native import uefi_arguments
 
@@ -118,7 +118,7 @@ def recover_managed_tree(bundle, scratch, published, *boot_options, name):
 
 def verify_media(directory, code, initial_variables, revision=None, *,
                  require_reproducible=False, usb=False, manifest_sha256=None, check_contents=False,
-                 managed_boot=False, rv64_bundle=None, rv64_pin=None):
+                 managed_boot=False, rv64_bundle=None, rv64_pin=None, code_pin=None, variables_pin=None):
     manifest, _ = verify_release_files(directory, manifest_sha256)
     target, _, kernel_pin, _, initrd_pin, identity = boot_bundle(directory, manifest)
     metadata = json.loads((directory / "build.json").read_bytes())
@@ -142,8 +142,8 @@ def verify_media(directory, code, initial_variables, revision=None, *,
         boot_image = snapshot(directory / media["file"], scratch / media["file"],
                               media["sha256"], maximum=64 * 1024 * 1024)
         image = boot_image.path
-        firmware = snapshot(code, scratch / "code.fd", None, maximum=8 * 1024 * 1024)
-        variables = snapshot(initial_variables, scratch / "initial-vars.fd", None, maximum=8 * 1024 * 1024)
+        firmware = snapshot(code, scratch / "code.fd", code_pin, maximum=8 * 1024 * 1024)
+        variables = snapshot(initial_variables, scratch / "initial-vars.fd", variables_pin, maximum=8 * 1024 * 1024)
         code, initial_variables = firmware.path, variables.path
         checked = check_contents or managed_boot
         loader = verify_payloads(image, scratch, kernel_pin, initrd_pin) if checked else None
@@ -193,6 +193,8 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--firmware-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--firmware-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
+    parser.add_argument("--firmware-code-sha256", type=digest_argument, help="pin the OVMF code image")
+    parser.add_argument("--firmware-vars-sha256", type=digest_argument, help="pin the OVMF variables template")
     parser.add_argument("--manifest-sha256", help="pin the exact AMD64 checksum manifest")
     parser.add_argument("--revision", help="expected full Git revision of the release")
     parser.add_argument("--require-reproducible", action="store_true", help="require a verified independent build")
@@ -210,7 +212,8 @@ if __name__ == "__main__":
     receipt = verify_media(args.bundle.resolve(), args.firmware_code, args.firmware_vars, args.revision,
                  require_reproducible=args.require_reproducible, usb=args.usb,
                            manifest_sha256=args.manifest_sha256, check_contents=args.check_contents, managed_boot=args.managed,
-                           rv64_bundle=args.rv64_bundle, rv64_pin=args.rv64_sha256)
+                           rv64_bundle=args.rv64_bundle, rv64_pin=args.rv64_sha256,
+                           code_pin=args.firmware_code_sha256, variables_pin=args.firmware_vars_sha256)
     if args.json:
         print(json.dumps(receipt, sort_keys=True))
     else:

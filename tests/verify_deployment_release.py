@@ -9,6 +9,7 @@ from subprocess import run
 import sys
 
 from test_clavenard import ROOT
+from boot_images import digest_argument
 from boot_bundle import boot_bundle, verify_release_files
 
 sys.path.insert(0, str(ROOT / "xtask"))
@@ -66,6 +67,10 @@ def verify_firmware(report, result_sha256, options):
                "--firmware-code", options.uefi_code, "--firmware-vars", options.uefi_vars,
                "--revision", report["revision"], "--manifest-sha256", amd64["manifest_sha256"],
                "--require-reproducible", "--check-contents", "--usb", "--json"]
+    if options.uefi_code_sha256 is not None:
+        command.extend(["--firmware-code-sha256", options.uefi_code_sha256])
+    if options.uefi_vars_sha256 is not None:
+        command.extend(["--firmware-vars-sha256", options.uefi_vars_sha256])
     if options.managed_uefi:
         command.extend(["--managed", "--rv64-bundle", options.rv64_bundle,
                         "--rv64-sha256", report["native"]["rv64"]["manifest_sha256"]])
@@ -179,6 +184,8 @@ def main():
     parser.add_argument("--previous-hosted-sha256", help="pin the previous Hosted checksum manifest")
     parser.add_argument("--uefi-code", type=Path, help="check the AMD64 ISO with this OVMF code image")
     parser.add_argument("--uefi-vars", type=Path, help="initial OVMF variable store")
+    parser.add_argument("--uefi-code-sha256", type=digest_argument, help="pin the firmware code image")
+    parser.add_argument("--uefi-vars-sha256", type=digest_argument, help="pin the initial firmware variable store")
     parser.add_argument("--managed-uefi", action="store_true", help="qualify the managed UEFI goals and RV64 journal recovery")
     options = parser.parse_args()
     if (options.previous_hosted_bundle is None) != (options.previous_hosted_sha256 is None):
@@ -189,6 +196,8 @@ def main():
         parser.error("--uefi-code and --uefi-vars are used together")
     if options.uefi_code is not None and options.bubblewrap is None:
         parser.error("UEFI acceptance requires deployment execution with --bubblewrap")
+    if options.uefi_code is None and (options.uefi_code_sha256 is not None or options.uefi_vars_sha256 is not None):
+        parser.error("firmware pins require the OVMF code and variable files")
     if options.managed_uefi and options.uefi_code is None:
         parser.error("--managed-uefi requires the OVMF code and variable files")
     if options.native_tap is not None and options.bubblewrap is None:
