@@ -416,6 +416,10 @@ def verify_reviewed_tree_updates(source, target, root):
     verified = managed(target, root / "update-returned", "inspect-tree", "--tree-from-machine", deleted, "--tree-sha256", final)
     assert verified["storage"]["state"] == "unchanged" and verified["storage"]["generation"] == 3
     assert (original / "tree.img").read_bytes() == initial
+    assert sha256((replaced / "tree.img").read_bytes()).hexdigest() == receipt["sha256"]
+    assert sha256((deleted / "tree.img").read_bytes()).hexdigest() == final
+    return {"initial_sha256": pin, "replacement_sha256": receipt["sha256"], "deletion_sha256": final,
+            "generations": [first["tree"]["generation"], receipt["generation"], third["tree"]["generation"]]}
 
 
 def verify_pruned_tree(source, target, root):
@@ -540,7 +544,7 @@ def verify_upgrade(previous, candidate, revision=None):
             checks.append("extended-conversion")
             report["pruned_tree"] = verify_pruned_tree(previous, candidate, directory)
             checks.append("pruned-tree")
-            verify_reviewed_tree_updates(previous, candidate, directory)
+            report["reviewed_updates"] = verify_reviewed_tree_updates(previous, candidate, directory)
             checks.append("reviewed-updates")
         if candidate.metadata.get("offline_goal_policy") == 1:
             offline = verify_offline_rollback(previous, candidate, directory)
