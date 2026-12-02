@@ -438,6 +438,13 @@ def measure_input_steps(spec, provenance, tree, release, bundle):
         raise ValueError("the measured file counter exceeds the shell command limit")
     stdin = path.rsplit("/", 1)[1]
     pin = provenance["sha256"]
+    audit = (
+        rb"(?m)^agent=" + HANDLE + rb" child=(?P<wasm_child>" + HANDLE + rb") source=file args=0 [^\r\n]*"
+        + b"expected_sha256=" + counter["sha256"].encode("ascii") + rb"[^\r\n]*"
+        + f"verified_module_bytes={len(module)} ".encode("ascii")
+        + rb"result_sha256=(?P<result_sha256>[0-9a-f]{64}) stdin=bound expected_stdin_sha256="
+        + pin.encode("ascii") + f" verified_stdin_bytes={value}".encode("ascii") + rb"\r?$"
+    )
     steps = (
         *inspect_tree({"schema": 1, "definition": "inspect-tree"}, tree),
         (write, rb"(?m)^" + re.escape(write.encode("ascii")) + rb"\r?$"),
@@ -449,10 +456,12 @@ def measure_input_steps(spec, provenance, tree, release, bundle):
         ("wait external", rb"(?m)^external exited 0x0000000000000000\r?$"),
         ("recv external", rb"(?m)^Wasm result (?P<measured_bytes>[0-9]+)\r?$"),
         ("goal audit --reads", rb"(?m)^.*\bread_bytes=(?P<read_bytes>[0-9]+)\b"),
+        ("goal audit --wasm", audit),
         ("goal close", b"goal closed"),
     )
     return steps, {"input_sha256": pin, "input_bytes": value, "module_sha256": counter["sha256"],
-                   "module_bytes": len(module), "worker_sha256": worker}
+                   "module_bytes": len(module), "worker_sha256": worker,
+                   "expected_result_sha256": sha256(value.to_bytes(4, "little")).hexdigest()}
 
 
 def reflex_steps(spec):
@@ -763,6 +772,9 @@ class MachineGoal:
             expected_reads = self.receipt["module_bytes"] + self.receipt.get("input_bytes", 0)
             if fields["read_bytes"] != expected_reads:
                 raise ValueError("Wasm read count differs from the admitted module and input sizes")
+        if "wasm_child" in fields and (fields.pop("wasm_child") != self.receipt["child_id"]
+                                       or fields["result_sha256"] != self.receipt["expected_result_sha256"]):
+            raise ValueError("Wasm result audit differs from the measured input or launched worker")
         if "measured_bytes" in fields:
             fields["measured_bytes"] = int(fields["measured_bytes"])
             if fields["measured_bytes"] != self.receipt["input_bytes"]:
