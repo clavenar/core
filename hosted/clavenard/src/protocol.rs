@@ -11,6 +11,7 @@ use crate::sandbox::{InputReceipt, SandboxInfo};
 use crate::tool_ledger::{ToolBudget, ToolReceipt};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 
 pub const VERSION: u16 = 1;
@@ -265,6 +266,12 @@ impl From<Reply> for Response {
             result,
         }
     }
+}
+
+pub fn random_id() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(encode_hex(&bytes))
 }
 
 pub fn encode_hex(bytes: &[u8]) -> String {

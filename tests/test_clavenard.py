@@ -174,12 +174,15 @@ class ControlPlaneTest(unittest.TestCase):
             self.assertEqual(receipt, issued["input"] | {"state": "discarded"})
             denied = require(self.runtime, "goal-start", "error", id=goal_id)
             self.assertIn("issue the input grant again", denied["message"])
+            refreshed = require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=payload.hex())
+            self.assertEqual(refreshed["input"]["sha256"], issued["input"]["sha256"])
+            self.assertNotEqual(refreshed["input"]["grant_id"], issued["input"]["grant_id"])
             self.assertEqual(require(self.runtime, "goal-grant-input", "goal-input", id=goal_id,
-                                     data_hex=payload.hex()), issued)
+                                     data_hex=payload.hex()), refreshed)
             require(self.runtime, "goal-revoke-input", "goal-input", id=goal_id)
         with serve(self.runtime, "--state", state):
             receipt = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)["input"]
-            self.assertEqual(receipt, issued["input"] | {"state": "revoked"})
+            self.assertEqual(receipt, refreshed["input"] | {"state": "revoked"})
 
     def test_goal_requires_the_exact_versioned_definition(self):
         agents = self.runtime / "agents.json"

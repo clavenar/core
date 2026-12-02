@@ -17,8 +17,7 @@ use crate::store::Store;
 use crate::tool_ledger::ToolEvidence;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 pub const MAX_GOALS: usize = 64;
 const MAX_NAME_BYTES: usize = 48;
@@ -33,9 +32,7 @@ impl GoalId {
     }
 
     fn random() -> io::Result<Self> {
-        let mut bytes = [0u8; 16];
-        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        Ok(Self(crate::protocol::encode_hex(&bytes)))
+        crate::protocol::random_id().map(Self)
     }
 }
 

@@ -65,6 +65,8 @@ pub struct InputReceipt {
     pub bytes: u16,
     pub state: InputState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolEvidence>,
 }
 
@@ -103,6 +105,7 @@ impl InputGrant {
                 sha256: format!("{:x}", Sha256::digest(bytes)),
                 bytes: bytes.len() as u16,
                 state: InputState::Issued,
+                grant_id: Some(crate::protocol::random_id()?),
                 tool,
             },
         })

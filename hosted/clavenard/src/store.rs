@@ -107,6 +107,10 @@ impl Store {
                 usize::from(receipt.bytes) > MAX_INPUT_BYTES
                     || receipt.sha256.len() != 64
                     || crate::protocol::decode_hex(&receipt.sha256, 32).is_none()
+                    || receipt
+                        .grant_id
+                        .as_deref()
+                        .is_some_and(|id| !ledger::valid_id(id))
             }) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
