@@ -20,6 +20,10 @@ def native_abi_sha256(root=ROOT):
     return digest.hexdigest()
 
 
+def native_network_cases_sha256(root=ROOT):
+    return sha256((root / "tests/native_network_cases.txt").read_bytes()).hexdigest()
+
+
 def native_policy_cases(root=ROOT):
     cases = tuple((root / "tests/native_policy_cases.txt").read_text(encoding="ascii").splitlines())
     if not valid_policy_case_names(cases):

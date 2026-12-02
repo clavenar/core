@@ -156,7 +156,7 @@ def boot_bundle(directory, expected=None, *, verify_files=False):
         if not isinstance(abi, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", abi):
             raise ValueError("invalid native release ABI version")
         release["abi_version"] = abi
-    for field in ("abi_source_sha256", "native_policy_cases_sha256"):
+    for field in ("abi_source_sha256", "native_policy_cases_sha256", "native_network_cases_sha256"):
         if field in metadata:
             pin = metadata[field]
             if not isinstance(pin, str) or re.fullmatch(r"[0-9a-f]{64}", pin) is None:

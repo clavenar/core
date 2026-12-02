@@ -24,7 +24,7 @@ from machine_artifact import EMPTY_EXTENDED_TREE, EMPTY_TREE
 from qemu_native import TARGETS, machine, virtio
 from qemu_artifacts import (
     build_cargo_example, build_wasm_fixture, build_wasm_module, native_abi_sha256,
-    native_policy_cases, newc_archive, policy_cases_sha256,
+    native_network_cases_sha256, native_policy_cases, newc_archive, policy_cases_sha256,
 )
 
 
@@ -120,6 +120,7 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         "abi_version": package_version("crates/clv-abi/Cargo.toml"),
         "abi_source_sha256": native_abi_sha256(),
         "native_policy_cases_sha256": policy_cases_sha256(native_policy_cases()),
+        "native_network_cases_sha256": native_network_cases_sha256(),
         "git_revision": revision,
         "kernel_version": version,
         "rust_toolchain": toolchain,
