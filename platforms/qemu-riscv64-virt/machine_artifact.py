@@ -142,6 +142,7 @@ class TreeBase(NamedTuple):
     digest: str
     format: TreeFormat
     generation: int
+    revision: int
     files: dict
     directories: frozenset
 
@@ -153,9 +154,9 @@ def tree_base(image, expected=None):
     format = parse_tree_format(image)
     latest = latest_tree(image)
     if latest is None:
-        return TreeBase(image, digest, format, 0, {}, frozenset())
-    _, _, files, directories = latest.contents
-    return TreeBase(image, digest, format, latest.generation, files, directories)
+        return TreeBase(image, digest, format, 0, 0, {}, frozenset())
+    revision, _, files, directories = latest.contents
+    return TreeBase(image, digest, format, latest.generation, revision, files, directories)
 
 
 def load_base(path, expected=None):
@@ -249,12 +250,14 @@ def verify_successor(image, generation, initial):
 
 
 def inspect_scratch(path, directory, requested, expected_sha256=None, initial=None, expected_batch=None,
-                    expected_files=None):
+                    expected_files=None, expected_revision=None):
     image = tree_image(path)
     latest = latest_tree(image)
     if latest is None:
         return {"state": "empty"}, None
     revision, digest, files, directories = latest.contents
+    if expected_revision is not None and revision != expected_revision:
+        raise ValueError("durable revision differs from the reviewed batch")
     if expected_batch is not None and digest != expected_batch:
         raise ValueError("durable batch differs from the reviewed guest transaction")
     receipt = {"state": "committed", "generation": latest.generation,

@@ -15,7 +15,7 @@ CREATED = rb"(?m)^goal created (?P<goal_id>" + HANDLE + rb")\r?$"
 LAUNCHED = rb"(?m)^agent=" + HANDLE + rb" child=(?P<child_id>" + HANDLE + rb")\r?$"
 
 
-BATCH = rb"(?m)^file batch base=[0-9]+ entries=1 sha256=(?P<batch_sha256>[0-9a-f]{64})\r?$"
+BATCH = rb"(?m)^file batch base=(?P<base_revision>[0-9]+) entries=1 sha256=(?P<batch_sha256>[0-9a-f]{64})\r?$"
 REVIEW = (rb"(?ms)^reviewed by supervisor=(?P<reviewer_id>" + HANDLE + rb") goal=(?P<review_goal>"
           + HANDLE + rb").*ready to commit")
 
@@ -277,6 +277,7 @@ class MachineGoal:
                 or spec.get("definition") not in DEFINITIONS):
             raise ValueError("unrecognized goal specification")
         self.output_path = self.output_sha256 = None
+        self.expected_base_revision = None
         self.expected_tree_files = self.output_data = None
         if spec["definition"] == "publish-note":
             self.steps, self.output_path, self.output_sha256 = publication(spec, existing_tree=tree is not None)
@@ -346,9 +347,12 @@ class MachineGoal:
         if "reflex_goal" in fields and (fields.pop("reflex_goal") != self.receipt["goal_id"]
                                          or int(fields["suppressed"]) != self.receipt["threshold"] - 1):
             raise ValueError("the reflex alert differs from the admitted goal or threshold")
-        for name in ("cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups", "samples"):
+        for name in ("base_revision", "cpu_ns", "read_bytes", "reply_bytes", "suppressed", "wakeups", "samples"):
             if name in fields:
                 fields[name] = int(fields[name])
+        if ("base_revision" in fields and self.expected_base_revision is not None
+                and fields["base_revision"] != self.expected_base_revision):
+            raise ValueError("the guest reviewed a different base revision")
         if "read_bytes" in fields and fields["read_bytes"] != self.receipt["module_bytes"]:
             raise ValueError("model read count differs from the admitted module size")
         if "score" in fields:

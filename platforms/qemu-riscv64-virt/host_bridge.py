@@ -841,6 +841,8 @@ def main() -> int:
                 goal.expected_tree_files = added_file(base, goal.output_path, goal.output_data)
         except ValueError as error:
             parser.error(str(error))
+        if goal.expected_tree_files is not None:
+            goal.expected_base_revision = base.revision
         args.scratch_tree |= goal.output_path is not None
         args.artifact_path = goal.output_path
     if tree_source and (not args.standalone or args.machine_dir is None):
