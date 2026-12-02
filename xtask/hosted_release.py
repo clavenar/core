@@ -104,11 +104,11 @@ def verify_bundle(directory, expected=None):
     if module is not None and (not isinstance(module, str) or admitted.get("assets/text_rank.wasm") != module):
         raise ValueError("the packaged classifier differs from the release metadata")
     if "publication_backup" in metadata and (type(metadata["publication_backup"]) is not int
-                                               or metadata["publication_backup"] != 2):
+                                               or metadata["publication_backup"] not in (2, 3)):
         raise ValueError("unrecognized Hosted publication backup format")
     if "publication_input" in metadata and (type(metadata["publication_input"]) is not int
                                                or metadata["publication_input"] != 1
-                                               or metadata.get("publication_backup") != 2):
+                                               or metadata.get("publication_backup") not in (2, 3)):
         raise ValueError("unrecognized Hosted publication input capability")
     return {"manifest_sha256": manifest_sha256, "files": len(files), "build": metadata}
 
@@ -184,7 +184,7 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
     metadata = {"schema": 1, "target": TARGET, "hosted_version": hosted_version,
                 "core_kernel_version": kernel_version, "git_revision": revision,
                 "rust_toolchain": toolchain, "daemon_version": version,
-                "publication_backup": 2,
+                "publication_backup": 3,
                 "publication_input": 1}
     if rebuild_verified:
         metadata["rebuild_verified"] = True

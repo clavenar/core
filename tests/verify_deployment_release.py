@@ -49,7 +49,7 @@ def run_acceptance(report, options):
                            rv64=options.rv64_bundle, kvm=options.kvm, hosted_bundle=hosted)
     if portable["module_sha256"] != report["module_sha256"] or len(portable["native"]) != 2:
         raise ValueError("portable result does not cover the approved deployment")
-    if report["publication_backup"] == 2:
+    if report["publication_backup"] in (2, 3):
         archived = portable.get("publication_archive", {})
         result_sha256 = archived.get("output_sha256")
         if any(result["result_sha256"] != result_sha256 for result in portable["native"]):

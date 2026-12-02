@@ -193,7 +193,7 @@ def verify(launcher, *, amd64=None, rv64=None, kvm=False, hosted_bundle=None):
     archive = handoff_supported = hosted_bundle is None
     if hosted_bundle:
         metadata = json.loads((hosted_bundle / "build.json").read_bytes())
-        archive = metadata.get("publication_backup") == 2
+        archive = metadata.get("publication_backup") in (2, 3)
         handoff_supported = metadata.get("publication_input") == 1
         daemon = hosted_bundle / "bin/clavenard"
         worker = hosted_bundle / "bin/clavenar-wasm-worker"
