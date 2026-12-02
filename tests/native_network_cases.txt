@@ -116,3 +116,4 @@ mcp-peers mcp_secondary_rejects_primary_address
 mcp-peers mcp_secondary_rejects_primary_ca
 mcp-peers mcp_secondary_requires_grant
 mcp-modern checkpoint_hello_bearer
+mcp-modern https_2_peers_after_exhaustion
