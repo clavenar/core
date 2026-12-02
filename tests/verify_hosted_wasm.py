@@ -63,6 +63,34 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         return confirm_portable_archive(runtime, daemon, goal, publication, output, handoff=handoff)
 
 
+def verify_file_counter(bundle, pin, launcher, data):
+    from hosted_release import wasm_profile
+
+    profile = wasm_profile(bundle, pin, launcher, file_counter=True)
+    module_pin = profile["module"]["sha256"]
+    input_pin = sha256(data).hexdigest()
+    with TemporaryDirectory(prefix="clv-hosted-file-counter-") as directory:
+        runtime = Path(directory)
+        config = runtime / "file-counter.json"
+        config.write_text(json.dumps(profile))
+        with serve(runtime, "--sandbox", config, "--state", runtime / "state",
+                   daemon=bundle / "bin/clavenard"):
+            goal = create(runtime, "Measure the approved input")
+            grant = require(runtime, "goal-grant-input", "goal-input", id=goal, data_hex=data.hex())["input"]
+            assert grant["sha256"] == input_pin, grant
+            require(runtime, "goal-start", "goal", id=goal)
+            summary = await_outcome(runtime, goal)
+            assert summary["state"] == "succeeded" and summary["exit_code"] == 0, summary
+            assert summary["module_sha256"] == module_pin, summary
+            assert summary["worker_sha256"] == profile["worker"]["sha256"], summary
+            observed = require(runtime, "goal-result", "goal-result", id=goal)
+            result = bytes.fromhex(observed["stdout_hex"])
+            assert result == len(data).to_bytes(4, "little"), observed
+            confirm_portable_audit(runtime, goal, summary)
+    return {"module_sha256": module_pin, "input_sha256": input_pin,
+            "input_bytes": len(data), "result_sha256": sha256(result).hexdigest()}
+
+
 def confirm_portable_publication(runtime, goal, module_sha256, output):
     target = goal + ".bin"
     stage = require(runtime, "publication-stage", "publication", id=goal, target=target)["receipt"]
