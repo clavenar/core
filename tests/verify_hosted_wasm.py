@@ -50,7 +50,30 @@ def execute(runtime, launcher, worker, module, arguments, state, output, exit_co
         assert bytes.fromhex(observed["stdout_hex"]) == output, observed
 
 
-def verify(launcher):
+def compare_native(runtime, architecture, accelerator, bundle, module, score):
+    bundle = bundle.resolve()
+    manifest = sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
+    directory = runtime / architecture
+    run(["python3", "-B", ROOT / "platforms/qemu-riscv64-virt/host_bridge.py",
+         "--arch", architecture, "--accel", accelerator, "--standalone",
+         "--bundle", bundle, "--bundle-sha256", manifest, "--run-goal", "local-rank",
+         "--lease-ms", "12000", "--machine-dir", directory], cwd=ROOT, timeout=16, check=True)
+    record = json.loads((directory / "machine.json").read_bytes())
+    release, goal = record["release"], record["goal"]
+    assert record["state"] == "finished" and record["exit_status"] == 0, record
+    assert record["transport"] == "standalone" and record["broker_session"] is None, record
+    assert record["architecture"] == architecture and record["accelerator"] == accelerator, record
+    assert release["manifest_sha256"] == manifest, release
+    assert release["local_rank"]["sha256"] == sha256(module).hexdigest(), release
+    assert goal["state"] == "completed" and goal["score"] == score, goal
+    assert goal["result_sha256"] == sha256(score.to_bytes(4, "little", signed=True)).hexdigest(), goal
+    assert goal["read_bytes"] == len(module) and goal["reply_bytes"] == 4 and goal["cpu_ns"] > 0, goal
+    return {"architecture": architecture, "accelerator": accelerator,
+            "release": release["version"], "kernel_sha256": record["kernel_sha256"],
+            "result_sha256": goal["result_sha256"], "cpu_ns": goal["cpu_ns"]}
+
+
+def verify(launcher, *, amd64=None, rv64=None, kvm=False):
     build_daemon()
     worker = build_runner()
     with TemporaryDirectory(prefix="clv-hosted-wasm-") as directory:
@@ -73,11 +96,24 @@ def verify(launcher):
                 "failed", b"", 1, pinned=True)
         execute(runtime, launcher, worker, stdin, ["--module", "run-stdin", "0"],
                 "failed", b"", 1, pinned=True, stdin=b"A" * 65)
-        return {"module_sha256": sha256(module).hexdigest(), "result": 9}
+        hosted = {"module_sha256": sha256(module).hexdigest(), "result": 9}
+        hosted["native"] = [
+            compare_native(runtime, architecture, accelerator, bundle, module, hosted["result"])
+            for architecture, accelerator, bundle in (
+                ("rv64", "tcg", rv64), ("amd64", "kvm" if kvm else "tcg", amd64),
+            ) if bundle
+        ]
+        return hosted
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bubblewrap", type=Path, default=Path("/usr/bin/bwrap"))
+    parser.add_argument("--rv64-bundle", type=Path)
+    parser.add_argument("--amd64-bundle", type=Path)
+    parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest")
     args = parser.parse_args()
-    print(json.dumps(verify(args.bubblewrap)))
+    if args.kvm and args.amd64_bundle is None:
+        parser.error("--kvm requires --amd64-bundle")
+    print(json.dumps(verify(args.bubblewrap, amd64=args.amd64_bundle, rv64=args.rv64_bundle,
+                            kvm=args.kvm)))
