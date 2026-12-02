@@ -38,6 +38,7 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     abi = build.get("core_abi_version")
     abi_source = build.get("core_abi_source_sha256")
     case_set = build.get("native_policy_cases_sha256")
+    network_cases = build.get("native_network_cases_sha256")
     identities = {}
     for expected, bundle, approved in (("rv64", rv64, rv64_pin), ("amd64", amd64, amd64_pin)):
         native = boot_bundle(bundle, approved, verify_files=True)
@@ -63,6 +64,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             raise ValueError(f"{expected} ABI sources differ from the Hosted release")
         if case_set is not None and release.get("native_policy_cases_sha256") != case_set:
             raise ValueError(f"{expected} policy case roster differs from the Hosted release")
+        if release.get("native_network_cases_sha256") != network_cases:
+            raise ValueError(f"{expected} network case roster differs from the Hosted release")
         identity = {"manifest_sha256": release["manifest_sha256"], "kernel_sha256": native.kernel_sha256,
                     "initrd_sha256": native.initrd_sha256}
         if stream is not None:
@@ -79,7 +82,8 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
     return {"core_version": version, "revision": revision, "hosted_version": build["hosted_version"],
             "hosted_manifest_sha256": hosted_receipt["manifest_sha256"], "module_sha256": module,
             "core_abi_version": abi, "abi_source_sha256": abi_source,
-            "native_policy_cases_sha256": case_set, "file_counter_sha256": counter, "word_counter_sha256": words,
+            "native_policy_cases_sha256": case_set, "native_network_cases_sha256": network_cases,
+            "file_counter_sha256": counter, "word_counter_sha256": words,
             "launcher_manifest_sha256": launcher_manifest, "wasi_stream_sha256": stream,
             "publication_input": build.get("publication_input"), "offline_goal_policy": offline,
             "native_tree_input": build.get("native_tree_input"),
@@ -130,8 +134,11 @@ def verify_network_receipts(report, options):
 
     identity = {"revision": report["revision"], "core_version": report["core_version"],
                 "abi_version": report["core_abi_version"], "abi_source_sha256": report["abi_source_sha256"]}
-    return qualify(((Path(path), pin) for path, pin in options.native_network_receipt),
-                   identity, require_kvm=options.require_network_kvm)
+    measured = qualify(((Path(path), pin) for path, pin in options.native_network_receipt),
+                       identity, require_kvm=options.require_network_kvm)
+    if measured["roster_sha256"] != report["native_network_cases_sha256"]:
+        raise ValueError("the verified network case roster differs from the approved deployment")
+    return measured
 
 
 def verify_firmware(report, result_sha256, options):

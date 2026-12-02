@@ -15,7 +15,7 @@ import network_fixture as fixture
 from boot_bundle import read_limited
 from host_json import decode_json
 from native_policy import source_identity
-from qemu_artifacts import valid_policy_case_names
+from qemu_artifacts import native_network_cases_sha256, valid_policy_case_names
 from verify_native_policy import IDENTITY
 
 CASE_FILE = ROOT / "tests/native_network_cases.txt"
@@ -89,7 +89,7 @@ def qualify(receipts, identity, *, require_kvm=False):
     return {
         **identity,
         "required_cases": sum(len(cases) for cases in roster.values()),
-        "roster_sha256": sha256(CASE_FILE.read_bytes()).hexdigest(),
+        "roster_sha256": native_network_cases_sha256(ROOT),
         "profiles": [observations[key] for key in sorted(observations)],
     }
 
