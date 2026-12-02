@@ -344,6 +344,10 @@ def native_organizer_steps(network, peer_status, audit):
          b"file granted"),
         ("agent run hello --plan organize-file@5", LAUNCHED),
         ("wait hello", rb"(?m)^hello exited 0x0000000000000000\r?$"),
+        ("goal audit",
+         rb"(?m)^agent=" + HANDLE + rb" program=grep bytes=1024 file=yes accepted child=(?P<search_helper>"
+         + HANDLE + rb") caller=agent caller_child=(?P<search_caller>" + HANDLE
+         + rb") tool=text\.search@1 elf_sha256=(?P<search_elf_sha256>[0-9a-f]{64})\r?$"),
         ("goal audit --https-results", audit),
         ("goal diff --digest", BATCH),
         ("goal diff --via echo", REVIEW),
@@ -612,6 +616,9 @@ class MachineGoal:
         if "reviewer_id" in fields and (fields.pop("review_goal") != self.receipt["goal_id"]
                                         or fields["reviewer_id"] == self.receipt["child_id"]):
             raise ValueError("guest review did not come from a separate launch in this goal")
+        if "search_caller" in fields and (fields.pop("search_caller") != self.receipt["child_id"]
+                                          or fields["search_helper"] == self.receipt["child_id"]):
+            raise ValueError("local search did not come from a scoped helper of this organizer")
         if "reflex_goal" in fields and (fields.pop("reflex_goal") != self.receipt["goal_id"]
                                          or int(fields["suppressed"]) != self.receipt["threshold"] - 1):
             raise ValueError("the reflex alert differs from the admitted goal or threshold")
