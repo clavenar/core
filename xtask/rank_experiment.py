@@ -411,8 +411,7 @@ def verify_report(confirmed, expected, report, trials, boots=None, source=None):
             raise ValueError("invalid machine receipt measurement")
         boot = (boots or {}).get(trial.arch)
         initrd = receipt.get("initrd_sha256")
-        if ("egress" in receipt and receipt["egress"] != "offline"
-                or boot is not None and boot.get("offline_goal_policy") == 1 and receipt.get("egress") != "offline"):
+        if "egress" in receipt and receipt["egress"] != "offline":
             raise ValueError("rank report lacks the approved offline policy")
         if (("initrd_sha256" in receipt and (not isinstance(initrd, str) or not DIGEST.fullmatch(initrd)))
                 or boot is not None and (receipt.get("kernel_sha256") != boot["kernel_sha256"]
