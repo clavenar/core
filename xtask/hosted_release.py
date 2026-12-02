@@ -137,6 +137,9 @@ def verify_bundle(directory, expected=None):
                 or f"{LAUNCHER_DIRECTORY}/host_bridge.py" not in admitted
                 or read_limited(entry, 16384) != launcher_measurements(admitted)):
             raise ValueError("the packaged Goal Machine launcher differs from its manifest")
+    if "archive_rebuild_verified" in metadata and (
+            metadata["archive_rebuild_verified"] is not True or metadata.get("rebuild_verified") is not True):
+        raise ValueError("invalid Hosted archive rebuild evidence")
     if "ledger_schema" in metadata and (type(metadata["ledger_schema"]) is not int
                                         or not 1 <= metadata["ledger_schema"] <= 2**31 - 1):
         raise ValueError("invalid Hosted ledger schema capability")
@@ -221,6 +224,8 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
                 "publication_input": 1}
     if rebuild_verified:
         metadata["rebuild_verified"] = True
+    if archive and rebuild_verified:
+        metadata["archive_rebuild_verified"] = True
     parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".clavenar-hosted-", dir=parent) as staging:
         directory = Path(staging) / name
@@ -255,6 +260,11 @@ def assemble(parent, revision, binaries, *, archive=False, rebuild_verified=Fals
         if archive:
             packed = Path(staging) / archive_path.name
             package_archive(directory, packed)
+            if rebuild_verified:
+                repeated = Path(staging) / "independent.tar.gz"
+                package_archive(directory, repeated)
+                if digest(packed) != digest(repeated):
+                    raise ValueError("the independently packed Hosted archives differ")
             os.link(packed, archive_path)
         directory.rename(destination)
     return destination
