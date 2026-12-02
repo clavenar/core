@@ -36,6 +36,7 @@ pub(crate) enum Import {
     Sync,
     DataSync,
     Prestat,
+    PrestatName,
     ArgSizes,
     Args,
     EnvSizes,
@@ -54,6 +55,7 @@ impl Import {
             b"fd_sync" => Self::Sync,
             b"fd_datasync" => Self::DataSync,
             b"fd_prestat_get" => Self::Prestat,
+            b"fd_prestat_dir_name" => Self::PrestatName,
             b"args_sizes_get" => Self::ArgSizes,
             b"args_get" => Self::Args,
             b"environ_sizes_get" => Self::EnvSizes,
@@ -66,6 +68,7 @@ impl Import {
     pub(crate) fn signature(self) -> (u8, bool) {
         match self {
             Self::Read | Self::Write => (4, true),
+            Self::PrestatName => (3, true),
             Self::Close | Self::Sync | Self::DataSync => (1, true),
             Self::Stat
             | Self::Tell
@@ -101,6 +104,7 @@ impl Import {
             | Self::EnvSizes
             | Self::Env
             | Self::Prestat
+            | Self::PrestatName
                 if entry == EntryKind::Command => {}
             _ => return Err(Error::UnsupportedModule),
         }
@@ -155,7 +159,7 @@ impl Import {
             },
             Self::Sync | Self::DataSync => sync_stdout(arguments[0], stdout.as_ref()),
             // WASI commands only inherit explicitly bound stdio.
-            Self::Prestat => BADF,
+            Self::Prestat | Self::PrestatName => BADF,
             Self::ArgSizes | Self::EnvSizes => {
                 let sizes = if self == Self::ArgSizes {
                     command_arguments.sizes()
