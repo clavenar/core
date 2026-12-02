@@ -30,4 +30,5 @@ syscall_numbers! {
     SYS_SPAWN_AT = 18,
     SYS_MESSAGE_SEND = 19,
     SYS_MESSAGE_RECV = 20,
+    SYS_SPAWN_WITH_MESSAGE = 21,
 }
