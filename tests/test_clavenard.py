@@ -2131,11 +2131,13 @@ class SandboxTest(unittest.TestCase):
             goal_id = create(self.runtime)
             require(self.runtime, "goal-pause", "goal", id=goal_id)
             sha = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal_id)["checkpoint"]["sha256"]
-        settings.write_text(json.dumps(profile | {"arguments": ["workspace"]}))
-        with serve(self.runtime, *args):
-            rejected = require(self.runtime, "goal-resume", "error", id=goal_id, generation=1, checkpoint_sha256=sha)
-            self.assertEqual(rejected["code"], "unavailable")
-            self.assertIn("sandbox policy", rejected["message"])
+        for change in ({"arguments": ["workspace"]}, {"input_max_bytes": 4}):
+            settings.write_text(json.dumps(profile | change))
+            with serve(self.runtime, *args):
+                rejected = require(self.runtime, "goal-resume", "error", id=goal_id,
+                                   generation=1, checkpoint_sha256=sha)
+                self.assertEqual(rejected["code"], "unavailable")
+                self.assertIn("sandbox policy", rejected["message"])
         settings.write_text(json.dumps(profile))
         with serve(self.runtime, *args):
             self.assertEqual(require(self.runtime, "goal-resume", "goal", id=goal_id,
