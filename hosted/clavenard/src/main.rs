@@ -34,8 +34,9 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|pause|cancel|result|usage|input-status> ID
        clavenard goal ABSOLUTE_RUNTIME_DIR events ID [--after SEQ] [--limit N] [--category NAME] [--reason CODE]
        clavenard goal ABSOLUTE_RUNTIME_DIR revoke-input ID [--grant-id GRANT]
+       clavenard goal ABSOLUTE_RUNTIME_DIR claim ID GENERATION CHECKPOINT_SHA256
        clavenard goal ABSOLUTE_RUNTIME_DIR checkpoint ID
-       clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH]
+       clavenard goal ABSOLUTE_RUNTIME_DIR resume ID GENERATION [--checkpoint-sha256 HASH] [--claim-id CLAIM]
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-tool-input ID REQUEST
        clavenard goal ABSOLUTE_RUNTIME_DIR grant-input ID FILE
        clavenard model ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST TOKENS
@@ -78,17 +79,36 @@ fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
                 data_hex: protocol::encode_hex(&bytes),
             })
         }
+        [action, value, generation, digest] if action == "claim" => {
+            let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+            Ok(Operation::CheckpointClaim {
+                id: GoalId::try_from(value.clone()).map_err(|_| invalid())?,
+                generation: generation.parse().map_err(|_| invalid())?,
+                checkpoint_sha256: digest.clone(),
+            })
+        }
         [action, value, generation, proof @ ..] if action == "resume" => {
             let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
-            let checkpoint_sha256 = match proof {
-                [] => None,
-                [flag, digest] if flag == "--checkpoint-sha256" => Some(digest.clone()),
-                _ => return Err(invalid()),
-            };
+            let mut checkpoint_sha256 = None;
+            let mut claim_id = None;
+            let options = proof.chunks_exact(2);
+            if !options.remainder().is_empty() {
+                return Err(invalid());
+            }
+            for [flag, value] in options.map(|pair| [&pair[0], &pair[1]]) {
+                match flag.as_str() {
+                    "--checkpoint-sha256" if checkpoint_sha256.is_none() => {
+                        checkpoint_sha256 = Some(value.clone())
+                    }
+                    "--claim-id" if claim_id.is_none() => claim_id = Some(value.clone()),
+                    _ => return Err(invalid()),
+                }
+            }
             Ok(Operation::GoalResume {
                 id: GoalId::try_from(value.clone()).map_err(|_| invalid())?,
                 generation: generation.parse().map_err(|_| invalid())?,
                 checkpoint_sha256,
+                claim_id,
             })
         }
         [action, value, options @ ..] if action == "events" => event_query(value, options),

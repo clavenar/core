@@ -1,4 +1,5 @@
 use super::{GoalId, GoalState, Goals, persistence_error};
+use crate::checkpoint::ClaimState;
 use crate::protocol::{ErrorCode, Reply};
 use crate::sandbox::Sandbox;
 
@@ -20,12 +21,45 @@ impl Goals {
         }
     }
 
+    pub(super) fn claim_checkpoint(
+        &self,
+        owner: libc::uid_t,
+        id: GoalId,
+        generation: u32,
+        digest: &str,
+    ) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if goal.summary.state != GoalState::Paused {
+            return Reply::error(ErrorCode::InvalidState, "only a paused goal can be claimed");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "a logical checkpoint needs durable state",
+            );
+        };
+        match store.claim_checkpoint(&id, generation, digest) {
+            Ok(checkpoint) => Reply::Checkpoint { checkpoint },
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Reply::error(
+                ErrorCode::Conflict,
+                "the current checkpoint identity differs",
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Reply::error(ErrorCode::NotFound, "the goal has no logical checkpoint")
+            }
+            Err(error) => persistence_error(error),
+        }
+    }
+
     pub(super) fn resume_goal(
         &mut self,
         owner: libc::uid_t,
         id: GoalId,
         generation: u32,
         digest: Option<&str>,
+        claim_id: Option<&str>,
     ) -> Reply {
         let Some(goal) = self.goals.get_mut(&id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
@@ -52,6 +86,19 @@ impl Goals {
                 .is_none_or(|checkpoint| checkpoint.sha256 != digest)
         {
             return Reply::error(ErrorCode::Conflict, "the current checkpoint digest differs");
+        }
+        let saved_claim = checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.claim.as_ref());
+        match (saved_claim, claim_id) {
+            (Some(claim), Some(given)) if claim.id == given && digest.is_some() => {}
+            (None, None) => {}
+            _ => {
+                return Reply::error(
+                    ErrorCode::Forbidden,
+                    "resume requires the current checkpoint claim and digest",
+                );
+            }
         }
         if goal.summary.state == GoalState::Ready {
             return Reply::Goal {
@@ -96,6 +143,16 @@ impl Goals {
                 "the checkpoint sandbox policy digest is unavailable",
             );
         }
+        if checkpoint
+            .claim
+            .as_ref()
+            .is_some_and(|claim| claim.state != ClaimState::Claimed)
+        {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the checkpoint claim is no longer available",
+            );
+        }
         match store.checkpoint_agrees(&checkpoint, &goal.summary, goal.input_receipt()) {
             Ok(true) => {}
             Ok(false) => {
@@ -108,7 +165,8 @@ impl Goals {
         }
         let mut next = goal.summary.clone();
         next.state = GoalState::Ready;
-        if let Err(error) = store.update(owner, &next, goal.input_receipt()) {
+        if let Err(error) = store.checkpoint_resume(owner, &next, goal.input_receipt(), &checkpoint)
+        {
             return persistence_error(error);
         }
         goal.summary = next;

@@ -697,6 +697,34 @@ class ControlPlaneTest(unittest.TestCase):
                               generation=1, checkpoint_sha256=snapshot["sha256"])
             self.assertEqual(resumed["goal"]["state"], "ready")
 
+    def test_resume_consumes_the_exact_checkpoint_claim_across_restart(self):
+        state = self.runtime / "state"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-pause", "goal", id=goal)
+            snapshot = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            digest = snapshot["sha256"]
+            self.assertEqual(require(self.runtime, "checkpoint-claim", "error", id=goal,
+                                     generation=2, checkpoint_sha256=digest)["code"], "conflict")
+            claimed = require(self.runtime, "checkpoint-claim", "checkpoint", id=goal,
+                              generation=1, checkpoint_sha256=digest)
+            self.assertEqual(claimed["checkpoint"]["claim"]["state"], "claimed")
+            self.assertEqual(require(self.runtime, "checkpoint-claim", "checkpoint", id=goal,
+                                     generation=1, checkpoint_sha256=digest), claimed)
+            claim = claimed["checkpoint"]["claim"]["id"]
+        with serve(self.runtime, "--state", state):
+            for proof in ({}, {"checkpoint_sha256": digest, "claim_id": "0"*32}):
+                self.assertEqual(require(self.runtime, "goal-resume", "error", id=goal,
+                                         generation=1, **proof)["code"], "forbidden")
+            resumed = require(self.runtime, "goal-resume", "goal", id=goal, generation=1,
+                              checkpoint_sha256=digest, claim_id=claim)
+            self.assertEqual(resumed["goal"]["state"], "ready")
+        with serve(self.runtime, "--state", state):
+            finished = require(self.runtime, "checkpoint-inspect", "checkpoint", id=goal)["checkpoint"]
+            self.assertEqual(finished, snapshot | {"claim": {"id": claim, "state": "consumed"}})
+            self.assertEqual(require(self.runtime, "goal-resume", "goal", id=goal, generation=1,
+                                     checkpoint_sha256=digest, claim_id=claim), resumed)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)

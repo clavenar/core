@@ -205,6 +205,47 @@ impl Store {
             && manifest.tool_operations == tool_ledger::list(&self.connection, &goal.id)?)
     }
 
+    pub fn claim_checkpoint(
+        &self,
+        id: &GoalId,
+        generation: u32,
+        digest: &str,
+    ) -> io::Result<Checkpoint> {
+        checkpoint::claim(&self.connection, id, generation, digest)
+    }
+
+    pub fn checkpoint_resume(
+        &self,
+        owner: libc::uid_t,
+        summary: &GoalSummary,
+        input: Option<&InputReceipt>,
+        prior: &Checkpoint,
+    ) -> io::Result<()> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let current = checkpoint::get(&tx, &summary.id)?
+            .filter(|record| record.sha256 == prior.sha256 && record.claim == prior.claim)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "checkpoint claim changed")
+            })?;
+        if let Some(claim) = current.claim.as_ref() {
+            if claim.state != checkpoint::ClaimState::Claimed {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "checkpoint claim is not available",
+                ));
+            }
+            let mut consumed = current;
+            consumed.claim.as_mut().expect("checked active claim").state =
+                checkpoint::ClaimState::Consumed;
+            checkpoint::save(&tx, &consumed)?;
+        }
+        update_summary(&tx, owner, summary, input)?;
+        tx.commit().map_err(io::Error::other)
+    }
+
     pub fn finish(
         &self,
         owner: libc::uid_t,

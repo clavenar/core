@@ -29,11 +29,27 @@ pub struct Manifest {
     pub event_sequence: i64,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClaimState {
+    Claimed,
+    Consumed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub id: String,
+    pub state: ClaimState,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint {
     pub sha256: String,
     pub manifest: Manifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<Claim>,
 }
 
 impl Manifest {
@@ -62,6 +78,7 @@ pub fn capture(
     let checkpoint = Checkpoint {
         sha256: digest(&manifest)?,
         manifest,
+        claim: None,
     };
     if !checkpoint.valid(&goal.id)? {
         return Err(io::Error::new(
@@ -91,6 +108,10 @@ impl Checkpoint {
                 .tool_operations
                 .iter()
                 .all(|effect| effect.state != EffectState::Dispatched)
+            && self
+                .claim
+                .as_ref()
+                .is_none_or(|claim| ledger::valid_id(&claim.id))
             && self.sha256 == digest(manifest)?)
     }
 }
@@ -100,6 +121,38 @@ fn digest(manifest: &Manifest) -> io::Result<String> {
     hash.update(b"clavenar-hosted-checkpoint-v1\0");
     hash.update(serde_json::to_vec(manifest)?);
     Ok(format!("{:x}", hash.finalize()))
+}
+
+pub fn claim(
+    database: &Connection,
+    goal: &GoalId,
+    generation: u32,
+    digest: &str,
+) -> io::Result<Checkpoint> {
+    let tx = database.unchecked_transaction().map_err(io::Error::other)?;
+    let Some(mut checkpoint) = get(&tx, goal)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "checkpoint does not exist",
+        ));
+    };
+    if checkpoint.sha256 != digest
+        || checkpoint.manifest.goal.checkpoint_generation != Some(generation)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "checkpoint identity differs",
+        ));
+    }
+    if checkpoint.claim.is_none() {
+        checkpoint.claim = Some(Claim {
+            id: crate::protocol::random_id()?,
+            state: ClaimState::Claimed,
+        });
+        save(&tx, &checkpoint)?;
+    }
+    tx.commit().map_err(io::Error::other)?;
+    Ok(checkpoint)
 }
 
 pub fn save(database: &Connection, checkpoint: &Checkpoint) -> io::Result<()> {
