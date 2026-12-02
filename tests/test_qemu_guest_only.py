@@ -808,12 +808,15 @@ class GuestOnlyShellTest(unittest.TestCase):
             archive.write_bytes(newc_archive(((b"wasm/environ.wasm", module),)))
             with patch.dict(os.environ, {"CLV_WASI_TEST_CONTEXT": "host value"}):
                 with self.boot_shell(qemu_args=("-initrd", str(archive))):
-                    self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
-                    self.expect_line("goal grant-file --directory /initrd", b"file granted")
-                    self.launch_agent('--wasm-file environ.wasm --wasi-command --wasi-arg "guest value" --fuel 64')
-                    self.expect_line("wait hello", b"hello exited 0x0000000000000000")
-                    self.expect_line("recv hello", b"WASI exit status 0")
-                    self.expect_line("goal close", b"goal closed")
+                    for binding in ("", " --wasi-stdout"):
+                        with self.subTest(binding=binding):
+                            self.create_goal(f"--read-under /initrd --read-bytes {len(module)} --reply-bytes 4")
+                            self.expect_line("goal grant-file --directory /initrd", b"file granted")
+                            self.launch_agent('--wasm-file environ.wasm --wasi-command --wasi-arg "guest value" '
+                                              f'--fuel 64{binding}')
+                            self.expect_line("wait hello", b"hello exited 0x0000000000000000")
+                            self.expect_line("recv hello", b"WASI exit status 0")
+                            self.expect_line("goal close", b"goal closed")
 
     def test_wasi_fdstat_reports_only_bound_stdio_rights(self):
         with TemporaryDirectory(prefix="clavenar-wasm-fdstat-") as directory:
