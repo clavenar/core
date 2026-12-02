@@ -123,6 +123,7 @@ class ControlPlaneTest(unittest.TestCase):
     def test_owner_lifecycle(self):
         with serve(self.runtime):
             features = require(self.runtime, "features", "features")
+            self.assertEqual((features["worker_slots"], features["active_workers"]), (1, 0))
             self.assertEqual(features["backend"], "linux")
             self.assertEqual(stat.S_IMODE((self.runtime / "clavenard.sock").stat().st_mode), 0o600)
             goal_id = create(self.runtime)

@@ -244,6 +244,13 @@ impl Goals {
         })
     }
 
+    fn active_workers(&self) -> usize {
+        self.goals
+            .values()
+            .filter(|goal| goal.run.is_some())
+            .count()
+    }
+
     pub fn wait_targets(&self) -> impl Iterator<Item = WorkerWait<'_>> {
         self.goals
             .values()
@@ -375,6 +382,8 @@ impl Goals {
         match operation {
             Operation::Features {} => Reply::Features {
                 backend: self.sandbox.as_ref().map_or("linux", Backend::name).into(),
+                worker_slots: self.worker_slots,
+                active_workers: self.active_workers(),
                 persistent_goals: self.store.is_some(),
                 publication: self.publication.is_some(),
                 sandbox: self.sandbox.as_ref().map(Backend::info),
@@ -1597,11 +1606,7 @@ impl Goals {
                 "the goal has an in-flight provider operation",
             );
         }
-        let running = self
-            .goals
-            .values()
-            .filter(|goal| goal.run.is_some())
-            .count();
+        let running = self.active_workers();
         let Some(goal) = self.goals.get_mut(id).filter(|goal| goal.owner == owner) else {
             return Reply::error(ErrorCode::NotFound, "goal does not exist");
         };

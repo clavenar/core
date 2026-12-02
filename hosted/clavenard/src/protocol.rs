@@ -202,6 +202,10 @@ pub enum Reply {
     Features {
         backend: String,
         #[serde(default)]
+        worker_slots: u16,
+        #[serde(default)]
+        active_workers: usize,
+        #[serde(default)]
         persistent_goals: bool,
         #[serde(default)]
         publication: bool,
