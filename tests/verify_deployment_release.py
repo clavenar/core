@@ -77,7 +77,7 @@ def verify_firmware(report, result_sha256, options):
 
 
 def run_acceptance(report, options):
-    from verify_hosted_service import verify_direct
+    from verify_hosted_service import verify_direct, verify_switch
     from verify_hosted_wasm import verify as verify_wasm
     hosted = options.hosted_bundle.resolve()
     portable = verify_wasm(options.bubblewrap.resolve(), amd64=options.amd64_bundle,
@@ -113,6 +113,13 @@ def run_acceptance(report, options):
             if archived.get("output_sha256") != machine["result_sha256"]:
                 raise ValueError("the restored Hosted Goal Machine artifact differs from its guest result")
         acceptance["hosted_kvm"] = machine
+    if options.previous_hosted_bundle is not None:
+        transition = verify_switch(hosted, options.manifest_sha256, options.previous_hosted_bundle.resolve(),
+                                   options.previous_hosted_sha256)
+        if (transition["upgraded_manifest_sha256"] != report["hosted_manifest_sha256"]
+                or transition["restored_manifest_sha256"] != options.previous_hosted_sha256):
+            raise ValueError("the Hosted service upgrade or rollback selected a different package")
+        acceptance["hosted_upgrade"] = transition
     if options.uefi_code is not None:
         acceptance["amd64_uefi"] = verify_firmware(report, portable["native"][1]["result_sha256"], options)
     return acceptance
@@ -132,9 +139,15 @@ def main():
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
     parser.add_argument("--kvm", action="store_true", help="use KVM for the AMD64 guest in execution checks")
     parser.add_argument("--hosted-kvm", action="store_true", help="also check a delegated Hosted AMD64 Goal Machine")
+    parser.add_argument("--previous-hosted-bundle", type=Path, help="verify a systemd upgrade and rollback")
+    parser.add_argument("--previous-hosted-sha256", help="pin the previous Hosted checksum manifest")
     parser.add_argument("--uefi-code", type=Path, help="check the AMD64 ISO with this OVMF code image")
     parser.add_argument("--uefi-vars", type=Path, help="initial OVMF variable store")
     options = parser.parse_args()
+    if (options.previous_hosted_bundle is None) != (options.previous_hosted_sha256 is None):
+        parser.error("--previous-hosted-bundle and --previous-hosted-sha256 are used together")
+    if options.previous_hosted_bundle is not None and options.bubblewrap is None:
+        parser.error("Hosted upgrade acceptance requires deployment execution with --bubblewrap")
     if (options.uefi_code is None) != (options.uefi_vars is None):
         parser.error("--uefi-code and --uefi-vars are used together")
     if options.uefi_code is not None and options.bubblewrap is None:
