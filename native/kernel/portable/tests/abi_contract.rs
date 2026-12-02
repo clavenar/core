@@ -294,3 +294,9 @@ fn offline_wire_policy_has_stable_bit() {
     let request = decode_goal_fields(7, 17, &[(2, 1 << 20)]).unwrap();
     assert_eq!(request.policy.egress, EgressPolicy::Offline);
 }
+
+#[test]
+fn guest_only_wire_policy_has_stable_bit() {
+    let request = decode_goal_fields(1, 11, &[(2, 1 << 14)]).unwrap();
+    assert_eq!(request.policy.egress, EgressPolicy::GuestOnly);
+}
