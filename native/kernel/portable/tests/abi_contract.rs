@@ -25,4 +25,5 @@ syscall_numbers! {
     SYS_GETCWD = 13,
     SYS_RMDIR = 14,
     SYS_SPAWN = 15,
+    SYS_WAIT = 16,
 }
