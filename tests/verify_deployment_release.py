@@ -242,17 +242,18 @@ def verify_native_upgrade(report, options):
     accelerator = "kvm" if options.kvm else "tcg"
     environment = os.environ | {"CLV_AMD64_ACCEL": accelerator}
     results = []
-    for arch in candidates:
-        old, old_pin = roots[arch]
-        current = report["native"][arch]
-        command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", old, candidates[arch],
+    directions = (("rv64", "rv64"), ("amd64", "amd64"), ("rv64", "amd64"), ("amd64", "rv64"))
+    for source, target in directions:
+        old, old_pin = roots[source]
+        current = report["native"][target]
+        command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", old, candidates[target],
                    "--first-sha256", old_pin, "--second-sha256", current["manifest_sha256"],
                    "--revision", report["revision"], "--upgrade", "--json"]
         result = run(command, capture_output=True, timeout=160, env=environment)
         if result.returncode:
             raise ValueError(f"native upgrade acceptance failed {result.stderr.decode(errors='replace').strip()}")
         observed = json.loads(result.stdout)
-        for name, release in (("previous", previous), ("candidate", report)):
+        for name, release, arch in (("previous", previous, source), ("candidate", report, target)):
             identity = observed[name]
             boot = release["native"][arch]
             if (identity["architecture"] != arch or identity["revision"] != release["revision"]
