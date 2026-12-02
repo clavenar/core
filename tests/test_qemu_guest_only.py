@@ -7865,7 +7865,11 @@ if __name__ == "__main__":
         raise SystemExit("CLV_NATIVE_POLICY_REPORT requires --native-policy")
     identity = source_identity(ROOT) if receipt else None
     if native_policy:
-        sys.argv[1:] = [f"GuestOnlyShellTest.test_{name}" for name in NATIVE_POLICY_CASES]
+        methods = [f"test_{name}" for name in NATIVE_POLICY_CASES]
+        missing = [method for method in methods if not callable(getattr(GuestOnlyShellTest, method, None))]
+        if missing:
+            raise SystemExit(f"native policy cases have no test method {', '.join(missing)}")
+        sys.argv[1:] = [f"GuestOnlyShellTest.{method}" for method in methods]
     result = unittest.main(exit=False).result
     if not result.wasSuccessful():
         raise SystemExit(1)
