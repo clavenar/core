@@ -6032,6 +6032,25 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_checkpoint_status(b"checkpoint=completed egress=offline journal_writes=unavailable")
             self.assertEqual(journal.read_bytes(), completed)
 
+    def test_offline_checkpoint_rejects_changed_or_mixed_policy(self):
+        with self.local_checkpoint_journal() as journal:
+            with self.boot_shell(journal):
+                self.save_local_checkpoint(egress="offline")
+            with self.boot_shell(journal):
+                self.expect_line("agent resume", b"agent checkpoint resumed")
+            original = journal.read_bytes()
+            for tag in (0x03, 0x83, 0xC3):
+                with self.subTest(tag=tag):
+                    changed = bytearray(original)
+                    terminal = memoryview(changed)[1024:1536]
+                    self.assertEqual(terminal[16], 0x43)
+                    terminal[16] = tag
+                    terminal[-4:] = pack("<I", crc32(terminal[:-4]))
+                    modified = journal.with_name(f"offline-policy-{tag:02x}.img")
+                    modified.write_bytes(changed)
+                    error = b"invalid slots" if tag == 0xC3 else b"invalid generation"
+                    self.expect_checkpoint_history_rejected(modified, error=error)
+
     def test_guest_only_checkpoint_recovery(self):
         with self.local_checkpoint_journal() as journal:
             self.prepare_paused_checkpoint(journal)
@@ -6093,10 +6112,10 @@ class GuestOnlyShellTest(unittest.TestCase):
             reply = self.expect_line(command, b"no completed checkpoint reply")
             self.assertNotIn(HELLO_TEXT, reply)
 
-    def expect_checkpoint_history_rejected(self, journal):
+    def expect_checkpoint_history_rejected(self, journal, *, error=b"invalid generation"):
         image = journal.read_bytes()
         with self.boot_shell(journal) as boot:
-            self.assertIn(b"agent checkpoint journal invalid generation", boot.splitlines())
+            self.assertIn(b"agent checkpoint journal " + error, boot.splitlines())
             self.expect_checkpoint_unavailable()
         self.assertEqual(journal.read_bytes(), image)
 
