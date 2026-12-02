@@ -234,6 +234,10 @@ def verify_switch(bundle, pin, previous, previous_pin):
         try:
             restored = measured_service(unit, prefix, previous_pin)
             assert require(runtime, "goal-audit", "goal-audit", id=goal)["packet"] == audit
+            retained = require(runtime, "goal-input-status", "goal-input", id=sealed)["input"]
+            assert retained == approval | {"state": "discarded"}
+            reissued = require(runtime, "goal-grant-input", "goal-input", id=sealed, data_hex=data.hex())["input"]
+            assert reissued["sha256"] == approval["sha256"] and reissued["grant_id"] != approval["grant_id"]
             if migration:
                 missing = require(runtime, "goal-status", "error", id=later)
                 assert missing["code"] == "not-found"
