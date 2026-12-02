@@ -97,3 +97,4 @@ mcp-packaged checkpoint_generation_replacement
 mcp-packaged checkpoint_hello_complete
 mcp-packaged checkpoint_hello_short_budget
 mcp-packaged checkpoint_hello_tool_error
+mcp-packaged checkpoint_interrupted_recovery_and_cancel
