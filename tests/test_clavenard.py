@@ -449,6 +449,32 @@ class BrokerTest(unittest.TestCase):
                                      request_id=self.request_id), cancelled)
         self.assertEqual(len(self.fixture.chat_calls), 1)
 
+    def test_provider_is_reaped_on_daemon_loss_without_replaying_http(self):
+        with serve(self.runtime, *self.arguments) as daemon:
+            goal = self.begin()
+            self.assertTrue(self.fixture.called.wait(timeout=4))
+            worker, = (Path(f"/proc/{daemon.pid}/task/{daemon.pid}/children").read_text()).split()
+            daemon.kill()
+            daemon.wait(timeout=3)
+
+        def worker_alive():
+            try:
+                return Path(f"/proc/{worker}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+            except FileNotFoundError:
+                return False
+
+        deadline = monotonic() + 2
+        while worker_alive() and monotonic() < deadline:
+            sleep(0.02)
+        self.assertFalse(worker_alive())
+        with serve(self.runtime, *self.arguments):
+            recovered = require(self.runtime, "model-status", "model-operation", id=goal,
+                                request_id=self.request_id)
+            self.assertEqual(recovered["operation"]["state"], "unknown")
+            self.assertEqual(require(self.runtime, "model-dispatch", "model-operation", id=goal,
+                                     request_id=self.request_id), recovered)
+        self.assertEqual(len(self.fixture.chat_calls), 1)
+
 
 @unittest.skipUnless(LAUNCHER, "set CLV_HOSTED_BWRAP to an absolute Bubblewrap executable path")
 class SandboxTest(unittest.TestCase):
