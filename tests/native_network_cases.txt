@@ -6,3 +6,4 @@ tls dns_failure_unusable
 tls guest_only_https_probe_zero_frames
 tls guest_only_mcp_call_zero_frames
 tls guest_only_mcp_init_zero_frames
+tls guest_only_mcp_list_zero_frames
