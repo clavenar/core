@@ -105,11 +105,15 @@ def boot_bundle(directory, expected=None):
         organizer = metadata["native_organizer"]
         plan = "organize-file-v5.toml"
         if (network is None or not isinstance(organizer, dict)
-                or set(organizer) != {"definition", "plan_file", "plan_sha256"}
+                or set(organizer) - {"worker_sha256"} != {"definition", "plan_file", "plan_sha256"}
                 or organizer["definition"] != "organize-file@5" or organizer["plan_file"] != plan
                 or sums.get(plan) is None or sums[plan] != organizer["plan_sha256"]
                 or sha256(read_limited(directory / plan, 4096)).hexdigest() != sums[plan]):
             raise ValueError("the organizer plan differs from its measured native release")
+        if "worker_sha256" in organizer:
+            worker = organizer["worker_sha256"]
+            if not isinstance(worker, str) or not re.fullmatch(r"[a-f0-9]{64}", worker):
+                raise ValueError("invalid native organizer worker measurement")
         release["native_organizer"] = organizer
     version = tuple(map(int, metadata["kernel_version"].split(".")))
     if "local_checkpoint_template" in metadata or version >= (0, 4, 198):

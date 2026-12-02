@@ -94,6 +94,14 @@ def confirm_rebuild(image, profile, network, arch):
     print("The independent build produced the same ELF.", file=sys.stderr)
 
 
+def bundled_workers(directory, arch, organizer):
+    examples = {b"external.elf": "wasm_const"}
+    if organizer:
+        examples[b"external2.elf"] = "stage_rename"
+    return {entry: build_cargo_example(directory, example, target=TARGETS[arch]).read_bytes()
+            for entry, example in examples.items()}
+
+
 def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_media=False):
     version = package_version("native/kernel/Cargo.toml")
     suffix = "-tls" if network is not None else ""
@@ -156,11 +164,13 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
         stream_input_pin = sha256(stream_input).hexdigest()
         (output / metadata["wasi_stream_input"]).write_bytes(stream_input)
         metadata["wasi_stream_input_sha256"] = stream_input_pin
-        worker = build_cargo_example(Path(staging) / "cargo", "wasm_const", target=TARGETS[arch]).read_bytes()
-        worker_pin = sha256(worker).hexdigest()
+        workers = bundled_workers(Path(staging) / "cargo", arch, network is not None)
+        worker_pin = sha256(workers[b"external.elf"]).hexdigest()
+        if network is not None:
+            metadata["native_organizer"]["worker_sha256"] = sha256(workers[b"external2.elf"]).hexdigest()
         assets = [(f"wasm/{path.name}".encode("ascii"), path.read_bytes()) for path in modules.values()]
         assets.append((f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input))
-        archive = newc_archive(((b"external.elf", worker), *assets))
+        archive = newc_archive((*workers.items(), *assets))
         initrd = output / metadata["portable_initrd"]
         initrd.write_bytes(archive)
         metadata["portable_initrd_sha256"] = sha256(archive).hexdigest()
@@ -174,11 +184,11 @@ def bundle(image, directory, revision, network, rebuild_verified, arch, *, uefi_
                     if module.read_bytes() != rebuilt:
                         raise SystemExit(f"{module.name} differs from an independent release build.")
                     rebuilt_assets.append((f"wasm/{module.name}".encode("ascii"), rebuilt))
-                second_worker = build_cargo_example(Path(rebuild_dir) / "cargo", "wasm_const", target=TARGETS[arch]).read_bytes()
-                if worker != second_worker:
-                    raise SystemExit("The portable worker differs from an independent release build.")
+                rebuilt_workers = bundled_workers(Path(rebuild_dir) / "cargo", arch, network is not None)
+                if workers != rebuilt_workers:
+                    raise SystemExit("The packaged workers differ from an independent release build.")
                 rebuilt_assets.append((f"wasm/{metadata['wasi_stream_input']}".encode("ascii"), stream_input))
-                if archive != newc_archive(((b"external.elf", second_worker), *rebuilt_assets)):
+                if archive != newc_archive((*rebuilt_workers.items(), *rebuilt_assets)):
                     raise SystemExit("The portable initrd differs from an independent release build.")
             metadata["portable_initrd_rebuild_verified"] = True
         if uefi_media:
