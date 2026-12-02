@@ -2,6 +2,7 @@
 
 use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::protocol::{ErrorCode, Operation, Reply};
+use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
 use crate::sandbox::{InputGrant, MAX_INPUT_BYTES};
@@ -87,6 +88,10 @@ struct Goal {
 }
 
 impl Goal {
+    fn input_receipt(&self) -> Option<&InputReceipt> {
+        self.input.as_ref().map(|grant| &grant.receipt)
+    }
+
     fn discard_unstarted_input(&mut self) {
         if let Some(input) = self.input.as_mut() {
             input.discard_unstarted();
@@ -136,11 +141,22 @@ impl Goals {
         if let Some(store) = &store {
             for stored in store.load(owner)? {
                 let mut summary = stored.summary;
+                let mut input = stored.input;
+                let mut changed = false;
                 if summary.state == GoalState::Running {
                     summary.state = GoalState::Interrupted;
                     summary.outcome = Some(GoalState::Interrupted);
                     summary.exit_code = None;
-                    store.update(owner, &summary)?;
+                    changed = true;
+                }
+                if let Some(receipt) = &mut input
+                    && receipt.state == InputState::Issued
+                {
+                    receipt.state = InputState::Discarded;
+                    changed = true;
+                }
+                if changed {
+                    store.update(owner, &summary, input.as_ref())?;
                 }
                 goals.insert(
                     summary.id.clone(),
@@ -149,7 +165,7 @@ impl Goals {
                         summary,
                         run: None,
                         output: stored.output,
-                        input: None,
+                        input: input.map(InputGrant::restored),
                         usage: stored.usage,
                     },
                 );
@@ -330,8 +346,15 @@ impl Goals {
             eprintln!("clavenard input revocation: {error}");
             return Reply::error(ErrorCode::Unavailable, "the worker could not be reaped");
         }
+        let mut receipt = input.receipt.clone();
+        receipt.state = InputState::Revoked;
+        if !was_running
+            && let Err(error) =
+                persist_summary(self.store.as_ref(), owner, &goal.summary, Some(&receipt))
+        {
+            return persistence_error(error);
+        }
         input.revoke();
-        let receipt = input.receipt.clone();
         if was_running {
             goal.finish(GoalState::Revoked, None, None);
             if let Err(error) = persist_outcome(self.store.as_ref(), goal) {
@@ -371,7 +394,7 @@ impl Goals {
             );
         };
         if let Some(grant) = &goal.input
-            && grant.receipt.state != InputState::Revoked
+            && grant.receipt.state == InputState::Issued
         {
             return if grant.matches(&data) {
                 Reply::GoalInput {
@@ -388,6 +411,11 @@ impl Goals {
         match InputGrant::from_bytes(&data) {
             Ok(grant) => {
                 let input = grant.receipt.clone();
+                if let Err(error) =
+                    persist_summary(self.store.as_ref(), owner, &goal.summary, Some(&input))
+                {
+                    return persistence_error(error);
+                }
                 goal.input = Some(grant);
                 Reply::GoalInput { id, input }
             }
@@ -406,6 +434,15 @@ impl Goals {
         if goal.summary.state != GoalState::Ready {
             return Reply::error(ErrorCode::InvalidState, "only a ready goal can start");
         }
+        if goal
+            .input_receipt()
+            .is_some_and(|receipt| receipt.state == InputState::Discarded)
+        {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "issue the input grant again after recovery",
+            );
+        }
         if already_running {
             return Reply::error(
                 ErrorCode::Limit,
@@ -420,7 +457,15 @@ impl Goals {
         };
         let mut admitted = goal.summary.clone();
         admitted.state = GoalState::Running;
-        if let Err(error) = persist_summary(self.store.as_ref(), owner, &admitted) {
+        let mut dispatched = goal.input_receipt().cloned();
+        if let Some(receipt) = &mut dispatched
+            && receipt.state == InputState::Issued
+        {
+            receipt.state = InputState::Dispatched;
+        }
+        if let Err(error) =
+            persist_summary(self.store.as_ref(), owner, &admitted, dispatched.as_ref())
+        {
             return persistence_error(error);
         }
         match sandbox.spawn(
@@ -441,7 +486,12 @@ impl Goals {
             }
             Err(error) => {
                 eprintln!("clavenard worker launch: {error}");
-                if let Err(error) = persist_summary(self.store.as_ref(), owner, &goal.summary) {
+                if let Err(error) = persist_summary(
+                    self.store.as_ref(),
+                    owner,
+                    &goal.summary,
+                    goal.input_receipt(),
+                ) {
                     admitted.state = GoalState::Interrupted;
                     admitted.outcome = Some(GoalState::Interrupted);
                     goal.summary = admitted;
@@ -484,7 +534,15 @@ impl Goals {
                 }
                 let mut summary = goal.summary.clone();
                 summary.state = GoalState::Closed;
-                if let Err(error) = persist_summary(self.store.as_ref(), owner, &summary) {
+                let mut input = goal.input_receipt().cloned();
+                if let Some(receipt) = &mut input
+                    && receipt.state == InputState::Issued
+                {
+                    receipt.state = InputState::Discarded;
+                }
+                if let Err(error) =
+                    persist_summary(self.store.as_ref(), owner, &summary, input.as_ref())
+                {
                     return persistence_error(error);
                 }
                 goal.discard_unstarted_input();
@@ -579,8 +637,9 @@ fn persist_summary(
     store: Option<&Store>,
     owner: libc::uid_t,
     summary: &GoalSummary,
+    input: Option<&InputReceipt>,
 ) -> io::Result<()> {
-    store.map_or(Ok(()), |store| store.update(owner, summary))
+    store.map_or(Ok(()), |store| store.update(owner, summary, input))
 }
 
 fn persist_outcome(store: Option<&Store>, goal: &Goal) -> io::Result<()> {
@@ -590,6 +649,7 @@ fn persist_outcome(store: Option<&Store>, goal: &Goal) -> io::Result<()> {
             &goal.summary,
             goal.output.as_deref(),
             goal.usage,
+            goal.input_receipt(),
         )
     })
 }

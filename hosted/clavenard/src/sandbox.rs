@@ -77,6 +77,13 @@ pub struct InputGrant {
 }
 
 impl InputGrant {
+    pub fn restored(receipt: InputReceipt) -> Self {
+        Self {
+            sealed: None,
+            receipt,
+        }
+    }
+
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() > MAX_INPUT_BYTES {
             return Err(io::Error::new(

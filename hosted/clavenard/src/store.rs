@@ -3,7 +3,7 @@
 use crate::cgroup::ResourceUsage;
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
-use crate::sandbox::OUTPUT_LIMIT;
+use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use rusqlite::{Connection, OpenFlags, params};
 use std::fs::File;
 use std::io;
@@ -11,11 +11,12 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
     pub output: Option<Vec<u8>>,
+    pub input: Option<InputReceipt>,
     pub usage: Option<ResourceUsage>,
 }
 
@@ -50,7 +51,9 @@ impl Store {
     pub fn load(&self, owner: libc::uid_t) -> io::Result<Vec<StoredGoal>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id, owner, summary, output, usage FROM goals ORDER BY id LIMIT ?1")
+            .prepare(
+                "SELECT id, owner, summary, output, usage, input FROM goals ORDER BY id LIMIT ?1",
+            )
             .map_err(io::Error::other)?;
         let mut rows = statement
             .query(params![(MAX_GOALS + 1) as i64])
@@ -84,9 +87,25 @@ impl Store {
                     "invalid stored worker outcome",
                 ));
             }
+            let input_json: Option<String> = row.get(5).map_err(io::Error::other)?;
+            let input: Option<InputReceipt> = input_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?;
+            if input.as_ref().is_some_and(|receipt| {
+                usize::from(receipt.bytes) > MAX_INPUT_BYTES
+                    || receipt.sha256.len() != 64
+                    || crate::protocol::decode_hex(&receipt.sha256, 32).is_none()
+            }) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid stored input receipt",
+                ));
+            }
             goals.push(StoredGoal {
                 summary,
                 output,
+                input,
                 usage,
             });
         }
@@ -101,12 +120,22 @@ impl Store {
         )
     }
 
-    pub fn update(&self, owner: libc::uid_t, summary: &GoalSummary) -> io::Result<()> {
-        self.write(
-            "UPDATE goals SET summary=?3 WHERE id=?1 AND owner=?2",
-            owner,
-            summary,
-        )
+    pub fn update(
+        &self,
+        owner: libc::uid_t,
+        summary: &GoalSummary,
+        input: Option<&InputReceipt>,
+    ) -> io::Result<()> {
+        let text = serde_json::to_string(summary)?;
+        let input = input.map(serde_json::to_string).transpose()?;
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE goals SET summary=?3, input=?4 WHERE id=?1 AND owner=?2",
+                params![summary.id.as_str(), owner, text, input],
+            )
+            .map_err(io::Error::other)?;
+        verify_change(changed)
     }
 
     pub fn finish(
@@ -115,14 +144,16 @@ impl Store {
         summary: &GoalSummary,
         stdout: Option<&[u8]>,
         usage: Option<ResourceUsage>,
+        input: Option<&InputReceipt>,
     ) -> io::Result<()> {
         let text = serde_json::to_string(summary)?;
+        let input = input.map(serde_json::to_string).transpose()?;
         let usage = usage.as_ref().map(serde_json::to_string).transpose()?;
         let changed = self
             .connection
             .execute(
-                "UPDATE goals SET summary=?3, output=?4, usage=?5 WHERE id=?1 AND owner=?2",
-                params![summary.id.as_str(), owner, text, stdout, usage],
+                "UPDATE goals SET summary=?3, output=?4, usage=?5, input=?6 WHERE id=?1 AND owner=?2",
+                params![summary.id.as_str(), owner, text, stdout, usage, input],
             )
             .map_err(io::Error::other)?;
         verify_change(changed)
@@ -156,7 +187,13 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
         (APPLICATION_ID, SCHEMA_VERSION) => Ok(()),
         (APPLICATION_ID, 1) => {
             let tx = connection.transaction()?;
-            tx.execute_batch("ALTER TABLE goals ADD COLUMN output BLOB; ALTER TABLE goals ADD COLUMN usage TEXT;")?;
+            tx.execute_batch("ALTER TABLE goals ADD COLUMN output BLOB; ALTER TABLE goals ADD COLUMN usage TEXT; ALTER TABLE goals ADD COLUMN input TEXT;")?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()
+        }
+        (APPLICATION_ID, 2) => {
+            let tx = connection.transaction()?;
+            tx.execute_batch("ALTER TABLE goals ADD COLUMN input TEXT;")?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()
         }
@@ -173,7 +210,8 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
                 owner INTEGER NOT NULL,
                 summary TEXT NOT NULL,
                 output BLOB,
-                usage TEXT
+                usage TEXT,
+                input TEXT
             ) STRICT;",
             )?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;

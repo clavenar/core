@@ -147,7 +147,25 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 3)
+
+    def test_only_the_input_receipt_survives_restart(self):
+        state = self.runtime / "state"
+        payload = b"read-only owner snapshot"
+        with serve(self.runtime, "--state", state):
+            goal_id = create(self.runtime)
+            issued = require(self.runtime, "goal-grant-input", "goal-input", id=goal_id, data_hex=payload.hex())
+        with serve(self.runtime, "--state", state):
+            receipt = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)["input"]
+            self.assertEqual(receipt, issued["input"] | {"state": "discarded"})
+            denied = require(self.runtime, "goal-start", "error", id=goal_id)
+            self.assertIn("issue the input grant again", denied["message"])
+            self.assertEqual(require(self.runtime, "goal-grant-input", "goal-input", id=goal_id,
+                                     data_hex=payload.hex()), issued)
+            require(self.runtime, "goal-revoke-input", "goal-input", id=goal_id)
+        with serve(self.runtime, "--state", state):
+            receipt = require(self.runtime, "goal-input-status", "goal-input", id=goal_id)["input"]
+            self.assertEqual(receipt, issued["input"] | {"state": "revoked"})
 
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
