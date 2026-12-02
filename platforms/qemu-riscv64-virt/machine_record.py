@@ -10,7 +10,7 @@ import socket
 import sqlite3
 import stat
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep, time_ns
+from time import monotonic, monotonic_ns, sleep, time_ns
 from uuid import uuid4
 
 from machine_account import accounting
@@ -19,6 +19,7 @@ from machine_resources import recover_group
 
 class MachineRecord:
     def __init__(self, directory, architecture, accelerator, lease_ms):
+        self.started_ns = monotonic_ns()
         self.directory = Path(directory).absolute()
         self.directory.mkdir(mode=0o700)
         self.lock = (self.directory / "lease.lock").open("xb")
@@ -40,7 +41,8 @@ class MachineRecord:
         self.data = data
 
     def finish(self, state, code):
-        self.update(state, exit_status=code, finished_unix_ns=time_ns())
+        self.update(state, exit_status=code, finished_unix_ns=time_ns(),
+                    lease_elapsed_ns=monotonic_ns() - self.started_ns)
 
 
 ACTIVE = {"starting", "booting", "running"}
