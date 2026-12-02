@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "clavenar-kernel"
-version = "0.5.120"
+version = "0.5.121"
 dependencies = [
  "clavenar-kernel-portable",
  "clv-abi",
@@ -139,6 +139,7 @@ dependencies = [
 name = "clavenard"
 version = "0.1.0"
 dependencies = [
+ "clv-wasm",
  "libc",
  "rusqlite",
  "serde",

@@ -3,8 +3,10 @@ name = "clavenard"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "clavenard"
 
 [dependencies]
+clv-wasm = { path = "../../crates/clv-wasm" }
 libc = "0.2"
 rusqlite = { version = "0.39", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
