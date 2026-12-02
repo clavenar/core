@@ -379,12 +379,15 @@ def run_experiment(options, report, trials, bundles, module, boots, source):
                 raise ValueError("the experiment already has a completed report")
         else:
             write_record(directory, "plan.json", json.dumps(identity, sort_keys=True).encode())
+        approved = report.copy()
         report.update(execute(trials, bundles, module, directory, options.workers, options.resources, boots, source))
         if report.get("measured_resources") is True:
             report["repeated_measurements"] = repeated_measurements(report["trials"])
         encoded = report_bytes(report)
+        report_pin = sha256(encoded).hexdigest()
+        verify_report(report, report_pin, approved, trials, boots, source)
         write_record(directory, "report.json", encoded)
-        report["report_sha256"] = sha256(encoded).hexdigest()
+        report["report_sha256"] = report_pin
 
 
 def load_report(path, expected):
