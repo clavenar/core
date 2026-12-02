@@ -1319,6 +1319,22 @@ def check_egress_denial(host, guest, log, *, operation, policy="guest-only",
     return budget
 
 
+def check_offline_native_checkpoint(host, guest, journal):
+    blank = journal.read_bytes()
+    commands = (
+        ("goal create --egress offline --allow-mcp-call --reply-bytes 24", b"goal created"),
+        ("agent run --checkpoint hello --mcp-call", b"native MCP checkpoint denied by offline egress policy"),
+        ("goal audit --egress", b"operation=mcp-call denied=offline caller=shell"),
+        ("goal budget", b"available=24 reserved=0 spent=0"),
+        ("goal close", b"goal closed"),
+    )
+    for command, expected in commands:
+        if expected not in guest_command(guest, command):
+            raise RuntimeError(f"Unexpected offline checkpoint result after {command!r}")
+    if journal.read_bytes() != blank or select([host], [], [], 0.1)[0]:
+        raise RuntimeError("The refused native checkpoint changed its journal or transmitted a frame")
+
+
 def check_offline_token_admission(host, guest):
     created = guest_command(guest, "goal create --egress offline --allow-mcp-call --reply-bytes 24")
     if b"goal created" not in created:
@@ -3099,14 +3115,20 @@ def check_tls(*, mcp_operation=None, profile=default_https, secondary=None, extr
 
         if smoke:
             wrong_name = leaf("wrong-name", "other.clavenar.test", "fixture", 2)
+            checkpoint = files / "offline-checkpoint.img"
+            checkpoint.write_bytes(b"CLVCHK01".ljust(3 * 512, b"\0"))
+            disk = ("-drive", f"file={checkpoint},format=raw,if=none,id=checkpoint,cache=writeback",
+                    "-device", block_device("checkpoint", 0))
+
             def verify_policy_and_peer(host, guest, log):
                 check_offline_token_admission(host, guest)
+                check_offline_native_checkpoint(host, guest, checkpoint)
                 for policy in ("offline", "guest-only"):
                     for operation in ("https-probe", "mcp-init", "mcp-list", "mcp-call"):
                         check_egress_denial(host, guest, log, operation=operation, policy=policy, tx_limit=32768)
                 check_tls_peer(host, guest, log, credentials=valid, case="complete")
 
-            boot(image, extra_args=system_rng + rtc(now), verify=verify_policy_and_peer)
+            boot(image, extra_args=system_rng + rtc(now) + disk, verify=verify_policy_and_peer)
             boot(image, extra_args=system_rng + rtc(now),
                  verify=partial(check_tls_peer, credentials=wrong_name, case="rejected"))
             print("Host verified native DNS, an authenticated HTTPS response and a rejected peer name",
