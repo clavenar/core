@@ -138,4 +138,5 @@ goal_create_layouts! {
     goal_create_v5(5, 120),
     goal_create_v6(6, 128),
     goal_create_v7(7, 136),
+    goal_create_v8(8, 208),
 }
