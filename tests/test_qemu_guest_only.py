@@ -4006,10 +4006,14 @@ class GuestOnlyShellTest(unittest.TestCase):
                 self.expect_line("cat /final-b.txt", b"beta")
                 self.expect_line("cat /next-a.txt", b"cannot open path")
                 self.expect_line("cat /next-b.txt", b"cannot open path")
+                self.expect_line("goal status --durable",
+                                 b"journal_state=writable invalid_slot_sector=0x0000000000000003")
                 self.review_durable_pair(sources, targets)
                 committed = self.expect_line("goal commit", b"\x1b[32mrename committed\x1b[0m")
                 retry = re.search(rb"durable commit (generation=0x0+2 checksum=0x[0-9a-f]+)", committed)
                 self.assertIsNotNone(retry, committed)
+                report = self.expect_line("goal status --durable", b"journal_state=writable")
+                self.assertNotIn(b"invalid_slot_sector=", report)
 
             with self.boot_shell(journal, read_only=True) as boot:
                 self.assertIn(b"durable rename recovered " + retry[1], boot.splitlines())

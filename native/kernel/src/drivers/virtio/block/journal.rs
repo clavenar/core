@@ -330,6 +330,9 @@ impl Journal {
         }
         let sector_count = self.format.slot_sectors();
         if append.offset == sector_count {
+            if self.invalid_slot_sector == Some(append.record.sector) {
+                self.invalid_slot_sector = None;
+            }
             self.latest = Some(append.record);
             return Poll::Ready(JournalUpdate::Flushed(append.record));
         }
