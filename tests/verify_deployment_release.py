@@ -76,6 +76,22 @@ def check_identity(hosted, manifest_sha256, rv64, amd64, expected_revision=None,
             "publication_backup": publication_backup, "native": identities}
 
 
+def verify_policy_receipts(report, options):
+    from verify_native_policy import qualify
+
+    cases = report["native_policy_cases_sha256"]
+    if cases is None or report["abi_source_sha256"] is None:
+        raise ValueError("policy qualification requires measured ABI and case inputs in the deployment")
+    measured = qualify(((Path(path), pin) for path, pin in options.policy_receipt),
+                       revision=report["revision"], require_kvm=options.require_policy_kvm,
+                       expected_cases=cases)
+    if (measured["core_version"] != report["core_version"]
+            or measured["abi_version"] != report["core_abi_version"]
+            or measured["abi_source_sha256"] != report["abi_source_sha256"]):
+        raise ValueError("policy evidence differs from the measured deployment")
+    return measured
+
+
 def verify_firmware(report, result_sha256, options):
     amd64 = report["native"]["amd64"]
     command = [sys.executable, "-B", ROOT / "tests/verify_amd64_media.py", options.amd64_bundle,
@@ -303,6 +319,9 @@ def main():
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--require-reproducible", action="store_true", help="require independent rebuild evidence from all three packages")
     parser.add_argument("--revision")
+    parser.add_argument("--policy-receipt", metavar=("FILE", "SHA256"), nargs=2, action="append",
+                        help="bind qualified native policy evidence to this deployment")
+    parser.add_argument("--require-policy-kvm", action="store_true", help="require an AMD64 KVM policy receipt")
     parser.add_argument("--core-version")
     parser.add_argument("--bubblewrap", type=Path, help="execute all three platforms after checking identity")
     from native_tap import tap_name
@@ -322,6 +341,8 @@ def main():
     parser.add_argument("--file-experiment", action="store_true", help="compare native word-count trials from the approved firmware archive")
     parser.add_argument("--experiment-resources", action="store_true", help="include delegated cgroup usage in the file trials")
     options = parser.parse_args()
+    if options.require_policy_kvm and not options.policy_receipt:
+        parser.error("--require-policy-kvm requires --policy-receipt")
     if options.qualify_standalone:
         if not (options.revision and options.rv64_sha256 and options.amd64_sha256
                 and options.native_tap and options.bubblewrap):
@@ -358,6 +379,8 @@ def main():
                                 options.revision, options.core_version,
                                 rv64_pin=options.rv64_sha256, amd64_pin=options.amd64_sha256,
                                 require_reproducible=options.require_reproducible)
+        if options.policy_receipt:
+            report["native_policy"] = verify_policy_receipts(report, options)
         if options.qualify_standalone:
             check_standalone_inputs(report)
         if options.bubblewrap is not None:
