@@ -5,6 +5,7 @@ use crate::cgroup::{MAX_CPU_MS, ResourceUsage};
 use crate::definitions::{DefinitionPin, Definitions, Provider};
 use crate::ledger::{self, Dispatch, EffectState, ReserveError};
 use crate::protocol::{ErrorCode, Operation, Reply};
+use crate::publication::{PublicationRoot, valid_target};
 use crate::sandbox::InputReceipt;
 use crate::sandbox::InputState;
 use crate::sandbox::{Completion, MAX_WALL_MS, Run, Sandbox, WorkerWait};
@@ -136,6 +137,7 @@ pub struct Goals {
     store: Option<Store>,
     definitions: Definitions,
     broker: Option<Broker>,
+    publication: Option<PublicationRoot>,
     active_effect: Option<ActiveEffect>,
 }
 
@@ -145,6 +147,7 @@ impl Goals {
         store: Option<Store>,
         definitions: Definitions,
         broker: Option<Broker>,
+        publication: Option<PublicationRoot>,
         owner: libc::uid_t,
     ) -> io::Result<Self> {
         let mut goals = BTreeMap::new();
@@ -187,6 +190,7 @@ impl Goals {
             store,
             definitions,
             broker,
+            publication,
             active_effect: None,
         })
     }
@@ -291,6 +295,7 @@ impl Goals {
             Operation::Features {} => Reply::Features {
                 backend: "linux".into(),
                 persistent_goals: self.store.is_some(),
+                publication: self.publication.is_some(),
                 sandbox: self.sandbox.as_ref().map(Sandbox::info),
             },
             Operation::GoalCancel { id } => self.cancel(owner, &id),
@@ -303,6 +308,8 @@ impl Goals {
             Operation::Definitions {} => Reply::Definitions {
                 agents: self.definitions.list(),
             },
+            Operation::PublicationStage { id, target } => self.stage_publication(owner, id, target),
+            Operation::PublicationStatus { id } => self.publication_status(owner, id),
             Operation::ToolReserve {
                 id,
                 request_id,
@@ -335,6 +342,76 @@ impl Goals {
             Operation::GoalForget { id } => self.forget(owner, id),
             Operation::GoalList {} => self.list(owner),
             Operation::GoalStatus { id } => self.status(owner, &id),
+        }
+    }
+
+    fn stage_publication(&self, owner: libc::uid_t, id: GoalId, target: String) -> Reply {
+        let Some(goal) = self.goals.get(&id).filter(|goal| goal.owner == owner) else {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        };
+        if !valid_target(&target) {
+            return Reply::error(
+                ErrorCode::InvalidRequest,
+                "expected a single publication filename",
+            );
+        }
+        let (Some(root), Some(store)) = (&self.publication, &self.store) else {
+            return Reply::error(
+                ErrorCode::Unavailable,
+                "this daemon has no private publication directory",
+            );
+        };
+        let Some(output) = goal
+            .output
+            .as_deref()
+            .filter(|_| goal.summary.state == GoalState::Succeeded)
+        else {
+            return Reply::error(
+                ErrorCode::InvalidState,
+                "the goal must have a successful captured result",
+            );
+        };
+        let receipt = match root.review(id, target, output) {
+            Ok(receipt) => receipt,
+            Err(error) => return publication_error(error),
+        };
+        match store.publication(&receipt.scope.id) {
+            Ok(Some(previous)) if previous == receipt => {
+                return Reply::Publication { receipt: previous };
+            }
+            Ok(Some(_)) => {
+                return Reply::error(
+                    ErrorCode::Conflict,
+                    "the goal already has a staged publication",
+                );
+            }
+            Ok(None) => {}
+            Err(error) => return publication_error(error),
+        }
+        match root.exists(&receipt.scope.target) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Reply::error(ErrorCode::Conflict, "the publication filename exists");
+            }
+            Err(error) => return publication_error(error),
+        }
+        match store.stage_publication(&receipt) {
+            Ok(()) => Reply::Publication { receipt },
+            Err(error) => publication_error(error),
+        }
+    }
+
+    fn publication_status(&self, owner: libc::uid_t, id: GoalId) -> Reply {
+        if self.goals.get(&id).is_none_or(|goal| goal.owner != owner) {
+            return Reply::error(ErrorCode::NotFound, "goal does not exist");
+        }
+        let Some(store) = &self.store else {
+            return Reply::error(ErrorCode::Unavailable, "publication needs durable state");
+        };
+        match store.publication(&id) {
+            Ok(Some(receipt)) => Reply::Publication { receipt },
+            Ok(None) => Reply::error(ErrorCode::NotFound, "the goal has no staged publication"),
+            Err(error) => publication_error(error),
         }
     }
 
@@ -1227,6 +1304,11 @@ fn reservation_error(error: ReserveError) -> Reply {
         }
         ReserveError::Storage(error) => persistence_error(error),
     }
+}
+
+fn publication_error(error: io::Error) -> Reply {
+    eprintln!("clavenard publication: {error}");
+    Reply::error(ErrorCode::Unavailable, "could not record the publication")
 }
 
 fn persistence_error(error: io::Error) -> Reply {

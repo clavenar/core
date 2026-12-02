@@ -151,7 +151,7 @@ class ControlPlaneTest(unittest.TestCase):
         with serve(self.runtime, "--state", state):
             self.assertEqual(require(self.runtime, "goal-status", "goal", id=goal_id)["goal"], summary)
         with sqlite3.connect(path) as database:
-            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(database.execute("PRAGMA user_version").fetchone()[0], 8)
 
     def test_only_the_input_receipt_survives_restart(self):
         state = self.runtime / "state"
@@ -690,7 +690,7 @@ class SandboxTest(unittest.TestCase):
         directory = self.enterContext(TemporaryDirectory(prefix="clv-worker-"))
         self.runtime = Path(directory)
 
-    def start_profile(self, argument):
+    def start_profile(self, argument, *options):
         profile = self.runtime / "profile.json"
         profile.write_text(json.dumps({
             "version": 1,
@@ -698,7 +698,32 @@ class SandboxTest(unittest.TestCase):
             "worker": {"file": str(self.worker), "sha256": self.worker_pin},
             "arguments": [argument],
         }))
-        self.enterContext(serve(self.runtime, "--sandbox", profile))
+        self.enterContext(serve(self.runtime, "--sandbox", profile, *options))
+
+    def test_staged_publication_binds_output_and_keeps_the_destination_empty(self):
+        exports = self.runtime / "exports"
+        self.start_profile("binary", "--state", self.runtime / "state", "--publish-dir", exports)
+        self.assertTrue(require(self.runtime, "features", "features")["publication"])
+        goal_id = create(self.runtime)
+        self.assertEqual(require(self.runtime, "publication-stage", "error", id=goal_id,
+                                 target="note.bin")["code"], "invalid-state")
+        require(self.runtime, "goal-start", "goal", id=goal_id)
+        self.assertEqual(await_outcome(self.runtime, goal_id)["state"], "succeeded")
+        self.assertEqual(require(self.runtime, "publication-stage", "error", id=goal_id,
+                                 target="../outside")["code"], "invalid-request")
+        occupied = exports / "occupied.bin"
+        occupied.symlink_to(self.runtime / "never-created")
+        self.assertEqual(require(self.runtime, "publication-stage", "error", id=goal_id,
+                                 target=occupied.name)["code"], "conflict")
+        staged = require(self.runtime, "publication-stage", "publication", id=goal_id, target="note.bin")
+        receipt = staged["receipt"]
+        self.assertEqual(receipt["scope"]["output_sha256"], sha256(b"\0\xff\n").hexdigest())
+        self.assertEqual(receipt["scope"]["bytes"], 3)
+        self.assertEqual(receipt["state"], "staged")
+        self.assertEqual(require(self.runtime, "publication-stage", "publication", id=goal_id,
+                                 target="note.bin"), staged)
+        self.assertEqual(require(self.runtime, "publication-status", "publication", id=goal_id), staged)
+        self.assertFalse((exports / "note.bin").exists())
 
     def test_worker_reads_only_the_sealed_input(self):
         self.start_profile("input")

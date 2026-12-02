@@ -1,0 +1,175 @@
+//! Stage an owned worker result for review against one private publication directory.
+
+use crate::goals::GoalId;
+use crate::local::{ensure_private_directory, lock_directory};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+
+pub const CREATE_LEDGER: &str = "CREATE TABLE publications (
+    goal_id TEXT PRIMARY KEY NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    receipt TEXT NOT NULL
+) STRICT;";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryIdentity {
+    device: u64,
+    inode: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewScope {
+    pub id: GoalId,
+    pub target: String,
+    pub directory: DirectoryIdentity,
+    pub output_sha256: String,
+    pub bytes: u16,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PublicationState {
+    Staged,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    pub scope: ReviewScope,
+    pub review_sha256: String,
+    pub state: PublicationState,
+}
+
+impl Publication {
+    pub fn validates(&self, id: &GoalId) -> io::Result<bool> {
+        Ok(&self.scope.id == id
+            && valid_target(&self.scope.target)
+            && self.review_sha256 == review_sha256(&self.scope)?)
+    }
+}
+
+pub struct PublicationRoot {
+    directory: File,
+    identity: DirectoryIdentity,
+    _lock: File,
+}
+
+impl PublicationRoot {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        ensure_private_directory(path)?;
+        let lock = lock_directory(path, ".publication.lock")?;
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        let info = directory.metadata()?;
+        let identity = DirectoryIdentity {
+            device: info.dev(),
+            inode: info.ino(),
+        };
+        Ok(Self {
+            directory,
+            identity,
+            _lock: lock,
+        })
+    }
+
+    pub fn review(&self, id: GoalId, target: String, output: &[u8]) -> io::Result<Publication> {
+        let scope = ReviewScope {
+            id,
+            target,
+            directory: self.identity.clone(),
+            output_sha256: format!("{:x}", Sha256::digest(output)),
+            bytes: u16::try_from(output.len()).map_err(io::Error::other)?,
+        };
+        Ok(Publication {
+            review_sha256: review_sha256(&scope)?,
+            scope,
+            state: PublicationState::Staged,
+        })
+    }
+
+    pub fn exists(&self, target: &str) -> io::Result<bool> {
+        let name = CString::new(target).map_err(io::Error::other)?;
+        let mut info = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: name is terminated and the opened directory and output buffer remain valid.
+        let result = unsafe {
+            libc::fstatat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                info.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        match result {
+            0 => Ok(true),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::NotFound {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+}
+
+pub fn valid_target(name: &str) -> bool {
+    name.len() <= 48
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9'))
+        && name.bytes().all(|byte| {
+            matches!(byte,
+            b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-')
+        })
+}
+
+fn review_sha256(scope: &ReviewScope) -> io::Result<String> {
+    let mut digest = Sha256::new();
+    digest.update(b"clavenar-publication-create-v1\0");
+    digest.update(serde_json::to_vec(scope)?);
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+pub fn insert(database: &Connection, receipt: &Publication) -> io::Result<()> {
+    let text = serde_json::to_string(receipt)?;
+    database
+        .execute(
+            "INSERT INTO publications(goal_id,receipt) VALUES (?1,?2)",
+            params![receipt.scope.id.as_str(), text],
+        )
+        .map_err(io::Error::other)?;
+    Ok(())
+}
+
+pub fn get(database: &Connection, id: &GoalId) -> io::Result<Option<Publication>> {
+    let text: Option<String> = database
+        .query_row(
+            "SELECT receipt FROM publications WHERE goal_id=?1",
+            [id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    let Some(text) = text else { return Ok(None) };
+    let receipt: Publication = serde_json::from_str(&text)?;
+    if !receipt.validates(id)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid staged publication",
+        ));
+    }
+    Ok(Some(receipt))
+}

@@ -7,6 +7,7 @@ mod linux_elf;
 mod local;
 mod protocol;
 
+mod publication;
 mod sandbox;
 mod seccomp;
 mod signals;
@@ -23,7 +24,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE]
+const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
        clavenard goal ABSOLUTE_RUNTIME_DIR create NAME [--timeout-ms N] [--cpu-ms N] [--definition NAME --definition-sha256 HASH]
        clavenard goal ABSOLUTE_RUNTIME_DIR <status|close|forget|start|cancel|result|usage|input-status|revoke-input> ID
@@ -34,6 +35,8 @@ const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--sandbox PROF
        clavenard tool ABSOLUTE_RUNTIME_DIR reserve GOAL REQUEST PLAN
        clavenard tool ABSOLUTE_RUNTIME_DIR budget GOAL
        clavenard tool ABSOLUTE_RUNTIME_DIR <dispatch|status|cancel> GOAL REQUEST
+       clavenard publication ABSOLUTE_RUNTIME_DIR stage GOAL TARGET
+       clavenard publication ABSOLUTE_RUNTIME_DIR status GOAL
        clavenard goal ABSOLUTE_RUNTIME_DIR list";
 
 fn goal_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
@@ -168,6 +171,24 @@ fn tool_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation>
     }
 }
 
+fn publication_operation(args: impl Iterator<Item = OsString>) -> io::Result<Operation> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    let args = args
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid())?;
+    match args.as_slice() {
+        [verb, goal, target] if verb == "stage" => Ok(Operation::PublicationStage {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+            target: target.clone(),
+        }),
+        [verb, goal] if verb == "status" => Ok(Operation::PublicationStatus {
+            id: GoalId::try_from(goal.clone()).map_err(|_| invalid())?,
+        }),
+        _ => Err(invalid()),
+    }
+}
+
 fn display(response: protocol::Response) -> io::Result<ExitCode> {
     let mut output = io::stdout().lock();
     serde_json::to_writer(&mut output, &response)?;
@@ -196,6 +217,7 @@ fn run() -> io::Result<ExitCode> {
             let mut state = None;
             let mut agents = None;
             let mut broker = None;
+            let mut publish_dir = None;
             while let Some(flag) = args.next() {
                 let Some(path) = args.next().map(PathBuf::from) else {
                     return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
@@ -205,6 +227,7 @@ fn run() -> io::Result<ExitCode> {
                     Some("--state") if state.is_none() => state = Some(path),
                     Some("--agents") if agents.is_none() => agents = Some(path),
                     Some("--broker") if broker.is_none() => broker = Some(path),
+                    Some("--publish-dir") if publish_dir.is_none() => publish_dir = Some(path),
                     _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
                 }
             }
@@ -214,11 +237,13 @@ fn run() -> io::Result<ExitCode> {
                 state.as_deref(),
                 agents.as_deref(),
                 broker.as_deref(),
+                publish_dir.as_deref(),
             )?;
             return Ok(ExitCode::SUCCESS);
         }
         Some("definitions") if args.next().is_none() => Operation::Definitions {},
         Some("features") if args.next().is_none() => Operation::Features {},
+        Some("publication") => publication_operation(args)?,
         Some("tool") => tool_operation(args)?,
         Some("model") => model_operation(args)?,
         Some("goal") => goal_operation(args)?,

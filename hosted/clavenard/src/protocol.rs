@@ -4,6 +4,7 @@ use crate::cgroup::ResourceUsage;
 use crate::definitions::{DefinitionInfo, DefinitionPin};
 use crate::goals::{GoalId, GoalSummary};
 use crate::ledger::{ModelBudget, Reservation};
+use crate::publication::Publication;
 use crate::sandbox::{InputReceipt, SandboxInfo};
 use crate::tool_ledger::{ToolBudget, ToolReceipt};
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,13 @@ pub struct Request {
 pub enum Operation {
     Features {},
     Definitions {},
+    PublicationStage {
+        id: GoalId,
+        target: String,
+    },
+    PublicationStatus {
+        id: GoalId,
+    },
     ToolReserve {
         id: GoalId,
         request_id: String,
@@ -120,6 +128,8 @@ pub enum Reply {
         backend: String,
         #[serde(default)]
         persistent_goals: bool,
+        #[serde(default)]
+        publication: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sandbox: Option<SandboxInfo>,
     },
@@ -129,6 +139,9 @@ pub enum Reply {
     ModelBudget {
         id: GoalId,
         budget: ModelBudget,
+    },
+    Publication {
+        receipt: Publication,
     },
     ToolBudget {
         id: GoalId,

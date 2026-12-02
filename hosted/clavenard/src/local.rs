@@ -4,6 +4,7 @@ use crate::broker::Broker;
 use crate::definitions::Definitions;
 use crate::goals::Goals;
 use crate::protocol::{self, ErrorCode, Operation, Reply, Request, Response, VERSION};
+use crate::publication::PublicationRoot;
 use crate::sandbox::Sandbox;
 use crate::signals::{ClientWait, Shutdown, Wake};
 use crate::store::Store;
@@ -25,6 +26,7 @@ pub fn serve(
     state: Option<&Path>,
     agents: Option<&Path>,
     broker: Option<&Path>,
+    publish_dir: Option<&Path>,
 ) -> io::Result<()> {
     ensure_private_directory(runtime)?;
     let shutdown = Shutdown::register()?;
@@ -35,7 +37,21 @@ pub fn serve(
         .transpose()?
         .unwrap_or_default();
     let broker = broker.map(Broker::load).transpose()?;
-    let mut goals = Goals::new(sandbox, store, definitions, broker, effective_uid())?;
+    if publish_dir.is_some() && store.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "publication needs durable state",
+        ));
+    }
+    let publication = publish_dir.map(PublicationRoot::open).transpose()?;
+    let mut goals = Goals::new(
+        sandbox,
+        store,
+        definitions,
+        broker,
+        publication,
+        effective_uid(),
+    )?;
     let endpoint = Endpoint::bind(runtime)?;
     let mut clients: Vec<Client> = Vec::new();
 

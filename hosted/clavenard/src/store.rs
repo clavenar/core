@@ -5,6 +5,7 @@ use crate::definitions::ModelResult;
 use crate::goals::{GoalId, GoalState, GoalSummary, MAX_GOALS};
 use crate::ledger::{self, Dispatch, ModelBudget, Reservation, ReserveError};
 use crate::local::{ensure_private_directory, lock_directory, open_private_file};
+use crate::publication::{self, Publication};
 use crate::sandbox::{InputReceipt, MAX_INPUT_BYTES, OUTPUT_LIMIT};
 use crate::tool_ledger::{self, ToolBudget, ToolReceipt, ToolResult};
 use rusqlite::{Connection, OpenFlags, params};
@@ -14,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"CLV1");
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 
 pub struct StoredGoal {
     pub summary: GoalSummary,
@@ -267,6 +268,14 @@ impl Store {
         ledger::has_operations(&self.connection, goal)
     }
 
+    pub fn stage_publication(&self, receipt: &Publication) -> io::Result<()> {
+        publication::insert(&self.connection, receipt)
+    }
+
+    pub fn publication(&self, id: &GoalId) -> io::Result<Option<Publication>> {
+        publication::get(&self.connection, id)
+    }
+
     pub fn remove(&self, owner: libc::uid_t, id: &GoalId) -> io::Result<()> {
         let changed = self
             .connection
@@ -294,7 +303,7 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     if (identity, version) == (APPLICATION_ID, SCHEMA_VERSION) {
         return Ok(());
     }
-    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=6)) {
+    if !matches!((identity, version), (0, 0) | (APPLICATION_ID, 1..=7)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
 
@@ -329,9 +338,10 @@ fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
     }
     if version < 6 {
         tx.execute_batch(tool_ledger::CREATE_LEDGER)?;
-    } else {
+    } else if version == 6 {
         tx.execute_batch("ALTER TABLE tool_operations ADD COLUMN result TEXT;")?;
     }
+    tx.execute_batch(publication::CREATE_LEDGER)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
