@@ -223,6 +223,25 @@ def verify_firmware(report, result_sha256, options):
     return observed
 
 
+def measure_native_devices(report, options):
+    from verify_native_device_io import verify
+
+    samples = []
+    for arch, directory in (("rv64", options.rv64_bundle), ("amd64", options.amd64_bundle)):
+        boot = report["native"][arch]
+        accelerators = ("tcg", "kvm") if arch == "amd64" and options.kvm else ("tcg",)
+        for accelerator in accelerators:
+            result = verify(directory, boot["manifest_sha256"], accelerator)
+            if (result["revision"] != report["revision"] or result["core_version"] != report["core_version"]
+                    or result["abi_version"] != report["core_abi_version"]
+                    or result["abi_source_sha256"] != report["abi_source_sha256"]
+                    or result["kernel_sha256"] != boot["kernel_sha256"]
+                    or result["initrd_sha256"] != boot["initrd_sha256"]):
+                raise ValueError("native device measurements differ from the approved deployment")
+            samples.append(result)
+    return samples
+
+
 def verify_native_recovery(report, options):
     pins = {arch: entry["manifest_sha256"] for arch, entry in report["native"].items()}
     command = [sys.executable, "-B", ROOT / "tests/verify_native_pair.py", options.rv64_bundle,
@@ -448,6 +467,8 @@ def main():
     parser.add_argument("--native-network-receipt", action="append", nargs=2, metavar=("FILE", "SHA256"),
                         help="verify a pinned native network fixture receipt")
     parser.add_argument("--require-network-kvm", action="store_true", help="require AMD64 KVM network receipts")
+    parser.add_argument("--measure-native-devices", action="store_true",
+                        help="measure native journal I/O across the approved QEMU targets")
     options = parser.parse_args()
     if options.require_network_kvm and not options.native_network_receipt:
         parser.error("--require-network-kvm requires --native-network-receipt")
@@ -497,6 +518,8 @@ def main():
                 if (host["git_revision"] != previous["revision"] or host["core_kernel_version"] != previous["core_version"]
                         or host.get("core_abi_version") != previous["abi_version"]):
                     raise ValueError("the previous Hosted and native bundles do not form the same release")
+        if options.measure_native_devices:
+            report["native_device_io"] = measure_native_devices(report, options)
         if options.native_network_receipt:
             report["native_network"] = verify_network_receipts(report, options)
         if options.policy_receipt:
