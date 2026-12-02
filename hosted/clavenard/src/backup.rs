@@ -49,6 +49,12 @@ pub fn verify(source: &Path, expected: &str) -> io::Result<Receipt> {
     Ok(receipt)
 }
 
+pub fn restore(source: &Path, destination: &Path, expected: &str) -> io::Result<Receipt> {
+    let (receipt, bytes) = read_verified(source, expected)?;
+    write_directory(destination, &[(DATABASE, &bytes)])?;
+    Ok(receipt)
+}
+
 fn read_verified(source: &Path, expected: &str) -> io::Result<(Receipt, Vec<u8>)> {
     verify_runtime(source)?;
     let manifest = read_regular(&source.join(MANIFEST), 4096)?;

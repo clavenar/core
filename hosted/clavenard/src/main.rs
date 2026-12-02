@@ -36,6 +36,7 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: clavenard serve ABSOLUTE_RUNTIME_DIR [--config FILE | --sandbox PROFILE | --machine PROFILE] [--state DIRECTORY] [--agents FILE] [--broker FILE] [--publish-dir DIRECTORY]
        clavenard backup STATE_DIRECTORY NEW_BACKUP_DIRECTORY
        clavenard verify-backup DIRECTORY --sha256 HASH
+       clavenard restore DIRECTORY NEW_STATE_DIRECTORY --sha256 HASH
        clavenard inspect-machine PROFILE
        clavenard verify-audit FILE [--sha256 HASH]
        clavenard <features|definitions> ABSOLUTE_RUNTIME_DIR
@@ -439,6 +440,14 @@ fn verify_audit(
     Ok(ExitCode::SUCCESS)
 }
 
+fn parse_snapshot_pin(mut args: impl Iterator<Item = OsString>) -> io::Result<String> {
+    match (args.next(), args.next(), args.next()) {
+        (Some(flag), Some(value), None) if flag == "--sha256" => value.into_string().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))
+}
+
 fn run() -> io::Result<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
@@ -469,12 +478,19 @@ fn run() -> io::Result<ExitCode> {
             println!("{}", serde_json::to_string(&receipt)?);
             return Ok(ExitCode::SUCCESS);
         }
+        Some("restore") => {
+            let current = std::env::current_dir()?;
+            let destination = args
+                .next()
+                .map(|directory| current.join(directory))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?;
+            let expected = parse_snapshot_pin(args)?;
+            let receipt = backup::restore(&current.join(runtime), &destination, &expected)?;
+            println!("{}", serde_json::to_string(&receipt)?);
+            return Ok(ExitCode::SUCCESS);
+        }
         Some("verify-backup") => {
-            let expected = match (args.next(), args.next(), args.next()) {
-                (Some(flag), Some(value), None) if flag == "--sha256" => value.into_string().ok(),
-                _ => None,
-            }
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, USAGE))?;
+            let expected = parse_snapshot_pin(args)?;
             let source = std::env::current_dir()?.join(runtime);
             let receipt = backup::verify(&source, &expected)?;
             println!("{}", serde_json::to_string(&receipt)?);

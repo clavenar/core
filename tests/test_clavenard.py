@@ -847,6 +847,24 @@ class ControlPlaneTest(unittest.TestCase):
         rejected = run(verify[:-1] + ["0" * 64], capture_output=True, timeout=3)
         self.assertIn(b"manifest SHA-256 differs", rejected.stderr)
 
+    def test_restore_copies_the_pinned_ledger_into_a_new_state_directory(self):
+        state = self.runtime / "state"
+        restored = self.runtime / "restored"
+        snapshot = self.runtime / "backup"
+        with serve(self.runtime, "--state", state):
+            goal = create(self.runtime)
+            require(self.runtime, "goal-close", "goal", id=goal)
+            original = require(self.runtime, "goal-audit", "goal-audit", id=goal)
+        saved = run([DAEMON, "backup", state, snapshot], capture_output=True, check=True, timeout=3)
+        receipt = json.loads(saved.stdout)
+        args = [DAEMON, "restore", snapshot, restored, "--sha256", receipt["manifest_sha256"]]
+        result = run(args, capture_output=True, check=True, timeout=3)
+        self.assertEqual(json.loads(result.stdout), receipt)
+        with serve(self.runtime, "--state", restored):
+            self.assertEqual(require(self.runtime, "goal-audit", "goal-audit", id=goal), original)
+        refused = run(args, capture_output=True, timeout=3)
+        self.assertNotEqual(refused.returncode, 0)
+
     def test_request_schema_and_frame_limit(self):
         with serve(self.runtime):
             response = require(self.runtime, "goal-create", "error", name="Forged owner", owner=0)
