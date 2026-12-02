@@ -1230,8 +1230,16 @@ class GuestOnlyShellTest(unittest.TestCase):
 
     def write_protected_file(self):
         prefix = f"write --guest-only {PROTECTED_PATH} "
-        output = self.expect_line(prefix + PROTECTED_TEXT.decode("ascii"), prefix.encode("ascii"))
-        self.assertNotIn(PROTECTED_TEXT, output, "The write echoed protected text")
+        output = self.shell.command(prefix + PROTECTED_TEXT.decode("ascii"))
+        # The boot hello task can print diagnostics between characters of the echo.
+        echo = re.sub(
+            rb"(?:timer|exit) switch task [0-9]+ -> task [0-9]+\r\n"
+            rb"|task 1 user exit status=0x0000000000000000\r\n"
+            rb"|AMD64 user exited status=0 task=1\r\n",
+            b"", output,
+        )
+        self.assertIn(prefix.encode("ascii"), echo.splitlines(), output)
+        self.assertNotIn(PROTECTED_TEXT, echo, "The write echoed protected text")
 
     def expect_protected_cat_notice(self):
         output = self.expect_line(f"cat {PROTECTED_PATH}", b"protected file. Use cat --show-protected.")

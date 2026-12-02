@@ -1497,9 +1497,11 @@ python3 platforms/qemu-riscv64-virt/network_fixture.py netd-restart
 ```
 
 The fixture builds test images in `target/qemu-netd-restart-test` and
-supplies separate transport and TLS samples for each start. Two boots
-stop the service after the authenticated peer receives the HTTPS GET,
-first with a user breakpoint and then with exit status 1.
+exercises service failures, device reset and entropy recovery. Use
+`netd-restart-cleanup` for the HTTPS cleanup checks or
+`netd-restart-entropy` for the held-seed checks. Two boots stop the service
+after the authenticated peer receives the HTTPS GET, first with a user
+breakpoint and then with exit status 1.
 
 Expect `netd restarted` and `HTTPS probe unavailable` for the interrupted
 goal. The fixture matches that goal's transmit balance against the frames
@@ -1538,8 +1540,10 @@ One boot makes `netd` spin after the peer receives the first HTTPS GET.
 the goal during the 250 ms cleanup period. When the service misses that
 deadline, the kernel logs `netd HTTPS cleanup timed out` and restarts
 `netd`. The link stays quiet until a fresh authorized GET succeeds. The
-fixture hangs the service again under an earlier goal deadline. The goal
-is cancelled and the network stays offline after the missed cleanup deadline.
+fixture waits for the replacement's healthy interval, then hangs the
+service under an earlier goal deadline. The goal is cancelled. When the
+cleanup deadline expires, the service restarts again and a fresh authorized
+GET succeeds.
 
 Two boots queue the HTTPS goal's first Ethernet frame and withhold
 observation of its transmit completion. The fixture sees the ARP request
@@ -1567,18 +1571,18 @@ reset and a fresh authorized request succeeds after restart. In the timeout
 case, the driver reports `virtio net reset timed out` at the 500 ms deadline
 and keeps the NIC offline without rebuilding its queues.
 
-The held-seed case runs `cat /hello.txt` while the entropy device is
-waiting. A new HTTPS goal reports unavailable with zero transmitted bytes.
-The fixture releases the seed, sees `netd restarted` and sends a fresh
-authorized request. A separate boot holds the transport seed past the
-500 ms deadline, checks `netd restart unavailable` and reads the file
-again with networking offline.
+The fixture withholds the restart seed after requesting a simulated NIC
+reset. The shell reads `/hello.txt` while entropy is pending. Releasing
+the seed lets `netd` restart and complete a fresh authorized request. In a
+separate boot, a new HTTPS goal reports unavailable with zero transmitted
+bytes while the seed is held. After the 500 ms deadline, the fixture
+checks `netd restart unavailable` and reads the file again.
 
 Two more boots exit the test shell before requesting reset from the frame
 syscall. With the RNG buffer pending and no runnable tasks, the QEMU
 interrupt trace records zero timer interrupts and zero user-mode syscalls
-over 100 ms. Releasing the seed wakes recovery through the PLIC. The
-replacement `netd` answers an Ethernet probe. Withholding the seed past
+over 100 ms. The VirtIO RNG interrupt wakes recovery when the seed arrives.
+The replacement `netd` answers an Ethernet probe. Withholding the seed past
 the 500 ms deadline produces `netd restart unavailable` and `all tasks
 exited`. The fixture checks that the timer and link stay quiet after that
 point.
@@ -7943,13 +7947,15 @@ To check delegation, repeat the two-caller example above with
 The audit shows `denied=no-delegable-file caller=agent`. If `grep` already
 holds a handle when the shell revokes the grant, its next read fails as well.
 
-
 ## Verify native network fixture receipts
 
 Run the private QEMU link fixtures from a clean checkout. Each receipt records
-the Core revision, shared ABI, architecture, accelerator and SHA-256 of every
-kernel the fixture booted. The host records cases after its assertions finish.
-A fixture may build instrumented kernels and use temporary certificates.
+the Core revision, shared ABI, case roster digest, architecture, accelerator
+and SHA-256 of every kernel the fixture booted. The host records cases after
+its assertions finish. A fixture may build instrumented kernels and use
+temporary certificates.
+
+The following example collects the TLS smoke receipts on both TCG targets.
 
 ```sh
 CLV_TEST_ARCH=rv64 python3 -B tests/verify_native_network.py tls-smoke \
@@ -7962,11 +7968,11 @@ sha256sum target/network/tls-smoke-*.json
 Pass each approved receipt and its digest to
 `tests/verify_deployment_release.py --native-network-receipt FILE SHA256`.
 Use the modes listed in [the network roster](../tests/native_network_cases.txt)
-on both TCG targets. Add the AMD64 KVM receipts and `--require-network-kvm`
-to check all three profiles. The verifier checks the receipt pins, coverage
-and shared release identity. The deployment's packaged TLS acceptance uses
-the separately pinned release bundles.
-
+on both TCG targets for full network qualification. Start the loopback MCP
+fixture before collecting the MCP modes. Add an AMD64 KVM receipt for each
+mode and `--require-network-kvm` to check all three profiles. The deployment
+verifier checks the receipt pins, case coverage and shared release identity.
+[Start the loopback MCP fixture](#search-a-host-mcp-fixture)
 
 ## Measure native journal device work
 

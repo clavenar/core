@@ -15,30 +15,26 @@ import network_fixture as fixture
 from boot_bundle import read_limited
 from host_json import decode_json
 from native_policy import source_identity
-from qemu_artifacts import native_network_cases_sha256, valid_policy_case_names
+from qemu_artifacts import valid_policy_case_names
 from verify_native_policy import IDENTITY
 
 CASE_FILE = ROOT / "tests/native_network_cases.txt"
-MATRIX = {("rv64", "tcg"), ("amd64", "tcg"), ("amd64", "kvm")}
+TCG_MATRIX = {("rv64", "tcg"), ("amd64", "tcg")}
+MATRIX = TCG_MATRIX | {("amd64", "kvm")}
 
 
-def required_cases():
+def load_roster():
+    raw = CASE_FILE.read_bytes()
     rows = {mode: [] for mode in fixture.MODES}
-    for line in CASE_FILE.read_text(encoding="ascii").splitlines():
+    for line in raw.decode("ascii").splitlines():
         mode, case = line.split()
         rows[mode].append(case)
     if not any(rows.values()) or any(cases and not valid_policy_case_names(cases) for cases in rows.values()):
         raise ValueError("the native network roster contains invalid case names")
-    return {mode: set(cases) for mode, cases in rows.items()}
+    return {mode: set(cases) for mode, cases in rows.items()}, sha256(raw).hexdigest()
 
 
-def require_observations(mode, observed):
-    missing = required_cases()[mode] - observed
-    if missing:
-        raise ValueError(f"{mode} did not verify {', '.join(sorted(missing))}")
-
-
-def pinned_observation(path, pin, identity, roster):
+def pinned_observation(path, pin, identity, roster, roster_sha256):
     raw = read_limited(path, 32768)
     if sha256(raw).hexdigest() != pin:
         raise ValueError("the native network receipt differs from its manifest pin")
@@ -50,7 +46,7 @@ def pinned_observation(path, pin, identity, roster):
         raise ValueError("the native network receipt has an unexpected schema")
     if {key: report[key] for key in IDENTITY} != identity:
         raise ValueError("the native network receipt identifies a different release or ABI")
-    if report["roster_sha256"] != native_network_cases_sha256(ROOT):
+    if report["roster_sha256"] != roster_sha256:
         raise ValueError("the native network receipt identifies a different case roster")
     mode = report["mode"]
     if not isinstance(mode, str) or mode not in roster:
@@ -75,15 +71,15 @@ def pinned_observation(path, pin, identity, roster):
 
 
 def qualify(receipts, identity, *, require_kvm=False):
-    roster = required_cases()
+    roster, roster_sha256 = load_roster()
     observations = {}
     for path, pin in receipts:
-        key, observation = pinned_observation(path, pin, identity, roster)
+        key, observation = pinned_observation(path, pin, identity, roster, roster_sha256)
         if key in observations:
             raise ValueError("a native network mode and platform appear more than once")
         observations[key] = observation
     modes = {mode for mode, cases in roster.items() if cases} | {key[0] for key in observations}
-    profiles = MATRIX if require_kvm else {("rv64", "tcg"), ("amd64", "tcg")}
+    profiles = MATRIX if require_kvm else TCG_MATRIX
     required = {(mode, *profile) for mode, profile in product(modes, profiles)}
     missing = required - observations.keys()
     if missing:
@@ -92,13 +88,14 @@ def qualify(receipts, identity, *, require_kvm=False):
     return {
         **identity,
         "required_cases": sum(len(cases) for cases in roster.values()),
-        "roster_sha256": native_network_cases_sha256(ROOT),
+        "roster_sha256": roster_sha256,
         "profiles": [observations[key] for key in sorted(observations)],
     }
 
 
 def run_profile(mode):
     identity = source_identity(ROOT)
+    roster, roster_sha256 = load_roster()
     architecture, accelerator = fixture.arch, fixture.accel
     if (architecture, accelerator) not in MATRIX:
         raise ValueError("unsupported native network profile")
@@ -122,11 +119,13 @@ def run_profile(mode):
         raise ValueError("source identity changed during native network verification")
     if not boot_images or not valid_policy_case_names(cases):
         raise ValueError("native network checks did not confirm a boot and host observations")
-    require_observations(mode, cases)
+    missing = roster[mode] - cases
+    if missing:
+        raise ValueError(f"{mode} did not verify {', '.join(sorted(missing))}")
     return {
         "schema": 1, **identity, "architecture": architecture, "accelerator": accelerator,
         "mode": mode, "cases": sorted(cases), "booted_kernel_sha256": sorted(boot_images),
-        "roster_sha256": native_network_cases_sha256(ROOT),
+        "roster_sha256": roster_sha256,
     }
 
 

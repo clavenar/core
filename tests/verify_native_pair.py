@@ -13,6 +13,8 @@ from typing import NamedTuple
 
 from test_qemu_guest_only import QemuShell
 from boot_bundle import boot_bundle
+from machine_artifact import EMPTY_TREE
+from machine_checkpoint import EMPTY_CHECKPOINT
 from qemu_artifacts import build_cargo_example, newc_archive
 from qemu_native import TARGETS
 
@@ -34,12 +36,13 @@ class Release(NamedTuple):
 
     def new_checkpoint(self, destination):
         name = self.metadata.get("local_checkpoint_template")
-        initial = (self.directory / name).read_bytes() if name else b"CLVCHK01".ljust(3 * 512, b"\0")
+        initial = (self.directory / name).read_bytes() if name else EMPTY_CHECKPOINT
         destination.write_bytes(initial)
 
-    def boot(self, journal=None, *, read_only=False, initrd=None):
-        args = ("-initrd", initrd or self.initrd)
-        return closing(QemuShell(journal, arch=self.arch, kernel=self.kernel, qemu_args=args, read_only=read_only))
+    def boot(self, journal=None, *, read_only=False, initrd=None, qemu_args=(), accel=None):
+        args = ("-initrd", initrd or self.initrd, *qemu_args)
+        return closing(QemuShell(journal, arch=self.arch, accel=accel, kernel=self.kernel,
+                                 qemu_args=args, read_only=read_only))
 
 
 def release(directory, expected=None):
@@ -52,12 +55,16 @@ def require(guest, command, expected):
     return output
 
 
-def create_file(guest, name, text):
+def review_file_creation(guest, name, text):
     require(guest, "goal create --durable --publish-under /work", b"goal created")
     require(guest, f"goal stage-create {name} {text}", b"creation staged")
     require(guest, "goal run hello", b"child=0x")
     require(guest, "wait hello", b"hello exited 0x0000000000000000")
     require(guest, "goal diff --via echo", b"ready to commit")
+
+
+def create_file(guest, name, text):
+    review_file_creation(guest, name, text)
     require(guest, "goal commit", b"creation committed")
     require(guest, "goal close", b"goal closed")
     lines = require(guest, "goal status --durable", b"batch_sha256=").splitlines()
@@ -66,7 +73,7 @@ def create_file(guest, name, text):
 
 def verify_tree(source, target, directory):
     disk = directory / "tree.img"
-    disk.write_bytes(b"CLVRNM07".ljust(9 * 512, b"\0"))
+    disk.write_bytes(EMPTY_TREE)
     with source.boot(disk) as guest:
         guest.read_prompt("tree producer")
         guest.command("mkdir /work")

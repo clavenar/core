@@ -1237,13 +1237,14 @@ impl GoalCreateRequest {
         ];
         if !(1..=MAX_CHILDREN).contains(&self.policy.options.child_limit)
             || handles.contains(&Some(NO_RAMFS_HANDLE))
-            || self
-                .timeout_ms
-                .is_some_and(|ms| ms == 0 || ms as u64 > Self::MAX_DURATION_MS)
-            || [self.policy.cpu_limit_ms, self.policy.helper_cpu_limit_ms]
-                .into_iter()
-                .flatten()
-                .any(|ms| ms == 0 || ms as u64 > Self::MAX_DURATION_MS)
+            || [
+                self.timeout_ms,
+                self.policy.cpu_limit_ms,
+                self.policy.helper_cpu_limit_ms,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|ms| ms == 0 || ms as u64 > Self::MAX_DURATION_MS)
         {
             return None;
         }
@@ -1398,26 +1399,16 @@ impl GoalCreateRequest {
         if preserve_files.iter().flatten().count() > policy.rename_limit {
             return None;
         }
-        let reviewer_digest = if version == 10 || has_v11_reviewer {
-            if policy.required_reviewer != Some(Program::External) {
-                return None;
+        let reviewer_bytes = encoded
+            .get(GOAL_CREATE_V9_WORDS..GOAL_CREATE_V10_WORDS)
+            .map(<[[u8; 8]]>::as_flattened);
+        let reviewer_digest = match (reviewer_bytes, version == 10 || has_v11_reviewer) {
+            (Some(bytes), true) if policy.required_reviewer == Some(Program::External) => {
+                Some(bytes.try_into().ok()?)
             }
-            Some(
-                encoded[GOAL_CREATE_V9_WORDS..GOAL_CREATE_V10_WORDS]
-                    .as_flattened()
-                    .try_into()
-                    .ok()?,
-            )
-        } else {
-            if version == 11
-                && encoded[GOAL_CREATE_V9_WORDS..GOAL_CREATE_V10_WORDS]
-                    .as_flattened()
-                    .iter()
-                    .any(|&byte| byte != 0)
-            {
-                return None;
-            }
-            None
+            (_, true) => return None,
+            (Some(bytes), false) if bytes.iter().any(|&byte| byte != 0) => return None,
+            (_, false) => None,
         };
         if version == 11 {
             policy.agent_digest = Some(

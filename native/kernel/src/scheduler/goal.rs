@@ -33,8 +33,8 @@ use clv_abi::budget::{
 };
 use clv_abi::goal::{
     CancelOutcome, CancelResult, CheckpointCancelError, CloseResult, CreateOptions, CreatePolicy,
-    DiscardResult, EgressPolicy, FileOptions, GoalCancelReason, GoalDeadline, GoalObservation,
-    GoalStatus, MAX_CHILDREN, MAX_GOAL_RENAMES,
+    DiscardResult, EgressPolicy, GoalCancelReason, GoalCreateRequest, GoalDeadline,
+    GoalObservation, GoalStatus, MAX_CHILDREN, MAX_GOAL_RENAMES,
 };
 use clv_abi::net::{HttpsPeer, HttpsRequest, McpToken};
 use clv_abi::tool::{FileSearchExit, HOST_TEXT_SEARCH_V1, TEXT_SEARCH_V1, ToolId};
@@ -577,11 +577,14 @@ impl Goal {
 impl Scheduler {
     pub(crate) fn create_goal(
         &mut self,
-        policy: CreatePolicy,
-        files: FileOptions,
-        timeout_ms: Option<usize>,
+        request: GoalCreateRequest,
         fs: &mut RamFs,
     ) -> Option<usize> {
+        let GoalCreateRequest {
+            policy,
+            files,
+            timeout_ms,
+        } = request;
         if self.current != SHELL_TASK_INDEX
             || self.goal.is_some()
             || (policy.egress.is_guest_only() && policy.durable)

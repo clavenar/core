@@ -244,9 +244,7 @@ pub(crate) fn dispatch(
             .spawn(fs, a0, LaunchScope::FileWithPipe(a1), None)
             .unwrap_or(SYSCALL_ERROR),
         SYS_GOAL_CREATE => read_goal_create_request(memory, a0, a1)
-            .and_then(|request| {
-                scheduler.create_goal(request.policy, request.files, request.timeout_ms, fs)
-            })
+            .and_then(|request| scheduler.create_goal(request, fs))
             .map_or(SYSCALL_ERROR, |handle| {
                 deadline_ns = scheduler.goal_deadline_ns();
                 handle

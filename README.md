@@ -444,8 +444,9 @@ RV64 TCG, AMD64 TCG and AMD64 KVM. The two AMD64 reports must measure
 the same base kernel. [Run native policy conformance](docs/native-syscall-abi.md#native-policy-conformance)
 
 Pass `--native-network-receipt FILE SHA256` for each approved fixture
-receipt. The verifier checks these against the case roster embedded in the
-three packages. Add `--require-network-kvm` for all three QEMU profiles.
+receipt. The verifier compares the receipt's case roster digest with the
+digest recorded in the three packages. Add `--require-network-kvm` for all
+three QEMU profiles.
 [Collect native network receipts](docs/qemu-walkthroughs.md#verify-native-network-fixture-receipts)
 
 Use `--measure-native-devices` with both native package pins to record QEMU's
@@ -466,12 +467,6 @@ is revoked. With file measurement support, the verifier compares the
 restored bytes on AMD64, RV64 and Hosted and checks the sealed Hosted
 input approval. Optionally pin the two
 firmware files with `--uefi-code-sha256` and `--uefi-vars-sha256`.
-Pass `--previous-native ARCH DIRECTORY SHA256` twice, once for `rv64` and
-once for `amd64`, to identify the previous paired release. With
-`--bubblewrap`, the verifier exercises both same-architecture upgrades and
-both cross-architecture upgrades. When supplied, the previous Hosted bundle
-must come from that same release. The evidence includes the journal and
-checkpoint measurements before and after the handoff.
 
 Add `--file-experiment` to compare word counts from the approved archive.
 With the current bundles, `--experiment-resources` uses a version 3 plan
@@ -481,10 +476,10 @@ two shards and verifies their reports against the original machine records.
 
 To verify a native upgrade, add one `--previous-native ARCH DIRECTORY SHA256`
 for each of `rv64` and `amd64`. The two bundles must come from the same
-previous release. With `--bubblewrap`, the verifier exercises both same-CPU
-upgrades and both cross-CPU handoffs. It checks read-only rollback inspection,
-reviewed file publication, protected checkpoint resume and cancellation, and
-the confirmed outcome of an interrupted claim.
+previous release. With `--bubblewrap`, the verifier exercises all four
+upgrade directions. It measures the journals and checkpoints before and
+after each handoff and checks read-only rollback inspection, reviewed
+publication, protected resume and cancellation, and interrupted claims.
 
 Supply the previous Hosted package with `--previous-hosted-bundle DIRECTORY` and
 `--previous-hosted-sha256 HASH` to exercise a systemd upgrade and rollback.
