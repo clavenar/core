@@ -161,3 +161,4 @@ mcp-call mcp_invocation_duplicate_search
 mcp-call mcp_invocation_forbidden_call
 mcp-call mcp_invocation_guest_only
 mcp-call mcp_invocation_informational
+mcp-call mcp_invocation_late_response
