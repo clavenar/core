@@ -53,6 +53,8 @@ SECTIONS
     __kernel_end = .;
     ASSERT(SIZEOF(.stack) > 0, "missing supervisor stack")
     ASSERT(__stack_guard + 4K == ADDR(.stack), "guard page must be directly below the supervisor stack")
-    ASSERT((__text_start & 0x1fffff) == 0 && __kernel_end - __text_start <= 0x200000,
-           "boot kernel must fit in one aligned 2 MiB region")
+    ASSERT((__text_start & 0x1fffff) == 0 && __kernel_end - __text_start <= __kernel_mapping_bytes,
+           "boot kernel exceeds its aligned supervisor mapping capacity")
+    ASSERT((__text_start >> 30) == ((__kernel_end - 1) >> 30),
+           "boot kernel must fit under one Sv39 root entry")
 }

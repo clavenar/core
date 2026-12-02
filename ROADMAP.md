@@ -205,6 +205,13 @@ The published RV64 MCP job failed while linking the instrumented
 `claim-timeout` restart fixture at the 2 MiB boot limit. The RV64 guest
 suite and the paired native release check passed. [Published RV64 workflow](https://github.com/clavenar/core/actions/runs/46934970202)
 
+## v0.8 hardening
+
+Core 0.8.1 maps up to four adjacent 2 MiB supervisor regions on RV64
+while retaining 4 KiB page permissions and the stack guard. The
+instrumented `claim-timeout` image now crosses the former size limit
+and passes the network restart smoke check. [RV64 boot mappings](docs/qemu-walkthroughs.md#verify-the-supervisor-stack-guard)
+
 ## Verification by native phase
 
 | Phase | What runs in QEMU | How to verify it |

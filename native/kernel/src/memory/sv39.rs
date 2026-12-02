@@ -1,5 +1,5 @@
 use super::address_space::AddressSpace;
-use core::arch::asm;
+use core::arch::{asm, global_asm};
 
 use super::frame::{FRAME_SIZE, Frame, FrameAllocator};
 use super::user_image::{DataImage, MAX_USER_IMAGE_PAGES, USER_TEXT_BASE};
@@ -14,10 +14,17 @@ const LEAF_VIRTUAL_BYTES: usize = FRAME_SIZE << VPN_BITS;
 const USER_LEAF_END: usize = (USER_TEXT_BASE / LEAF_VIRTUAL_BYTES + 1) * LEAF_VIRTUAL_BYTES;
 const PTE_PPN_SHIFT: usize = 10;
 const SATP_SV39: usize = 8 << 60;
+const KERNEL_LEAF_COUNT: usize = 4;
 // QEMU virt places the UART and VirtIO transports in one region and the PLIC registers in two.
 const MMIO_TABLE_COUNT: usize = 3;
-pub(super) const SHARED_TABLE_COUNT: usize = 2 + MMIO_TABLE_COUNT;
+pub(super) const SHARED_TABLE_COUNT: usize = 1 + KERNEL_LEAF_COUNT + MMIO_TABLE_COUNT;
 pub(super) const TASK_TABLE_COUNT: usize = 3;
+
+global_asm!(
+    ".global __kernel_mapping_bytes",
+    ".set __kernel_mapping_bytes, {capacity}",
+    capacity = const KERNEL_LEAF_COUNT * LEAF_VIRTUAL_BYTES,
+);
 
 const VALID: u64 = 1 << 0;
 const READ: u64 = 1 << 1;
@@ -52,25 +59,39 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
         user_code: [[Option<&Frame>; MAX_USER_IMAGE_PAGES]; PROGRAMS],
         windows: impl IntoIterator<Item = usize>,
     ) -> Option<Self> {
-        let kernel_middle = frames.allocate_zeroed()?;
-        let kernel_leaves = frames.allocate_zeroed()?;
-
         // The linker symbols mark page boundaries. Only their addresses are used.
         let text = (&raw const __text_start).addr();
         let rodata = (&raw const __rodata_start).addr();
         let writable = (&raw const __writable_start).addr();
         let guard = supervisor_stack_guard_address();
         let end = (&raw const __kernel_end).addr();
+        let leaf_count = end.checked_sub(text)?.div_ceil(LEAF_VIRTUAL_BYTES);
+        if !(1..=KERNEL_LEAF_COUNT).contains(&leaf_count) {
+            return None;
+        }
+        let kernel_middle = frames.allocate_zeroed()?;
+        let kernel_leaves = frames.allocate_zeroed_frames(leaf_count)?;
         // Boot frames are identity-mapped, so these pointers are physical addresses.
         let user_code = user_code.map(|pages| pages.map(|frame| frame.map(Frame::address)));
 
-        map_range(kernel_leaves, text, rodata, READ | EXECUTE);
-        map_range(kernel_leaves, rodata, writable, READ);
-        map_range(kernel_leaves, writable, guard, READ | WRITE | DIRTY);
-        map_range(kernel_leaves, guard + FRAME_SIZE, end, READ | WRITE | DIRTY);
+        let sections = [
+            (text, rodata, READ | EXECUTE),
+            (rodata, writable, READ),
+            (writable, guard, READ | WRITE | DIRTY),
+            (guard + FRAME_SIZE, end, READ | WRITE | DIRTY),
+        ];
+        for (index, table) in kernel_leaves.iter_mut().enumerate() {
+            let start = text + index * LEAF_VIRTUAL_BYTES;
+            let limit = start + LEAF_VIRTUAL_BYTES;
+            for (begin, end, access) in sections {
+                map_range(table, begin.max(start), end.min(limit), access);
+            }
+            kernel_middle.words_mut()[vpn_index(start, 1)] = pte(table.address(), VALID);
+        }
         // Remove user image frames from the writable identity map before activation.
         for &code in user_code.iter().flatten().flatten() {
-            kernel_leaves.words_mut()[vpn_index(code, 0)] = 0;
+            let index = code.checked_sub(text)? / LEAF_VIRTUAL_BYTES;
+            kernel_leaves.get_mut(index)?.words_mut()[vpn_index(code, 0)] = 0;
         }
 
         let mut mmio_tables: [Option<(usize, &mut Frame)>; MMIO_TABLE_COUNT] =
@@ -93,8 +114,6 @@ impl<const PROGRAMS: usize> BootMappings<PROGRAMS> {
             };
             map_range(leaves, window, window + FRAME_SIZE, READ | WRITE | DIRTY);
         }
-        kernel_middle.words_mut()[vpn_index(text, 1)] = pte(kernel_leaves.address(), VALID);
-
         Some(Self {
             text,
             user_code,
